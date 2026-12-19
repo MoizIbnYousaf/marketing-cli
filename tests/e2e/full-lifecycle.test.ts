@@ -118,7 +118,7 @@ describe("Phase 3: Run skills and verify logging", () => {
   test("running multiple skills in sequence all succeed", async () => {
     await initHandler(["--yes"], flags);
 
-    const skillsToRun = ["brand-voice", "audience-research", "brainstorm", "keyword-research", "seo-content"];
+    const skillsToRun = ["brand-voice", "audience-research", "marketing-brief", "keyword-research", "seo-content"];
 
     for (const skill of skillsToRun) {
       const result = await runHandler([skill], flags);

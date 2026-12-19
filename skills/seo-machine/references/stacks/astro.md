@@ -154,3 +154,5 @@ const faqSchema = data.faqs && {
 - **Don't use client-side React for marketing copy.** Use Astro components or framework components with `client:visible` only for interactive widgets, never for static text.
 - **`getStaticPaths` runs at build time.** Adding a new entry requires a rebuild + redeploy. Plan to deploy on every phase merge.
 - **`Astro.glob` is deprecated in v4+** — use content collections.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

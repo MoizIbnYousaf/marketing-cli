@@ -1,21 +1,7 @@
 ---
 name: higgsfield-generate
 version: 0.3.0
-description: |
-  Use when the user wants to generate an image or video via Higgsfield AI. Covers
-  30+ models: Soul V2, Seedance 2.0, Kling 3.0, Veo 3.1, GPT Image 2, Nano Banana 2.
-  Also covers Marketing Studio — branded ad video/image with avatars and products.
-  Use whenever: "generate an image", "make a video", "animate this photo",
-  "image-to-video", "img2vid", "edit this image with AI", "produce a clip",
-  "create an ad", "make a UGC video", "marketing video", "brand video",
-  "TV spot", "import product from URL", "create avatar for ad",
-  "Seedance", "Kling", "Veo", "Soul gen", "Nano Banana", "Marketing Studio".
-  Chain with higgsfield-soul-id for a reusable face identity.
-  Owns AI-generated "marketing video" / "brand video" / ad creative.
-  NOT for: Soul Character training (higgsfield-soul-id), product photoshoots
-  (higgsfield-product-photoshoot), text/TTS, screen-recorded product demos
-  (marketing-demo), slides-to-MP4 assembly (video-content), Remotion code
-  (remotion-best-practices). Requires Higgsfield CLI installed and authed.
+description: "Use when the user wants to generate an image or video via Higgsfield AI. Covers 30+ models: Soul V2, Seedance 2.0, Kling 3.0, Veo 3.1, GPT Image 2, Nano Banana 2. Also covers Marketing Studio: branded ad video/image with avatars and products."
 argument-hint: "[prompt] [--model <name>] [--image <path-or-id>]"
 allowed-tools:
   - Bash
@@ -267,3 +253,7 @@ Upstream version: 0.3.0
 Upstream commit: 1dcfe2687c3a9092232bac55c2b6b9ae3fc717d7
 
 Drift detection: if the upstream skill changes, re-run `mktg-steal https://github.com/higgsfield-ai/skills` to evaluate the diff.
+
+## Soul Character References
+
+For reusable face-faithful Soul character training photos and troubleshooting, see `references/soul-photo-guide.md` and `references/soul-troubleshooting.md`.

@@ -329,7 +329,7 @@ const checkUpstreamSkills = async (cwd: string, liveCheck: boolean): Promise<Che
       else checks.push({ name: `upstream-${skillName}`, status: "warn", detail: `${skillName}: drift detected (script exit ${proc.status})`, fix: `mktg skill upgrade ${skillName} --dry-run --json to preview, --confirm to apply` });
       continue;
     }
-    if (stalenessDays === null) checks.push({ name: `upstream-${skillName}`, status: "warn", detail: `${skillName}: upstream.json missing fetched_at`, fix: `Re-snapshot via /mktg-steal or hand-set fetched_at to current ISO timestamp` });
+    if (stalenessDays === null) checks.push({ name: `upstream-${skillName}`, status: "warn", detail: `${skillName}: upstream.json missing fetched_at`, fix: `Run 'mktg skill check-upstream ${skillName} --json' or set fetched_at to an ISO timestamp` });
     else if (stalenessDays > STALE_DAYS) checks.push({ name: `upstream-${skillName}`, status: "warn", detail: `${skillName}: last fetched ${stalenessDays}d ago (stale > ${STALE_DAYS}d)`, fix: `mktg skill check-upstream ${skillName} --json` });
     else checks.push({ name: `upstream-${skillName}`, status: "pass", detail: `${skillName}: fetched ${stalenessDays}d ago (fresh)` });
   }

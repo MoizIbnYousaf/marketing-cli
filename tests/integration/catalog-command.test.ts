@@ -154,7 +154,7 @@ describe("catalog sync (v1 read-only)", () => {
     expect(parsed.summary.total).toBe(parsed.catalogs.length);
     const postiz = parsed.catalogs.find((c: { name: string }) => c.name === "postiz");
     expect(postiz).toBeDefined();
-    expect(postiz.from_version).toBe("v2.21.6");
+    expect(postiz.from_version).toBe("v2.26.4");
     expect(postiz.to_version).toBeNull();
     expect(postiz.error).toMatch(/not yet implemented/);
   });
@@ -271,7 +271,7 @@ describe("catalog add — mutating subcommand, dry-run/confirm gate", () => {
       repo_url: "https://github.com/gitroomhq/postiz-app",
       docs_url: "https://docs.postiz.com",
       license: "AGPL-3.0",
-      version_pinned: "v2.21.6",
+      version_pinned: "v2.26.4",
       capabilities: { publish_adapters: ["postiz"] },
       transport: "http",
       sdk_reference: null,

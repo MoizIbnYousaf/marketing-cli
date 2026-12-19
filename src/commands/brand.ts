@@ -16,6 +16,7 @@ const SUBCOMMANDS = {
   "diff": "Show brand file changes since the last brand diff, then record the current state as the new baseline (--dry-run compares without recording). The baseline is per project: any caller's diff resets it for everyone",
   "append-learning": "Append a structured learning entry to brand/learnings.md",
   "claims": "Extract Claims Blacklist from landscape.md as structured JSON",
+  "evidence": "Audit epistemic evidence tags ([Documented], [Observed], [Inferred]) across brand/ files",
   "kit": "Parse creative-kit.md into structured brand tokens (colors, typography, visual)",
   "delete": "Delete a brand file and warn about dependent skills",
   "reset": "Wipe .mktg/ execution state (plan, publish, compete snapshots)",
@@ -346,6 +347,55 @@ const handleClaims = async (_args: readonly string[], flags: GlobalFlags): Promi
   return ok({ claims, source: "landscape.md", freshness, ageDays });
 };
 
+const handleEvidence = async (_args: readonly string[], flags: GlobalFlags): Promise<CommandResult> => {
+  const brandDir = join(flags.cwd, "brand");
+  const files: Array<{
+    file: string;
+    exists: boolean;
+    documented: number;
+    observed: number;
+    inferred: number;
+    total: number;
+    emDashes: number;
+  }> = [];
+
+  for (const name of BRAND_FILES) {
+    const bunFile = Bun.file(join(brandDir, name));
+    if (!(await bunFile.exists())) {
+      files.push({ file: name, exists: false, documented: 0, observed: 0, inferred: 0, total: 0, emDashes: 0 });
+      continue;
+    }
+    const text = await bunFile.text();
+    const documented = (text.match(/\[Documented\]/gi) ?? []).length;
+    const observed = (text.match(/\[Observed\]/gi) ?? []).length;
+    const inferred = (text.match(/\[Inferred\]/gi) ?? []).length;
+    const emDashes = (text.match(/\u2014/g) ?? []).length;
+    files.push({
+      file: name,
+      exists: true,
+      documented,
+      observed,
+      inferred,
+      total: documented + observed + inferred,
+      emDashes,
+    });
+  }
+
+  const summary = files.reduce(
+    (acc, f) => ({
+      presentFiles: acc.presentFiles + (f.exists ? 1 : 0),
+      taggedFiles: acc.taggedFiles + (f.total > 0 ? 1 : 0),
+      documented: acc.documented + f.documented,
+      observed: acc.observed + f.observed,
+      inferred: acc.inferred + f.inferred,
+      emDashes: acc.emDashes + f.emDashes,
+    }),
+    { presentFiles: 0, taggedFiles: 0, documented: 0, observed: 0, inferred: 0, emDashes: 0 },
+  );
+
+  return ok({ source: "brand/", summary, files });
+};
+
 // ─── Kit: parse creative-kit.md into structured brand tokens ───
 
 /** Extract a hex color from a markdown line like "- **Primary:** #6366F1 (indigo)" */
@@ -665,6 +715,7 @@ export const handler: CommandHandler = async (args, flags) => {
     case "diff": return handleDiff(subArgs, flags);
     case "append-learning": return handleAppendLearning(subArgs, flags);
     case "claims": return handleClaims(subArgs, flags);
+    case "evidence": return handleEvidence(subArgs, flags);
     case "kit": return handleKit(subArgs, flags);
     case "delete": return handleDelete(subArgs, flags);
     case "reset": return handleReset(subArgs, flags);

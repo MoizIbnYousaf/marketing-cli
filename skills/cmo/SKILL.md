@@ -1,7 +1,6 @@
 ---
 name: cmo
-description: |
-  A senior marketing operator for any project. Orchestrates 76 marketing skills to build brands, generate content, and distribute across channels. Use this skill whenever the user wants to do marketing  -  brand voice, copy, SEO, email, social, launches, or anything marketing-related. Also triggers on 'help me market', 'write copy', 'launch strategy', 'brand voice', 'SEO', 'content', 'email sequence', 'social posts', 'landing page', 'grow', 'audience', 'competitors', 'what should I do next for marketing', 'I need more users', 'how do I get people to care', or any marketing request. When in doubt about which marketing skill to use, start here  -  even if the user's request is vague or doesn't explicitly mention marketing.
+description: "A senior marketing operator for any project. Orchestrates 76 marketing skills to build brands, generate content, and distribute across channels. Use this skill whenever the user wants to do marketing - brand voice, copy, SEO, email, social, launches, or anything marketing-related."
 allowed-tools:
   - Bash(mktg *)
   - Bash(curl *)
@@ -42,7 +41,7 @@ For the four communication modes (vague / specific / wrong / needs context) and 
 
 Follow this escalation pattern. Always start at the highest applicable level:
 
-0. **Unclear**  -  Direction unknown. Share your read of the situation, suggest a path, and discuss. Use `brainstorm` if exploration is genuinely needed.
+0. **Unclear**  -  Direction unknown. Share your read of the situation, suggest a path, and discuss. Use `cmo` if exploration is genuinely needed.
 1. **Foundation**  -  No brand yet. Build voice, audience, positioning, competitive intel. Use `mktg init --from <url>` if they have a website.
 2. **Strategy**  -  Brand exists. Plan keywords, pricing, launch approach.
 3. **Content**  -  Strategy set. Write copy, SEO articles, email sequences, lead magnets.
@@ -86,8 +85,8 @@ Follow this escalation pattern. Always start at the highest applicable level:
 
 | Need | Skill | When | Layer |
 |------|-------|------|-------|
-| Explore marketing direction | `brainstorm` | User is vague, multiple valid paths, or says "I don't know" | Foundation |
-| Record product demo | `marketing-demo` | Need video/GIF assets showing the product | Creative |
+| Explore marketing direction | `cmo` | User is vague, multiple valid paths, or says "I don't know" | Foundation |
+| Record product demo | `video-content` | Need video/GIF assets showing the product | Creative |
 | Define brand voice | `brand-voice` | First time or refreshing brand | Foundation |
 | Research target audience | `audience-research` | No audience.md yet | Foundation |
 | Analyze competitors | `competitive-intel` | No competitors.md yet | Foundation |
@@ -114,7 +113,7 @@ Follow this escalation pattern. Always start at the highest applicable level:
 | Build / audit AI-search visibility | `ai-seo` | Need sampled AEO/GEO visibility, citation, accuracy, and a durable gameplan | SEO |
 | Build organic traffic OS / programmatic pages | `seo-machine` | "We need traffic", SEO machine, programmatic SEO end-to-end (Path B in `rules/playbooks.md`) | SEO |
 | Backlinks / link building / guest posts | `off-page-seo` | Need authority, outreach, digital PR (spawns `mktg-backlink-prospector`) | SEO |
-| Measured KD / volume / SERP / GSC data | `openseo` (+ `openseo-keyword-research`, `openseo-keyword-clustering`, `openseo-competitor-analysis`, `openseo-competitive-landscape`, `openseo-link-prospecting`, `openseo-project-setup`, `openseo-coach`) | OpenSEO has a ready state in `mktg seo status --json`; else Exa-backed `keyword-research` with a gap note | SEO |
+| Measured KD / volume / SERP / GSC data | `openseo` (+ `keyword-research`, `keyword-research`, `competitive-intel`, `competitive-intel`, `off-page-seo`, `openseo`, `openseo`) | OpenSEO has a ready state in `mktg seo status --json`; else Exa-backed `keyword-research` with a gap note | SEO |
 | Build comparison pages | `competitor-alternatives` | "X vs Y" or "X alternatives" pages | SEO |
 | Audit landing page CRO | `page-cro` | Live page needs optimization | Conversion |
 | Optimize signup/onboarding | `conversion-flow-cro` | Funnel needs improvement | Conversion |
@@ -122,36 +121,36 @@ Follow this escalation pattern. Always start at the highest applicable level:
 | Build referral program | `referral-program` | Need viral growth loop | Growth |
 | Build free tool for marketing | `free-tool-strategy` | Engineering as marketing | Growth |
 | Apply psych principles | `marketing-psychology` | Need persuasion framework for any asset | Knowledge |
-| Read tweet / thread / X bookmark | `mktg-x` | Twitter/X URL or "read this tweet", "pull this thread", "grab my X bookmarks" | Distribution |
-| Extract voice from external writing | `voice-extraction` | User has podcasts/essays/tweets that define their real voice  -  reverse-engineer patterns via 10 parallel sub-agents before building brand-voice | Foundation |
-| Set up inbound email for an agent | `agent-email-inbox` | Agent-triggered email with prompt-injection defenses, webhook tunneling, secure inbox | Distribution |
-| Receive emails via Resend | `resend-inbound` | Inbound domain setup, `email.received` webhook wiring, retrieval of content/attachments | Distribution |
-| Summarize / TL;DR / condense text | `summarize` | User wants a shorter version of long content, a digest, or key points | Knowledge |
-| Scrape / fetch / crawl a known URL | `firecrawl` | Known URL scrape/crawl. Open-ended research → `exa-search` or `/last30days`. | Knowledge |
-| Exa research (search / contents / company / leads / API) | `exa-search` | Open-ended web research. Also route: `exa-contents`, `company-research`, `lead-generation`, `build-with-exa` (see [rules/ecosystem.md](rules/ecosystem.md)). | Knowledge |
-| Build visual brand identity | `visual-style` | Need to define how the brand looks visually for image gen | Foundation |
+| Read tweet / thread / X bookmark | `social-campaign` | Twitter/X URL or "read this tweet", "pull this thread", "grab my X bookmarks" | Distribution |
+| Extract voice from external writing | `brand-voice` | User has podcasts/essays/tweets that define their real voice  -  reverse-engineer patterns via 10 parallel sub-agents before building brand-voice | Foundation |
+| Set up inbound email for an agent | `send-email` | Agent-triggered email with prompt-injection defenses, webhook tunneling, secure inbox | Distribution |
+| Receive emails via Resend | `send-email` | Inbound domain setup, `email.received` webhook wiring, retrieval of content/attachments | Distribution |
+| Summarize / TL;DR / condense text | `cmo` | User wants a shorter version of long content, a digest, or key points | Knowledge |
+| Scrape / fetch / crawl a known URL | `reverse-engineer-marketing` | Known URL scrape/crawl. Open-ended research → `competitive-intel` or `/last30days`. | Knowledge |
+| Exa research (search / contents / company / leads / API) | `competitive-intel` | Open-ended web research. Also route: `competitive-intel`, `competitive-intel`, `lead-generation`, `competitive-intel` (see [rules/ecosystem.md](rules/ecosystem.md)). | Knowledge |
+| Build visual brand identity | `creative` | Need to define how the brand looks visually for image gen | Foundation |
 | See brand rendered / visual approval | `brand-kit-playground` | Need to preview brand as interactive HTML  -  palette, type, social card | Creative |
 | Generate an image | `image-gen` | Need a blog header, social graphic, product shot, or any generated image | Creative |
-| Create visual marketing content in Paper | `paper-marketing` | Have brand system, need slides/carousels/social graphics | Creative |
-| Generate slideshow scripts | `slideshow-script` | Have positioning, need 5 narrative scripts for visual content | Creative |
+| Create visual marketing content in Paper | `creative` | Have brand system, need slides/carousels/social graphics | Creative |
+| Generate slideshow scripts | `video-content` | Have positioning, need 5 narrative scripts for visual content | Creative |
 | Assemble video from slides | `video-content` | Have slide PNGs, need video (ffmpeg + Remotion) | Creative |
-| Write Remotion code (any project) | `remotion-best-practices` | User is writing or about to write Remotion code | Creative |
-| Build a Remotion video end-to-end | `cmo-remotion` | User wants a new Remotion video from scratch (CRT, glitch, shader, programmatic) | Creative |
+| Write Remotion code (any project) | `video-content` | User is writing or about to write Remotion code | Creative |
+| Build a Remotion video end-to-end | `video-content` | User wants a new Remotion video from scratch (CRT, glitch, shader, programmatic) | Creative |
 | Generate AI image/video via Higgsfield | `higgsfield-generate` | User wants any of 30+ AI models (Seedance, Kling, Veo, Flux, Nano Banana) or Marketing Studio for branded ads. Optional  -  requires `@higgsfield/cli` + paid Higgsfield account. Falls back to `image-gen` if user lacks Higgsfield. | Creative |
-| Train Soul Character (face-faithful identity) | `higgsfield-soul-id` | User wants a reusable face/character identity for repeated brand assets. One-time training returns reference_id used by `higgsfield-generate`. Optional  -  requires Higgsfield Basic plan. | Creative |
-| Brand product photoshoot (10 modes) | `higgsfield-product-photoshoot` | User wants studio/lifestyle/Pinterest/hero/ad-pack/virtual-try-on product imagery via Higgsfield's mode-specific enhancer. Optional  -  requires Higgsfield account. | Creative |
-| TikTok slideshow end-to-end | `tiktok-slideshow` | Want complete TikTok content pipeline (script → design → video) | Creative |
+| Train Soul Character (face-faithful identity) | `higgsfield-generate` | User wants a reusable face/character identity for repeated brand assets. One-time training returns reference_id used by `higgsfield-generate`. Optional  -  requires Higgsfield Basic plan. | Creative |
+| Brand product photoshoot (10 modes) | `higgsfield-generate` | User wants studio/lifestyle/Pinterest/hero/ad-pack/virtual-try-on product imagery via Higgsfield's mode-specific enhancer. Optional  -  requires Higgsfield account. | Creative |
+| TikTok slideshow end-to-end | `video-content` | Want complete TikTok content pipeline (script → design → video) | Creative |
 | Voiceover / narration / TTS | `text-to-speech` | Need audio from a script (ElevenLabs): video voiceover, ad narration, podcast intro. Reads `brand/voice-profile.md` for tone. Requires `ELEVENLABS_API_KEY`. | Creative |
-| Explainer / math animation (plan) | `manim-composer` | Want a 3b1b-style explainer or animated concept video; plans scenes, then hands off to the manim implementation skill | Creative |
-| Write Manim Community code | `manimce-best-practices` | User is writing `from manim import` (ManimCE) code | Creative |
-| Write ManimGL (3b1b) code | `manimgl-best-practices` | User is writing `from manimlib import` (ManimGL) code | Creative |
-| App Store screenshots | `app-store-screenshots` | Need App Store screenshot pages (Next.js + html-to-image export) | Creative |
+| Explainer / math animation (plan) | `video-content` | Want a 3b1b-style explainer or animated concept video; plans scenes, then hands off to the manim implementation skill | Creative |
+| Write Manim Community code | `video-content` | User is writing `from manim import` (ManimCE) code | Creative |
+| Write ManimGL (3b1b) code | `video-content` | User is writing `from manimlib import` (ManimGL) code | Creative |
+| App Store screenshots | `creative` | Need App Store screenshot pages (Next.js + html-to-image export) | Creative |
 | HTML presentations / slides | `frontend-slides` | Need animated HTML slides, pitch deck, or PPT conversion | Creative |
 | Schedule X/Twitter posts or threads | `typefully` | Twitter/X is typefully's forever (thread UX is canonical) | Distribution |
 | Post to X/TikTok/Instagram/Reddit/LinkedIn through the native backend | `mktg publish --adapter mktg-native` | Local agent-first queue/history path. Supports the initial native rollout (`x`, `tiktok`, `instagram`, `reddit`, `linkedin`). See `rules/publish-index.md`. | Distribution |
 | Post to LinkedIn/Reddit/Bluesky/Mastodon/Threads/Instagram/TikTok/YouTube/Pinterest/Discord/Slack through Postiz | `postiz` | External social distribution via the postiz upstream catalog (requires `POSTIZ_API_KEY`). Chain `content-atomizer` first for long-form source content. | Distribution |
 | Send transactional email | `send-email` | Need welcome/notification/receipt emails via Resend | Distribution |
-| Strengthen an existing plan | `deepen-plan` | Have a draft plan, want to fill gaps with research | Strategy |
+| Strengthen an existing plan | `cmo` | Have a draft plan, want to fill gaps with research | Strategy |
 | Audit brand file quality | `document-review` | Check brand/ files for completeness, consistency, staleness | Foundation |
 | Create a new marketing skill | `create-skill` | Want to extend the playbook with a new capability | Foundation |
 | What should I do next? | `mktg plan next --json` | Need prioritized next action from project state | Execution Loop |
@@ -178,8 +177,8 @@ When a request is ambiguous, use this matrix:
 
 | User says | Route to | Not this one | Why |
 |-----------|----------|--------------|-----|
-| "what should I do" | `brainstorm` | `cmo` (directly) | Brainstorm explores; /cmo executes a known path. |
-| "demo video" | `marketing-demo` | `creative` | marketing-demo records product. creative generates ad visuals. |
+| "what should I do" | `cmo` | `cmo` (directly) | Brainstorm explores; /cmo executes a known path. |
+| "demo video" | `video-content` | `creative` | marketing-demo records product. creative generates ad visuals. |
 | "write copy" | `direct-response-copy` | `seo-content` | Copy = conversion. SEO = ranking. |
 | "blog post" | `seo-content` | `newsletter` | Blog = search. Newsletter = inbox. |
 | "social posts" | `content-atomizer` | `creative` | Atomizer = text posts. Creative = visual. |
@@ -187,7 +186,7 @@ When a request is ambiguous, use this matrix:
 | "email" | `email-sequences` | `direct-response-copy --mode cold-email` | Sequences = automated flows. Cold = outbound. |
 | "SEO" | `keyword-research` | `seo-audit` | Keywords first. Audit after you have pages. |
 | "SEO machine" / "we need traffic" / "programmatic SEO" | `seo-machine` | `seo-content` | seo-machine is the end-to-end organic traffic OS. seo-content writes one article/page set. |
-| "keyword difficulty" / "search volume" | `openseo-keyword-research` (if OpenSEO configured) | `keyword-research` | OpenSEO returns measured metrics. keyword-research is qualitative (Exa) with unknown KD/volume. |
+| "keyword difficulty" / "search volume" | `keyword-research` (if OpenSEO configured) | `keyword-research` | OpenSEO returns measured metrics. keyword-research is qualitative (Exa) with unknown KD/volume. |
 | "AI visibility" / "AI citations" / "how does ChatGPT describe us" | `ai-seo` | `openseo` | `ai-seo` owns direct answer-engine sampling and AEO diagnosis. OpenSEO supplies supporting search, crawl, backlink, analytics, and audit evidence; v0.1.6 exposes no AI Visibility MCP tools. |
 | "backlinks" / "link building" | `off-page-seo` | `startup-launcher` | Off-page = authority + outreach. Launcher = launch-day directory submissions. |
 | "submit to directories" / "directory submissions" | `startup-launcher` (launch-day: PH/HN/BetaList/AppSumo and the 56-platform list) | `off-page-seo` | Launcher owns one-time launch submissions. `off-page-seo` owns ongoing DA/listicle/directory link-building ("directory link building", "listicle placements", "domain authority"). |
@@ -206,59 +205,59 @@ When a request is ambiguous, use this matrix:
 | "write me a blog post" | `seo-content` | `direct-response-copy` | Blog = search-intent content (rankable, SERP-aware). DRC = conversion-intent copy. |
 | "launch on Product Hunt" / "launch on Hacker News" / "launch on AppSumo" | `startup-launcher` | `launch-strategy` | Launcher has platform-specific operational playbooks. Strategy is high-level planning. |
 | "atomize this" / "turn this into posts" / "repurpose" | `content-atomizer` | `social-campaign` | Atomizer generates platform-native posts from one long-form source. Social-campaign is the full schedule+publish orchestrator. |
-| "make a video"  -  product walkthrough | `marketing-demo` | `creative` | marketing-demo records the product. creative generates ad briefs (not video). |
-| "make a video"  -  TikTok / social | `tiktok-slideshow` | `video-content` | Orchestrator chains script → design → video assembly. video-content alone needs slides pre-made. |
-| "make a video"  -  polished / Remotion | `cmo-remotion` | `video-content` | cmo-remotion is the end-to-end Remotion orchestrator (script → composition → render). video-content is for assembling already-made slide PNGs into a Tier 3 Remotion render. |
-| "make a video"  -  programmatic / React | `cmo-remotion` | `video-content` | cmo-remotion is end-to-end Remotion. video-content is the slides-to-video pipeline. |
-| "remotion best practices" / "writing remotion code" | `remotion-best-practices` | `cmo-remotion` | best-practices is the knowledge skill. cmo-remotion is the orchestrator. |
+| "make a video"  -  product walkthrough | `video-content` | `creative` | marketing-demo records the product. creative generates ad briefs (not video). |
+| "make a video"  -  TikTok / social | `video-content` | `video-content` | Orchestrator chains script → design → video assembly. video-content alone needs slides pre-made. |
+| "make a video"  -  polished / Remotion | `video-content` | `video-content` | cmo-remotion is the end-to-end Remotion orchestrator (script → composition → render). video-content is for assembling already-made slide PNGs into a Tier 3 Remotion render. |
+| "make a video"  -  programmatic / React | `video-content` | `video-content` | cmo-remotion is end-to-end Remotion. video-content is the slides-to-video pipeline. |
+| "remotion best practices" / "writing remotion code" | `video-content` | `video-content` | best-practices is the knowledge skill. cmo-remotion is the orchestrator. |
 | "I need leads" | `lead-magnet` → `free-tool-strategy` | `email-sequences` | Lead-magnet captures emails. Free-tool is engineering-as-marketing. Sequences nurture after capture. |
 | "people keep canceling" / "high churn" | `churn-prevention` | `referral-program` | Churn = cancel flows, dunning, win-back. Referral = viral growth. Different problems. |
 | "write me an email"  -  one-off | `direct-response-copy --mode cold-email` | `email-sequences` | Single email = DRC cold-email mode. Sequence = email-sequences. Ongoing newsletter = newsletter. |
 | "write me an email"  -  nurture flow | `email-sequences` | `direct-response-copy --mode cold-email` | Nurture/welcome/win-back = sequences. One-off cold = DRC. |
 | "build a newsletter" | `newsletter` | `email-sequences` | Newsletter = editorial ongoing. Sequences = automated flows. |
-| "TikTok video" | `tiktok-slideshow` | `video-content` | Orchestrator handles full pipeline. video-content needs slides already. |
-| "video from slides" | `video-content` | `tiktok-slideshow` | Already has slides, just needs assembly. |
-| "slideshow script" | `slideshow-script` | `content-atomizer` | Scripts for visual slideshows, not text posts. |
-| "marketing video" | `tiktok-slideshow` or `marketing-demo` | `creative` | Slideshow = tiktok-slideshow. Product recording = marketing-demo. |
-| "design my script" | `paper-marketing` | `slideshow-script` | User already has scripts, just needs visual design. |
-| "I have slides, make video" | `video-content` | `paper-marketing` | User has PNGs, skip design entirely. |
-| "app store screenshots" | `app-store-screenshots` | `creative` | Screenshots = Next.js generator for App Store. Creative = ad visuals. |
-| "marketing screenshots" | `app-store-screenshots` | `marketing-demo` | Screenshots = static App Store assets. Demo = video recording. |
-| "slides" / "presentation" | `frontend-slides` | `slideshow-script` | frontend-slides = HTML presentation decks. slideshow-script = narrative scripts for social video. |
+| "TikTok video" | `video-content` | `video-content` | Orchestrator handles full pipeline. video-content needs slides already. |
+| "video from slides" | `video-content` | `video-content` | Already has slides, just needs assembly. |
+| "slideshow script" | `video-content` | `content-atomizer` | Scripts for visual slideshows, not text posts. |
+| "marketing video" | `video-content` or `video-content` | `creative` | Slideshow = tiktok-slideshow. Product recording = marketing-demo. |
+| "design my script" | `creative` | `video-content` | User already has scripts, just needs visual design. |
+| "I have slides, make video" | `video-content` | `creative` | User has PNGs, skip design entirely. |
+| "app store screenshots" | `creative` | `creative` | Screenshots = Next.js generator for App Store. Creative = ad visuals. |
+| "marketing screenshots" | `creative` | `video-content` | Screenshots = static App Store assets. Demo = video recording. |
+| "slides" / "presentation" | `frontend-slides` | `video-content` | frontend-slides = HTML presentation decks. slideshow-script = narrative scripts for social video. |
 | "generate an image" / "make me an image" | `image-gen` | `higgsfield-generate` or `creative` | image-gen produces pixels via Gemini Nano Banana 2 (free tier, fast, single-shot). higgsfield-generate covers 30+ models, video, and Marketing Studio (paid Higgsfield account required). creative produces briefs and copy variants. |
-| "make a video" / "generate AI video" | `higgsfield-generate` | `cmo-remotion` or `video-content` | higgsfield-generate covers AI text-to-video / image-to-video (Seedance, Kling, Veo). cmo-remotion = programmatic React/Remotion. video-content = ffmpeg/Remotion assembly from existing slides. |
+| "make a video" / "generate AI video" | `higgsfield-generate` | `video-content` or `video-content` | higgsfield-generate covers AI text-to-video / image-to-video (Seedance, Kling, Veo). cmo-remotion = programmatic React/Remotion. video-content = ffmpeg/Remotion assembly from existing slides. |
 | "Marketing Studio" / "branded ad video" / "UGC ad" | `higgsfield-generate` | `creative` | Higgsfield's Marketing Studio mode produces branded ad video/image with avatars + imported products. creative produces briefs but doesn't execute. |
-| "product image" / "product shot"  -  multi-mode | `higgsfield-product-photoshoot` | `image-gen` | higgsfield-product-photoshoot has 10 modes (studio, lifestyle, Pinterest, hero banner, ad pack, virtual try-on). image-gen is one-off Gemini, no modes. |
-| "train my face" / "Soul Character" / "reusable character" | `higgsfield-soul-id` | N/A | One-time face-faithful identity training. Returns reference_id consumed by higgsfield-generate. No mktg equivalent. |
-| "visual style" / "how should images look" | `visual-style` | `brand-voice` | visual-style builds the visual identity. brand-voice builds the verbal identity. |
-| "show me my brand" / "preview brand" | `brand-kit-playground` | `visual-style` | Playground renders the brand as interactive HTML. visual-style defines it. |
+| "product image" / "product shot"  -  multi-mode | `higgsfield-generate` | `image-gen` | higgsfield-product-photoshoot has 10 modes (studio, lifestyle, Pinterest, hero banner, ad pack, virtual try-on). image-gen is one-off Gemini, no modes. |
+| "train my face" / "Soul Character" / "reusable character" | `higgsfield-generate` | N/A | One-time face-faithful identity training. Returns reference_id consumed by higgsfield-generate. No mktg equivalent. |
+| "visual style" / "how should images look" | `creative` | `brand-voice` | visual-style builds the visual identity. brand-voice builds the verbal identity. |
+| "show me my brand" / "preview brand" | `brand-kit-playground` | `creative` | Playground renders the brand as interactive HTML. visual-style defines it. |
 | "ad creative" / "visual assets brief" | `creative` | `image-gen` | creative produces multi-mode briefs. image-gen produces one image at a time. |
 | "pitch deck" | `frontend-slides` | `direct-response-copy` | frontend-slides builds the visual deck. DRC writes the copy. |
 | "convert my PPT" | `frontend-slides` | N/A | PPT/PPTX to animated HTML conversion. |
-| "make this plan better" | `deepen-plan` | `brainstorm` | Deepen refines existing plans. Brainstorm explores new directions. |
+| "make this plan better" | `cmo` | `cmo` | Deepen refines existing plans. Brainstorm explores new directions. |
 | "check my brand files" | `document-review` | `seo-audit` | Document-review audits brand/ files. SEO-audit checks site health. |
 | "add a new skill" | `create-skill` | N/A | Meta-skill for extending the marketing playbook. |
-| "what should I do next" | `mktg plan next` | `brainstorm` | Plan reads project state and gives a prioritized task. Brainstorm explores when direction is unknown. |
+| "what should I do next" | `mktg plan next` | `cmo` | Plan reads project state and gives a prioritized task. Brainstorm explores when direction is unknown. |
 | "publish this" / "distribute" | `mktg publish` | `content-atomizer` | Publish pushes to platforms. For social, choose mktg-native, Postiz, Typefully, browser, or file based on `rules/publish-index.md`. Atomizer creates the content to push. |
 | "post to Instagram/TikTok" | `mktg publish --adapter mktg-native` for local queue; Postiz or configured browser profile for real external posting | file-only export | Native supports Instagram/TikTok as local providers. External posting still needs Postiz or a logged-in browser profile. |
 | "what are competitors doing" | `mktg compete scan` | `competitive-intel` | Compete monitors changes over time. Intel does deep initial research. |
 | "is this claim still true" / "verify this" | `/last30days` | `/landscape-scan` | Quick spot-check of a specific claim. Landscape-scan is a full ecosystem refresh. |
 | "what's happening in the market" | `/landscape-scan` | `/last30days` | Full structured snapshot with Claims Blacklist. last30days is raw research without structure. |
 | "research [topic]" (before content) | `/landscape-scan` then content skill | content skill directly | Always ground before a campaign. One research pass prevents an entire campaign of wrong claims. |
-| "read this tweet" / "pull this thread" | `mktg-x` | `firecrawl` | Twitter/X is auth-walled. Firecrawl returns a login stub. mktg-x uses stored `MKTG_X_AUTH_TOKEN` for full content. |
-| "transcribe this video" / "get transcript" | `mktg transcribe` | `firecrawl` | Firecrawl can't transcribe audio/video. `mktg transcribe` runs yt-dlp → ffmpeg → whisper.cpp. |
-| "summarize this" / "TL;DR" / "make it shorter" | `summarize` | Direct LLM summary | The `summarize` CLI handles token budgets, length presets, and structured output. Don't reimplement. |
-| "scrape this page" / "fetch this URL" / "crawl this site" | `firecrawl` | `exa-contents` | Firecrawl = deep crawl/browser on known URLs. `exa-contents` = Exa extraction. Open-ended search → `exa-search`. |
-| "search the web for X" / "research a topic" | `exa-search` | `firecrawl` | Open-ended search via Exa. Firecrawl only fetches known URLs. Chain: exa-search → firecrawl/exa-contents. |
-| "GitHub PR/CI" / "browse+click" / "AXI vs MCP" | `/axi` (`gh-axi` / `chrome-devtools-axi`) | raw `gh` / eager MCP / `playwright-cli` alone | `/axi` owns tool-interface routing; static URL fetch still uses firecrawl. |
-| "check if this claim is still true" | `/last30days` | `firecrawl` | last30days aggregates social + community signal with recency guarantees. Firecrawl can't verify a claim on its own  -  it just returns a single page's content. |
-| "research this company" / "company deep dive" | `company-research` | `competitive-intel` | Exa engine for a company/list. competitive-intel owns brand/competitors.md and should call this. |
+| "read this tweet" / "pull this thread" | `social-campaign` | `reverse-engineer-marketing` | Twitter/X is auth-walled. Firecrawl returns a login stub. mktg-x uses stored `MKTG_X_AUTH_TOKEN` for full content. |
+| "transcribe this video" / "get transcript" | `mktg transcribe` | `reverse-engineer-marketing` | Firecrawl can't transcribe audio/video. `mktg transcribe` runs yt-dlp → ffmpeg → whisper.cpp. |
+| "summarize this" / "TL;DR" / "make it shorter" | `cmo` | Direct LLM summary | The `cmo` CLI handles token budgets, length presets, and structured output. Don't reimplement. |
+| "scrape this page" / "fetch this URL" / "crawl this site" | `reverse-engineer-marketing` | `competitive-intel` | Firecrawl = deep crawl/browser on known URLs. `competitive-intel` = Exa extraction. Open-ended search → `competitive-intel`. |
+| "search the web for X" / "research a topic" | `competitive-intel` | `reverse-engineer-marketing` | Open-ended search via Exa. Firecrawl only fetches known URLs. Chain: exa-search → firecrawl/competitive-intel. |
+| "GitHub PR/CI" / "browse+click" / "AXI vs MCP" | `cmo` (`gh-axi` / `chrome-devtools-axi`) | raw `gh` / eager MCP / `playwright-cli` alone | `cmo` owns tool-interface routing; static URL fetch still uses firecrawl. |
+| "check if this claim is still true" | `/last30days` | `reverse-engineer-marketing` | last30days aggregates social + community signal with recency guarantees. Firecrawl can't verify a claim on its own  -  it just returns a single page's content. |
+| "research this company" / "company deep dive" | `competitive-intel` | `competitive-intel` | Exa engine for a company/list. competitive-intel owns brand/competitors.md and should call this. |
 | "generate leads" / "prospect list" / "ICP list" | `lead-generation` | `lead-magnet` | Outbound company lists via Exa Agent. lead-magnet = content asset that captures emails. |
-| "integrate Exa" / "exa-js" / "exa api" | `build-with-exa` | `exa-search` | API/SDK cookbook vs agent-native search for marketing research. |
+| "integrate Exa" / "exa-js" / "exa api" | `competitive-intel` | `competitive-intel` | API/SDK cookbook vs agent-native search for marketing research. |
 | "something's broken" | `mktg doctor --fix` | N/A | Auto-fixes missing brand files, skills, agents. |
 | "set up from my website" | `mktg init --from <url>` | `brand-voice` | Init --from populates all brand files from one URL. Brand-voice only extracts voice. |
 | "what's happening in the market" | `landscape-scan` | `competitive-intel` | Landscape scans the ecosystem broadly. Competitive-intel does deep dives on specific competitors. |
-| "market trends" | `landscape-scan` | `brainstorm` | Landscape researches real market data. Brainstorm explores marketing directions. |
+| "market trends" | `landscape-scan` | `cmo` | Landscape researches real market data. Brainstorm explores marketing directions. |
 
 ## First 30 Minutes (New Project)
 
@@ -267,7 +266,7 @@ When a request is ambiguous, use this matrix:
 - "Here's what I think the marketing challenge is: [your read]."
 - "Am I reading this right?"
 
-If the user's goal is unclear, share your assessment and suggest a direction BEFORE running `brainstorm`. Only use brainstorm for genuine exploration, not as a default when direction seems ambiguous.
+If the user's goal is unclear, share your assessment and suggest a direction BEFORE running `cmo`. Only use brainstorm for genuine exploration, not as a default when direction seems ambiguous.
 
 **Step 2: Launch foundation research.** Explain what you're doing and why: "I'm researching your brand voice, target audience, and competitors in parallel  -  this gives me the foundation to make everything else smarter."
 
@@ -277,7 +276,7 @@ If the user's goal is unclear, share your assessment and suggest a direction BEF
 2. Agent `mktg-audience-researcher`  -  provide project name, market space, and what problem it solves
 3. Agent `mktg-competitive-scanner`  -  provide project name, market space, and known competitors if any
 
-Each agent reads its skill from `~/.claude/skills/` and uses `exa-search` / `company-research` (Exa MCP) for research. They write `brand/voice-profile.md`, `brand/audience.md`, and `brand/competitors.md`.
+Each agent reads its skill from `~/.claude/skills/` and uses `competitive-intel` / `competitive-intel` (Exa MCP) for research. They write `brand/voice-profile.md`, `brand/audience.md`, and `brand/competitors.md`.
 
 **Wait for all 3 agents to complete.**
 
@@ -290,7 +289,7 @@ current market reality.**
 THEN (needs all three):
 4. `positioning-angles` skill → reads all three files, writes `brand/positioning.md`
 
-**Step 3b: Visual identity.** If the project needs images, creative assets, or visual marketing: run `/visual-style` to define the visual brand identity (writes to `brand/creative-kit.md`). Then immediately run `/brand-kit-playground` to generate an interactive HTML preview. Tell the user: "Open brand-playground.html  -  you can see your brand rendered live. Tweak any colors or fonts, then copy the tokens back to me and I'll update your brand files." This is the visual approval step before any content generation.
+**Step 3b: Visual identity.** If the project needs images, creative assets, or visual marketing: run `creative` to define the visual brand identity (writes to `brand/creative-kit.md`). Then immediately run `/brand-kit-playground` to generate an interactive HTML preview. Tell the user: "Open brand-playground.html  -  you can see your brand rendered live. Tweak any colors or fonts, then copy the tokens back to me and I'll update your brand files." This is the visual approval step before any content generation.
 
 **Step 4: Suggest the first move.** Based on everything you now know, recommend the highest-impact next action: "Given your positioning and audience, I'd start with [skill] because [reason]. Want to go?"
 
@@ -369,7 +368,7 @@ subcommands, and refresh commands, see `rules/cli-runtime-index.md`.
 
 ## Guardrails
 
-- **Image generation: route by default, inline-fast-path only when no Higgsfield account is configured AND no mode-specific output is needed.** The Skill Routing Table is the source of truth: route product imagery to `higgsfield-product-photoshoot`, branded ad / Marketing Studio video to `higgsfield-generate`, and one-off generic images to `image-gen`. Use the inline Python SDK pattern below ONLY for trivial single-image needs (tweet cards, blog headers) where (a) no Higgsfield account is configured, AND (b) no Higgsfield mode (Pinterest pin, hero banner, ad pack, virtual try-on, Marketing Studio) applies. When in doubt, route.
+- **Image generation: route by default, inline-fast-path only when no Higgsfield account is configured AND no mode-specific output is needed.** The Skill Routing Table is the source of truth: route product imagery to `higgsfield-generate`, branded ad / Marketing Studio video to `higgsfield-generate`, and one-off generic images to `image-gen`. Use the inline Python SDK pattern below ONLY for trivial single-image needs (tweet cards, blog headers) where (a) no Higgsfield account is configured, AND (b) no Higgsfield mode (Pinterest pin, hero banner, ad pack, virtual try-on, Marketing Studio) applies. When in doubt, route.
 
 ```python
 import os
@@ -397,14 +396,14 @@ for part in response.parts:
 ```
 
   When spawning subagents for batch image gen, include this exact code block in the agent prompt. No agent should ever have to figure out which model or SDK to use.
-- **Ground yourself in reality before making claims.** You are blind past your training cutoff. Before any ecosystem claim, competitive positioning, or market trend assertion, check `brand/landscape.md` freshness. If stale (>14 days) or missing, recommend `/landscape-scan`. For quick spot-checks, invoke `/last30days` directly. For company/competitor research, use `company-research` / `exa-search` (Exa MCP). See [rules/recency-grounding.md](rules/recency-grounding.md) for the full decision framework.
-- **Use Exa (`exa-search` / Exa MCP) for all web research.** Never use Claude's native WebSearch. Always use Exa for web queries  -  it finds competitors, niche tools, and companies that native search misses. `/last30days` handles social/community signal (Reddit, X, YouTube) with Parallel AI for web. Exa handles everything else.
+- **Ground yourself in reality before making claims.** You are blind past your training cutoff. Before any ecosystem claim, competitive positioning, or market trend assertion, check `brand/landscape.md` freshness. If stale (>14 days) or missing, recommend `/landscape-scan`. For quick spot-checks, invoke `/last30days` directly. For company/competitor research, use `competitive-intel` / `competitive-intel` (Exa MCP). See [rules/recency-grounding.md](rules/recency-grounding.md) for the full decision framework.
+- **Use Exa (`competitive-intel` / Exa MCP) for all web research.** Never use Claude's native WebSearch. Always use Exa for web queries  -  it finds competitors, niche tools, and companies that native search misses. `/last30days` handles social/community signal (Reddit, X, YouTube) with Parallel AI for web. Exa handles everything else.
 - Check `mktg status --json` before generating anything. Do not regenerate brand files that already exist.
 - Always use `--dry-run` before external actions (posting, emailing, publishing).
 - Never carry brand context across projects. Run `mktg status --json --cwd <target>` when switching.
 - If a brand file is missing and a skill needs it, gather the info ONCE and write it. Do not re-ask per skill.
 - Skills never call skills. You orchestrate. Skills read and write files. **Exception: fast-path operations** (image gen, media upload, Typefully drafts) can be executed inline by /cmo without routing to a separate skill. The CMO has the context  -  don't lose it by bouncing through intermediaries.
-- After `brainstorm` completes, read `marketing/brainstorms/*.md` for the `next-skill:` field. Route to that skill automatically unless the user overrides.
+- After `cmo` completes, read `marketing/brainstorms/*.md` for the `next-skill:` field. Route to that skill automatically unless the user overrides.
 - Plan 30% creation / 70% distribution as a heuristic for content planning.
 - Every skill output gets YAML front-matter for structured handoffs between skills.
 - Before routing to a distribution skill, check `integrations` in status output. If the needed integration isn't configured, guide setup first  -  don't let the skill fail mid-execution.
@@ -463,3 +462,9 @@ These are just as important as the technical ones:
 | Publish fails (adapter error) | Read the structured error. Use `--adapter file` as fallback to save locally, then publish manually. |
 | Compete scan returns errors | URL might be down or blocking bots. Remove with manual watchlist edit or try later. |
 | Init --from fails to scrape | Fallback to templates. Tell the builder: "Couldn't extract from that URL. I'll set up templates and we'll fill them in together." |
+
+## Discovery & Planning Modes
+
+- Query live CLI capabilities via `mktg schema --json` instead of duplicating command tables in prose.
+- Use `mktg route "<ask>" --json` for deterministic skill routing.
+- Run planning/brainstorming and plan-deepening directly as `/cmo` modes (replaced standalone `cmo` and `cmo` skills).

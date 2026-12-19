@@ -297,11 +297,11 @@ The most effective cancel flows use segmentation to show different offers to dif
 
 ## Compliance Notes
 
-### FTC Click-to-Cancel Rule (US)
-- Cancellation must be as easy as signup
-- Cannot require a phone call to cancel if signup was online
-- Cannot add excessive steps to discourage cancellation
-- Save offers are allowed but "continue cancelling" must be clear
+### US Auto-Renewal & Cancellation Compliance (ROSCA & State ARLs)
+- The FTC 2024 Click-to-Cancel rule was vacated on July 8, 2025 (*Custom Communications, Inc. v. FTC*) and formally withdrawn on February 12, 2026 (91 FR 6507). Do not cite it as active federal law.
+- **ROSCA (15 U.S.C. § 8403)** remains in force federally for online negative-option billing: clearly disclose material terms before collecting payment, obtain express informed consent, and provide simple mechanisms to stop recurring charges.
+- **State Automatic Renewal Laws (ARLs)** (e.g., California, New York, Colorado, Vermont, Illinois) enforce strict online cancellation, renewal reminder, and consent requirements; online signup must generally support easy online cancellation.
+- Save offers should keep the "continue cancelling" path clear and unobstructed to reduce regulatory and chargeback risk.
 
 ### GDPR / Data Retention (EU)
 - Inform users about data retention period post-cancel

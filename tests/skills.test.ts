@@ -162,11 +162,11 @@ describe("Redirect resolution", () => {
   test("follows all creative redirects", async () => {
     const manifest = await loadManifest();
 
-    expect(getSkill(manifest, "app-screenshots")?.name).toBe("app-store-screenshots");
-    expect(getSkill(manifest, "ios-screenshots")?.name).toBe("app-store-screenshots");
+    // app-store-screenshots pruned in v0.8.0
+    
     expect(getSkill(manifest, "presentation")?.name).toBe("frontend-slides");
     expect(getSkill(manifest, "pitch-deck")?.name).toBe("frontend-slides");
-    expect(getSkill(manifest, "tiktok")?.name).toBe("tiktok-slideshow");
+    expect(getSkill(manifest, "tiktok")?.name).toBe("video-content");
     expect(getSkill(manifest, "video-assembly")?.name).toBe("video-content");
   });
 
@@ -186,7 +186,7 @@ describe("Skill install copies references", () => {
     const status = await getInstallStatus(manifest);
 
     // Check a few skills known to have references
-    const skillsWithRefs = ["slideshow-script", "video-content", "paper-marketing"];
+    const skillsWithRefs = ["video-content", "competitive-intel", "conversion-tracking"];
     for (const name of skillsWithRefs) {
       if (status[name]?.installed) {
         const refDir = join(getSkillsInstallDir(), name, "references");
@@ -200,7 +200,7 @@ describe("Skill install copies references", () => {
 
 describe("updateSkills diffs references/", () => {
   // These tests use a real skill with references (slideshow-script)
-  const skillName = "slideshow-script";
+  const skillName = "video-content";
 
   test("detects changed reference file", async () => {
     const manifest = await loadManifest();
@@ -208,7 +208,7 @@ describe("updateSkills diffs references/", () => {
     // First ensure skill is fully installed
     await installSkills(manifest);
 
-    const refPath = join(getSkillsInstallDir(), skillName, "references", "frameworks.md");
+    const refPath = join(getSkillsInstallDir(), skillName, "references", "slideshow-frameworks.md");
     const refFile = Bun.file(refPath);
     const originalContent = await refFile.text();
 
@@ -237,7 +237,7 @@ describe("updateSkills diffs references/", () => {
     await installSkills(manifest);
 
     // Delete an installed reference file
-    const refPath = join(getSkillsInstallDir(), skillName, "references", "frameworks.md");
+    const refPath = join(getSkillsInstallDir(), skillName, "references", "slideshow-frameworks.md");
     const { rm } = await import("node:fs/promises");
     await rm(refPath);
 
@@ -260,17 +260,12 @@ describe("updateSkills diffs references/", () => {
 });
 
 describe("Category completeness", () => {
-  test("creative category has all 8 creative skills", async () => {
+  test("creative category has core creative skills", async () => {
     const manifest = await loadManifest();
     const creativeNames = Object.entries(manifest.skills).filter(([, m]) => m.category === "creative").map(([n]) => n);
 
     expect(creativeNames).toContain("creative");
-    expect(creativeNames).toContain("marketing-demo");
-    expect(creativeNames).toContain("paper-marketing");
-    expect(creativeNames).toContain("slideshow-script");
     expect(creativeNames).toContain("video-content");
-    expect(creativeNames).toContain("tiktok-slideshow");
-    expect(creativeNames).toContain("app-store-screenshots");
     expect(creativeNames).toContain("frontend-slides");
   });
 
@@ -280,7 +275,7 @@ describe("Category completeness", () => {
     // Sanity floor — foundation must keep growing; it should never shrink below the
     // original 11. Using >= rather than === so adding a foundation skill (e.g.
     // mktg-setup at v0.5.0) doesn't break this test until someone updates a number.
-    expect(foundationNames.length).toBeGreaterThanOrEqual(11);
+    expect(foundationNames.length).toBeGreaterThanOrEqual(9);
     // The original 11 anchors must always be present.
     expect(foundationNames).toContain("cmo");
     expect(foundationNames).toContain("brand-voice");
@@ -288,11 +283,8 @@ describe("Category completeness", () => {
     expect(foundationNames).toContain("audience-research");
     expect(foundationNames).toContain("competitive-intel");
     expect(foundationNames).toContain("landscape-scan");
-    expect(foundationNames).toContain("brainstorm");
     expect(foundationNames).toContain("create-skill");
-    expect(foundationNames).toContain("deepen-plan");
     expect(foundationNames).toContain("document-review");
-    expect(foundationNames).toContain("voice-extraction");
   });
 });
 

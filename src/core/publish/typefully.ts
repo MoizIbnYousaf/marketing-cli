@@ -20,8 +20,8 @@ import { finalizeAdapterResult, pushDryRunSkip } from "./adapters";
 
 const DEFAULT_API_BASE = "https://api.typefully.com/v2";
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Four newlines separate posts in a thread, the convention v1 content used. */
-const THREAD_SEPARATOR = /\n{4,}/;
+/** Split threads on `\n---\n` (preferred) or four newlines (legacy v1 convention). */
+const THREAD_SEPARATOR = /\r?\n---+\r?\n|\n{4,}/;
 const DEFAULT_PLATFORMS: readonly string[] = ["x"];
 const PASSTHROUGH_FIELDS: readonly string[] = ["publish_at", "draft_title"];
 /** Platforms whose v2 body is `{ enabled, posts: [{ text }] }`. `x_article` has its own schema. */
@@ -52,11 +52,14 @@ const platformsFor = (metadata: Metadata): readonly string[] => {
 /** Build the v2 draft body for one manifest item. */
 export const buildTypefullyDraft = (item: PublishItem): Record<string, unknown> => {
   const metadata: Metadata = item.metadata ?? {};
+  const mediaIds = Array.isArray(metadata.media_ids)
+    ? metadata.media_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
   const posts = item.content
     .split(THREAD_SEPARATOR)
     .map((text) => text.trim())
     .filter((text) => text.length > 0)
-    .map((text) => ({ text }));
+    .map((text, idx) => (idx === 0 && mediaIds.length > 0 ? { text, media_ids: mediaIds } : { text }));
   const platforms: Record<string, unknown> = {};
   for (const platform of platformsFor(metadata)) {
     platforms[platform] = { enabled: true, posts };

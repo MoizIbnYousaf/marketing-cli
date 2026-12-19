@@ -27,15 +27,8 @@ const installRoot = join(userHome(), ".claude", "skills");
 const TIER_2_SKILLS = new Set([
   "image-gen",
   "higgsfield-generate",
-  "higgsfield-soul-id",
-  "higgsfield-product-photoshoot",
   "postiz",
   "send-email",
-  "resend-inbound",
-  "exa-search",
-  "exa-contents",
-  "build-with-exa",
-  "company-research",
   "lead-generation",
 ]);
 
@@ -86,11 +79,11 @@ const skillNames = Object.keys(manifest.skills);
 
 describe("E2E: catalog totals", () => {
   test("manifest contains the full skill catalog (count read from manifest, never hardcoded)", () => {
-    expect(skillNames.length).toBeGreaterThanOrEqual(64);
+    expect(skillNames.length).toBeGreaterThanOrEqual(45);
   });
 
-  test("Tier 2 set is the 12 documented external-API skills", () => {
-    expect(TIER_2_SKILLS.size).toBe(12);
+  test("Tier 2 set is the 5 documented external-API skills", () => {
+    expect(TIER_2_SKILLS.size).toBe(5);
     for (const t2 of TIER_2_SKILLS) {
       expect(skillNames).toContain(t2);
     }

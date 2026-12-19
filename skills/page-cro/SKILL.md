@@ -1,7 +1,6 @@
 ---
 name: page-cro
-description: |
-  Audits existing landing pages for conversion rate optimization. Scores hero section, CTA placement, social proof, objection handling, and form friction on a 1-10 scale. Use when someone says 'audit my landing page', 'improve conversions', 'why isn't my page converting', 'CRO audit', 'landing page feedback', 'optimize my signup page', 'page review', 'conversion rate', 'bounce rate is high', 'nobody is signing up', or anything about improving an existing page's performance. Even if they just share a URL and say 'what do you think' or 'how can I improve this' — if there's a page involved and conversion matters, this is the skill. Always use this over generic advice when an actual page exists to audit.
+description: "Audits existing landing pages for conversion rate optimization. Scores hero section, CTA placement, social proof, objection handling, and form friction on a 1-10 scale. Use when someone says 'audit my landing page', 'improve conversions', 'why isn't my page converting', 'CRO audit', 'landing page feedback', 'optimize my signup page', 'page review', 'conversion rate', 'bounce rate is high', 'nobody is signing up', or anything about improving an."
 allowed-tools: []
 ---
 
@@ -242,3 +241,7 @@ The audit produces:
 - [ ] Mobile experience considered for all recommendations
 - [ ] Prioritization reflects actual impact/effort, not just opinion
 - [ ] Social proof recommendations reference specific proof types available to the brand
+
+## Automated Screen Copy Counts
+
+Run `node skills/page-cro/scripts/screen-counts.mjs <file>` to count words, CTAs, and jargon per screen (MIT, includes 5dive notice in `THIRD_PARTY_NOTICES.md`).

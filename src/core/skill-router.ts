@@ -40,7 +40,7 @@ export const PLAYBOOKS: ReadonlyArray<{
   { name: "founder-voice-rebrand", phrases: ["founder voice", "rebrand voice", "voice rebrand"], entrySkill: "brand-voice" },
   { name: "conversion-audit", phrases: ["conversion audit", "audit my funnel", "cro audit"], entrySkill: "page-cro" },
   { name: "retention-recovery", phrases: ["retention recovery", "save churning", "win back customers"], entrySkill: "churn-prevention" },
-  { name: "visual-identity", phrases: ["visual identity", "brand look", "design system"], entrySkill: "visual-style" },
+  { name: "visual-identity", phrases: ["visual identity", "brand look", "design system"], entrySkill: "creative" },
   { name: "video-content", phrases: ["video content", "make videos", "video strategy"], entrySkill: "video-content" },
   { name: "email-infrastructure", phrases: ["email infrastructure", "email setup", "transactional email setup"], entrySkill: "send-email" },
   { name: "seo-authority-build", phrases: ["seo authority", "seo strategy", "organic traffic plan"], entrySkill: "keyword-research" },

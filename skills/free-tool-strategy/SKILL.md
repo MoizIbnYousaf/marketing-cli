@@ -1,7 +1,6 @@
 ---
 name: free-tool-strategy
-description: |
-  Plans free tools, calculators, generators, and interactive widgets that attract target audience through search and social sharing. Engineering as marketing — build something useful, capture leads. Use when someone wants to build a free tool for marketing, says 'free tool', 'calculator', 'generator', 'engineering as marketing', 'side project marketing', 'interactive widget', 'lead generation tool', 'SEO tool', 'growth hack', 'build something to attract users', or wants to attract users through utility rather than content. Also use when someone asks 'how do I get more signups', 'what should I build for marketing', or 'content marketing alternative' — a free tool is often the best answer. Includes search volume validation, UX flow templates, and conversion hook design.
+description: "Plans free tools, calculators, generators, and interactive widgets that attract target audience through search and social sharing. Engineering as marketing: build something useful, capture leads."
 allowed-tools: []
 ---
 

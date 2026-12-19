@@ -29,7 +29,7 @@ import { ok, err, type CommandHandler, type CommandSchema } from "../types";
 import { flagValue } from "../core/args";
 import { isTTY, writeStderr, bold, dim, green } from "../core/output";
 
-const CLAUDE_BIN = "claude";
+const CLAUDE_BIN = process.env.MKTG_CMO_BIN || "claude";
 /** Default allowed tools — matches /cmo's SKILL.md frontmatter. */
 const DEFAULT_ALLOWED_TOOLS = "Bash(mktg *)";
 /** Default timeout. Agents can override; tests should override to ~30s. */
@@ -85,6 +85,13 @@ export const schema: CommandSchema = {
   description:
     "Invoke the /cmo skill via a headless Claude Code subprocess. Returns a structured CmoResponse for agent consumption. `mktg cmo <prompt>` spawns, `mktg cmo <prompt> --dry-run` previews the argv without LLM cost.",
   flags: [
+    {
+      name: "--runner",
+      type: "string",
+      required: false,
+      default: "claude",
+      description: "Agent CLI runner: claude | codex | agy | auto (defaults to claude; respects MKTG_CMO_BIN).",
+    },
     {
       name: "--dry-run",
       type: "boolean",
@@ -297,39 +304,58 @@ export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
     if (!mctrl.ok) return err("INVALID_ARGS", mctrl.message, [], 2);
   }
 
+  const runner = flagValue(args, "--runner") ?? "claude";
+  if (!["claude", "codex", "agy", "auto"].includes(runner)) {
+    return err("INVALID_ARGS", `Invalid --runner '${runner}'. Use claude, codex, agy, or auto.`, [], 2);
+  }
   const allowedTools = flagValue(args, "--allowed-tools") ?? DEFAULT_ALLOWED_TOOLS;
   const atCtrl = rejectDangerousControlChars(allowedTools, "allowed-tools");
   if (!atCtrl.ok) return err("INVALID_ARGS", atCtrl.message, [], 2);
 
-  // --- Resolve claude binary ---
+  // --- Resolve runner binary ---
   // Dry-run is an agent-discovery path and must stay side-effect free even on
   // CI machines that do not have Claude Code installed.
-  const resolvedBinary = resolveClaudeBin();
+  const candidates = runner === "auto"
+    ? [CLAUDE_BIN, "codex", "agy"]
+    : [runner === "claude" ? CLAUDE_BIN : runner];
+  let resolvedBinary: string | null = null;
+  for (const bin of candidates) {
+    if (bin === CLAUDE_BIN) {
+      resolvedBinary = resolveClaudeBin();
+    } else {
+      const found = Bun.which(bin);
+      resolvedBinary = found ?? null;
+    }
+    if (resolvedBinary) break;
+  }
   if (!resolvedBinary && !flags.dryRun) {
     return err(
       "MISSING_DEPENDENCY",
-      `${CLAUDE_BIN} binary not found on PATH`,
+      `${candidates.join(" / ")} binary not found on PATH`,
       [
-        "Install Claude Code: https://claude.ai/code",
-        "Or export PATH to include ~/.local/bin if already installed",
-        "Verify: which claude",
+        "Install Claude Code, Codex, or Antigravity CLI, or set MKTG_CMO_BIN",
+        "Fallback: use deterministic `mktg route` and `mktg status --json`",
       ],
       3,
     );
   }
-  const binary = resolvedBinary ?? CLAUDE_BIN;
+  const binary = resolvedBinary ?? candidates[0]!;
   const claudeVersion = resolvedBinary ? await probeClaudeVersion(resolvedBinary) : "unresolved";
 
   // --- Build argv ---
-  const cmd: string[] = [
-    binary,
-    "-p",
-    "--output-format", "json",
-    "--no-session-persistence",
-    "--allowedTools", allowedTools,
-  ];
-  if (model) cmd.push("--model", model);
-  cmd.push(prompt);
+  const cmd: string[] = binary === "codex"
+    ? [binary, "exec", prompt]
+    : binary === "agy"
+      ? [binary, "-p", prompt]
+      : [
+          binary,
+          "-p",
+          "--output-format", "json",
+          "--no-session-persistence",
+          "--allowedTools", allowedTools,
+          ...(model ? ["--model", model] : []),
+          prompt,
+        ];
 
   const metadata: CmoResponse["metadata"] = {
     claudeBinary: binary,

@@ -182,3 +182,5 @@ See `.seo/backlink-targets.json` for the Ahrefs-researched target list.
 - **TP** — Traffic Potential, Ahrefs' estimate of total clicks the top-ranking page captures across all related keywords
 - **Striking distance** — pages currently ranking position 5-20 in GSC, one push from page 1
 - **Pattern A/B/C/D/E** — the five page patterns this skill bundles (alternatives, use-case, audience, compare, playbook)
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

@@ -178,6 +178,8 @@ For SaaS product pages and app landing pages.
 
 ## FAQPage
 
+> **Rich-result status:** Google stopped displaying FAQ rich results in May 2026. Keep `FAQPage` markup only for semantic clarity on visible Q&A sections; do not pitch it as a SERP feature.
+
 For pages with frequently asked questions. Google stopped showing FAQ rich results on 7 May 2026 and removed the feature's documentation in June 2026. The markup is still valid schema.org and still describes visible Q&A to other consumers of structured data, so keep it where the page has a real FAQ, but do not promise an expandable result in Google or count it as a ranking lever.
 
 ```json
@@ -208,6 +210,8 @@ For pages with frequently asked questions. Google stopped showing FAQ rich resul
 ---
 
 ## HowTo
+
+> **Rich-result status:** Google retired HowTo rich results in September 2023. Optional for semantic structure only; do not promise HowTo rich snippets.
 
 For instructional content and tutorials.
 

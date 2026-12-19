@@ -1,6 +1,6 @@
 ---
 name: brand-voice
-description: "Define or extract a consistent brand voice that other skills can use. Three modes: Extract (analyze existing content), Build (interview-based), Auto-Scrape (from URL). Use when copy sounds generic, when starting any new project, when voice feels inconsistent across channels, when onboarding a new brand, or when any skill needs voice-profile.md but it doesn't exist yet. This is always the first skill to run for a new project. Make sure to use this skill whenever the user mentions tone of voice, brand personality, 'my copy all sounds the same', 'how should I sound', 'analyze my website voice', 'define my tone', or anything about making content sound more human or distinctive. Even if the user just says 'my marketing sounds generic' — that's a voice problem."
+description: "Define or extract a consistent brand voice that other skills can use. Three modes: Extract (analyze existing content), Build (interview-based), Auto-Scrape (from URL). Use when copy sounds generic, when starting any new project, when voice feels inconsistent across channels, when onboarding a new brand, or when any skill needs voice-profile.md but it doesn't exist yet. This is always the first skill to run for a new project."
 category: foundation
 tier: must-have
 reads:
@@ -223,3 +223,12 @@ This skill activates when:
 - Does NOT define positioning (that is /positioning-angles)
 - Does NOT research the audience (that is /audience-research)
 - Does NOT create visual identity (that is /creative)
+
+## Epistemic Tagging & Verification
+
+Tag every extracted voice or brand claim with its evidence level:
+- `[Documented]` — explicitly stated in official docs, repo files, or user-approved brand memory
+- `[Observed]` — directly seen in fetched pages, transcripts, or shipped assets (cite URL/path + date)
+- `[Inferred]` — reasoned from patterns across examples; never promote into `brand/` without human confirmation
+
+Run `mktg brand evidence --json` to verify epistemic tag coverage across `brand/` files.

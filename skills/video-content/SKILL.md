@@ -1,6 +1,6 @@
 ---
 name: video-content
-description: "Three-tier video pipeline: ffmpeg Quick (5s, instant) → ffmpeg Enhanced with Ken Burns (15s, polished) → Remotion Animated (60-90s, production-grade). Takes static slides from Paper MCP or any PNGs and assembles them into platform-ready video. Make sure to use this skill whenever the user has slides, images, or PNGs and wants to turn them into video — even if they just say 'make a video from these', 'animate my slides', 'I have images and need a TikTok', or 'stitch these together'. Also use when they mention ffmpeg video assembly, Remotion-animated slide assembly, Ken Burns effects, or any slides-to-video pipeline. Owns the slides→MP4 assembly pipeline; for writing, debugging, or running `remotion render` on Remotion code itself, see /remotion-best-practices; for screen-recorded product demos, see /marketing-demo. Works with any PNG source — Paper exports, Canva, screenshots, anything."
+description: "Three-tier video pipeline: ffmpeg Quick (5s, instant) → ffmpeg Enhanced with Ken Burns (15s, polished) → Remotion Animated (60-90s, production-grade). Takes static slides from image-gen/creative or any PNGs and assembles them into platform-ready video."
 category: creative
 tier: nice-to-have
 reads:
@@ -276,3 +276,13 @@ This skill works independently:
 - **Content spec drives everything** — slide types, animation hints, and voice constraints come from YAML
 - **Remotion best practices** — always load the remotion-best-practices skill for v2 work
 - **No hardcoded content** — all text, colors, and timing come from content spec + brand files
+
+## Non-Slideshow Editing & Delivery Hygiene
+
+- **Full-frame demos:** Show real product UI full-frame rather than cramped bento cards; capture real pointer movement (no synthetic agent click rings).
+- **Recording privacy sweep:** Check notifications, bookmarks, emails, tokens, and desktop wallpaper before export.
+- **Voiceover & audio:** Run a pronunciation dry-run on product names and acronyms; apply J/L cuts and audio ducking so narration stays clear.
+- **Project retention:** Retain editable source projects under `project/` alongside exported renders so cuts remain reproducible.
+- **Honest review scope:** Explicitly separate sampled-frame inspection from full end-to-end playback review (never claim audio/motion QA from stills alone).
+- **Automated delivery check:** Run `mktg media probe <file> --json` and `mktg media check <file> --platform x|linkedin|both --json` before publishing (`<= 50 MiB`, H.264 `yuv420p`, `+faststart`, `bt709` color tags).
+- Consolidated references: `references/slideshow-spec-schema.md` and `references/slideshow-frameworks.md`.

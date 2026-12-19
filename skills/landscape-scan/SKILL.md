@@ -1,12 +1,6 @@
 ---
 name: landscape-scan
-description: >
-  Scan the current market landscape and produce a ground-truth ecosystem
-  snapshot. Chains /last30days for live research, validates with user,
-  and writes brand/landscape.md with a Claims Blacklist that hard-gates
-  all content generation. Use when: "landscape", "ecosystem", "market
-  snapshot", "ground truth", "what's happening", "refresh landscape",
-  "market trends", or before any content campaign to verify claims.
+description: "Scan the current market landscape and produce a ground-truth ecosystem snapshot. Chains /last30days for live research, validates with user, and writes brand/landscape.md with a Claims Blacklist that hard-gates all content generation. Use when: \"landscape\", \"ecosystem\", \"market snapshot\", \"ground truth\", \"what's happening\", \"refresh landscape\", \"market trends\", or before any content campaign to verify claims."
 ---
 
 # /landscape-scan -- Ground-Truth Ecosystem Snapshot

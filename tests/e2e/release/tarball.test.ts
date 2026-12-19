@@ -128,7 +128,7 @@ describe("e2e: required files ship in the tarball", () => {
 
   test("at least one skill SKILL.md per skill directory ships", () => {
     const skillFiles = packReport.files.map((f) => f.path).filter((p) => /^skills\/[^/]+\/SKILL\.md$/.test(p));
-    expect(skillFiles.length).toBeGreaterThanOrEqual(50);
+    expect(skillFiles.length).toBeGreaterThanOrEqual(45);
   });
 });
 

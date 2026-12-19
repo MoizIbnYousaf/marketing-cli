@@ -282,11 +282,8 @@ Manifest: the marketing-cli checkoutskills-manifest.json
 | `audience-research` | "target audience", "buyer persona", "ICP" | — | brand/audience.md |
 | `competitive-intel` | "competitors", "competitive analysis" | — | brand/competitors.md |
 | `landscape-scan` | "market landscape", "ecosystem snapshot" | — | brand/landscape.md |
-| `brainstorm` | "brainstorm", "I don't know", vague marketing ask | all brand/ files | — |
 | `create-skill` | "create a skill", "new skill", "extend playbook" | — | skills/<name>/SKILL.md |
-| `deepen-plan` | "deepen this plan", "add research to plan" | existing plan | enhanced plan |
 | `document-review` | "audit brand files", "review brand docs" | all brand/ files | — |
-| `voice-extraction` | "reverse-engineer voice", "analyze writing style" | content samples | voice analysis |
 
 ### Distribution (10 skills)
 | Skill | Triggers | Key detail |
@@ -298,22 +295,13 @@ Manifest: the marketing-cli checkoutskills-manifest.json
 | `email-sequences` | "email sequence", "nurture flow", "drip campaign" | Welcome, launch, re-engagement flows |
 | `newsletter` | "newsletter", "editorial newsletter" | Strategy + template + growth |
 | `send-email` | "send email", "transactional email" | Resend API |
-| `resend-inbound` | "inbound email", "receive emails" | Resend webhooks |
-| `agent-email-inbox` | "agent email inbox", "email for agent" | Secure inbound for AI agents |
-| `mktg-x` | tweet URL, "read this tweet", "X bookmark" | READ-ONLY X reader |
 
 ### Creative (11 skills)
 | Skill | Triggers | Key detail |
 |---|---|---|
 | `creative` | "creative brief", "ad copy", "AI image prompt" | 5 modes: product photos, video, social, talking head, brand |
-| `marketing-demo` | "product demo", "demo video" | Screenshot-stitch or Remotion |
-| `paper-marketing` | "design in paper", "marketing visuals" | Paper MCP + parallel designer agents |
-| `slideshow-script` | "slideshow script", "narrative scripts" | 5 storytelling frameworks |
 | `video-content` | "make a video", "video from slides" | 3-tier: ffmpeg Quick → Enhanced → Remotion |
-| `tiktok-slideshow` | "TikTok slideshow", "social video" | Chains slideshow-script → paper-marketing → video-content |
 | `frontend-slides` | "presentation", "pitch deck" | HTML presentations, zero deps |
-| `app-store-screenshots` | "App Store screenshots" | Next.js app with html-to-image export |
-| `visual-style` | "visual identity", "brand look" | Writes brand/creative-kit.md |
 | `image-gen` | "generate image", "brand image" | Gemini API with brand visual identity |
 | `brand-kit-playground` | "brand playground", "show brand live" | Interactive HTML brand renderer |
 

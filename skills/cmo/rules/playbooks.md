@@ -20,13 +20,13 @@ Named end-to-end recipes. When the builder asks for something big, pick the righ
 
 | # | Skill | Artifact produced | Gate? |
 |---|---|---|---|
-| 0 | `brainstorm` (skip if direction is clear) | direction summary |  -  |
+| 0 | `cmo` (skip if direction is clear) | direction summary |  -  |
 | 1 | `brand-voice` | `brand/voice-profile.md` | ✓ |
 | 2 | `audience-research` + `competitive-intel` (parallel via agents) | `brand/audience.md`, `brand/competitors.md` | ✓ |
 | 3 | `landscape-scan` | `brand/landscape.md` (with Claims Blacklist) | ✓ |
 | 4 | `positioning-angles` | `brand/positioning.md` | ✓ |
-| 5 | `visual-style` → `brand-kit-playground` | `brand/creative-kit.md` + HTML preview | ✓ (visual approval) |
-| 5b | (optional) `higgsfield-soul-id` if founder wants their face in launch creative | `brand/assets.md` reference_id |  -  |
+| 5 | `creative` → `brand-kit-playground` | `brand/creative-kit.md` + HTML preview | ✓ (visual approval) |
+| 5b | (optional) `higgsfield-generate` if founder wants their face in launch creative | `brand/assets.md` reference_id |  -  |
 | 6 | `keyword-research` | `brand/keyword-plan.md` |  -  |
 | 7 | `seo-content` ×2-3 articles (cornerstone content) | `marketing/content/*.md` | ✓ (per article) |
 | 8 | `content-atomizer` on each article | `marketing/social/<slug>/*.md` |  -  |
@@ -68,7 +68,7 @@ Named end-to-end recipes. When the builder asks for something big, pick the righ
 
 | # | Skill | Artifact | Notes |
 |---|---|---|---|
-| 1 | `voice-extraction` | structured voice pattern analysis | Spawns 10 parallel sub-agents, reverse-engineers patterns from real content. |
+| 1 | `brand-voice` | structured voice pattern analysis | Spawns 10 parallel sub-agents, reverse-engineers patterns from real content. |
 | 2 | `brand-voice` (Extract mode) using extraction output | new `brand/voice-profile.md` | Overwrites the generic voice with the founder-calibrated one. |
 | 3 | **Mass regen trigger**  -  if there's existing copy in `marketing/`, flag for rewrite: run `direct-response-copy --mode edit` on each landing page, `seo-content --mode edit` on each article, `content-atomizer` re-runs on source content | updated files | Per plan:rules/brand-file-map.md, voice changes cascade to every downstream copy skill. |
 
@@ -117,10 +117,10 @@ Named end-to-end recipes. When the builder asks for something big, pick the righ
 
 | # | Skill | Artifact |
 |---|---|---|
-| 1 | `visual-style` | `brand/creative-kit.md` with palette, typography, image aesthetic. |
+| 1 | `creative` | `brand/creative-kit.md` with palette, typography, image aesthetic. |
 | 2 | `brand-kit-playground` (immediately after) | Interactive HTML preview  -  tweakable palette/type/logo, social card + OG image. |
 | 3 | `creative` (when producing ad/social assets) | Multi-mode creative briefs per asset. |
-| 4 | Product imagery: `higgsfield-product-photoshoot` (10 modes: studio, lifestyle, Pinterest, hero banner, ad pack, virtual try-on, etc.) when Higgsfield is configured; otherwise `image-gen` (Gemini, free tier). | Brand-grade product visuals or Gemini-generated single images. |
+| 4 | Product imagery: `higgsfield-generate` (10 modes: studio, lifestyle, Pinterest, hero banner, ad pack, virtual try-on, etc.) when Higgsfield is configured; otherwise `image-gen` (Gemini, free tier). | Brand-grade product visuals or Gemini-generated single images. |
 | 5 | One-off images without a product: `image-gen` | Gemini-generated image via creative-kit style anchors. |
 
 **Stop:** visual approval via `brand-kit-playground`. User copies refined tokens back, then unblocked for any future image work.
@@ -135,11 +135,11 @@ Named end-to-end recipes. When the builder asks for something big, pick the righ
 
 | Ask shape | Skill chain |
 |---|---|
-| "Product demo / walkthrough" | `marketing-demo` → `video-content` (ffmpeg or Remotion) |
-| "TikTok slideshow / social video" | `slideshow-script` → `paper-marketing` → `video-content` → (optional) `tiktok-slideshow` orchestrator bundles all three |
+| "Product demo / walkthrough" | `video-content` → `video-content` (ffmpeg or Remotion) |
+| "TikTok slideshow / social video" | `video-content` → `creative` → `video-content` → (optional) `video-content` orchestrator bundles all three |
 | "AI video / branded ad / Marketing Studio / UGC ad with avatar" | `higgsfield-generate` (Seedance, Kling, Veo, or Marketing Studio mode for branded video with avatars + product) when Higgsfield is configured. No fallback for AI video. |
 | "Pitch deck / HTML slides" | `frontend-slides` (terminal path  -  not a video pipeline) |
-| "App Store screenshots" | `app-store-screenshots` (Next.js generator, NOT video) |
+| "App Store screenshots" | `creative` (Next.js generator, NOT video) |
 
 **Distribution:** any resulting video → `postiz` for TikTok/IG/YouTube/Threads; `typefully` for X.
 
@@ -155,8 +155,8 @@ Named end-to-end recipes. When the builder asks for something big, pick the righ
 
 | # | Skill | Artifact |
 |---|---|---|
-| 1 | `agent-email-inbox` (if building agent-triggered email) | secure inbox config, webhook tunneling plan, prompt-injection defenses. |
-| 2 | `resend-inbound` (for receiving emails via Resend) | inbound domain setup + `email.received` webhook wiring. |
+| 1 | `send-email` (if building agent-triggered email) | secure inbox config, webhook tunneling plan, prompt-injection defenses. |
+| 2 | `send-email` (for receiving emails via Resend) | inbound domain setup + `email.received` webhook wiring. |
 | 3 | `email-sequences` (for automated flows: welcome, nurture, launch, win-back) | full sequences with timing and A/B plan. |
 | 4 | `send-email` (for one-off transactional sends) | Resend API calls for specific messages. |
 
@@ -180,10 +180,10 @@ Two paths. Pick by the user's horizon. If unclear, ask once with `AskUserQuestio
 
 | # | Skill | Artifact |
 |---|---|---|
-| 1 | `keyword-research` (OpenSEO path: `openseo-keyword-research`) | `brand/keyword-plan.md` with primary, secondary, long-tail terms + search intent notes. Measured KD/volume when OpenSEO is configured. |
+| 1 | `keyword-research` (OpenSEO path: `keyword-research`) | `brand/keyword-plan.md` with primary, secondary, long-tail terms + search intent notes. Measured KD/volume when OpenSEO is configured. |
 | 2 | `seo-content` (ongoing) | `marketing/content/*.md`  -  rankable, anti-AI-slop articles with schema. |
 | 3 | `ai-seo` | Durable AEO program: repository truth, neutral prompt portfolio, sampled visibility/citation/accuracy measurement, diagnosis, and approved fixes. |
-| 4 | `competitor-alternatives` (OpenSEO path: target picks from `openseo-competitor-analysis`) | `marketing/alternatives/<competitor>-vs-us.md`  -  high-intent comparison pages. |
+| 4 | `competitor-alternatives` (OpenSEO path: target picks from `competitive-intel`) | `marketing/alternatives/<competitor>-vs-us.md`  -  high-intent comparison pages. |
 | 5 | `seo-audit` (periodically) | Site architecture + schema markup audit. Rank snapshots in `.seo/rank-snapshots/` when OpenSEO is configured. |
 
 **Stop:** one cornerstone asset shipped, an AEO baseline/report/gameplan completed, and one alternatives page shipped. Set a remeasurement cadence based on volatility and launch timing rather than defaulting blindly to quarterly.
@@ -196,8 +196,8 @@ When the user wants an *operating system* for organic growth  -  not one article
 
 | # | Skill / Agent | Artifact |
 |---|---|---|
-| 1 | Foundation prerequisites (if missing) | Spawn `mktg-competitive-scanner` + `mktg-audience-researcher` in parallel (Exa via `company-research` / `exa-search`) → `brand/competitors.md`, `brand/audience.md`. Run `keyword-research` → `brand/keyword-plan.md` (OpenSEO path: `openseo-keyword-research` for measured inputs; `openseo-project-setup` first if `.seo/openseo.json` is missing). |
-| 2 | `seo-machine` (Initialize) | `docs/seo-machine.md` roadmap + `.seo/brand.md` + `.seo/link-inventory.md` + `.seo/config.json`. Stack auto-detected. OpenSEO path: targets pre-validated with `get_keyword_metrics`; clusters from `openseo-keyword-clustering` in `marketing/seo/clusters/`. |
+| 1 | Foundation prerequisites (if missing) | Spawn `mktg-competitive-scanner` + `mktg-audience-researcher` in parallel (Exa via `competitive-intel` / `competitive-intel`) → `brand/competitors.md`, `brand/audience.md`. Run `keyword-research` → `brand/keyword-plan.md` (OpenSEO path: `keyword-research` for measured inputs; `openseo` first if `.seo/openseo.json` is missing). |
+| 2 | `seo-machine` (Initialize) | `docs/seo-machine.md` roadmap + `.seo/brand.md` + `.seo/link-inventory.md` + `.seo/config.json`. Stack auto-detected. OpenSEO path: targets pre-validated with `get_keyword_metrics`; clusters from `keyword-research` in `marketing/seo/clusters/`. |
 | 3 | `seo-machine` (Resume  -  per phase) | Generates the phase's pages (e.g. 12 `/alternatives/<competitor>` pages, or 8 `/for/<persona>` use-case pages) directly into the user's framework (Next.js / Astro / Rails+Inertia / markdown fallback). |
 | 4 | Per-phase quality gate  -  `mktg-content-reviewer` (voice) + `mktg-seo-analyst` (keyword adherence) | Scored, not rewritten. Spawn both in one message after each phase. |
 | 5 | Off-page checklist + technical audit | Chain into `off-page-seo` skill → spawns `mktg-backlink-prospector` agent to research competitor referring-domains → writes `.seo/backlink-targets.json`. Plus `scripts/link_audit.py` + `scripts/tech_audit.py` run locally; findings appended to `docs/seo-machine.md`. |
@@ -255,7 +255,7 @@ Each sub-playbook returns to the main Path B Resume loop afterward  -  they're s
 | 2 | `newsletter` | Newsletter strategy, template, cadence, growth playbook. |
 | 3 | `lead-magnet` | Free resource that captures emails (ebook, template, toolkit). |
 | 4 | `email-sequences` (welcome + nurture) | Automated onboarding for new subscribers. |
-| 5 | Distribution: landing page via `direct-response-copy`; sign-up capture via `send-email` + `resend-inbound` for double opt-in. | Full signup funnel. |
+| 5 | Distribution: landing page via `direct-response-copy`; sign-up capture via `send-email` + `send-email` for double opt-in. | Full signup funnel. |
 
 **Stop:** newsletter #1 drafted, lead magnet live, welcome sequence scheduled. Hand back with growth tactics to run weekly.
 
@@ -271,7 +271,7 @@ Each sub-playbook returns to the main Path B Resume loop afterward  -  they're s
 |---|---|---|
 | 0 | `mktg studio --dry-run --json --intent cmo --session <id>` | Preview. Resolves explicit `MKTG_STUDIO_BIN`, bundled Studio, legacy sibling, or PATH, confirms ports + exact CMO dashboard URL, and never spawns. |
 | 1 | `mktg studio --open --intent cmo --session <id>` | Spawn server (port 3001) + dashboard (port 3000). Studio opens at `http://localhost:3000/dashboard?mode=cmo&session=<id>`. |
-| 2 | Foundation research (if first run) | Spawn `mktg-brand-researcher`, `mktg-audience-researcher`, `mktg-competitive-scanner` in parallel. Agents use `exa-search` / `company-research` for live web research. Each writes a brand file. |
+| 2 | Foundation research (if first run) | Spawn `mktg-brand-researcher`, `mktg-audience-researcher`, `mktg-competitive-scanner` in parallel. Agents use `competitive-intel` / `competitive-intel` for live web research. Each writes a brand file. |
 | 3 | `POST /api/brand/refresh` after each agent | Tabs light up one by one as each brand file lands. User watches the dashboard populate in real time. |
 | 4 | `POST /api/navigate {tab: "pulse"}` | Bring the user to Pulse for the "do this next" card once foundation is complete. |
 | 5 | `POST /api/toast "Marketing brain ready"` | Confirmation. User now has a live dashboard + a populated brand. |

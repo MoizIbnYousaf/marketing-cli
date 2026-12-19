@@ -151,3 +151,5 @@ After running all four checks, write a Phase 0 entry to the roadmap that looks l
 ## What NOT to include in Phase 0
 
 Don't try to fix Core Web Vitals or page speed in Phase 0. Those are real issues but they're not foundational; they're optimization. Run a Lighthouse audit in a separate phase after the foundations are right. Otherwise Phase 0 sprawls into a month-long performance pass.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

@@ -35,13 +35,13 @@ describe("normalizeBrandRefs", () => {
 describe("skills-manifest.json reads/writes match SKILL.md frontmatter", () => {
   test("no drift between frontmatter and manifest", async () => {
     const report = await checkBrandIo(root);
-    expect(report.checked.length).toBeGreaterThan(30);
+    expect(report.checked.length).toBeGreaterThanOrEqual(25);
     expect(report.drift, formatBrandIoReport(report)).toEqual([]);
   });
 
   test("higgsfield skills declare reads/writes in frontmatter", async () => {
     const report = await checkBrandIo(root);
-    for (const s of ["higgsfield-generate", "higgsfield-product-photoshoot", "higgsfield-soul-id"]) {
+    for (const s of ["higgsfield-generate"]) {
       expect(report.checked).toContain(s);
     }
   });
@@ -61,10 +61,10 @@ describe("brand/visual-style.md is not a brand file", () => {
   });
 
   test("higgsfield skills read creative-kit.md (written by visual-style)", () => {
-    for (const s of ["higgsfield-generate", "higgsfield-product-photoshoot", "higgsfield-soul-id"]) {
+    for (const s of ["higgsfield-generate"]) {
       expect(manifest.skills[s]?.reads).toContain("creative-kit.md");
     }
-    expect(manifest.skills["visual-style"]?.writes).toContain("creative-kit.md");
+    expect(manifest.skills["creative"]?.writes).toContain("creative-kit.md");
   });
 });
 

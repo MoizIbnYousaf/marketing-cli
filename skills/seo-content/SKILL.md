@@ -1,16 +1,6 @@
 ---
 name: seo-content
-description: >
-  Create high-quality, SEO-optimized content that ranks AND reads like a human
-  wrote it. Performs live SERP gap analysis, writes with anti-AI detection
-  techniques, and adds schema markup. Use when someone needs a blog post,
-  article, SEO page, or wants content that drives search traffic. Triggers on
-  'SEO content', 'blog post', 'article', 'SERP', 'programmatic SEO', 'content
-  at scale', 'template pages at scale', 'write a post about', 'rank for', or
-  'search-optimized content'. Two modes: single article or programmatic SEO at
-  scale. Owns programmatic SEO and content-at-scale generation. For a single
-  alternatives or vs/comparison page, see /competitor-alternatives; for a
-  multi-phase page roadmap with a persistent tracker, see /seo-machine.
+description: "Create high-quality, SEO-optimized content that ranks AND reads like a human wrote it. Performs live SERP gap analysis, writes with anti-AI detection techniques, and adds schema markup. Use when someone needs a blog post, article, SEO page, or wants content that drives search traffic."
 category: copy-content
 tier: must-have
 reads:
@@ -206,7 +196,7 @@ Generate for EVERY article:
 
 1. **Article schema** -- headline, description, author, dates, publisher, keywords
 2. **FAQ schema** -- from PAA questions answered in the article
-3. **HowTo schema** -- if content type is how-to tutorial
+3. **HowTo schema** -- optional semantic markup for how-to tutorials (Google retired HowTo rich results in September 2023; FAQ rich results stopped in May 2026)
 
 Include schema in article frontmatter. See `references/schema-templates.md`.
 

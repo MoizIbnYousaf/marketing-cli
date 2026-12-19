@@ -1,16 +1,6 @@
 ---
 name: image-gen
-description: >
-  Generate images using the brand's visual identity and Gemini API. Reads
-  brand/creative-kit.md for visual style, crafts narrative prompts, and produces
-  images via Gemini's Nano Banana image models. Supports on-brand
-  and freestyle modes. Use when the user needs a blog header, social graphic,
-  product shot, hero image, banner, thumbnail, or any generated image. Also use
-  proactively when building content that would benefit from visuals. Triggers on
-  "generate image", "create image", "make me an image", "blog header", "social
-  graphic", "product shot", "hero image", "banner", "thumbnail", "I need an
-  image", "visual for", or any request for generated artwork. Even if they just
-  say "image" or "picture for this" — this is the skill.
+description: "Generate images using the brand's visual identity and Gemini API. Reads brand/creative-kit.md for visual style, crafts narrative prompts, and produces images via Gemini's Nano Banana image models. Supports on-brand and freestyle modes. Use when the user needs a blog header, social graphic, product shot, hero image, banner, thumbnail, or any generated image. Also use proactively when building content that would benefit from visuals."
 reads:
   - brand/voice-profile.md
   - brand/positioning.md
@@ -36,6 +26,8 @@ allowed-tools:
 ---
 
 # /image-gen — On-Brand Image Generation
+
+> **Real-UI Rule:** Never generate fake product UI screenshots with image-gen models. Capture real product screenshots or build deterministic code-rendered UI mockups instead. Preserve exact logos and real UI pixels.
 
 Describe what you need. Get an image that looks like your brand made it.
 
@@ -273,5 +265,5 @@ If `brand/landscape.md` exists, check the Claims Blacklist before generating:
 
 - **/visual-style** — builds the Visual Brand Style section this skill reads
 - **/creative** — produces multi-mode creative briefs (not pixels). Route here for ad concepts and video scripts
-- **/paper-marketing** — designs in Paper MCP. Route here for carousels, slideshows, and social graphics designed as HTML
+- **/creative** — creative concepts, visual direction, and HTML review sheets for social graphics and ads
 - **/app-store-screenshots** — specialized screenshot generator for App Store listings

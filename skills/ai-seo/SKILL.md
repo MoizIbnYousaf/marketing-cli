@@ -1,6 +1,6 @@
 ---
 name: ai-seo
-description: "Builds, measures, and improves an Answer Engine Optimization program across ChatGPT, Perplexity, Claude, Gemini, Google AI Overviews, and Copilot. Use for AEO, GEO, LLMO, AI search visibility, AI citations, brand mentions, answer-engine monitoring, llms.txt, AI crawler audits, or questions like 'what does AI say about us?' and 'why are competitors cited instead of us?'. Produces a durable evidence report and prioritized gameplan, not a one-shot content checklist."
+description: "Builds, measures, and improves an Answer Engine Optimization program across ChatGPT, Perplexity, Claude, Gemini, Google AI Overviews, and Copilot. Use for AEO, GEO, LLMO, AI search visibility, AI citations, brand mentions, answer-engine monitoring, llms.txt, AI crawler audits, or questions like 'what does AI say about us?' and 'why are competitors cited instead of us?'."
 category: seo
 tier: nice-to-have
 layer: execution
@@ -162,3 +162,7 @@ Route resulting work to `seo-audit`, `seo-content`, `competitor-alternatives`, `
 ---
 
 Method informed by Initial Commit's public AEO program description at `initialcommit.co/library/skills/aeo`; this implementation is independently adapted to mktg's brand memory, OpenSEO boundary, safety model, and sprint-persistence contract.
+
+## Automated AI Crawler Check
+
+Run `node skills/ai-seo/scripts/check-ai-crawlers.mjs <url>` to verify `robots.txt` access and CDN reachability for major AI search crawlers before making manual recommendations.

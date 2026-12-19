@@ -350,9 +350,9 @@ describe("Integrations in status output", () => {
 
     const resend = result.data.integrations["RESEND_API_KEY"];
     expect(resend.skills).toContain("send-email");
-    expect(resend.skills).toContain("resend-inbound");
-    expect(resend.skills).toContain("agent-email-inbox");
-    expect(resend.skills).toHaveLength(3);
+    // resend-inbound pruned in v0.8.0
+    // agent-email-inbox pruned in v0.8.0
+    expect(resend.skills).toHaveLength(1);
   });
 });
 

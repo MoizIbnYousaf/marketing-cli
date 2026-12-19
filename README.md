@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/MoizIbnYousaf/marketing-cli/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/skills-76-10b981" alt="76 Skills">
+  <img src="https://img.shields.io/badge/skills-47-10b981" alt="47 Skills">
   <img src="https://img.shields.io/badge/agents-7-10b981" alt="7 Agents">
   <a href="https://www.npmjs.com/package/marketing-cli"><img src="https://img.shields.io/npm/v/marketing-cli?color=10b981" alt="npm"></a>
   <img src="https://img.shields.io/badge/tests-3,664-10b981" alt="3,664 tests">
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <b>One package. One install. CLI for the agent, Studio for the human. 76 skills, 7 research/review agents, brand memory that compounds.</b>
+  <b>One package. One install. CLI for the agent, Studio for the human. 47 skills, 7 research/review agents, brand memory that compounds.</b>
 </p>
 
 ---
@@ -25,7 +25,7 @@ One npm package, two surfaces. The CLI is the agent surface, the Studio dashboar
 
 | Surface | What it is | Path |
 |---|---|---|
-| `mktg` CLI | 76 skills, 7 agents, brand memory, `/cmo` orchestration | (root) |
+| `mktg` CLI | 47 skills, 7 agents, brand memory, `/cmo` orchestration | (root) |
 | Studio dashboard | Local Next.js + Bun API: pulse, signals, brand visualizer, publish queue | [`studio/`](studio/) |
 
 `npm i -g marketing-cli` installs both. The repo uses a bun workspace because Studio is a Next.js app with its own build, but at install time it is one package, one tarball.
@@ -34,7 +34,7 @@ One npm package, two surfaces. The CLI is the agent surface, the Studio dashboar
 
 You ask your agent for marketing help. It writes generic copy and forgets your audience by tomorrow. The skills it would use aren't installed; the brand files don't exist; the agent learns this halfway through, when something fails mid-execution. Every session is the first session.
 
-`marketing-cli` fixes that. Install once and your agent inherits 76 skills, 7 research/review agents, and a brand memory that compounds. Session 10 starts where session 9 ended. Every conversation builds on the last.
+`marketing-cli` fixes that. Install once and your agent inherits 47 skills, 7 research/review agents, and a brand memory that compounds. Session 10 starts where session 9 ended. Every conversation builds on the last.
 
 ---
 
@@ -56,8 +56,8 @@ You ask your agent for marketing help. It writes generic copy and forgets your a
 
 | | |
 |---|---|
-| **`mktg` CLI** | 24 commands, 21/21 Agent DX score, JSON-by-default |
-| **76 marketing skills** | The playbook, copied to `~/.claude/skills/` |
+| **`mktg` CLI** | 25 commands, 21/21 Agent DX score, JSON-by-default |
+| **47 marketing skills** | The playbook, copied to `~/.claude/skills/` |
 | **7 research + review agents** | Parallel research and independent review in `~/.claude/agents/` |
 | **10 brand memory files** | Persistent marketing memory in your project's `brand/` (10 templates plus `SCHEMA.md`), created by `mktg init` |
 | **`/cmo` orchestrator** | The brain that routes every request to the right skill |
@@ -97,7 +97,7 @@ mktg orchestrates; it doesn't reimplement. When a good tool already exists, we c
 npm i -g marketing-cli
 ```
 
-That's it. The global npm install copies the 76 skills into `~/.claude/skills/` and the 7 agents into `~/.claude/agents/`. No second install command, no `mktg init` to remember.
+That's it. The global npm install copies the 47 skills into `~/.claude/skills/` and the 7 agents into `~/.claude/agents/`. No second install command, no `mktg init` to remember.
 
 Then open Claude Code in your project and run:
 
@@ -199,7 +199,7 @@ Other marketing skill repos give you a folder of markdown files. mktg is infrast
 | | mktg | Other skill repos |
 |---|---|---|
 | **Install** | `npm i -g marketing-cli && mktg init` | `git clone` then manually copy files |
-| **CLI** | 24 commands, JSON output, exit codes, `--dry-run` | None |
+| **CLI** | 25 commands, JSON output, exit codes, `--dry-run` | None |
 | **Memory** | 10 brand files that compound across sessions | Stateless. Starts from scratch every time. |
 | **Health checks** | `mktg doctor` with pass/warn/fail diagnostics | None |
 | **Skill lifecycle** | Dependency DAG, freshness tracking, versioning | Flat directory of markdown |
@@ -243,7 +243,7 @@ Foundation research launches 3 agents **in parallel**: brand voice extraction, a
 
 ---
 
-## Skills (76)
+## Skills (47)
 
 Organized by marketing layer. Foundation builds up to distribution.
 
@@ -252,7 +252,7 @@ Organized by marketing layer. Foundation builds up to distribution.
 
 | Skill | What it does |
 |-------|-------------|
-| **cmo** | Orchestrates all 76 skills. Routing table, disambiguation, guardrails. |
+| **cmo** | Orchestrates all 47 skills. Routing table, disambiguation, guardrails. |
 | **axi** | AXI catalog router — gh-axi, chrome-devtools-axi, principles, AXI vs MCP. |
 | **brand-voice** | Define or extract brand voice from existing content |
 | **audience-research** | Build buyer personas with parallel web research |
@@ -375,7 +375,7 @@ The 3 research agents run **in parallel**. Results write back to `brand/` so eve
 | `mktg status` | Project marketing state snapshot |
 | `mktg setup` | Install a Claude Code SessionStart hook that injects `mktg status` into every session |
 | `mktg doctor` | Health checks: brand files, skills, agents, CLI tools, integrations |
-| `mktg list` | Show all 76 skills with install status and metadata |
+| `mktg list` | Show all 47 skills with install status and metadata |
 | `mktg update` | Re-install skills from latest package version |
 | `mktg schema` | Introspect all commands, flags, and output shapes |
 | `mktg skill` | Inspect, validate, register, analyze, and chain external skills |
@@ -386,10 +386,11 @@ The 3 research agents run **in parallel**. Results write back to `brand/` so eve
 | `mktg plan` | Execution loop: prioritized task queue from project state |
 | `mktg publish` | Distribution pipeline: push content to platforms |
 | `mktg compete` | Competitor change monitor: detect changes, route to skills |
-| `mktg dashboard` | JSON-only project snapshot (deprecated for humans — use `mktg studio`) |
 | `mktg route` | Deterministic manifest-trigger routing: which skill for a request, no model needed |
 | `mktg seo` | OpenSEO readiness: `status`, `link-project`, `sync-keywords`, `open` |
 | `mktg catalog` | Upstream catalog registry: list, inspect, sync, status |
+| `mktg media` | Inspect and validate video assets with ffprobe/ffmpeg |
+| `mktg email` | Manage versioned HTML email templates and static QA |
 | `mktg transcribe` | Audio/video to transcript via whisper.cpp (YouTube, TikTok, podcasts, local files) |
 | `mktg studio` | Launch the bundled Studio dashboard (Next.js + Bun API) from the in-repo `studio/` subfolder |
 | `mktg verify` | Orchestrated test-suite runner across the mktgmono ecosystem |
@@ -433,10 +434,10 @@ $ mktg doctor --json | jq '.checks[] | select(.name | startswith("integration"))
 src/
 ├── cli.ts              # Entry point, command router
 ├── types.ts            # All shared TypeScript types
-├── commands/           # 24 top-level commands (init, doctor, status, setup, list, update, schema, skill, brand, run, transcribe, context, plan, publish, compete, dashboard, catalog, studio, verify, ship-check, cmo, route, seo, release)
+├── commands/           # 25 top-level commands (init, doctor, status, setup, list, update, schema, skill, brand, run, transcribe, context, plan, publish, compete, dashboard, catalog, studio, verify, ship-check, cmo, route, seo, release)
 └── core/               # Shared modules (output, errors, brand, skills, agents, integrations)
 
-skills/                 # 76 SKILL.md files installed directly from the bundle
+skills/                 # 47 SKILL.md files installed directly from the bundle
 ├── cmo/                # Orchestrator with rules/ and references/
 ├── brand-voice/
 ├── direct-response-copy/
@@ -476,7 +477,7 @@ bun run build         # Build
 ### Project Structure
 
 - `src/`: CLI source (TypeScript)
-- `skills/`: 76 SKILL.md files (manifest-backed)
+- `skills/`: 47 SKILL.md files (manifest-backed)
 - `agents/`: 7 agent definitions
 - `tests/`: unit, integration and e2e suites (real file I/O, no mocks)
 - `docs/`: Reference docs (`EXIT_CODES.md`, `skill-contract.md`)

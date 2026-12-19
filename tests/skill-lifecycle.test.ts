@@ -103,7 +103,7 @@ describe("mktg skill info", () => {
   test("follows redirect for tiktok → tiktok-slideshow", async () => {
     const { stdout } = await run(["skill", "info", "tiktok", "--json"]);
     const parsed = JSON.parse(stdout);
-    expect(parsed.name).toBe("tiktok-slideshow");
+    expect(parsed.name).toBe("video-content");
   });
 
   test("returns NOT_FOUND for unknown skill", async () => {
@@ -169,7 +169,7 @@ describe("mktg skill validate", () => {
 
   test("all bundled skills pass validation", async () => {
     // Test a representative sample (testing all would be slow in subprocess mode)
-    const skills = ["cmo", "brand-voice", "seo-content", "keyword-research", "tiktok-slideshow"];
+    const skills = ["cmo", "brand-voice", "seo-content", "keyword-research", "video-content"];
     for (const skill of skills) {
       const { stdout, exitCode } = await run(["skill", "validate", `skills/${skill}`, "--json"]);
       const parsed = JSON.parse(stdout);

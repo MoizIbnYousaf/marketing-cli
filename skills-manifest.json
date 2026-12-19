@@ -1,6 +1,171 @@
 {
   "version": 1,
   "skills": {
+    "ai-seo": {
+      "source": "new",
+      "category": "seo",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "keyword-plan.md",
+        "audience.md",
+        "positioning.md",
+        "competitors.md",
+        "landscape.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "AI SEO",
+        "AI search",
+        "LLM optimization",
+        "ChatGPT ranking",
+        "AEO",
+        "GEO",
+        "AI citations",
+        "AI visibility",
+        "answer engine optimization"
+      ],
+      "review_interval_days": 30,
+      "version": "2.0.0"
+    },
+    "audience-research": {
+      "source": "new",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md"
+      ],
+      "writes": [
+        "audience.md",
+        "learnings.md"
+      ],
+      "depends_on": [],
+      "triggers": [
+        "audience",
+        "buyer persona",
+        "ideal customer",
+        "target market",
+        "watering holes"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "who is our customer",
+          "describe our ideal user",
+          "research our target audience",
+          "build a buyer persona",
+          "where does our audience hang out"
+        ],
+        "requires": [],
+        "unlocks": [
+          "positioning-angles",
+          "keyword-research",
+          "email-sequences",
+          "lead-magnet"
+        ],
+        "precedence": "foundation-first"
+      }
+    },
+    "brand-kit-playground": {
+      "source": "new",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "must-have",
+      "reads": [
+        "creative-kit.md",
+        "voice-profile.md",
+        "positioning.md",
+        "audience.md"
+      ],
+      "writes": [
+        "creative-kit.md",
+        "assets.md"
+      ],
+      "depends_on": [
+        "creative"
+      ],
+      "triggers": [
+        "brand playground",
+        "show me my brand",
+        "preview my brand",
+        "what does our brand look like",
+        "visual preview",
+        "brand kit",
+        "see my colors",
+        "how does my brand look",
+        "brand kit playground",
+        "render my brand"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0"
+    },
+    "brand-voice": {
+      "source": "v2",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "positioning.md",
+        "audience.md"
+      ],
+      "writes": [
+        "voice-profile.md",
+        "learnings.md"
+      ],
+      "depends_on": [],
+      "triggers": [
+        "brand voice",
+        "voice profile",
+        "tone of voice",
+        "brand personality"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "define our tone of voice",
+          "write down how we sound",
+          "capture the brand personality",
+          "set up the voice profile",
+          "how should we write"
+        ],
+        "requires": [],
+        "unlocks": [
+          "positioning-angles",
+          "direct-response-copy",
+          "seo-content",
+          "email-sequences"
+        ],
+        "precedence": "foundation-first"
+      }
+    },
+    "churn-prevention": {
+      "source": "v1",
+      "category": "growth",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "churn",
+        "retention",
+        "cancel flow",
+        "dunning",
+        "win-back"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
     "cmo": {
       "source": "new",
       "category": "foundation",
@@ -49,218 +214,6 @@
         "precedence": "foundation-first"
       }
     },
-    "axi": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "kunchenguid/axi",
-          "path": ".agents/skills/axi",
-          "snapshot_sha": "fbfe6d23f703ab2542d93bd6122846189950767b",
-          "snapshot_at": "2026-07-18T08:00:00Z"
-        }
-      },
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "axi",
-        "gh-axi",
-        "chrome-devtools-axi",
-        "agent ergonomics",
-        "TOON output",
-        "prefer AXI",
-        "agent-facing CLI",
-        "AXI catalog",
-        "quota-axi",
-        "lavish-axi"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "routing": {
-        "triggers": [
-          "use axi",
-          "which AXI should I use",
-          "prefer axi over mcp",
-          "agent ergonomic cli",
-          "route to gh-axi",
-          "browser automation with axi"
-        ],
-        "requires": [],
-        "unlocks": [],
-        "precedence": "tool-first"
-      }
-    },
-    "mktg-setup": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [],
-      "writes": [
-        "voice-profile.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "set up marketing",
-        "start marketing",
-        "marketing wizard",
-        "first time using marketing-cli",
-        "I just installed marketing-cli",
-        "onboard me",
-        "marketing setup",
-        "initial setup"
-      ],
-      "review_interval_days": 365,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "I just installed marketing-cli",
-          "set up marketing",
-          "marketing wizard",
-          "first time setup",
-          "onboard me to marketing"
-        ],
-        "requires": [],
-        "unlocks": [
-          "cmo",
-          "brand-voice",
-          "audience-research",
-          "competitive-intel"
-        ],
-        "precedence": "first-run"
-      }
-    },
-    "brand-voice": {
-      "source": "v2",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "audience.md"
-      ],
-      "writes": [
-        "voice-profile.md",
-        "learnings.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "brand voice",
-        "voice profile",
-        "tone of voice",
-        "brand personality"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "define our tone of voice",
-          "write down how we sound",
-          "capture the brand personality",
-          "set up the voice profile",
-          "how should we write"
-        ],
-        "requires": [],
-        "unlocks": [
-          "positioning-angles",
-          "direct-response-copy",
-          "seo-content",
-          "email-sequences"
-        ],
-        "precedence": "foundation-first"
-      }
-    },
-    "positioning-angles": {
-      "source": "v2",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "competitors.md",
-        "landscape.md"
-      ],
-      "writes": [
-        "positioning.md",
-        "learnings.md"
-      ],
-      "depends_on": [
-        "brand-voice",
-        "audience-research"
-      ],
-      "triggers": [
-        "positioning",
-        "angles",
-        "differentiation",
-        "unique selling"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "how should we position against competitors",
-          "what makes us different",
-          "craft our messaging angles",
-          "develop positioning strategy",
-          "find our unique value prop"
-        ],
-        "requires": [
-          "brand-voice",
-          "audience-research"
-        ],
-        "unlocks": [
-          "keyword-research",
-          "launch-strategy",
-          "direct-response-copy"
-        ],
-        "precedence": "foundation-first"
-      }
-    },
-    "audience-research": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md"
-      ],
-      "writes": [
-        "audience.md",
-        "learnings.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "audience",
-        "buyer persona",
-        "ideal customer",
-        "target market",
-        "watering holes"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "who is our customer",
-          "describe our ideal user",
-          "research our target audience",
-          "build a buyer persona",
-          "where does our audience hang out"
-        ],
-        "requires": [],
-        "unlocks": [
-          "positioning-angles",
-          "keyword-research",
-          "email-sequences",
-          "lead-magnet"
-        ],
-        "precedence": "foundation-first"
-      }
-    },
     "competitive-intel": {
       "source": "new",
       "category": "foundation",
@@ -299,6 +252,410 @@
         ],
         "precedence": "foundation-first"
       }
+    },
+    "competitor-alternatives": {
+      "source": "v1",
+      "category": "seo",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "competitors.md",
+        "positioning.md",
+        "landscape.md",
+        "voice-profile.md",
+        "audience.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "competitive-intel"
+      ],
+      "triggers": [
+        "alternatives page",
+        "vs page",
+        "comparison page",
+        "x vs y page",
+        "competitor alternatives"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0"
+    },
+    "content-atomizer": {
+      "source": "v2",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "repurpose",
+        "atomize",
+        "social posts",
+        "content distribution",
+        "cross-post"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "turn this into social posts",
+          "repurpose this content for multiple channels",
+          "distribute this across platforms",
+          "create a content calendar from this",
+          "atomize this article into tweets"
+        ],
+        "requires": [
+          "brand-voice"
+        ],
+        "unlocks": [
+          "social-campaign"
+        ],
+        "precedence": "any"
+      }
+    },
+    "conversion-flow-cro": {
+      "source": "new",
+      "category": "conversion",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "signup flow",
+        "onboarding flow",
+        "paywall",
+        "upgrade flow",
+        "activation"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0"
+    },
+    "conversion-tracking": {
+      "source": "new",
+      "category": "conversion",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "stack.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "conversion tracking",
+        "gtm",
+        "meta capi",
+        "enhanced conversions",
+        "pixel",
+        "missing conversions",
+        "double counting"
+      ],
+      "review_interval_days": 90,
+      "version": "1.1.0"
+    },
+    "create-skill": {
+      "source": "new",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "nice-to-have",
+      "reads": [],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "create a skill",
+        "new skill",
+        "add a marketing skill",
+        "skill template",
+        "extend the playbook"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "creative": {
+      "source": "v2",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "creative-kit.md",
+        "positioning.md"
+      ],
+      "writes": [
+        "creative-kit.md"
+      ],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "creative",
+        "visual",
+        "image",
+        "graphic",
+        "video",
+        "thumbnail"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "create visual assets for marketing",
+          "design graphics for social media",
+          "generate images for the campaign",
+          "build the creative direction",
+          "make a thumbnail or banner"
+        ],
+        "requires": [
+          "brand-voice"
+        ],
+        "unlocks": [
+          "content-atomizer"
+        ],
+        "precedence": "any"
+      }
+    },
+    "direct-response-copy": {
+      "source": "v2",
+      "category": "copy-content",
+      "layer": "execution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "positioning.md",
+        "audience.md",
+        "landscape.md",
+        "creative-kit.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "copy",
+        "copywriting",
+        "sales copy",
+        "landing page copy",
+        "cold email",
+        "copy editing",
+        "headlines",
+        "landing page",
+        "homepage copy"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "write the landing page copy",
+          "create sales copy",
+          "write cold outreach emails",
+          "improve our headlines",
+          "write high-converting copy"
+        ],
+        "requires": [
+          "brand-voice"
+        ],
+        "unlocks": [
+          "content-atomizer",
+          "email-sequences"
+        ],
+        "precedence": "any"
+      }
+    },
+    "document-review": {
+      "source": "new",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "positioning.md",
+        "competitors.md",
+        "landscape.md",
+        "keyword-plan.md",
+        "creative-kit.md",
+        "stack.md",
+        "assets.md",
+        "learnings.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "review brand files",
+        "audit marketing docs",
+        "check brand consistency",
+        "brand health check",
+        "are my brand files complete"
+      ],
+      "review_interval_days": 30,
+      "version": "1.0.0"
+    },
+    "email-sequences": {
+      "source": "v2",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice",
+        "audience-research"
+      ],
+      "triggers": [
+        "email sequence",
+        "drip campaign",
+        "welcome series",
+        "onboarding emails",
+        "nurture"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "build a welcome email series",
+          "create a drip campaign",
+          "write onboarding emails for new users",
+          "nurture leads via email",
+          "set up a post-signup email sequence"
+        ],
+        "requires": [
+          "brand-voice",
+          "audience-research"
+        ],
+        "unlocks": [],
+        "precedence": "any"
+      }
+    },
+    "free-tool-strategy": {
+      "source": "v1",
+      "category": "growth",
+      "layer": "strategy",
+      "tier": "nice-to-have",
+      "reads": [
+        "audience.md",
+        "keyword-plan.md",
+        "positioning.md",
+        "creative-kit.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "free tool",
+        "engineering as marketing",
+        "side project marketing"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "frontend-slides": {
+      "source": "new",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "creative-kit.md"
+      ],
+      "writes": [
+        "assets.md"
+      ],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "slides",
+        "presentation",
+        "pitch deck",
+        "HTML slides",
+        "conference talk",
+        "PPT conversion",
+        "slideshow presentation",
+        "frontend slides"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "higgsfield-generate": {
+      "source": "new",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "creative-kit.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "higgsfield",
+        "generate an image",
+        "make a video",
+        "image-to-video",
+        "img2vid",
+        "animate this photo",
+        "create an ad",
+        "make a UGC video",
+        "marketing video",
+        "brand video",
+        "Seedance",
+        "Kling",
+        "Veo",
+        "Soul gen",
+        "Nano Banana",
+        "Marketing Studio"
+      ],
+      "review_interval_days": 30,
+      "version": "0.3.0",
+      "tools": [
+        "higgsfield"
+      ]
+    },
+    "image-gen": {
+      "source": "new",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "positioning.md",
+        "creative-kit.md",
+        "landscape.md"
+      ],
+      "writes": [
+        "assets.md"
+      ],
+      "depends_on": [],
+      "env_vars": [
+        "GEMINI_API_KEY"
+      ],
+      "triggers": [
+        "generate image",
+        "create image",
+        "blog header",
+        "social graphic",
+        "product shot",
+        "need an image",
+        "make me an image",
+        "visual for",
+        "hero image",
+        "banner",
+        "thumbnail"
+      ],
+      "review_interval_days": 30,
+      "version": "1.0.0"
     },
     "keyword-research": {
       "source": "v2",
@@ -423,6 +780,364 @@
         "precedence": "any"
       }
     },
+    "lead-generation": {
+      "source": "new",
+      "category": "growth",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "audience.md",
+        "positioning.md",
+        "competitors.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "lead generation",
+        "lead gen",
+        "prospect list",
+        "find companies to sell to",
+        "ICP list",
+        "outbound list",
+        "enriched leads",
+        "build a lead list",
+        "generate leads"
+      ],
+      "review_interval_days": 30,
+      "version": "0.1.0",
+      "env_vars": [
+        "EXA_API_KEY"
+      ]
+    },
+    "lead-magnet": {
+      "source": "v2",
+      "category": "copy-content",
+      "layer": "execution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "keyword-plan.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice",
+        "audience-research"
+      ],
+      "triggers": [
+        "lead magnet",
+        "ebook",
+        "checklist",
+        "template",
+        "free resource",
+        "opt-in"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "create a lead magnet",
+          "build a free resource to grow our list",
+          "design an opt-in freebie",
+          "create a checklist or template",
+          "build an ebook to capture emails"
+        ],
+        "requires": [
+          "brand-voice",
+          "audience-research"
+        ],
+        "unlocks": [
+          "email-sequences",
+          "content-atomizer"
+        ],
+        "precedence": "any"
+      }
+    },
+    "marketing-brief": {
+      "source": "new",
+      "category": "strategy",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "positioning.md",
+        "audience.md",
+        "voice-profile.md",
+        "landscape.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "marketing brief",
+        "launch brief",
+        "campaign brief",
+        "creative brief",
+        "one-pager",
+        "rollout brief"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "marketing-loops": {
+      "source": "new",
+      "category": "growth",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "stack.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "marketing loop",
+        "recurring marketing",
+        "automated check",
+        "weekly seo check",
+        "churn watch"
+      ],
+      "review_interval_days": 90,
+      "version": "1.9.1"
+    },
+    "marketing-psychology": {
+      "source": "v1",
+      "category": "knowledge",
+      "layer": "foundation",
+      "tier": "nice-to-have",
+      "reads": [
+        "positioning.md",
+        "audience.md",
+        "voice-profile.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "psychology",
+        "persuasion",
+        "cognitive bias",
+        "behavioral",
+        "cialdini"
+      ],
+      "review_interval_days": 180,
+      "version": "1.0.0"
+    },
+    "mktg-setup": {
+      "source": "new",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "must-have",
+      "reads": [],
+      "writes": [
+        "voice-profile.md"
+      ],
+      "depends_on": [],
+      "triggers": [
+        "set up marketing",
+        "start marketing",
+        "marketing wizard",
+        "first time using marketing-cli",
+        "I just installed marketing-cli",
+        "onboard me",
+        "marketing setup",
+        "initial setup"
+      ],
+      "review_interval_days": 365,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "I just installed marketing-cli",
+          "set up marketing",
+          "marketing wizard",
+          "first time setup",
+          "onboard me to marketing"
+        ],
+        "requires": [],
+        "unlocks": [
+          "cmo",
+          "brand-voice",
+          "audience-research",
+          "competitive-intel"
+        ],
+        "precedence": "first-run"
+      }
+    },
+    "newsletter": {
+      "source": "v2",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "newsletter",
+        "editorial",
+        "weekly email",
+        "subscriber"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "off-page-seo": {
+      "source": "new",
+      "category": "seo",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "positioning.md",
+        "competitors.md",
+        "audience.md",
+        "voice-profile.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "competitive-intel"
+      ],
+      "triggers": [
+        "backlink campaign",
+        "off-page seo",
+        "directory link building",
+        "directory backlinks",
+        "guest posts",
+        "outreach targets",
+        "link building",
+        "listicle placements",
+        "get listed in listicles",
+        "domain authority"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0"
+    },
+    "openseo": {
+      "source": "new",
+      "category": "seo",
+      "layer": "strategy",
+      "tier": "nice-to-have",
+      "reads": [
+        "keyword-plan.md"
+      ],
+      "writes": [
+        "keyword-plan.md",
+        "learnings.md"
+      ],
+      "depends_on": [],
+      "triggers": [
+        "keyword difficulty",
+        "search volume",
+        "serp results",
+        "ranked keywords",
+        "backlinks",
+        "rank tracker",
+        "gsc performance"
+      ],
+      "review_interval_days": 60,
+      "version": "1.1.0",
+      "env_vars": [
+        "OPENSEO_API_KEY",
+        "OPENSEO_MCP_URL"
+      ]
+    },
+    "page-cro": {
+      "source": "v1",
+      "category": "conversion",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "CRO",
+        "conversion rate",
+        "landing page audit",
+        "form optimization",
+        "popup"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0"
+    },
+    "positioning-angles": {
+      "source": "v2",
+      "category": "foundation",
+      "layer": "foundation",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md",
+        "competitors.md",
+        "landscape.md"
+      ],
+      "writes": [
+        "positioning.md",
+        "learnings.md"
+      ],
+      "depends_on": [
+        "brand-voice",
+        "audience-research"
+      ],
+      "triggers": [
+        "positioning",
+        "angles",
+        "differentiation",
+        "unique selling"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "routing": {
+        "triggers": [
+          "how should we position against competitors",
+          "what makes us different",
+          "craft our messaging angles",
+          "develop positioning strategy",
+          "find our unique value prop"
+        ],
+        "requires": [
+          "brand-voice",
+          "audience-research"
+        ],
+        "unlocks": [
+          "keyword-research",
+          "launch-strategy",
+          "direct-response-copy"
+        ],
+        "precedence": "foundation-first"
+      }
+    },
+    "postiz": {
+      "source": "new",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "content-atomizer"
+      ],
+      "triggers": [
+        "post to linkedin",
+        "post to reddit",
+        "post to bluesky",
+        "post to mastodon",
+        "post to threads",
+        "schedule via postiz"
+      ],
+      "review_interval_days": 30,
+      "version": "1.0.0",
+      "env_vars": [
+        "POSTIZ_API_KEY",
+        "POSTIZ_API_BASE"
+      ]
+    },
     "pricing-strategy": {
       "source": "v1",
       "category": "strategy",
@@ -464,52 +1179,93 @@
         "precedence": "any"
       }
     },
-    "direct-response-copy": {
-      "source": "v2",
-      "category": "copy-content",
-      "layer": "execution",
-      "tier": "must-have",
+    "referral-program": {
+      "source": "v1",
+      "category": "growth",
+      "layer": "distribution",
+      "tier": "nice-to-have",
       "reads": [
         "voice-profile.md",
-        "positioning.md",
         "audience.md",
-        "landscape.md",
-        "creative-kit.md"
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "referral",
+        "viral loop",
+        "word of mouth",
+        "invite program"
+      ],
+      "review_interval_days": 90,
+      "version": "1.0.0"
+    },
+    "reverse-engineer-marketing": {
+      "source": "new",
+      "category": "strategy",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "competitors.md",
+        "positioning.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "reverse engineer",
+        "teardown",
+        "how competitor grew",
+        "growth teardown",
+        "competitor moves"
+      ],
+      "review_interval_days": 90,
+      "version": "1.2.2"
+    },
+    "send-email": {
+      "source": "third-party",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md"
       ],
       "writes": [],
       "depends_on": [
         "brand-voice"
       ],
       "triggers": [
-        "copy",
-        "copywriting",
-        "sales copy",
-        "landing page copy",
-        "cold email",
-        "copy editing",
-        "headlines",
-        "landing page",
-        "homepage copy"
+        "send email",
+        "transactional email",
+        "resend"
       ],
       "review_interval_days": 60,
       "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "write the landing page copy",
-          "create sales copy",
-          "write cold outreach emails",
-          "improve our headlines",
-          "write high-converting copy"
-        ],
-        "requires": [
-          "brand-voice"
-        ],
-        "unlocks": [
-          "content-atomizer",
-          "email-sequences"
-        ],
-        "precedence": "any"
-      }
+      "env_vars": [
+        "RESEND_API_KEY"
+      ]
+    },
+    "seo-audit": {
+      "source": "v1",
+      "category": "seo",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "keyword-plan.md",
+        "voice-profile.md",
+        "stack.md",
+        "audience.md"
+      ],
+      "writes": [],
+      "depends_on": [],
+      "triggers": [
+        "SEO audit",
+        "technical SEO",
+        "site architecture",
+        "schema markup",
+        "internal linking"
+      ],
+      "review_interval_days": 30,
+      "version": "1.0.0"
     },
     "seo-content": {
       "source": "v2",
@@ -558,278 +1314,6 @@
         "precedence": "any"
       }
     },
-    "lead-magnet": {
-      "source": "v2",
-      "category": "copy-content",
-      "layer": "execution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "keyword-plan.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice",
-        "audience-research"
-      ],
-      "triggers": [
-        "lead magnet",
-        "ebook",
-        "checklist",
-        "template",
-        "free resource",
-        "opt-in"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "create a lead magnet",
-          "build a free resource to grow our list",
-          "design an opt-in freebie",
-          "create a checklist or template",
-          "build an ebook to capture emails"
-        ],
-        "requires": [
-          "brand-voice",
-          "audience-research"
-        ],
-        "unlocks": [
-          "email-sequences",
-          "content-atomizer"
-        ],
-        "precedence": "any"
-      }
-    },
-    "content-atomizer": {
-      "source": "v2",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "repurpose",
-        "atomize",
-        "social posts",
-        "content distribution",
-        "cross-post"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "turn this into social posts",
-          "repurpose this content for multiple channels",
-          "distribute this across platforms",
-          "create a content calendar from this",
-          "atomize this article into tweets"
-        ],
-        "requires": [
-          "brand-voice"
-        ],
-        "unlocks": [
-          "social-campaign"
-        ],
-        "precedence": "any"
-      }
-    },
-    "email-sequences": {
-      "source": "v2",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice",
-        "audience-research"
-      ],
-      "triggers": [
-        "email sequence",
-        "drip campaign",
-        "welcome series",
-        "onboarding emails",
-        "nurture"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "build a welcome email series",
-          "create a drip campaign",
-          "write onboarding emails for new users",
-          "nurture leads via email",
-          "set up a post-signup email sequence"
-        ],
-        "requires": [
-          "brand-voice",
-          "audience-research"
-        ],
-        "unlocks": [],
-        "precedence": "any"
-      }
-    },
-    "newsletter": {
-      "source": "v2",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "newsletter",
-        "editorial",
-        "weekly email",
-        "subscriber"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "creative": {
-      "source": "v2",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "positioning.md"
-      ],
-      "writes": [
-        "creative-kit.md"
-      ],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "creative",
-        "visual",
-        "image",
-        "graphic",
-        "video",
-        "thumbnail"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "create visual assets for marketing",
-          "design graphics for social media",
-          "generate images for the campaign",
-          "build the creative direction",
-          "make a thumbnail or banner"
-        ],
-        "requires": [
-          "brand-voice"
-        ],
-        "unlocks": [
-          "content-atomizer",
-          "tiktok-slideshow",
-          "paper-marketing"
-        ],
-        "precedence": "any"
-      }
-    },
-    "seo-audit": {
-      "source": "v1",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md",
-        "voice-profile.md",
-        "stack.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "SEO audit",
-        "technical SEO",
-        "site architecture",
-        "schema markup",
-        "internal linking"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0"
-    },
-    "ai-seo": {
-      "source": "new",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "keyword-plan.md",
-        "audience.md",
-        "positioning.md",
-        "competitors.md",
-        "landscape.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "AI SEO",
-        "AI search",
-        "LLM optimization",
-        "ChatGPT ranking",
-        "AEO",
-        "GEO",
-        "AI citations",
-        "AI visibility",
-        "answer engine optimization"
-      ],
-      "review_interval_days": 30,
-      "version": "2.0.0"
-    },
-    "off-page-seo": {
-      "source": "new",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md",
-        "competitors.md",
-        "audience.md",
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "competitive-intel"
-      ],
-      "triggers": [
-        "backlink campaign",
-        "off-page seo",
-        "directory link building",
-        "directory backlinks",
-        "guest posts",
-        "outreach targets",
-        "link building",
-        "listicle placements",
-        "get listed in listicles",
-        "domain authority"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
     "seo-machine": {
       "source": "new",
       "category": "seo",
@@ -860,403 +1344,6 @@
       ],
       "review_interval_days": 30,
       "version": "1.0.0"
-    },
-    "competitor-alternatives": {
-      "source": "v1",
-      "category": "seo",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "competitors.md",
-        "positioning.md",
-        "landscape.md",
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "competitive-intel"
-      ],
-      "triggers": [
-        "alternatives page",
-        "vs page",
-        "comparison page",
-        "x vs y page",
-        "competitor alternatives"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "page-cro": {
-      "source": "v1",
-      "category": "conversion",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "CRO",
-        "conversion rate",
-        "landing page audit",
-        "form optimization",
-        "popup"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "conversion-flow-cro": {
-      "source": "new",
-      "category": "conversion",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "signup flow",
-        "onboarding flow",
-        "paywall",
-        "upgrade flow",
-        "activation"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "churn-prevention": {
-      "source": "v1",
-      "category": "growth",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "churn",
-        "retention",
-        "cancel flow",
-        "dunning",
-        "win-back"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "referral-program": {
-      "source": "v1",
-      "category": "growth",
-      "layer": "distribution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "referral",
-        "viral loop",
-        "word of mouth",
-        "invite program"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "free-tool-strategy": {
-      "source": "v1",
-      "category": "growth",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "audience.md",
-        "keyword-plan.md",
-        "positioning.md",
-        "creative-kit.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "free tool",
-        "engineering as marketing",
-        "side project marketing"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "marketing-psychology": {
-      "source": "v1",
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md",
-        "audience.md",
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "psychology",
-        "persuasion",
-        "cognitive bias",
-        "behavioral",
-        "cialdini"
-      ],
-      "review_interval_days": 180,
-      "version": "1.0.0"
-    },
-    "brainstorm": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md",
-        "learnings.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "brainstorm",
-        "help me think through",
-        "what should we market",
-        "explore approaches",
-        "I don't know where to start",
-        "what campaign",
-        "how should we position",
-        "what should I do next",
-        "marketing ideas"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "routing": {
-        "triggers": [
-          "I'm not sure where to start with marketing",
-          "explore different approaches for this",
-          "what campaigns could we run",
-          "help me think through marketing options",
-          "what are possible marketing directions"
-        ],
-        "requires": [],
-        "unlocks": [
-          "keyword-research",
-          "positioning-angles",
-          "launch-strategy"
-        ],
-        "precedence": "any"
-      }
-    },
-    "create-skill": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "create a skill",
-        "new skill",
-        "add a marketing skill",
-        "skill template",
-        "extend the playbook"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "deepen-plan": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md",
-        "competitors.md",
-        "keyword-plan.md",
-        "landscape.md"
-      ],
-      "writes": [
-        "learnings.md"
-      ],
-      "depends_on": [
-        "audience-research",
-        "competitive-intel",
-        "keyword-research"
-      ],
-      "triggers": [
-        "deepen this plan",
-        "strengthen strategy",
-        "research gaps in plan",
-        "enhance this plan",
-        "make this plan stronger"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "document-review": {
-      "source": "new",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md",
-        "positioning.md",
-        "competitors.md",
-        "landscape.md",
-        "keyword-plan.md",
-        "creative-kit.md",
-        "stack.md",
-        "assets.md",
-        "learnings.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "review brand files",
-        "audit marketing docs",
-        "check brand consistency",
-        "brand health check",
-        "are my brand files complete"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0"
-    },
-    "marketing-demo": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "stack.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "product demo",
-        "demo video",
-        "walkthrough video",
-        "feature showcase",
-        "record demo",
-        "screen recording",
-        "GIF demo",
-        "product tour"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "tools": [
-        "ffmpeg"
-      ]
-    },
-    "paper-marketing": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "positioning.md",
-        "assets.md"
-      ],
-      "writes": [
-        "creative-kit.md",
-        "assets.md"
-      ],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "paper marketing",
-        "design carousel",
-        "create slides",
-        "visual content",
-        "instagram design",
-        "social graphics",
-        "paper prototype marketing",
-        "design in paper",
-        "create carousel",
-        "slide design",
-        "TikTok design",
-        "slideshow design"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "slideshow-script": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice",
-        "positioning-angles"
-      ],
-      "triggers": [
-        "slideshow script",
-        "generate scripts",
-        "narrative scripts",
-        "content scripts",
-        "TikTok scripts",
-        "carousel scripts",
-        "storytelling frameworks"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "video-content": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "creative-kit.md",
-        "assets.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "make video",
-        "video from slides",
-        "animate slides",
-        "render video",
-        "video content",
-        "assemble video",
-        "ffmpeg video"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "tools": [
-        "ffmpeg"
-      ]
     },
     "social-campaign": {
       "source": "new",
@@ -1290,211 +1377,6 @@
       "version": "1.0.0",
       "env_vars": [
         "TYPEFULLY_API_KEY"
-      ]
-    },
-    "tiktok-slideshow": {
-      "source": "new",
-      "category": "creative",
-      "layer": "orchestrator",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "positioning.md",
-        "audience.md",
-        "assets.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [
-        "brand-voice",
-        "positioning-angles"
-      ],
-      "triggers": [
-        "TikTok slideshow",
-        "TikTok video",
-        "make TikTok",
-        "slideshow video",
-        "TikTok content",
-        "end-to-end video"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "tools": [
-        "ffmpeg"
-      ]
-    },
-    "frontend-slides": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "slides",
-        "presentation",
-        "pitch deck",
-        "HTML slides",
-        "conference talk",
-        "PPT conversion",
-        "slideshow presentation",
-        "frontend slides"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "app-store-screenshots": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "creative-kit.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "app store screenshots",
-        "App Store",
-        "screenshot generator",
-        "iOS screenshots",
-        "marketing screenshots",
-        "phone mockup",
-        "app store assets",
-        "ASO screenshots"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "typefully": {
-      "source": "third-party",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "schedule post",
-        "publish to social",
-        "typefully"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "env_vars": [
-        "TYPEFULLY_API_KEY"
-      ]
-    },
-    "postiz": {
-      "source": "new",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "content-atomizer"
-      ],
-      "triggers": [
-        "post to linkedin",
-        "post to reddit",
-        "post to bluesky",
-        "post to mastodon",
-        "post to threads",
-        "schedule via postiz"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "env_vars": [
-        "POSTIZ_API_KEY",
-        "POSTIZ_API_BASE"
-      ]
-    },
-    "send-email": {
-      "source": "third-party",
-      "category": "distribution",
-      "layer": "distribution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "send email",
-        "transactional email",
-        "resend"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0",
-      "env_vars": [
-        "RESEND_API_KEY"
-      ]
-    },
-    "resend-inbound": {
-      "source": "third-party",
-      "category": "distribution",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "inbound email",
-        "receive email"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "env_vars": [
-        "RESEND_API_KEY",
-        "RESEND_WEBHOOK_SECRET"
-      ]
-    },
-    "agent-email-inbox": {
-      "source": "third-party",
-      "category": "distribution",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [
-        "send-email",
-        "resend-inbound"
-      ],
-      "triggers": [
-        "agent inbox",
-        "email bot"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0",
-      "env_vars": [
-        "RESEND_API_KEY",
-        "RESEND_WEBHOOK_SECRET"
       ]
     },
     "startup-launcher": {
@@ -1534,931 +1416,6 @@
       "review_interval_days": 30,
       "version": "1.0.0"
     },
-    "visual-style": {
-      "source": "new",
-      "category": "creative",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "creative-kit.md"
-      ],
-      "writes": [
-        "creative-kit.md"
-      ],
-      "depends_on": [
-        "brand-voice"
-      ],
-      "triggers": [
-        "visual style",
-        "brand aesthetic",
-        "image style",
-        "visual identity",
-        "how should our images look",
-        "build visual brand",
-        "define our look"
-      ],
-      "review_interval_days": 90,
-      "version": "1.0.0"
-    },
-    "image-gen": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "must-have",
-      "reads": [
-        "voice-profile.md",
-        "positioning.md",
-        "creative-kit.md",
-        "landscape.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [],
-      "env_vars": [
-        "GEMINI_API_KEY"
-      ],
-      "triggers": [
-        "generate image",
-        "create image",
-        "blog header",
-        "social graphic",
-        "product shot",
-        "need an image",
-        "make me an image",
-        "visual for",
-        "hero image",
-        "banner",
-        "thumbnail"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0"
-    },
-    "voice-extraction": {
-      "source": "v2",
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "steal this voice",
-        "analyze this writing",
-        "extract their voice",
-        "make me sound like",
-        "study this writing",
-        "voice extraction"
-      ],
-      "review_interval_days": 180,
-      "version": "1.0.0"
-    },
-    "brand-kit-playground": {
-      "source": "new",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "must-have",
-      "reads": [
-        "creative-kit.md",
-        "voice-profile.md",
-        "positioning.md",
-        "audience.md"
-      ],
-      "writes": [
-        "creative-kit.md",
-        "assets.md"
-      ],
-      "depends_on": [
-        "visual-style"
-      ],
-      "triggers": [
-        "brand playground",
-        "show me my brand",
-        "preview my brand",
-        "what does our brand look like",
-        "visual preview",
-        "brand kit",
-        "see my colors",
-        "how does my brand look",
-        "brand kit playground",
-        "render my brand"
-      ],
-      "review_interval_days": 60,
-      "version": "1.0.0"
-    },
-    "firecrawl": {
-      "source": "third-party",
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "firecrawl",
-        "scrape website",
-        "fetch page",
-        "extract from url",
-        "crawl site",
-        "get content from",
-        "download website",
-        "web scrape",
-        "pull content from",
-        "grab content from",
-        "scrape url",
-        "extract data from",
-        "fetch url",
-        "download article",
-        "get the page at"
-      ],
-      "review_interval_days": 180,
-      "version": "1.0.0",
-      "env_vars": [
-        "FIRECRAWL_API_KEY"
-      ],
-      "tools": [
-        "firecrawl"
-      ]
-    },
-    "mktg-x": {
-      "source": "first-party",
-      "category": "distribution",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "read this tweet",
-        "read this thread",
-        "grab this X bookmark",
-        "fetch this Twitter article",
-        "read my X bookmarks",
-        "pull this thread",
-        "Twitter API",
-        "X API",
-        "tweet URL",
-        "twitter.com",
-        "x.com",
-        "x thread",
-        "x bookmark",
-        "twitter bookmark",
-        "twitter article",
-        "x article",
-        "unroll thread",
-        "X post"
-      ],
-      "review_interval_days": 180,
-      "version": "1.0.0",
-      "env_vars": [
-        "MKTG_X_AUTH_TOKEN",
-        "MKTG_X_CT0"
-      ]
-    },
-    "summarize": {
-      "source": "new",
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "summarize",
-        "TL;DR",
-        "tldr",
-        "summary",
-        "digest",
-        "gist",
-        "condense",
-        "condensed version",
-        "key points",
-        "make it shorter",
-        "too long",
-        "shorten this"
-      ],
-      "review_interval_days": 180,
-      "version": "1.0.0",
-      "tools": [
-        "summarize"
-      ]
-    },
-    "remotion-best-practices": {
-      "source": "new",
-      "category": "creative",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "remotion",
-        "remotion code",
-        "remotion composition",
-        "useCurrentFrame",
-        "interpolate",
-        "spring",
-        "HtmlInCanvas",
-        "html in canvas",
-        "CRT effect",
-        "glitch effect",
-        "video shader",
-        "WebGL video",
-        "react video",
-        "programmatic video",
-        "remotion render",
-        "npx create-video"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "upstream": {
-        "primary": {
-          "repo": "remotion-dev/skills",
-          "path": "skills/remotion"
-        },
-        "secondary": {
-          "repo": "remotion-dev/remotion",
-          "path": ".claude"
-        }
-      },
-      "tools": [
-        "remotion",
-        "ffmpeg"
-      ]
-    },
-    "cmo-remotion": {
-      "source": "new",
-      "category": "creative",
-      "layer": "orchestrator",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md",
-        "audience.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "cmo-remotion",
-        "make a remotion video",
-        "build a remotion video",
-        "remotion composition",
-        "glitch video",
-        "programmatic video",
-        "react video",
-        "html in canvas video",
-        "CRT video",
-        "video shader pipeline"
-      ],
-      "review_interval_days": 30,
-      "version": "1.0.0",
-      "tools": [
-        "remotion",
-        "ffmpeg"
-      ]
-    },
-    "higgsfield-generate": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "higgsfield-ai/skills",
-          "path": "higgsfield-generate",
-          "snapshot_sha": "1dcfe2687c3a9092232bac55c2b6b9ae3fc717d7",
-          "snapshot_at": "2026-05-04T23:22:11Z"
-        }
-      },
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "higgsfield",
-        "generate an image",
-        "make a video",
-        "image-to-video",
-        "img2vid",
-        "animate this photo",
-        "create an ad",
-        "make a UGC video",
-        "marketing video",
-        "brand video",
-        "Seedance",
-        "Kling",
-        "Veo",
-        "Soul gen",
-        "Nano Banana",
-        "Marketing Studio"
-      ],
-      "review_interval_days": 30,
-      "version": "0.3.0",
-      "tools": [
-        "higgsfield"
-      ]
-    },
-    "higgsfield-soul-id": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "higgsfield-ai/skills",
-          "path": "higgsfield-soul-id",
-          "snapshot_sha": "1dcfe2687c3a9092232bac55c2b6b9ae3fc717d7",
-          "snapshot_at": "2026-05-04T23:22:11Z"
-        }
-      },
-      "category": "creative",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "creative-kit.md"
-      ],
-      "writes": [
-        "assets.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "train soul character",
-        "create my Soul",
-        "train my face",
-        "make my digital twin",
-        "build me an avatar",
-        "face-faithful character",
-        "reusable character",
-        "brand character training",
-        "soul training",
-        "soul-id create"
-      ],
-      "review_interval_days": 30,
-      "version": "0.3.0",
-      "tools": [
-        "higgsfield"
-      ]
-    },
-    "higgsfield-product-photoshoot": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "higgsfield-ai/skills",
-          "path": "higgsfield-product-photoshoot",
-          "snapshot_sha": "1dcfe2687c3a9092232bac55c2b6b9ae3fc717d7",
-          "snapshot_at": "2026-05-04T23:22:11Z"
-        }
-      },
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "voice-profile.md",
-        "creative-kit.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "product photoshoot",
-        "lifestyle product shots",
-        "Pinterest pin",
-        "hero banner",
-        "ad pack",
-        "virtual try-on",
-        "studio shot",
-        "Meta ads creative",
-        "social carousel",
-        "ad creative pack",
-        "Shopify image",
-        "brand campaign visual"
-      ],
-      "review_interval_days": 30,
-      "version": "0.3.0",
-      "tools": [
-        "higgsfield"
-      ]
-    },
-    "exa-search": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "exa-labs/agent-skills",
-          "path": "skills/exa-search",
-          "snapshot_sha": "390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b",
-          "snapshot_at": "2026-07-15T17:11:29Z"
-        }
-      },
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md",
-        "competitors.md",
-        "landscape.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "exa search",
-        "exa-search",
-        "semantic web search",
-        "search the web with exa",
-        "find sources with exa",
-        "web_search_exa",
-        "open-ended web research",
-        "discover competitors online",
-        "find recent news about",
-        "search the web",
-        "research a topic",
-        "find article"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
-    },
-    "exa-contents": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "exa-labs/agent-skills",
-          "path": "skills/exa-contents",
-          "snapshot_sha": "390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b",
-          "snapshot_at": "2026-07-15T17:11:29Z"
-        }
-      },
-      "category": "knowledge",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "competitors.md",
-        "landscape.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "exa contents",
-        "exa-contents",
-        "extract url with exa",
-        "web_fetch_exa",
-        "exa crawl url",
-        "fetch page via exa",
-        "exa highlights from url"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
-    },
-    "build-with-exa": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "exa-labs/agent-skills",
-          "path": "skills/build-with-exa",
-          "snapshot_sha": "390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b",
-          "snapshot_at": "2026-07-15T17:11:29Z"
-        }
-      },
-      "category": "knowledge",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "build with exa",
-        "exa api",
-        "exa-js",
-        "exa-py",
-        "integrate exa",
-        "exa agent api",
-        "exa websets",
-        "exa monitors",
-        "exa sdk"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
-    },
-    "company-research": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "exa-labs/agent-skills",
-          "path": "skills/company-research",
-          "snapshot_sha": "390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b",
-          "snapshot_at": "2026-07-15T17:11:29Z"
-        }
-      },
-      "category": "foundation",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md",
-        "competitors.md",
-        "audience.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "company research",
-        "research this company",
-        "company deep dive",
-        "funding history",
-        "who are their competitors",
-        "company list",
-        "exa company research",
-        "lookup company"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
-    },
-    "lead-generation": {
-      "source": "new",
-      "upstream": {
-        "primary": {
-          "repo": "exa-labs/agent-skills",
-          "path": "skills/lead-generation",
-          "snapshot_sha": "390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b",
-          "snapshot_at": "2026-07-15T17:11:29Z"
-        }
-      },
-      "category": "growth",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [
-        "audience.md",
-        "positioning.md",
-        "competitors.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "lead generation",
-        "lead gen",
-        "prospect list",
-        "find companies to sell to",
-        "ICP list",
-        "outbound list",
-        "enriched leads",
-        "build a lead list",
-        "generate leads"
-      ],
-      "review_interval_days": 30,
-      "version": "0.1.0",
-      "env_vars": [
-        "EXA_API_KEY"
-      ]
-    },
-    "openseo": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md"
-      ],
-      "writes": [
-        "keyword-plan.md",
-        "learnings.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "keyword difficulty",
-        "search volume",
-        "serp results",
-        "ranked keywords",
-        "backlinks",
-        "rank tracker",
-        "gsc performance"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ]
-    },
-    "openseo-project-setup": {
-      "source": "new",
-      "category": "seo",
-      "layer": "foundation",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md",
-        "positioning.md",
-        "audience.md",
-        "competitors.md",
-        "voice-profile.md"
-      ],
-      "writes": [
-        "keyword-plan.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "set up openseo",
-        "link seo project",
-        "connect gsc",
-        "start seo for this site",
-        "openseo project id"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/seo-project-setup",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-coach": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md",
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "seo coach",
-        "new to seo",
-        "explain openseo",
-        "what seo should i do",
-        "seo strategy help"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/seo-coach",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-keyword-research": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md",
-        "positioning.md"
-      ],
-      "writes": [
-        "keyword-plan.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "keyword difficulty",
-        "search volume",
-        "keyword opportunities",
-        "striking distance keywords",
-        "measured keyword research"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/keyword-research",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-keyword-clustering": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "keyword-plan.md"
-      ],
-      "writes": [
-        "keyword-plan.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "cluster keywords",
-        "keyword mapping",
-        "map keywords to pages",
-        "keyword cannibalization",
-        "which page should target"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/keyword-clustering",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-competitive-landscape": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "landscape.md",
-        "competitors.md"
-      ],
-      "writes": [
-        "landscape.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "competitive landscape seo",
-        "who ranks for",
-        "seo market map",
-        "how competitive is",
-        "serp competitors"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/competitive-landscape",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-competitor-analysis": {
-      "source": "new",
-      "category": "seo",
-      "layer": "strategy",
-      "tier": "nice-to-have",
-      "reads": [
-        "competitors.md",
-        "positioning.md"
-      ],
-      "writes": [
-        "competitors.md"
-      ],
-      "depends_on": [],
-      "triggers": [
-        "analyze competitor",
-        "competitor keywords",
-        "competitor backlinks",
-        "beat competitor",
-        "competitor seo teardown"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/competitor-analysis",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "openseo-link-prospecting": {
-      "source": "new",
-      "category": "seo",
-      "layer": "distribution",
-      "tier": "nice-to-have",
-      "reads": [
-        "positioning.md"
-      ],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "link prospecting",
-        "find backlink opportunities",
-        "resource page outreach",
-        "get backlinks for",
-        "link building outreach"
-      ],
-      "review_interval_days": 60,
-      "version": "1.1.0",
-      "env_vars": [
-        "OPENSEO_API_KEY",
-        "OPENSEO_MCP_URL"
-      ],
-      "upstream": {
-        "primary": {
-          "repo": "every-app/open-seo",
-          "path": ".agents/skills/link-prospecting",
-          "snapshot_sha": "f56972639f14e7e766498a8a2f6441913eb83c0c",
-          "snapshot_at": "2026-07-28T00:30:08.274Z"
-        }
-      }
-    },
-    "manim-composer": {
-      "source": "third-party",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [
-        "manimce-best-practices",
-        "manimgl-best-practices"
-      ],
-      "triggers": [
-        "plan manim video",
-        "compose animation",
-        "3b1b style",
-        "explainer video plan",
-        "scene planning"
-      ],
-      "review_interval_days": 90,
-      "env_vars": [],
-      "version": "1.0.0"
-    },
-    "manimce-best-practices": {
-      "source": "third-party",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "manim",
-        "manim community",
-        "manimce",
-        "math animation",
-        "from manim import"
-      ],
-      "review_interval_days": 90,
-      "env_vars": [],
-      "version": "1.0.0"
-    },
-    "manimgl-best-practices": {
-      "source": "third-party",
-      "category": "creative",
-      "layer": "execution",
-      "tier": "nice-to-have",
-      "reads": [],
-      "writes": [],
-      "depends_on": [],
-      "triggers": [
-        "manimgl",
-        "3b1b",
-        "3blue1brown",
-        "from manimlib import"
-      ],
-      "review_interval_days": 90,
-      "env_vars": [],
-      "version": "1.0.0"
-    },
     "text-to-speech": {
       "source": "new",
       "category": "creative",
@@ -2483,119 +1440,154 @@
         "ELEVENLABS_API_KEY"
       ],
       "version": "1.0.0"
+    },
+    "typefully": {
+      "source": "third-party",
+      "category": "distribution",
+      "layer": "distribution",
+      "tier": "must-have",
+      "reads": [
+        "voice-profile.md",
+        "audience.md"
+      ],
+      "writes": [],
+      "depends_on": [
+        "brand-voice"
+      ],
+      "triggers": [
+        "schedule post",
+        "publish to social",
+        "typefully"
+      ],
+      "review_interval_days": 30,
+      "version": "1.0.0",
+      "env_vars": [
+        "TYPEFULLY_API_KEY"
+      ]
+    },
+    "video-content": {
+      "source": "new",
+      "category": "creative",
+      "layer": "execution",
+      "tier": "nice-to-have",
+      "reads": [
+        "creative-kit.md",
+        "assets.md"
+      ],
+      "writes": [
+        "assets.md"
+      ],
+      "depends_on": [],
+      "triggers": [
+        "make video",
+        "video from slides",
+        "animate slides",
+        "render video",
+        "video content",
+        "assemble video",
+        "ffmpeg video"
+      ],
+      "review_interval_days": 60,
+      "version": "1.0.0",
+      "tools": [
+        "ffmpeg"
+      ]
     }
   },
   "redirects": {
-    "copywriting": "direct-response-copy",
-    "content-strategy": "keyword-research",
-    "social-content": "content-atomizer",
-    "email-sequence": "email-sequences",
-    "form-cro": "page-cro",
-    "popup-cro": "page-cro",
-    "signup-flow-cro": "conversion-flow-cro",
-    "onboarding-cro": "conversion-flow-cro",
-    "paywall-upgrade-cro": "conversion-flow-cro",
-    "site-architecture": "seo-audit",
-    "schema-markup": "seo-audit",
-    "cold-email": "direct-response-copy",
-    "copy-editing": "direct-response-copy",
-    "programmatic-seo": "seo-content",
-    "marketing-ideas": "brainstorm",
+    "/for/ pages": "seo-machine",
+    "ad-creative": "creative",
+    "alternatives-pages": "competitor-alternatives",
+    "analytics": "cmo",
     "analytics-tracking": "cmo",
-    "paper-prototype": "paper-marketing",
-    "tiktok": "tiktok-slideshow",
-    "tiktok-video": "tiktok-slideshow",
-    "slideshow": "tiktok-slideshow",
-    "video-assembly": "video-content",
-    "video-render": "video-content",
-    "content-creator": "tiktok-slideshow",
-    "app-screenshots": "app-store-screenshots",
-    "ios-screenshots": "app-store-screenshots",
-    "aso-screenshots": "app-store-screenshots",
-    "store-screenshots": "app-store-screenshots",
-    "presentation": "frontend-slides",
-    "pitch-deck": "frontend-slides",
-    "html-slides": "frontend-slides",
-    "ppt-conversion": "frontend-slides",
-    "conference-slides": "frontend-slides",
-    "resend": "send-email",
-    "social-post": "typefully",
-    "content-campaign": "social-campaign",
-    "schedule-campaign": "social-campaign",
-    "pre-launch": "social-campaign",
-    "tweet": "typefully",
-    "moltbot": "agent-email-inbox",
-    "inbound-email": "resend-inbound",
-    "launch-playbook": "startup-launcher",
-    "startup-launch": "startup-launcher",
-    "directory-submissions": "startup-launcher",
-    "platform-launch": "startup-launcher",
-    "product-hunt-launch": "startup-launcher",
     "appsumo-launch": "startup-launcher",
-    "hacker-news-launch": "startup-launcher",
-    "launch-directories": "startup-launcher",
-    "ecosystem-scan": "landscape-scan",
-    "market-snapshot": "landscape-scan",
-    "market-trends": "landscape-scan",
+    "backlinks": "off-page-seo",
+    "batch-alternatives-pages": "seo-machine",
     "brand-preview": "brand-kit-playground",
-    "show-brand": "brand-kit-playground",
-    "visual-brand-preview": "brand-kit-playground",
     "brand-workbench": "brand-kit-playground",
     "build organic traffic": "seo-machine",
-    "rank in google": "seo-machine",
-    "programmatic seo playbook": "seo-machine",
-    "/for/ pages": "seo-machine",
-    "we need traffic": "seo-machine",
-    "alternatives-pages": "competitor-alternatives",
+    "cold-email": "direct-response-copy",
     "comparison-pages": "competitor-alternatives",
-    "batch-alternatives-pages": "seo-machine",
-    "seo-roadmap": "seo-machine",
-    "backlinks": "off-page-seo",
-    "off-page seo": "off-page-seo",
-    "directory submissions": "startup-launcher",
-    "directory link building": "off-page-seo",
-    "listicle placements": "off-page-seo",
-    "guest posts": "off-page-seo",
-    "outreach targets": "off-page-seo",
-    "link building": "off-page-seo",
-    "submit to directories": "startup-launcher",
-    "domain authority": "off-page-seo",
-    "exa": "exa-search",
-    "exa-web-search": "exa-search",
-    "web-search-exa": "exa-search",
-    "exa-fetch": "exa-contents",
-    "exa-crawl": "exa-contents",
-    "exa-company-research": "company-research",
-    "research-company": "company-research",
-    "exa-lead-gen": "lead-generation",
-    "lead-gen": "lead-generation",
-    "prospect-list": "lead-generation",
-    "exa-sdk": "build-with-exa",
-    "exa-api": "build-with-exa",
-    "agent-experience": "axi",
-    "agent ergonomics": "axi",
-    "gh axi": "axi",
-    "chrome axi": "axi",
-    "chrome-devtools-axi": "axi",
-    "gh-axi": "axi",
-    "toon cli": "axi",
-    "axi catalog": "axi",
-    "prefer mcp": "axi",
-    "analytics": "cmo",
+    "conference-slides": "frontend-slides",
+    "content-campaign": "social-campaign",
+    "content-creator": "video-content",
+    "content-strategy": "keyword-research",
+    "copy-editing": "direct-response-copy",
+    "copywriting": "direct-response-copy",
     "cro": "page-cro",
+    "directory link building": "off-page-seo",
+    "directory submissions": "startup-launcher",
+    "directory-submissions": "startup-launcher",
+    "domain authority": "off-page-seo",
+    "ecosystem-scan": "landscape-scan",
+    "email-sequence": "email-sequences",
     "emails": "email-sequences",
+    "exa": "competitive-intel",
+    "exa-company-research": "competitive-intel",
+    "exa-crawl": "competitive-intel",
+    "exa-fetch": "competitive-intel",
+    "exa-lead-gen": "lead-generation",
+    "exa-web-search": "competitive-intel",
+    "form-cro": "page-cro",
     "free-tools": "free-tool-strategy",
+    "guest posts": "off-page-seo",
+    "hacker-news-launch": "startup-launcher",
+    "html-slides": "frontend-slides",
     "launch": "launch-strategy",
-    "onboarding": "conversion-flow-cro",
-    "paywalls": "conversion-flow-cro",
-    "popups": "page-cro",
-    "pricing": "pricing-strategy",
-    "referrals": "referral-program",
-    "schema": "seo-audit",
-    "signup": "conversion-flow-cro",
-    "social": "content-atomizer",
-    "ad-creative": "creative",
+    "launch-directories": "startup-launcher",
+    "launch-playbook": "startup-launcher",
+    "lead-gen": "lead-generation",
     "lead-magnets": "lead-magnet",
-    "link-building": "off-page-seo"
+    "link building": "off-page-seo",
+    "link-building": "off-page-seo",
+    "listicle placements": "off-page-seo",
+    "market-snapshot": "landscape-scan",
+    "market-trends": "landscape-scan",
+    "marketing-ideas": "cmo",
+    "off-page seo": "off-page-seo",
+    "onboarding": "conversion-flow-cro",
+    "onboarding-cro": "conversion-flow-cro",
+    "outreach targets": "off-page-seo",
+    "paper-prototype": "creative",
+    "paywall-upgrade-cro": "conversion-flow-cro",
+    "paywalls": "conversion-flow-cro",
+    "pitch-deck": "frontend-slides",
+    "platform-launch": "startup-launcher",
+    "popup-cro": "page-cro",
+    "popups": "page-cro",
+    "ppt-conversion": "frontend-slides",
+    "pre-launch": "social-campaign",
+    "presentation": "frontend-slides",
+    "pricing": "pricing-strategy",
+    "product-hunt-launch": "startup-launcher",
+    "programmatic seo playbook": "seo-machine",
+    "programmatic-seo": "seo-content",
+    "prospect-list": "lead-generation",
+    "rank in google": "seo-machine",
+    "referrals": "referral-program",
+    "research-company": "competitive-intel",
+    "resend": "send-email",
+    "schedule-campaign": "social-campaign",
+    "schema": "seo-audit",
+    "schema-markup": "seo-audit",
+    "seo-roadmap": "seo-machine",
+    "show-brand": "brand-kit-playground",
+    "signup": "conversion-flow-cro",
+    "signup-flow-cro": "conversion-flow-cro",
+    "site-architecture": "seo-audit",
+    "slideshow": "video-content",
+    "social": "content-atomizer",
+    "social-content": "content-atomizer",
+    "social-post": "typefully",
+    "startup-launch": "startup-launcher",
+    "submit to directories": "startup-launcher",
+    "tiktok": "video-content",
+    "tiktok-video": "video-content",
+    "tweet": "typefully",
+    "video-assembly": "video-content",
+    "video-render": "video-content",
+    "visual-brand-preview": "brand-kit-playground",
+    "we need traffic": "seo-machine",
+    "web-search-exa": "competitive-intel"
   }
 }
