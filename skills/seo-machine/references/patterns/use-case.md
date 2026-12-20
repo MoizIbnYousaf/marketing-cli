@@ -107,3 +107,5 @@ Reply-social repo:
 - Routing: `get 'for/:slug', to: 'marketing#for_show'`
 - Component: `app/frontend/components/ForLayout.tsx`
 - The `/for/agencies` page is the gold-standard reference — TP 34k on KD 9 was the proof-of-concept that validated this pattern.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

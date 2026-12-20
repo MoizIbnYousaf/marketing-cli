@@ -1,7 +1,6 @@
 ---
 name: churn-prevention
-description: |
-  Designs cancel flow UX, dunning email sequences, win-back campaigns, and retention triggers. Covers the full churn prevention lifecycle from early warning signals to 90-day win-back. Use when someone mentions 'churn', 'retention', 'cancel flow', 'dunning', 'win-back', 'users leaving', 'reducing churn', 'keep users', 'customers canceling', 'payment failed', 'failed payments', 'losing subscribers', 'customer retention', or wants to prevent customers from leaving. Even if they just say 'people keep canceling' or 'how do I keep users' — this is the skill. Handles both voluntary churn (unhappy users) and involuntary churn (failed payments). Use this whenever subscription retention is the goal.
+description: "Designs cancel flow UX, dunning email sequences, win-back campaigns, and retention triggers. Covers the full churn prevention lifecycle from early warning signals to 90-day win-back."
 allowed-tools: []
 ---
 
@@ -303,4 +302,4 @@ See `references/cancel-flow-patterns.md` for business-type segmentation and comp
 - [ ] Pause option available as cancel alternative
 - [ ] Cancel path is always completable — no dead ends or hidden buttons
 - [ ] Copy matches brand voice (if voice-profile.md exists)
-- [ ] Compliance considerations noted (FTC click-to-cancel, GDPR data retention)
+- [ ] Compliance considerations noted (ROSCA 15 U.S.C. § 8403, applicable state automatic renewal laws (ARLs), GDPR data retention; note that the FTC 2024 Click-to-Cancel rule was vacated in July 2025 and withdrawn Feb 2026)

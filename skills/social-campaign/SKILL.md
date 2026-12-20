@@ -1,18 +1,6 @@
 ---
 name: social-campaign
-description: >
-  End-to-end social content campaign pipeline. Takes a marketing goal and produces
-  scheduled, on-brand social posts with visuals across postiz-supported platforms,
-  while keeping Typefully for X/thread specialist flows and fallback coverage.
-  Chains: CMO strategy, content writing with voice calibration, AI slop audit,
-  selective Paper MCP visual design, and routed scheduling via postiz or Typefully.
-  Each phase has a
-  human gate. Use this skill whenever someone wants to plan and execute a batch of
-  social posts — not just one-off tweets. Triggers include: "social campaign",
-  "schedule posts", "pre-launch content", "content calendar", "social content pipeline",
-  "build up content", "I need social media content for my launch", "help me build
-  social presence", "plan a week of posts", "batch social content", "social media
-  strategy", or any request involving multiple scheduled posts with optional visuals.
+description: "End-to-end social content campaign pipeline. Takes a marketing goal and produces scheduled, on-brand social posts with visuals across postiz-supported platforms, while keeping Typefully for X/thread specialist flows and fallback coverage. Chains: CMO strategy, content writing with voice calibration, AI slop audit, selective visual creation via image-gen or creative, and routed scheduling via postiz or Typefully. Each phase has a human gate."
 allowed-tools:
   - Bash(mktg status *)
   - Bash(*/typefully.js *)
@@ -42,7 +30,7 @@ Each phase is an independent block. This orchestrator is one recipe that combine
 Phase 1: STRATEGY   — Plan content calendar with themes, timing, platform mix
 Phase 2: WRITE      — Draft posts calibrated to real voice (not brand doc voice)
 Phase 3: REVIEW     — AI slop audit + voice calibration against published posts
-Phase 4: DESIGN     — Selective visual creation in Paper MCP (not every post)
+Phase 4: DESIGN     — Selective visual creation via image-gen or creative (not every post)
 Phase 5: SCHEDULE   — Route each post to postiz first, with Typefully as the X/thread specialist and fallback
 ```
 
@@ -184,7 +172,7 @@ Compare each post against the published posts from Phase 2's calibration:
 
 Selective visual creation. NOT every post gets an image — text-only posts feel more authentic for personal observations and hot takes.
 
-For the full decision framework (which posts get images), image types, Paper MCP steps, and design system specs, see `references/paper-mcp-workflow.md`.
+For X ranking mechanics and post formatting, see `references/x-algorithm.md`. For selective visual creation, use `image-gen` (real/code-built UI screenshots only, no fake AI UI) or `creative` (ad concepts and HTML review sheets).
 
 **Quick decision rule:** Comparisons, processes, data, and announcements get images. Personal takes, vents, and builder updates stay text-only.
 
@@ -348,11 +336,11 @@ status: draft | approved | scheduled | published
 | Integration | Required? | Check |
 |-------------|-----------|-------|
 | Typefully API key | Yes | `typefully.js config:show` |
-| Paper MCP | Only if images needed | `mcp__paper__get_basic_info()` |
+| Visual generation | Only if images needed | `image-gen` or `creative` |
 | Brand files | Recommended | `mktg status --json` |
 
 If Typefully is not configured, guide setup before Phase 5.
-If Paper MCP is not available, skip Phase 4 (text-only campaign).
+If image generation is not configured, skip Phase 4 (text-only campaign).
 
 ## Reusable Blocks
 

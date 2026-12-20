@@ -37,26 +37,27 @@ Commands:
   doctor     Health checks + skill updates (--fix to auto-remediate)
   plan       Execution loop — prioritized task queue from project state
   status     Project marketing state snapshot
-  setup      Install a Claude Code SessionStart hook that injects mktg status into every session
-  dashboard  JSON command-center (snapshot, plan, outputs, publish, system, compete, action); UI via mktg studio
+  setup      Install host integration hooks (Claude Code, Codex, Antigravity)
   catalog    Upstream catalog registry (list, info, sync, status, add)
   list       Show available skills
   update     Force-update skills
   schema     Introspect CLI commands and output shapes
   skill      Skill lifecycle management (info, validate, graph, check, register)
-  brand      Brand memory management (export, import, freshness)
+  brand      Brand memory management (export, import, freshness, refs, evidence)
   run        Load a skill and log execution
   route      Score a free-text ask against skill routing triggers
   seo        OpenSEO project link / keyword sync / status
   release    Version bump + changelog + git tag (+ optional publish)
   transcribe Audio/video → transcript via whisper.cpp (YouTube, TikTok, podcasts, local files)
+  media      Video delivery hygiene via ffprobe/ffmpeg (probe, check, encode)
+  email      Versioned HTML email templates and local viewport preview (new, save, list, versions, preview)
   context    Brand context compiler — token-budgeted JSON artifact
   publish    Distribution pipeline — push content to platforms
   compete    Competitor change monitor — detect changes, route to skills
   studio     Launch the mktg-studio dashboard (Bun API + Next.js UI)
   verify     Orchestrated test-suite runner across the mktgmono ecosystem (dry-run planning + live execution)
   ship-check Aggregated go/no-go 🟢/🟡/🔴 verdict across all ecosystem surfaces (wraps verify + git + typecheck + doctor)
-  cmo        Invoke /cmo via headless Claude Code subprocess — returns structured CmoResponse for agent consumption
+  cmo        Invoke /cmo via headless runner (--runner claude|codex|agy|auto) — returns structured CmoResponse
 
 Flags:
   --json           Machine-readable JSON output (compact single-line by default)

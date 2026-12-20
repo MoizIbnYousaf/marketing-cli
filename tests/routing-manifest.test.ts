@@ -22,7 +22,6 @@ const SKILLS_WITH_ROUTING = [
   "positioning-angles",
   "audience-research",
   "competitive-intel",
-  "brainstorm",
   "keyword-research",
   "seo-content",
   "direct-response-copy",

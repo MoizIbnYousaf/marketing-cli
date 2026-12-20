@@ -37,3 +37,5 @@ Prepare source-gap briefs with target page, stale/missing claim, evidence, and s
 Every executed item records finding ID, files changed, diff/commit reference, hypothesis, deploy date if known, expected observable effect, and earliest reasonable remeasurement date. This supports learning without pretending correlation proves causality.
 
 Reference implementation paths: `skills/seo-audit/references/schema-templates.md`, `skills/competitor-alternatives/SKILL.md`, and `skills/off-page-seo/SKILL.md` own the downstream execution patterns.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

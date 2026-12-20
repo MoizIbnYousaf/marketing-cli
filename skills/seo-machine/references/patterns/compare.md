@@ -103,3 +103,5 @@ Reply-social repo:
 - Routing: `get 'compare/:slug', to: 'marketing#compare_show'`
 - Component: `app/frontend/components/ComparisonLayout.tsx`
 - Phase 3 PR (`#425`) is the proof-of-concept ship.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

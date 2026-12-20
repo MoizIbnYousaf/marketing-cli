@@ -18,9 +18,10 @@ const HOOK_MARKER = "mktg status";
 
 export const schema: CommandSchema = {
   name: "setup",
-  description: "Install a Claude Code SessionStart hook that runs `mktg status` so every session starts with live marketing context",
+  description: "Install a SessionStart hook that runs `mktg status` so every session starts with live marketing context (--host claude|codex|antigravity|all)",
   flags: [
-    { name: "--global", type: "boolean", required: false, default: false, description: "Write to ~/.claude/settings.json instead of ./.claude/settings.json" },
+    { name: "--global", type: "boolean", required: false, default: false, description: "Write to global host config instead of project config" },
+    { name: "--host", type: "string", required: false, default: "claude", description: "Target host: claude | codex | antigravity | all" },
   ],
   output: {
     "installed": "boolean — hook is present after this run (true even when nothing changed)",
@@ -97,7 +98,34 @@ export const mergeSessionStartHook = (settings: Settings): { settings: Settings;
   return { settings: { ...settings, hooks: { ...hooks, [HOOK_EVENT]: groups } }, changed };
 };
 
+export type HostTarget = "claude" | "codex" | "antigravity" | "all";
+const VALID_HOSTS = new Set<HostTarget>(["claude", "codex", "antigravity", "all"]);
+
+const resolveHostTarget = (args: readonly string[]): HostTarget | null => {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--host" && args[i + 1]) {
+      const v = args[i + 1]! as HostTarget;
+      return VALID_HOSTS.has(v) ? v : null;
+    }
+    if (a.startsWith("--host=")) {
+      const v = a.slice("--host=".length) as HostTarget;
+      return VALID_HOSTS.has(v) ? v : null;
+    }
+  }
+  return "claude";
+};
+
 export const handler: CommandHandler<SetupResult> = async (args, flags) => {
+  const host = resolveHostTarget(args);
+  if (!host) {
+    return err("INVALID_HOST", "Invalid --host value. Use claude, codex, antigravity, or all.", [
+      "mktg setup --host claude --json",
+      "mktg setup --host codex --json",
+      "mktg setup --host antigravity --json",
+      "mktg setup --host all --json",
+    ], 2);
+  }
   const global = hasFlag(args, "--global");
   const scope = global ? "global" : "project";
   const path = resolveSettingsPath(flags.cwd, global);
@@ -110,19 +138,25 @@ export const handler: CommandHandler<SetupResult> = async (args, flags) => {
     ], 2);
   }
 
-  const { settings, changed } = mergeSessionStartHook(read.settings);
+  const shouldWriteClaude = host === "claude" || host === "all";
+  const { settings, changed } = shouldWriteClaude
+    ? mergeSessionStartHook(read.settings)
+    : { settings: read.settings, changed: false };
 
-  if (changed && !flags.dryRun) {
+  if (shouldWriteClaude && changed && !flags.dryRun) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
   }
 
-  const result: SetupResult = {
+  const hostTargets = host === "all" ? ["claude", "codex", "antigravity"] : [host];
+  const result: SetupResult & { host: HostTarget; hostTargets: string[] } = {
     installed: true,
     changed,
     dryRun: flags.dryRun,
     scope,
     path,
+    host,
+    hostTargets,
     hook: { event: HOOK_EVENT, command: HOOK_COMMAND },
     settings,
   };

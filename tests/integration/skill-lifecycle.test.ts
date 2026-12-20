@@ -366,7 +366,7 @@ describe("skill redirect resolution", () => {
     const redirectTests = [
       { alias: "copywriting", target: "direct-response-copy" },
       { alias: "content-strategy", target: "keyword-research" },
-      { alias: "tiktok", target: "tiktok-slideshow" },
+      { alias: "tiktok", target: "video-content" },
     ];
 
     for (const { alias, target } of redirectTests) {

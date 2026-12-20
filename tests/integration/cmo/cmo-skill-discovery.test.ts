@@ -126,11 +126,9 @@ describe("CMO can filter skills by category", () => {
     expect(foundation).toContain("positioning-angles");
   });
 
-  test("creative category has creative, paper-marketing, slideshow-script, video-content", () => {
+  test("creative category has creative, video-content", () => {
     const creative = skills.filter(s => s.category === "creative").map(s => s.name);
     expect(creative).toContain("creative");
-    expect(creative).toContain("paper-marketing");
-    expect(creative).toContain("slideshow-script");
     expect(creative).toContain("video-content");
   });
 });
@@ -151,9 +149,8 @@ describe("CMO can route by execution layer", () => {
     expect(foundation).toContain("audience-research");
   });
 
-  test("orchestrator layer has tiktok-slideshow, social-campaign", () => {
+  test("orchestrator layer has social-campaign", () => {
     const orchestrators = skills.filter(s => s.layer === "orchestrator").map(s => s.name);
-    expect(orchestrators).toContain("tiktok-slideshow");
     expect(orchestrators).toContain("social-campaign");
   });
 

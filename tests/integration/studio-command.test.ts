@@ -15,7 +15,7 @@ const CLI_ENTRY = join(REPO_ROOT, "src/cli.ts");
 
 // Absolute path to bun so we can invoke the CLI even when we scrub PATH in
 // tests that exercise the MISSING_DEPENDENCY branch.
-const BUN_BIN = Bun.which("bun") ?? "bun";
+const BUN_BIN = process.execPath;
 
 // Build a PATH that deliberately omits mktg-studio. We keep /usr/bin and /bin
 // so routine shell tooling works if the child needs it, but neither contains

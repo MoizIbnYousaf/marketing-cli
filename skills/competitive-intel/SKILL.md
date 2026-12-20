@@ -1,15 +1,6 @@
 ---
 name: competitive-intel
-description: >
-  Research and analyze competitors to find positioning gaps and strategic
-  opportunities. Use this skill whenever the user mentions competitors,
-  competitive analysis, competitor teardown, market landscape, 'who else does
-  this', 'how are we different', or competitor research. Also trigger when the
-  user is entering a new market, when positioning feels weak or generic, when
-  preparing for a launch, when any downstream skill needs competitors.md but it
-  doesn't exist, or when the user asks about differentiation or market gaps.
-  Even if the user just names a competitor casually ('what does X do?'), this
-  skill likely applies. Three modes: Quick Scan, Deep Teardown, Gap Finder.
+description: "Research and analyze competitors to find positioning gaps and strategic opportunities. Use this skill whenever the user mentions competitors, competitive analysis, competitor teardown, market landscape, 'who else does this', 'how are we different', or competitor research."
 ---
 
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
@@ -426,3 +417,7 @@ After delivering the competitive intel:
 - Always check `--cwd` context if provided  -  the working directory determines which brand/ to read and write.
 - If Exa is unavailable, follow the web search fallback section above - the skill still produces useful output from user knowledge and brand files.
 - Focus on messaging and positioning, not feature-by-feature comparisons  -  feature tables are commodity analysis anyone can build. Messaging-level competitive intel is what drives differentiation and is much harder to find elsewhere.
+
+## Exa & Evidence Pack Workflow
+
+See `references/exa.md` for semantic search/contents discovery via Exa MCP or API. Store structured competitor evidence in `brand/research/<slug>/` (`sources.csv`, `evidence.csv`, `findings.md`, `gaps.md`) and avoid double-counting identical syndicated claims. Run a blind review check on disputed competitor pricing or capability claims before updating `brand/competitors.md`.

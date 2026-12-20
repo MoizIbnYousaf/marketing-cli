@@ -4,7 +4,7 @@
 
 ## Driver/Dashboard Contract
 
-- **Driver:** /cmo (Claude Code) runs in the user's terminal. It reads brand/ files, executes the 75 marketing skills, and calls the studio's HTTP API (POST `/api/activity/log`, `/api/navigate`, `/api/toast`, `/api/brand/refresh`, etc.) to keep the dashboard in sync.
+- **Driver:** /cmo (Claude Code) runs in the user's terminal. It reads brand/ files, executes the 46 marketing skills, and calls the studio's HTTP API (POST `/api/activity/log`, `/api/navigate`, `/api/toast`, `/api/brand/refresh`, etc.) to keep the dashboard in sync.
 - **Dashboard:** Next.js + Bun server. Subscribes to `/api/events` (SSE) for live updates. Renders primary surfaces (Pulse, Signals, Publish, Brand, Settings) + a right-hand Activity panel that shows the /cmo activity stream. Trend radar is a Signals mode; Audience summary and next actions live on Pulse.
 - **Activity panel:** Replaces the old chat slot. Lists skill runs, brand writes, publishes, navigates, and toasts  -  a live log of what /cmo is doing.
 - **AGPL firewall:** Never import `@postiz/*`. Raw fetch only over the network boundary.
@@ -115,7 +115,7 @@ This project follows the same agent-native contract as mktg itself:
 ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────────────┐
 │ Next.js 16 │────▶│ Bun.serve │────▶│ Claude Code (local) │
 │ Dashboard │◀─SSE│ (local server) │ │ ├── /cmo skill │
-│ │ │ SQLite │ │ ├── 75 marketing skills │
+│ │ │ SQLite │ │ ├── 46 marketing skills │
 │ 5 surfaces + │ │ brand/ watcher │ │ ├── mktg CLI (--json) │
 │ Activity panel │ │ Job queue │ │ └── Postiz adapter │
 └──────────────────┘ └──────────────────┘ └──────────────────────────┘
@@ -182,7 +182,7 @@ the marketing-cli checkout
 │ └── transcribe.ts  -  whisper.cpp + yt-dlp + ffmpeg orchestration
 ├── skills/  -  76 SKILL.md files (see §Skills below)
 ├── agents/ - 7 agent .md files (see §Agents below)
-├── skills-manifest.json  -  76 skills: triggers, categories, layers, reads, writes, env_vars
+├── skills-manifest.json  -  47 skills: triggers, categories, layers, reads, writes, env_vars
 ├── agents-manifest.json - 7 agents: categories, files, reads, writes, tier
 ├── catalogs-manifest.json  -  2 catalogs (postiz, openseo): capabilities, auth, transport, license
 ├── brand/SCHEMA.md  -  schema for all 10 brand files
@@ -255,7 +255,7 @@ Rules: the marketing-cli checkoutskills/cmo/rules/ (14 files, ~1,900 lines)
 ```
 
 **What /cmo knows:**
-- Routes to any of 76 skills based on user intent + brand state
+- Routes to any of 47 skills based on user intent + brand state
 - 10 named orchestration playbooks (Full Product Launch, Content Engine, Founder Voice Rebrand, Conversion Audit, Retention Recovery, Visual Identity, Video Content, Email Infrastructure, SEO Authority Build, Newsletter Launch)
 - L0-L4 progressive enhancement ladder (what's possible at each brand completeness level)
 - Error recovery + degraded-mode playbook (what to do when integrations fail)
@@ -296,11 +296,8 @@ Manifest: the marketing-cli checkoutskills-manifest.json
 | `audience-research` | "target audience", "buyer persona", "ICP" |  -  | brand/audience.md |
 | `competitive-intel` | "competitors", "competitive analysis" |  -  | brand/competitors.md |
 | `landscape-scan` | "market landscape", "ecosystem snapshot" |  -  | brand/landscape.md |
-| `brainstorm` | "brainstorm", "I don't know", vague marketing ask | all brand/ files |  -  |
 | `create-skill` | "create a skill", "new skill", "extend playbook" |  -  | skills/<name>/SKILL.md |
-| `deepen-plan` | "deepen this plan", "add research to plan" | existing plan | enhanced plan |
 | `document-review` | "audit brand files", "review brand docs" | all brand/ files |  -  |
-| `voice-extraction` | "reverse-engineer voice", "analyze writing style" | content samples | voice analysis |
 
 ### Distribution (10 skills)
 | Skill | Triggers | Key detail |
@@ -312,22 +309,13 @@ Manifest: the marketing-cli checkoutskills-manifest.json
 | `email-sequences` | "email sequence", "nurture flow", "drip campaign" | Welcome, launch, re-engagement flows |
 | `newsletter` | "newsletter", "editorial newsletter" | Strategy + template + growth |
 | `send-email` | "send email", "transactional email" | Resend API |
-| `resend-inbound` | "inbound email", "receive emails" | Resend webhooks |
-| `agent-email-inbox` | "agent email inbox", "email for agent" | Secure inbound for AI agents |
-| `mktg-x` | tweet URL, "read this tweet", "X bookmark" | READ-ONLY X reader |
 
 ### Creative (11 skills)
 | Skill | Triggers | Key detail |
 |---|---|---|
 | `creative` | "creative brief", "ad copy", "AI image prompt" | 5 modes: product photos, video, social, talking head, brand |
-| `marketing-demo` | "product demo", "demo video" | Screenshot-stitch or Remotion |
-| `paper-marketing` | "design in paper", "marketing visuals" | Paper MCP + parallel designer agents |
-| `slideshow-script` | "slideshow script", "narrative scripts" | 5 storytelling frameworks |
 | `video-content` | "make a video", "video from slides" | 3-tier: ffmpeg Quick → Enhanced → Remotion |
-| `tiktok-slideshow` | "TikTok slideshow", "social video" | Chains slideshow-script → paper-marketing → video-content |
 | `frontend-slides` | "presentation", "pitch deck" | HTML presentations, zero deps |
-| `app-store-screenshots` | "App Store screenshots" | Next.js app with html-to-image export |
-| `visual-style` | "visual identity", "brand look" | Writes brand/creative-kit.md |
 | `image-gen` | "generate image", "brand image" | Gemini API with brand visual identity |
 | `brand-kit-playground` | "brand playground", "show brand live" | Interactive HTML brand renderer |
 
@@ -611,7 +599,7 @@ components/workspace/skill-browser/  -  skill browser + execution trigger UI
 - Port signal severity + spike detection from Convex to local TypeScript
 
 ### Phase 5: Skill Browser + Onboarding (2-3 days)
-- Skill browser: `mktg list --json` → browse all 76 skills, one-click trigger
+- Skill browser: `mktg list --json` → browse all 47 skills, one-click trigger
 - Execution progress: running → result → files changed
 - Onboarding: detect fresh install (mktg status → needs-setup) → wizard → mktg init → foundation skills
 - First-run "wow moment": Pulse, Signals, Publish, Brand, and Settings populate as foundation skills complete
@@ -631,7 +619,7 @@ components/workspace/skill-browser/  -  skill browser + execution trigger UI
 >
 > **Dashboard layer (this repo)**: 5 workspace tabs (Pulse, Signals, Publish, Brand, Settings), Activity panel, signal severity scoring. Local-first  -  no cloud dependencies.
 >
-> **mktg** is the marketing brain  -  76 skills, /cmo orchestrator (2,400 lines of routing knowledge), brand memory (10 files that compound), upstream catalogs. This is the engine. Everything runs through `mktg --json` for infrastructure and /cmo for intelligence.
+> **mktg** is the marketing brain  -  47 skills, /cmo orchestrator (2,400 lines of routing knowledge), brand memory (10 files that compound), upstream catalogs. This is the engine. Everything runs through `mktg --json` for infrastructure and /cmo for intelligence.
 >
 > **postiz** is the distribution layer  -  30+ social providers via REST API. AGPL-firewalled. Call it, never fork it.
 >

@@ -159,9 +159,9 @@ describe("run --strict + rich prerequisites", () => {
     expect(exitCode).toBe(0);
   });
 
-  test("offline skill (brainstorm) stays exit 0 with empty envs under --strict", async () => {
+  test("offline skill (marketing-brief) stays exit 0 with empty envs under --strict", async () => {
     const { exitCode } = await run(
-      ["run", "brainstorm", "--strict", "--json", "--cwd", tmpDir],
+      ["run", "create-skill", "--strict", "--json", "--cwd", tmpDir],
       { POSTIZ_API_KEY: undefined, POSTIZ_API_BASE: undefined, EXA_API_KEY: undefined, FIRECRAWL_API_KEY: undefined },
     );
     expect(exitCode).toBe(0);
@@ -169,7 +169,7 @@ describe("run --strict + rich prerequisites", () => {
 
   test("skill with missing CLI tool reports it in missing.tools with doctor-identical hint", async () => {
     // firecrawl CLI is not installed in this environment
-    const { stdout, exitCode } = await run(["run", "firecrawl", "--json", "--cwd", tmpDir], { FIRECRAWL_API_KEY: "k" });
+    const { stdout, exitCode } = await run(["run", "openseo", "--json", "--cwd", tmpDir], { FIRECRAWL_API_KEY: "k" });
     expect(exitCode).toBe(0);
     const parsed = JSON.parse(stdout);
     if (parsed.prerequisites.missing.tools.includes("firecrawl")) {

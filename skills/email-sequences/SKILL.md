@@ -1,7 +1,6 @@
 ---
 name: email-sequences
-description: |
-  Build automated email flows that nurture, convert, and retain. Creates complete sequences for welcome, nurture, launch, re-engagement, and onboarding with subject lines, body copy, timing, and A/B test plans. Use when someone needs email automation, a drip campaign, welcome series, launch emails, post-purchase emails, abandoned cart recovery, or says 'email sequence', 'drip campaign', 'welcome series', 'onboarding emails', 'nurture flow', 'automated emails', 'email marketing', 'retention emails', or 'lifecycle emails'. Even if they just say 'set up emails' or 'email strategy' without specifying 'sequence', this is likely the right skill. Includes deliverability rules and spam avoidance.
+description: "Build automated email flows that nurture, convert, and retain. Creates complete sequences for welcome, nurture, launch, re-engagement, and onboarding with subject lines, body copy, timing, and A/B test plans."
 category: distribution
 tier: must-have
 reads:
@@ -383,3 +382,13 @@ Real emails use contractions, vary paragraph length, have opinions, and sound li
 - **newsletter**: Ongoing email content (not automated sequences)
 - **direct-response-copy**: Copy principles for high-converting emails
 - **launch-strategy**: Launch sequence aligns with broader launch plan
+
+## Campaign Email QA Gate
+
+Before approving or sending any email draft:
+1. **3 reader-state questions:** Why now? What verified prior action put them here? What is the single next step?
+2. **Real-asset-first check:** Use real links, logos, and screenshots; never leave broken placeholder images.
+3. **Images-off CTA test:** Ensure the primary message and CTA still read clearly when images are blocked.
+4. **Promise-integrity check:** Verify the subject line and preheader match what the body actually delivers.
+5. **Local preview & versioning:** Manage immutable HTML snapshots with `mktg email new|save|list|versions` and run `mktg email preview` (layout approximation only, not Gmail/Outlook rendering certification).
+6. Keep QA notes outside the HTML payload shipped to recipients.

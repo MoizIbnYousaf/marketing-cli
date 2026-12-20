@@ -1,6 +1,6 @@
 ---
 name: direct-response-copy
-description: "Write copy that converts. Use when writing landing pages, emails, sales copy, headlines, CTAs, social posts, cold emails, or any persuasive text. Triggers on 'copy', 'copywriting', 'sales copy', 'landing page copy', 'cold email', 'headlines', 'write me a page', 'make this convert', 'rewrite this copy', or any request involving persuasive writing. Three modes: Generate (write from scratch), Edit (improve existing copy with Seven Sweeps), Cold Email (outbound sequences). If someone has text that needs to sell harder, this is the skill."
+description: "Write copy that converts. Use when writing landing pages, emails, sales copy, headlines, CTAs, social posts, cold emails, or any persuasive text. Triggers on 'copy', 'copywriting', 'sales copy', 'landing page copy', 'cold email', 'headlines', 'write me a page', 'make this convert', 'rewrite this copy', or any request involving persuasive writing."
 category: copy-content
 tier: must-have
 reads:
@@ -31,6 +31,8 @@ triggers:
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
 
 # Direct Response Copy
+
+> **FTC Substantiation Rule:** Never invent customer metrics, conversion lifts, testimonials, or case-study numbers in draft copy or templates. Use explicit `[NEED: <specific proof, source, and measurement period>]` placeholders wherever a quantitative claim requires real evidence.
 
 Here's what separates copy that converts from copy that just exists: the good stuff sounds like a person talking to you. Not a marketing team. Not a guru. Not a robot. A person who figured something out and wants to share it.
 

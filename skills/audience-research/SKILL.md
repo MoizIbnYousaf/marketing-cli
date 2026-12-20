@@ -1,16 +1,6 @@
 ---
 name: audience-research
-description: >
-  Build detailed buyer personas and audience profiles from research. Use this
-  skill whenever the user mentions audience, buyer persona, ideal customer,
-  target market, ICP, watering holes, 'who am I selling to', customer research,
-  or audience profile. Also use when content feels unfocused or generic (that's
-  an audience problem), when conversion is low because messaging doesn't
-  resonate, when starting any new project (audience should be first), or when
-  any downstream skill needs audience.md but it doesn't exist yet. Even if the
-  user doesn't explicitly ask for audience research, trigger this if they're
-  writing copy or building a landing page without a clear audience defined.
-  Three approaches: Quick Profile, Persona Build, Community Mining.
+description: "Build detailed buyer personas and audience profiles from research. Use this skill whenever the user mentions audience, buyer persona, ideal customer, target market, ICP, watering holes, 'who am I selling to', customer research, or audience profile."
 ---
 
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
@@ -406,3 +396,11 @@ After delivering the audience profile:
 - Never write audience data from one project into another project's brand/  -  audience profiles are project-specific. Cross-contamination means one project's strategy infects another.
 - Always check `--cwd` context if provided  -  the working directory determines which brand/ to read and write.
 - If Exa is unavailable, skip web research steps and note the limitation - the skill still produces useful output at L0-L2, just without verified watering holes and real quotes.
+
+## Evidence Pack Structure
+
+Store multi-source research under `brand/research/<slug>/` using four tables:
+- `sources.csv` (`source_id,url_or_path,retrieved_at,type,reliability`)
+- `evidence.csv` (`evidence_id,source_id,tag,quote_or_metric,denominator,period`) where `tag` is `Documented`, `Observed`, or `Inferred`
+- `findings.md` (synthesized insights with evidence IDs; prevent double-counting overlapping sources)
+- `gaps.md` (open questions and claims needing independent blind review before synthesis)

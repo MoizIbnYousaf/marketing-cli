@@ -182,7 +182,7 @@ describe("Redirect validation", () => {
     expect(manifest.redirects["copywriting"]).toBe("direct-response-copy");
     expect(manifest.redirects["content-strategy"]).toBe("keyword-research");
     expect(manifest.redirects["social-content"]).toBe("content-atomizer");
-    expect(manifest.redirects["marketing-ideas"]).toBe("brainstorm");
+    expect(manifest.redirects["marketing-ideas"]).toBe("cmo");
   });
 
   // marketingskills v2.0 renamed its skills (README "Full rename map"). Each

@@ -1,6 +1,6 @@
 ---
 name: send-email
-description: Use when sending transactional emails (welcome messages, order confirmations, password resets, receipts), notifications, or bulk emails via Resend API. Triggers on "send email", "transactional email", "welcome email", "Resend API", "password reset email", "order confirmation", "receipt email", "notification email", "bulk email send".
+description: "Use when sending transactional emails (welcome messages, order confirmations, password resets, receipts), notifications, or bulk emails via Resend API. Triggers on \"send email\", \"transactional email\", \"welcome email\", \"Resend API\", \"password reset email\", \"order confirmation\", \"receipt email\", \"notification email\", \"bulk email send\"."
 category: distribution
 layer: distribution
 tier: must-have

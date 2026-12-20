@@ -106,3 +106,5 @@ Render in the page component, not the layout. One JSON-LD `<Script>` per schema 
 - **Metadata is per-route, not per-layout.** Each `page.tsx` must export `generateMetadata` (or static `metadata`).
 - **Canonical URLs need explicit setting** via `metadata.alternates.canonical`. Next does NOT auto-emit canonical tags.
 - **OG images** — co-locate `opengraph-image.tsx` next to the page if you want dynamic OG via Next's image generation. Otherwise reference a static image URL in `openGraph.images`.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

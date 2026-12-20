@@ -164,7 +164,7 @@ describe("E2E: redirect resolution end-to-end", () => {
     const redirectPairs = [
       ["copywriting", "direct-response-copy"],
       ["content-strategy", "keyword-research"],
-      ["tiktok", "tiktok-slideshow"],
+      ["tiktok", "video-content"],
     ];
 
     for (const [alias, target] of redirectPairs) {

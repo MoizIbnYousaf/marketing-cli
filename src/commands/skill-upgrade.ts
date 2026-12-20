@@ -309,7 +309,7 @@ export const handler: CommandHandler<SkillUpgradeResult> = async (args, flags) =
   if (!(await fileExists(upstreamJsonPath))) {
     return notFound(`upstream.json for skill '${skillName}'`, [
       `Looked at: ${upstreamJsonPath}`,
-      "This command only operates on skills with a provenance manifest from /mktg-steal",
+      "This command only operates on skills with an upstream.json provenance manifest",
       "mktg skill check-upstream --all --json to see which skills carry upstream.json",
     ]);
   }

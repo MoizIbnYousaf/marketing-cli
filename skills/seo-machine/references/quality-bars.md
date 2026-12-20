@@ -97,3 +97,5 @@ A failing gate is information, not blame. Often it surfaces:
 - A schema helper that didn't fire (existing helper has a bug)
 
 Fix the root cause; don't paper over it.
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

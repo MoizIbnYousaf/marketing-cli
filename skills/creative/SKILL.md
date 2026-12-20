@@ -1,7 +1,6 @@
 ---
 name: creative
-description: |
-  Generate visual asset briefs, ad copy variants, AI image prompts, video scripts, and storyboards. Full creative production system with 5 specialized modes: product photos, product video, social graphics, talking heads, and ad creative. Make sure to use this skill whenever the user mentions any visual or creative marketing need — ad creative, image prompts, video scripts, thumbnails, banners, social graphics, product photography, storyboards, or marketing visuals of any kind. Even if they just say 'I need images for my campaign' or 'make something visual', this is the skill. Owns thumbnail and banner briefs plus the creative direction. Includes platform-specific dimensions, AI anti-slop techniques, and Remotion composition templates. For rendering the actual image file, see /image-gen; for AI-generated marketing/brand videos, see /higgsfield-generate; for stitching slides into an MP4, see /video-content.
+description: "Generate visual asset briefs, ad copy variants, AI image prompts, video scripts, and storyboards. Full creative production system with 5 specialized modes: product photos, product video, social graphics, talking heads, and ad creative."
 category: creative
 tier: nice-to-have
 reads:
@@ -360,5 +359,6 @@ response = client.models.generate_content(
 - **content-atomizer**: Generates content that needs creative assets
 - **launch-strategy**: Creative assets for launch campaigns
 - **seo-content**: Blog hero images and OG images
-- **paper-marketing**: Visual content production in Paper MCP (design execution)
+- **image-gen**: Direct image generation and exact-asset visual production (no fake AI UI screenshots)
+- **creative-review-template.html**: Self-contained inert-JSON review sheet under `assets/creative-review-template.html`
 - **video-content**: Turn static slides into video (video assembly)

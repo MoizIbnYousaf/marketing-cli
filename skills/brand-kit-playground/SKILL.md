@@ -1,16 +1,6 @@
 ---
 name: brand-kit-playground
-description: >
-  Generate an interactive HTML brand playground that shows your brand rendered
-  live — palette, typography, logo, voice — with a social card and OG image
-  preview that updates as you tweak tokens. Opens in browser. The visual
-  approval step for the /cmo flow: /visual-style writes the brand, this skill
-  shows it. Use when the user says "show me my brand", "brand playground",
-  "preview my brand", "what does our brand look like", "visual preview",
-  "brand kit", "see my colors", "how does my brand look", or after /visual-style
-  completes and the user needs to approve the visual identity before moving to
-  content generation. Also use when someone says "I want to see it" during any
-  brand-building conversation.
+description: "Generate an interactive HTML brand playground that shows your brand rendered live: palette, typography, logo, voice: with a social card and OG image preview that updates as you tweak tokens. Opens in browser. The visual approval step for the /cmo flow: creative writes the brand, this skill shows it."
 reads:
   - brand/creative-kit.md
   - brand/voice-profile.md
@@ -20,7 +10,7 @@ writes:
   - brand/creative-kit.md
   - brand/assets.md
 depends-on:
-  - visual-style
+  - creative
 triggers:
   - brand playground
   - show me my brand

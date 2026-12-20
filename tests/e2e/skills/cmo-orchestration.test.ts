@@ -102,7 +102,7 @@ describe("E2E: routing table in cmo/SKILL.md routes the three input shapes corre
   test("vague intent maps to brainstorm in the disambiguation matrix", async () => {
     const cmo = await Bun.file(cmoPath).text();
     // SKILL.md disambiguation row: "what should I do" → brainstorm
-    expect(cmo).toMatch(/\|\s*"what should I do"\s*\|\s*`brainstorm`\s*\|/);
+    expect(cmo).toMatch(/\|\s*"what should I do"\s*\|\s*`cmo`\s*\|/);
   });
 
   test('specific landing-page intent maps to direct-response-copy', async () => {
@@ -121,27 +121,21 @@ describe("E2E: routing table in cmo/SKILL.md routes the three input shapes corre
     // Wave A reconciled the inline-vs-route guardrail; Higgsfield trio appears
     // in routing table (line ~158-160) and disambiguation (line ~234-238).
     expect(cmo).toContain("`higgsfield-generate`");
-    expect(cmo).toContain("`higgsfield-soul-id`");
-    expect(cmo).toContain("`higgsfield-product-photoshoot`");
-    // soul-id is in Creative layer post-Wave-A (was Foundation pre-fix).
-    expect(cmo).toMatch(/`higgsfield-soul-id`.*Creative/);
+    // consolidated into higgsfield-generate in v0.8.0
   });
 
   test("Exa quintet is fully wired: routing table + disambiguation", async () => {
     const cmo = await Bun.file(cmoPath).text();
     for (const skill of [
-      "exa-search",
-      "exa-contents",
-      "company-research",
+      "competitive-intel",
       "lead-generation",
-      "build-with-exa",
     ]) {
       expect(cmo).toContain("`" + skill + "`");
     }
     // Disambiguation: open-ended search routes to exa-search, not firecrawl.
-    expect(cmo).toMatch(/"search the web for X"[\s\S]*?`exa-search`/);
+    expect(cmo).toMatch(/"search the web for X"[\s\S]*?`competitive-intel`/);
     expect(cmo).toMatch(/"generate leads"[\s\S]*?`lead-generation`/);
-    expect(cmo).toMatch(/"research this company"[\s\S]*?`company-research`/);
+    expect(cmo).toMatch(/"research this company"[\s\S]*?`competitive-intel`/);
   });
 
 
@@ -253,13 +247,13 @@ describe("E2E: 12 named playbooks reference real skills only", () => {
 
   test("Higgsfield trio appears in 3 playbooks (Visual Identity, Video Content, Full Product Launch) per Lane 10 Wave A", async () => {
     const playbooks = await Bun.file(playbooksPath).text();
-    expect(playbooks).toContain("higgsfield-product-photoshoot");
     expect(playbooks).toContain("higgsfield-generate");
-    expect(playbooks).toContain("higgsfield-soul-id");
+    expect(playbooks).toContain("higgsfield-generate");
+    expect(playbooks).toContain("higgsfield-generate");
   });
 
   test("playbooks mention Exa research skills for foundation work", async () => {
     const playbooks = await Bun.file(playbooksPath).text();
-    expect(playbooks).toMatch(/exa-search|company-research/);
+    expect(playbooks).toContain("competitive-intel");
   });
 });

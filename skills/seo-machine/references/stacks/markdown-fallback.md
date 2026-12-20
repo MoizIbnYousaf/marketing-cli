@@ -179,3 +179,5 @@ urls:
 - [ ] User's build step ran successfully (rebuild + verify HTML output)
 - [ ] HTML output: `grep -c '<h1' build-output/alternatives/<slug>/index.html` — must be >0
 - [ ] `docs/seo-machine.md` tracker row updated in same commit
+
+> Note (Schema status): Google retired HowTo rich results (Sept 2023) and stopped FAQPage rich results (May 2026). Use FAQPage/HowTo only for semantic labeling of visible content, never promise SERP rich results.

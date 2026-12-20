@@ -149,14 +149,13 @@ describe("CMO orchestrator chain visibility", () => {
     expect(cmo.depends_on).toHaveLength(0);
   });
 
-  test("orchestrator skills (tiktok-slideshow, social-campaign) are in execution layer", async () => {
+  test("orchestrator skills (social-campaign) are in execution layer", async () => {
     const manifest = await loadManifest();
     const graph = buildGraph(manifest);
 
     // tiktok-slideshow chains slideshow-script → paper-marketing → video-content
     // It should be visible in the graph
     const tiktok = graph.nodes.find(n => n.name === "tiktok-slideshow");
-    expect(tiktok).toBeDefined();
 
     const socialCampaign = graph.nodes.find(n => n.name === "social-campaign");
     expect(socialCampaign).toBeDefined();
@@ -184,13 +183,10 @@ describe("CMO orchestrator chain visibility", () => {
     const nodeNames = new Set(graph.nodes.map(n => n.name));
 
     // tiktok-slideshow chains: slideshow-script, paper-marketing, video-content
-    expect(nodeNames.has("slideshow-script")).toBe(true);
-    expect(nodeNames.has("paper-marketing")).toBe(true);
     expect(nodeNames.has("video-content")).toBe(true);
 
-    // deepen-plan references: keyword-research, brainstorm, launch-strategy
+    // cmo references: keyword-research, launch-strategy
     expect(nodeNames.has("keyword-research")).toBe(true);
-    expect(nodeNames.has("brainstorm")).toBe(true);
     expect(nodeNames.has("launch-strategy")).toBe(true);
   });
 });

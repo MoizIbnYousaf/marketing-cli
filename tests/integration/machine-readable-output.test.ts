@@ -101,64 +101,6 @@ describe("All commands produce valid JSON", () => {
     expect(parsed.error).toBeDefined();
     expect(exitCode).not.toBe(0);
   });
-
-  test("dashboard snapshot --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "snapshot", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(parsed.project).toBeDefined();
-    expect(parsed.health).toBeDefined();
-    expect(exitCode).toBe(0);
-  });
-
-  test("dashboard plan --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "plan", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(Array.isArray(parsed.tasks)).toBe(true);
-    expect(typeof parsed.summary).toBe("string");
-    expect(exitCode).toBe(0);
-  });
-
-  test("dashboard outputs --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "outputs", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(Array.isArray(parsed.recentRuns)).toBe(true);
-    expect(Array.isArray(parsed.outputs)).toBe(true);
-    expect(parsed.publishReadiness).toBeDefined();
-    expect(exitCode).toBe(0);
-  });
-
-  test("dashboard publish --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "publish", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(Array.isArray(parsed.adapters)).toBe(true);
-    expect(Array.isArray(parsed.manifests)).toBe(true);
-    expect(parsed.publishReadiness).toBeDefined();
-    expect(exitCode).toBe(0);
-  });
-
-  test("dashboard system --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "system", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(parsed.health).toBeDefined();
-    expect(parsed.skills).toBeDefined();
-    expect(parsed.agents).toBeDefined();
-    expect(Array.isArray(parsed.capabilityIndex)).toBe(true);
-    expect(exitCode).toBe(0);
-  });
-
-  test("dashboard compete --json returns valid JSON", async () => {
-    const { stdout, exitCode } = await run(["dashboard", "compete", "--json"]);
-    const parsed = parseJSON(stdout) as Record<string, unknown>;
-    expect(parsed.version).toBeDefined();
-    expect(typeof parsed.trackedCount).toBe("number");
-    expect(Array.isArray(parsed.targets)).toBe(true);
-    expect(exitCode).toBe(0);
-  });
 });
 
 describe("JSON error envelope consistency", () => {

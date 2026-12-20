@@ -61,7 +61,7 @@ Generate these for every article. Include in frontmatter.
 
 ---
 
-## HowTo Schema (Required for how-to content type)
+## HowTo Schema (Optional semantic markup; Google retired HowTo rich results Sept 2023)
 
 ```json
 {

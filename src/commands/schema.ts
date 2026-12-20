@@ -14,7 +14,7 @@ const GLOBAL_FLAGS: readonly CommandFlag[] = [
   { name: "--dry-run", type: "boolean", required: false, default: false, description: "Validate without writing files or side effects" },
   { name: "--fields", type: "string[]", required: false, default: [], description: "Select fields (comma-separated): top-level keys, dot paths (a.b.c), or item-level keys for collection responses (returns filtered array)" },
   { name: "--cwd", type: "string", required: false, default: ".", description: "Set working directory for brand/ and project detection" },
-  { name: "--input", type: "string", required: false, default: "", description: "Raw JSON payload for mutating commands (e.g. dashboard action, brand append-learning, seo link-project)" },
+  { name: "--input", type: "string", required: false, default: "", description: "Raw JSON payload for mutating commands (e.g. brand append-learning, seo link-project)" },
 ];
 
 const EXIT_CODES: Record<number, string> = {

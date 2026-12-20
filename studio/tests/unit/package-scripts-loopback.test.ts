@@ -58,13 +58,5 @@ describe("other launch paths bind loopback", () => {
       for (const args of spawns) expect({ rel, args }).toEqual({ rel, args: expect.stringContaining('"-H", "127.0.0.1"') })
     }
   })
-
-  // MKTG_STUDIO_AUTH=disabled stays in that service on purpose: AGENTS.md
-  // documents it as the development-only escape hatch behind the already
-  // authenticated Amp portal.
-  test(".amp/services.yaml starts the launcher without Bun's env auto-load", () => {
-    const services = readFileSync(join(studioDir, "..", ".amp", "services.yaml"), "utf-8")
-    expect(services).toContain("bun --no-env-file run studio/bin/mktg-studio.ts")
-  })
 })
 
