@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-No unreleased changes yet.
+### Campaign, media and installation checks
+
+- Added `mktg lint campaign` to compare actual and expected row counts, account targets, scheduled days, individual thread lengths, duplicate copy, reused time slots and local files.
+- Updated the Typefully skill to preview edits and verify saved posts. It can keep media per thread part, append channel-specific copy, reject stale drafts and profile mismatches, clear scheduled dates or plan without publishing. Scheduled edits require explicit confirmation.
+- Fixed Node module loading for the bundled Typefully script and removed the API-key preview. The adapter validates local media, uploads only raw bytes and checks prior deliveries before uploading again.
+- Added effects-only replacement and mute options, an audible-track check and real two-pass encoding. Enforced HDR conversion before SDR tagging. Encodes preserve prior output files.
+- Improved brand kit parsing for labeled bullets, tables, standalone composition guidance and working web colors. Doctor reports when the local Codex plugin cache lags the CLI.
 
 ## [0.9.0] - 2026-12-20
 

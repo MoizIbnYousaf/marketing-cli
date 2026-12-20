@@ -191,3 +191,40 @@ describe("publishTypefully (v2)", () => {
     expect(captured).toHaveLength(0);
   });
 });
+
+describe("Typefully destination checks", () => {
+  test("validates the connected company URL before a write, including numeric social set IDs", async () => {
+    const meta = { platforms: ["linkedin"], social_set_id: 87, expected_profile_url: "https://www.linkedin.com/company/example/" };
+    replies.set("GET /v2/social-sets/87", { status: 200, body: { id:87, platforms: { linkedin:{ profile_url:"https://www.linkedin.com/in/example/" } } } });
+    const rejected = await publishTypefully([social("Launch", meta)],true,false);
+    expect(rejected.failed).toBe(1);
+    expect(captured.map(c=>c.method)).toEqual(["GET"]);
+    replies.set("GET /v2/social-sets/87", { status: 200, body: { id:87, platforms: { linkedin:{ profile_url:"https://www.linkedin.com/company/example" } } } });
+    replies.set("POST /v2/social-sets/87/drafts", {status:201,body:{id:50,status:"planned"}});
+    const planned = await publishTypefully([social("Launch", {...meta,plan_at:"next-free-slot"})],true,false);
+    expect(planned.drafts).toBe(1);
+    expect(planned.published).toBe(0);
+    expect(captured.map(c=>c.method)).toEqual(["GET","GET","POST"]);
+    expect(captured[2]?.body).toMatchObject({plan_at:"next-free-slot"});
+    expect(captured[2]?.body).not.toHaveProperty("publish_at");
+    expect(captured[2]?.body).not.toHaveProperty("expected_profile_url");
+  });
+  test("a missing attachment blocks a dry run before any request",async()=>{
+    const r = await publishTypefully([social("Launch",{media_paths:["missing-photo.png"]})],false,false);
+    expect(r.failed).toBe(1);
+    expect(captured).toHaveLength(0);
+  });
+  test("two social sets and distinct media IDs cannot share a send receipt", async () => {
+    const {mkdtemp,rm}=await import("node:fs/promises");
+    const {tmpdir}=await import("node:os");
+    const {join}=await import("node:path");
+    const cwd = await mkdtemp(join(tmpdir(),"mktg-target-"));
+    try{
+      for(const id of [7,8])replies.set("POST /v2/social-sets/"+id+"/drafts",{status:201,body:{id:43,status:"draft"}});
+      const input=[[7,"a"],[8,"a"],[7,"b"],[7,"a"]].map(([set,media])=>social("Picture",{social_set_id:set,media_ids:[media]}));
+      const r=await publishTypefully(input,true,false,{cwd,campaign:"fresh"});
+      expect(r.results.map(x=>x.status)).toEqual(["draft-external","draft-external","draft-external","skipped"]);
+      expect(captured).toHaveLength(3);
+    }finally{await rm(cwd,{recursive:true,force:true});}
+  });
+});

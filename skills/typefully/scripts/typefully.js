@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const readline = require('readline');
+const edit = require('./draft-edit.cjs');
 
 // Allow overriding API base for tests / self-hosted mocks.
 const API_BASE = process.env.TYPEFULLY_API_BASE || 'https://api.typefully.com/v2';
@@ -240,7 +241,7 @@ async function apiRequest(method, endpoint, body = null, opts = {}) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(`${API_BASE}${endpoint}`, options);
+  const response = await fetch(`${API_BASE}${endpoint}`, { ...options, signal: AbortSignal.timeout(30000) });
 
   let data;
   const text = await response.text();
@@ -264,7 +265,7 @@ async function apiRequest(method, endpoint, body = null, opts = {}) {
 }
 
 function parseArgs(args, spec = {}) {
-  const result = { _positional: [] };
+  const result = Object.assign(Object.create(null), { _positional: [] });
   let i = 0;
 
   while (i < args.length) {
@@ -277,6 +278,7 @@ function parseArgs(args, spec = {}) {
     if (arg.startsWith('--')) {
       const rawKey = arg.slice(2);
       const key = rawKey === 'scratchpad' ? 'notes' : rawKey;
+      if (!/^[a-z][a-z0-9_-]*$/.test(key) || Object.hasOwn(result,key)) error('Invalid or repeated option: --' + rawKey);
       if (spec[key] === 'boolean') {
         result[key] = true;
         i++;
@@ -692,7 +694,6 @@ async function cmdConfigShow() {
   output({
     configured: true,
     active_source: result.source,
-    api_key_preview: result.key.slice(0, 8) + '...',
     default_social_set: defaultSocialSet ? {
       id: defaultSocialSet.id,
       source: defaultSocialSet.source,
@@ -802,7 +803,12 @@ async function cmdDraftsList(args) {
   const socialSetId = resolveSocialSetIdFromParsed(parsed, parsed._positional[0]);
 
   const params = new URLSearchParams();
-  params.set('limit', parsed.limit || '10');
+  const limit = Number(parsed.limit ?? '10');
+  const offset = Number(parsed.offset ?? '0');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) error('--limit must be an integer between 1 and 50');
+  if (!Number.isSafeInteger(offset) || offset < 0) error('--offset must be a non-negative integer');
+  params.set('limit', String(limit));
+  if (offset) params.set('offset', String(offset));
   if (parsed.status) params.set('status', parsed.status);
   if (parsed.tag) params.set('tag', parsed.tag);
   if (parsed.sort) params.set('order_by', parsed.sort);
@@ -851,8 +857,20 @@ async function getAllConnectedPlatforms(socialSetId) {
   return connected;
 }
 
+const commonDraftFlags = ['platform','social-set-id','social_set_id','text','file','media','title','tags','share','notes','schedule','plan','expect-profile','dry-run'];
+const createFlags = [...commonDraftFlags,'all','reply-to','community'];
+const updateFlags = [...commonDraftFlags,...Object.keys(edit.flags),'expected-updated-at'];
+function checkOptions(parsed,allowed) {
+  for (const k of Object.keys(parsed)) {
+    if (k !== '_positional' && !allowed.includes(k)) error('Unknown option --' + k);
+  }
+  if (parsed.file !== undefined && parsed.text !== undefined) error('Choose --file or --text.');
+  if (parsed['expect-profile'] !== undefined && !parsed['expect-profile'].trim()) error('An expected profile URL cannot be empty.');
+}
+
 async function cmdDraftsCreate(args) {
-  const parsed = parseArgs(args, { share: 'boolean', all: 'boolean' });
+  const parsed = parseArgs(args, { share: 'boolean', all: 'boolean', 'dry-run': 'boolean' });
+  checkOptions(parsed,createFlags);
   const socialSetId = resolveSocialSetIdFromParsed(parsed, parsed._positional[0]);
 
   // Get text content
@@ -864,7 +882,7 @@ async function cmdDraftsCreate(args) {
     text = fs.readFileSync(parsed.file, 'utf-8');
   }
 
-  if (!text) {
+  if (!text?.trim()) {
     error('--text or --file is required');
   }
 
@@ -892,6 +910,7 @@ async function cmdDraftsCreate(args) {
   }
 
   const platformList = platforms.split(',').map(p => p.trim());
+  if (!platformList.every(p => ['x','linkedin','threads','bluesky','mastodon'].includes(p))) error('Unsupported platform.');
 
   // Split text into posts (thread support)
   const posts = splitThreadText(text);
@@ -938,8 +957,10 @@ async function cmdDraftsCreate(args) {
     body.draft_title = parsed.title;
   }
 
-  if (parsed.schedule) {
-    body.publish_at = parsed.schedule;
+  Object.assign(body, edit.timing(parsed));
+  if (parsed['expect-profile']) {
+    const set = await apiRequest('GET', '/social-sets/' + socialSetId);
+    edit.assertProfile(set, socialSetId, platformList, parsed['expect-profile']);
   }
 
   if (Object.prototype.hasOwnProperty.call(parsed, 'tags')) {
@@ -954,120 +975,34 @@ async function cmdDraftsCreate(args) {
     body.scratchpad_text = parsed.notes;
   }
 
+  if (parsed['dry-run']) return output({ dryRun: true, social_set_id: socialSetId, body });
   const data = await apiRequest('POST', `/social-sets/${socialSetId}/drafts`, body);
   output(data);
 }
 
 async function cmdDraftsUpdate(args) {
-  const parsed = parseArgs(args, { append: 'boolean', share: 'boolean', 'use-default': 'boolean' });
+  const parsed = parseArgs(args, edit.flags);
+  checkOptions(parsed,updateFlags);
   const { socialSetId, draftId } = resolveDraftTargetFromParsed(parsed, 'drafts:update');
-
-  // Get text content
-  let text = parsed.text;
-  if (parsed.file) {
-    if (!fs.existsSync(parsed.file)) {
-      error(`File not found: ${parsed.file}`);
-    }
-    text = fs.readFileSync(parsed.file, 'utf-8');
+  if (!/^[1-9]\d*$/.test(socialSetId) || !/^[1-9]\d*$/.test(draftId)) error('Use numeric social set and draft IDs.');
+  const text = parsed.file ? fs.readFileSync(parsed.file, 'utf8') : parsed.text;
+  const texts = text === undefined ? undefined : splitThreadText(text).map(t => t.trim()).filter(Boolean);
+  const media = parsed.media === undefined ? undefined : parseCsvArg(parsed.media, '--media');
+  const tags = parsed.tags === undefined ? undefined : parseCsvArg(parsed.tags, '--tags');
+  const path = '/social-sets/' + socialSetId + '/drafts/' + draftId;
+  const set = parsed['expect-profile'] ? await apiRequest('GET', '/social-sets/' + socialSetId) : null;
+  const existing = await apiRequest('GET', path);
+  if (String(existing.id) !== String(draftId) || String(existing.social_set_id) !== String(socialSetId)) error('Unexpected draft identity.');
+  const { body, targets } = edit.planEdit(existing, parsed, texts, media, tags);
+  if (set) edit.assertProfile(set, socialSetId, targets, parsed['expect-profile']);
+  if (parsed['dry-run']) {
+    return output({ dryRun: true, id: existing.id, status: existing.status,
+      scheduled_date: existing.scheduled_date, updated_at: existing.updated_at, targets, body });
   }
-
-  const body = {};
-
-  if (text) {
-    // Parse media IDs
-    const mediaIds = parsed.media ? parsed.media.split(',').map(m => m.trim()) : [];
-
-    // Fetch existing draft to determine platforms (and for --append, to get posts)
-    const existing = await apiRequest('GET', `/social-sets/${socialSetId}/drafts/${draftId}`);
-
-    // Determine which platforms to update
-    let platformList;
-    if (parsed.platform) {
-      // Explicit platform(s) specified
-      platformList = parsed.platform.split(',').map(p => p.trim());
-    } else {
-      // Default to draft's existing enabled platforms
-      platformList = Object.entries(existing.platforms || {})
-        .filter(([, config]) => config.enabled)
-        .map(([platform]) => platform);
-
-      if (platformList.length === 0) {
-        // Fallback: get first connected platform for this social set
-        const defaultPlatform = await getFirstConnectedPlatform(socialSetId);
-        if (!defaultPlatform) {
-          error('No connected platforms found. Connect a platform at typefully.com or specify --platform');
-        }
-        platformList = [defaultPlatform];
-      }
-    }
-
-    let postsArray;
-
-    if (parsed.append) {
-      // Extract posts from the first enabled platform
-      let existingPosts = [];
-      for (const [, config] of Object.entries(existing.platforms || {})) {
-        if (config.enabled && config.posts) {
-          existingPosts = config.posts;
-          break;
-        }
-      }
-
-      // Append new post
-      const newPost = { text };
-      if (mediaIds.length > 0) {
-        newPost.media_ids = mediaIds;
-      }
-      postsArray = [...existingPosts, newPost];
-    } else {
-      // Replace with new posts
-      const posts = splitThreadText(text);
-      postsArray = posts.map((postText, index) => {
-        const post = { text: postText };
-        if (index === 0 && mediaIds.length > 0) {
-          post.media_ids = mediaIds;
-        }
-        return post;
-      });
-    }
-
-    // Build platforms object
-    const platformsObj = {};
-    for (const p of platformList) {
-      platformsObj[p] = {
-        enabled: true,
-        posts: postsArray,
-      };
-    }
-    body.platforms = platformsObj;
-  }
-
-  if (parsed.title) {
-    body.draft_title = parsed.title;
-  }
-
-  if (parsed.schedule) {
-    body.publish_at = parsed.schedule;
-  }
-
-  if (parsed.share) {
-    body.share = true;
-  }
-
-  if (parsed.notes) {
-    body.scratchpad_text = parsed.notes;
-  }
-
-  if (Object.prototype.hasOwnProperty.call(parsed, 'tags')) {
-    body.tags = parseCsvArg(parsed.tags, '--tags');
-  }
-
-  if (Object.keys(body).length === 0) {
-    error('At least one of --text, --file, --title, --schedule, --share, --notes, or --tags is required');
-  }
-
-  const data = await apiRequest('PATCH', `/social-sets/${socialSetId}/drafts/${draftId}`, body);
-  output(data);
+  await apiRequest('PATCH', path, body);
+  const actual = await apiRequest('GET', path);
+  edit.verifyEdit(existing, body, actual);
+  output({ ...actual, verified: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1075,7 +1010,8 @@ async function cmdDraftsUpdate(args) {
 // ---------------------------------------------------------------------------
 
 async function cmdCreateDraftAlias(args) {
-  const parsed = parseArgs(args, { share: 'boolean', all: 'boolean' });
+  const parsed = parseArgs(args, { share: 'boolean', all: 'boolean', 'dry-run': 'boolean' });
+  checkOptions(parsed,createFlags);
   const socialSetId = requireSocialSetId(getSocialSetIdFromParsed(parsed));
 
   const forwarded = [String(socialSetId)];
@@ -1101,6 +1037,9 @@ async function cmdCreateDraftAlias(args) {
   pushStringFlag(forwarded, parsed, 'media', '--media');
   pushStringFlag(forwarded, parsed, 'title', '--title');
   pushStringFlag(forwarded, parsed, 'schedule', '--schedule');
+  pushStringFlag(forwarded, parsed, 'plan', '--plan');
+  pushStringFlag(forwarded, parsed, 'expect-profile', '--expect-profile');
+  if (parsed['dry-run']) forwarded.push('--dry-run');
   pushStringFlag(forwarded, parsed, 'tags', '--tags', { allowEmpty: true });
   pushStringFlag(forwarded, parsed, 'reply-to', '--reply-to');
   pushStringFlag(forwarded, parsed, 'community', '--community');
@@ -1111,7 +1050,8 @@ async function cmdCreateDraftAlias(args) {
 }
 
 async function cmdUpdateDraftAlias(args) {
-  const parsed = parseArgs(args, { append: 'boolean', share: 'boolean' });
+  const parsed = parseArgs(args, edit.flags);
+  checkOptions(parsed,updateFlags);
   const socialSetId = requireSocialSetId(getSocialSetIdFromParsed(parsed));
 
   if (parsed._positional.length === 0) {
@@ -1138,10 +1078,15 @@ async function cmdUpdateDraftAlias(args) {
   if (parsed.append) forwarded.push('--append');
   pushStringFlag(forwarded, parsed, 'title', '--title');
   pushStringFlag(forwarded, parsed, 'schedule', '--schedule');
+  pushStringFlag(forwarded, parsed, 'plan', '--plan');
+  pushStringFlag(forwarded, parsed, 'expect-profile', '--expect-profile');
+  if (parsed['dry-run']) forwarded.push('--dry-run');
   pushStringFlag(forwarded, parsed, 'tags', '--tags', { allowEmpty: true });
   if (parsed.share) forwarded.push('--share');
   pushStringFlag(forwarded, parsed, 'notes', '--notes');
 
+  pushStringFlag(forwarded, parsed, 'expected-updated-at', '--expected-updated-at');
+  for (const option of ['unschedule','confirm-scheduled','clear-media']) if (parsed[option]) forwarded.push('--' + option);
   await cmdDraftsUpdate(forwarded);
 }
 
@@ -1154,31 +1099,19 @@ async function cmdDraftsDelete(args) {
   output({ success: true, message: 'Draft deleted' });
 }
 
-async function cmdDraftsSchedule(args) {
-  const parsed = parseArgs(args, { 'use-default': 'boolean' });
-  // Destructive operation - require explicit --use-default when using default with single arg
-  const { socialSetId, draftId } = resolveDraftTargetFromParsed(parsed, 'drafts:schedule');
-
-  if (!parsed.time) {
-    error('--time is required (use "next-free-slot" or ISO datetime)');
-  }
-
-  const data = await apiRequest('PATCH', `/social-sets/${socialSetId}/drafts/${draftId}`, {
-    publish_at: parsed.time,
-  });
-  output(data);
+async function changeTiming(args, publish) {
+  const parsed = parseArgs(args, edit.flags);
+  checkOptions(parsed,['social-set-id','social_set_id','use-default','dry-run','expected-updated-at','expect-profile','confirm-scheduled',...(publish?[]:['time'])]);
+  const { socialSetId, draftId } = resolveDraftTargetFromParsed(parsed, publish?'drafts:publish':'drafts:schedule');
+  if (!publish && (!parsed.time || parsed.time === 'now')) error('Use a future --time or next-free-slot. For immediate delivery use drafts:publish.');
+  const forwarded = [String(socialSetId), String(draftId), '--schedule', publish?'now':parsed.time];
+  for (const key of ['expect-profile','expected-updated-at']) pushStringFlag(forwarded,parsed,key,'--'+key);
+  for (const key of ['dry-run','confirm-scheduled']) if (parsed[key]) forwarded.push('--'+key);
+  return cmdDraftsUpdate(forwarded);
 }
 
-async function cmdDraftsPublish(args) {
-  const parsed = parseArgs(args, { 'use-default': 'boolean' });
-  // Destructive operation - require explicit --use-default when using default with single arg
-  const { socialSetId, draftId } = resolveDraftTargetFromParsed(parsed, 'drafts:publish');
-
-  const data = await apiRequest('PATCH', `/social-sets/${socialSetId}/drafts/${draftId}`, {
-    publish_at: 'now',
-  });
-  output(data);
-}
+async function cmdDraftsSchedule(args) { return changeTiming(args,false); }
+async function cmdDraftsPublish(args) { return changeTiming(args,true); }
 
 async function cmdTagsList(args) {
   const parsed = parseArgs(args);
@@ -1203,7 +1136,8 @@ async function cmdTagsCreate(args) {
 }
 
 async function cmdMediaUpload(args) {
-  const parsed = parseArgs(args, { 'no-wait': 'boolean' });
+  const parsed = parseArgs(args, { 'no-wait': 'boolean', 'dry-run': 'boolean' });
+  checkOptions(parsed,['no-wait','dry-run','timeout','social-set-id','social_set_id']);
   const positional = parsed._positional;
 
   // Support both: media:upload <file_path> (with default) and media:upload <social_set_id> <file_path>
@@ -1228,7 +1162,12 @@ async function cmdMediaUpload(args) {
 
   const rawFilename = path.basename(filePath);
   const filename = sanitizeFilename(rawFilename);
-  const timeout = parseInt(parsed.timeout || '60', 10) * 1000;
+  if (!/^[1-9]\d*$/.test(socialSetId)) error('Use a numeric social set ID.');
+  const info = fs.statSync(filePath);
+  if (!info.isFile() || !info.size || getContentType(filename)==='application/octet-stream') error('Use a nonempty, supported media file.');
+  if (parsed['dry-run']) return output({dryRun:true,social_set_id:socialSetId,file_name:filename,bytes:info.size});
+  const timeout = Number(parsed.timeout ?? 60)*1000;
+  if (!Number.isFinite(timeout) || timeout<=0) error('Use a positive --timeout in seconds.');
   const pollIntervalMs = (() => {
     const raw = process.env.TYPEFULLY_MEDIA_POLL_INTERVAL_MS;
     if (!raw) return 2000;
@@ -1244,7 +1183,7 @@ async function cmdMediaUpload(args) {
   const { upload_url: uploadUrl, media_id: mediaId } = presignedResponse;
 
   if (!uploadUrl) {
-    error('Failed to get presigned URL', { response: presignedResponse });
+    error('Missing presigned URL. Check media permissions.');
   }
 
   // Step 2: Upload file to S3 (WITHOUT Content-Type header - this was the bug!)
@@ -1253,6 +1192,8 @@ async function cmdMediaUpload(args) {
   const uploadResponse = await fetch(uploadUrl, {
     method: 'PUT',
     body: fileBuffer,
+    redirect: 'error',
+    signal: AbortSignal.timeout(Math.max(30000,timeout)),
     // Note: Do NOT set Content-Type header - S3 presigned URLs have it encoded
   });
 
@@ -1287,7 +1228,7 @@ async function cmdMediaUpload(args) {
     }
 
     if (statusResponse.status === 'error' || statusResponse.status === 'failed') {
-      error('Media processing failed', { status: statusResponse });
+      error('Media processing failed', { media_id: mediaId });
     }
 
     // Wait before polling again (override for tests with TYPEFULLY_MEDIA_POLL_INTERVAL_MS)
@@ -1359,11 +1300,12 @@ COMMANDS:
   social-sets:get [social_set_id]            Get social set details with platforms (uses default if ID omitted)
 
   drafts:list [social_set_id] [options]      List drafts (uses default if ID omitted)
-    --status <status>                        Filter by: draft, scheduled, published, error, publishing
+    --status <status>                        Filter by: draft, planned, scheduled, published, error, publishing
     --tag <tag_slug>                         Filter by tag slug
     --sort <order>                           Sort by: created_at, -created_at, updated_at, -updated_at,
                                              scheduled_date, -scheduled_date, published_at, -published_at
     --limit <n>                              Max results (default: 10, max: 50)
+    --offset <n>                             Number of records to skip
 
   drafts:get [social_set_id] <draft_id>      Get a specific draft
     --use-default                            Required when using default social set with single arg
@@ -1376,7 +1318,10 @@ COMMANDS:
     --file, -f <path>                        Read content from file instead of --text
     --media <media_ids>                      Comma-separated media IDs to attach
     --title <title>                          Draft title (internal only)
-    --schedule <time>                        "now", "next-free-slot", or ISO datetime
+    --schedule <time>                        "now", "next-free-slot", or ISO datetime with zone
+    --plan <time>                            Place on calendar without automatic publishing
+    --expect-profile <url>                   Require one exact connected HTTPS profile
+    --dry-run                                Preview request without changing Typefully
     --tags <tag_slugs>                       Comma-separated tag slugs
     --reply-to <url>                         URL of X post to reply to
     --community <id>                         X community ID to post to
@@ -1389,9 +1334,16 @@ COMMANDS:
     --text <text>                            New post content
     --file, -f <path>                        Read content from file instead of --text
     --media <media_ids>                      Comma-separated media IDs to attach
-    --append, -a                             Append to existing thread instead of replacing
+    --append, -a                             Append to each targeted thread
+    --clear-media                            Explicitly clear attachments on targeted posts
+    --expected-updated-at <value>            Reject edits since the reviewed snapshot
+    --confirm-scheduled                      Allow changing a scheduled item after approval
+    --unschedule                             Clear calendar date and return to plain draft
     --title <title>                          New draft title
-    --schedule <time>                        "now", "next-free-slot", or ISO datetime
+    --schedule <time>                        "now", "next-free-slot", or ISO datetime with zone
+    --plan <time>                            Place on calendar without automatic publishing
+    --expect-profile <url>                   Require one exact connected HTTPS profile
+    --dry-run                                Preview request without changing Typefully
     --tags <tag_slugs>                       Comma-separated tag slugs
     --share                                  Generate a public share URL for the draft
     --notes, --scratchpad <text>             Internal notes/scratchpad for the draft
@@ -1415,6 +1367,7 @@ COMMANDS:
 
   media:upload [social_set_id] <file>        Upload media file (uses default if one arg)
     --no-wait                                Return immediately after upload (don't poll)
+    --dry-run                                Check the file locally before uploading
     --timeout <seconds>                      Max wait for processing (default: 60)
   media:status [social_set_id] <media_id>    Check media upload status (uses default if one arg)
 
@@ -1543,7 +1496,7 @@ async function main() {
   const command = args[0] || 'help';
   const commandArgs = args.slice(1);
 
-  const handler = COMMANDS[command];
+  const handler = Object.hasOwn(COMMANDS,command) && COMMANDS[command];
 
   if (!handler) {
     error(`Unknown command: ${command}`, { hint: 'Use --help for usage.' });
@@ -1555,7 +1508,7 @@ async function main() {
     if (err.code === 'ENOENT') {
       error(`File not found: ${err.path}`);
     }
-    error(err.message, { stack: err.stack });
+    error(err.message);
   }
 }
 

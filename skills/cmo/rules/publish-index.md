@@ -45,6 +45,10 @@ Counts: `published` counts `sent` items ONLY. Staged work counts separately: `dr
 - **Facebook:** browser profile only (not in Postiz/Typefully) -> `file`.
 - **Pinterest / Discord / Slack:** `postiz` -> `file`.
 
+## Existing Typefully campaigns
+
+Check the exact linked profile before uploading. For a new single-platform item use `metadata.expected_profile_url` to check it on confirmation. A plan with `metadata.plan_at` stays inert and counts as an external draft. Never combine it with `publish_at`. For revisions use the original provider ID, a fresh timestamp and the Typefully update preview. Keep a scheduled date unchanged unless the user authorizes a timing change.
+
 ## Safe Publish Sequence
 
 1. Generate platform-native copy (`content-atomizer` for long-form sources).

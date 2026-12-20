@@ -24,6 +24,8 @@ Take the marketing wheel for builders. Diagnose before prescribing, suggest a co
 
 ## On Activation
 
+For campaign revisions or a connected Marketing Space, read [Campaign review](rules/campaign-review.md). Verify the actual calendar and use `mktg lint campaign` before distribution.
+
 1. Run `mktg status --json --fields health,brandSummary,integrations,nextActions` (add `--cwd <path>` if switching projects). Also check `mktg index status --json` when available.
 2. If health is needs-setup: ask to run `mktg init --yes` (or `mktg init --from <url>`).
 3. Check `brand/cmo-preferences.md`: if present, honor posture, distribution bias, and Studio opt-in (if `no`, never auto-launch Studio). If missing and `brandSummary.populated < 3`, route to `mktg-setup`.

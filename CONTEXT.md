@@ -74,6 +74,7 @@ mktg brand refs verify --strict --json
 mktg brand research init <slug> --question "..." --depth full --json
 mktg brand research check <slug> --strict --json
 mktg brand research blind-review-packet <slug> --json   # strips conclusion for unbiased review
+mktg lint campaign marketing/calendar.json --json        # local report with profile and date checks
 mktg lint copy <file...> --json                         # structural anti-slop & blacklist lint
 ```
 
@@ -96,6 +97,8 @@ mktg media loudnorm <in> <out> --target-lufs -14 --true-peak -1.0 --dry-run --js
 mktg media sample <file> --count 12 --cuts --mobile-width 390 --json
 mktg media readability <file> --mobile-width 390 --json
 mktg media check <file> --platform both --check-audio --json
+mktg media encode clip.mov demo.mp4 --audio-file effects.wav --dry-run --json
+mktg media check demo.mp4 --require-audio --json
 ```
 
 ### Visual Ad Packs
@@ -108,6 +111,9 @@ mktg ad pack <campaign> --json
 ```
 
 ### Publishing & Status Truth
+
+Use the [calendar and media guide](docs/campaign-review.md) for existing posts. Confirm the provider draft ID, exact profile and current state before a write. A planned Typefully draft stays inert even when it has a date. Scheduled edits affect delivery.
+
 ```bash
 mktg publish --list-adapters --json
 mktg publish --adapter postiz --diagnose --json

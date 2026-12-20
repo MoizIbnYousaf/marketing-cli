@@ -179,3 +179,33 @@ describe("brand kit — partial creative-kit.md", () => {
     }
   });
 });
+
+describe("brand kits supplied in Markdown",()=>{
+ test("reads alternate labels and standalone composition without inferring the wordmark typeface",async()=>{
+  await scaffoldBrand(tempDir);
+  await writeFile(join(tempDir,"brand","creative-kit.md"),[
+    "# Desktop studio","## Colors","- Website working canvas: warm ivory `#FAF7F0`.","- Working text: charcoal `#252621`.",
+    "- Working action accent: burnt orange `#BB4827`.","- Logo: keep the primary artwork #101214 unchanged.",
+    "## Typography","Wordmark: preserve the raster master.","## Composition","Show the desktop with the app open."
+  ].join("\r\n"));
+  const r=await brandHandler(["kit"],flags);
+  if(!r.ok)throw Error(r.error.message);
+  expect(r.data.tokens.colors).toEqual({primary:null,secondary:null,background:"#FAF7F0",text:"#252621",accent:"#BB4827"});
+  expect(r.data.tokens.typography.body).toBeNull();
+  expect(r.data.tokens.visualBrandStyle.composition).toBe("Show the desktop with the app open.");
+ });
+ test("reads table values, skips code and avoids matching labels inside explanations",async()=>{
+  await scaffoldBrand(tempDir);
+  await writeFile(join(tempDir,"brand","creative-kit.md"),[
+    "# Kit","## Brand Colours","<!-- Primary: #AA1234 -->","```md","- Primary: #F00","```",
+    "| Role | Value |","| --- | --- |","| Primary | #346 |","| Canvas | #111111 |",
+    "## Fonts","- Body: published by the code team","- **Headings**: Archivo","- Code: Mono"
+  ].join("\n"));
+  const r=await brandHandler(["kit"],flags);
+  if(!r.ok)throw Error(r.error.message);
+  expect(r.data.tokens.colors.primary).toBe("#346");
+  expect(r.data.tokens.colors.background).toBe("#111111");
+  expect(r.data.tokens.typography.headings).toBe("Archivo");
+  expect(r.data.tokens.typography.code).toBe("Mono");
+ });
+});

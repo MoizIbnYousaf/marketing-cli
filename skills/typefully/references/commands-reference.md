@@ -34,6 +34,21 @@ All drafts commands support an optional `[social_set_id]` - if omitted, the conf
 | `drafts:update ... --scratchpad "..."` | Update internal notes/scratchpad |
 | `drafts:update [social_set_id] <draft_id> --append --text "..."` | Append to existing thread |
 
+### Editing a live queue
+
+| Option | Behavior |
+|---|---|
+| `drafts:list SET --limit 50 --offset 50` | Read the next page. Filter scheduled, planned, draft and published separately. |
+| `--dry-run` | Preview create, update, schedule, publish or media upload without changing the service. Updates read the existing draft. |
+| `--expected-updated-at VALUE` | On update, compare against the precise timestamp from drafts:get. |
+| `--expect-profile URL` | Require an exact connected HTTPS profile for a single platform before changing it. |
+| `--confirm-scheduled` | Allow a previously approved change to an automatically publishing item. |
+| `--unschedule` | Clear its date. The item returns to drafts. This affects every channel in the item. |
+| `--plan TIME` | Put a draft on the calendar without automatic publication. Use next-free-slot or an ISO datetime with timezone. |
+| `--clear-media` | Remove attachments explicitly. A normal text edit preserves each post’s attachments. |
+
+If you change only one account’s text in a multi-platform draft, pass `--platform` explicitly. A timing change always affects the whole draft. Read back the status, date, media and each thread part. Re-fetch after an uncertain response before doing anything else.
+
 ### Scheduling & Publishing
 
 **Safety note**: These commands require `--use-default` when using the default social set with a single argument (to prevent accidental operations from ambiguous syntax).

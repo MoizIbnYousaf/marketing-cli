@@ -10,7 +10,7 @@ import { sandboxPath } from "../errors";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_MEDIA_BYTES = 50 * 1024 * 1024; // 50 MiB
-const DEFAULT_POLL_INTERVAL_MS = 250;
+const DEFAULT_POLL_INTERVAL_MS = 1500;
 const DEFAULT_MAX_POLLS = 40;
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -42,11 +42,11 @@ function mimeTypeFor(fileName: string): string | null {
   return MIME_BY_EXT[extname(fileName).toLowerCase()] ?? null;
 }
 
-export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): Promise<TypefullyMediaUploadResult> {
-  if (!/^[A-Za-z0-9_-]+$/.test(opts.socialSetId)) {
-    return { ok: false, detail: "socialSetId must contain only letters, digits, '-' or '_'" };
-  }
+type Prepared =
+  | { readonly ok: true; readonly fileName: string; readonly digest: string; readonly bytes: Buffer<ArrayBuffer> }
+  | { readonly ok: false; readonly detail: string };
 
+export async function prepareMedia(opts: Pick<UploadTypefullyMediaOptions, "cwd" | "filePath">): Promise<Prepared> {
   let resolvedPath: string;
   if (opts.cwd && !isAbsolute(opts.filePath)) {
     const check = sandboxPath(opts.cwd, opts.filePath);
@@ -60,7 +60,10 @@ export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): P
   try {
     info = await stat(resolvedPath);
   } catch (e) {
-    return { ok: false, detail: `Media file not readable '${opts.filePath}': ${e instanceof Error ? e.message : String(e)}` };
+    return {
+      ok: false,
+      detail: `Media file not readable '${opts.filePath}': ${e instanceof Error ? e.message : String(e)}`,
+    };
   }
   if (!info.isFile()) return { ok: false, detail: `Media path is not a regular file: ${opts.filePath}` };
   if (info.size === 0) return { ok: false, detail: `Media file is empty: ${opts.filePath}` };
@@ -68,14 +71,36 @@ export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): P
     return { ok: false, detail: `Media file exceeds 50 MiB limit (${info.size} bytes): ${opts.filePath}` };
   }
 
-  const fileName = basename(resolvedPath);
+  const fileName = basename(resolvedPath).replace(/[^a-zA-Z0-9_.()-]/g, "_");
   const contentType = mimeTypeFor(fileName);
   if (!contentType) {
-    return { ok: false, detail: `Unsupported media extension '${extname(fileName)}' (supported: ${Object.keys(MIME_BY_EXT).join(", ")})` };
+    return {
+      ok: false,
+      detail: `Unsupported media extension '${extname(fileName)}' (supported: ${Object.keys(MIME_BY_EXT).join(", ")})`,
+    };
   }
 
   const bytes = await readFile(resolvedPath);
+  if (bytes.length !== info.size)
+    return { ok: false, detail: "The attachment changed while reading. Recheck it before uploading." };
   const digest = createHash("sha256").update(bytes).digest("hex");
+  return { ok: true, bytes, digest, fileName };
+}
+
+export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): Promise<TypefullyMediaUploadResult> {
+  if (!/^[A-Za-z0-9_-]+$/.test(opts.socialSetId)) {
+    return { ok: false, detail: "socialSetId must contain only letters, digits, '-' or '_'" };
+  }
+
+  const prepared = await prepareMedia(opts);
+  if (!prepared.ok) return prepared;
+  return uploadPreparedMedia(opts, prepared);
+}
+
+export async function uploadPreparedMedia(
+  opts: Omit<UploadTypefullyMediaOptions, "filePath" | "cwd">,
+  { fileName, digest, bytes }: Extract<Prepared, { ok: true }>,
+): Promise<TypefullyMediaUploadResult> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const maxPolls = opts.maxPolls ?? DEFAULT_MAX_POLLS;
@@ -92,13 +117,13 @@ export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): P
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!initResp.ok) {
-    const body = (await initResp.text().catch(() => "")).trim().slice(0, 200);
-    return { ok: false, detail: `Typefully media upload init failed (HTTP ${initResp.status})${body ? `: ${body}` : ""}` };
+    return { ok: false, detail: `Typefully media upload init failed (HTTP ${initResp.status})` };
   }
   const initPayload = (await initResp.json().catch(() => null)) as { media_id?: unknown; upload_url?: unknown } | null;
-  const mediaId = typeof initPayload?.media_id === "string" || typeof initPayload?.media_id === "number"
-    ? String(initPayload.media_id)
-    : "";
+  const mediaId =
+    typeof initPayload?.media_id === "string" || typeof initPayload?.media_id === "number"
+      ? String(initPayload.media_id)
+      : "";
   const uploadUrl = typeof initPayload?.upload_url === "string" ? initPayload.upload_url : "";
   if (!mediaId || !uploadUrl || !/^https?:\/\//i.test(uploadUrl)) {
     return { ok: false, detail: "Typefully media upload init response missing media_id or valid upload_url" };
@@ -110,7 +135,8 @@ export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): P
   // Step 2: PUT raw bytes to presigned URL (without Authorization header)
   const putResp = await fetch(uploadUrl, {
     method: "PUT",
-    headers: { "Content-Type": contentType },
+    // The presigned URL expects only raw bytes. Sending a MIME header can invalidate its signature.
+    redirect: "error",
     body: bytes,
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -130,7 +156,7 @@ export async function uploadTypefullyMedia(opts: UploadTypefullyMediaOptions): P
     const statusPayload = (await statusResp.json().catch(() => null)) as { status?: unknown; error?: unknown } | null;
     const state = typeof statusPayload?.status === "string" ? statusPayload.status : "";
     if (state === "ready") {
-      return { ok: true, mediaId, sha256: digest, bytes: info.size };
+      return { ok: true, mediaId, sha256: digest, bytes: bytes.byteLength };
     }
     if (state === "failed" || state === "error") {
       const msg = typeof statusPayload?.error === "string" ? `: ${statusPayload.error}` : "";

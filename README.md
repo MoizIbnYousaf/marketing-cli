@@ -282,7 +282,7 @@ Five local-first workflows replace fragile hosted marketing integrations:
 |---|---|---|
 | 1. Local Marketing Space | `brand/references/`, `mktg brand refs`, `mktg index` | Git-tracked reference cards with 7 taxonomy categories, optimistic SHA checks, ephemeral signed-URL rejection, and compiled lookup via `.mktg/index.json`. |
 | 2. Campaign Email Studio | `mktg email` (`list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa`) | Immutable versioned HTML templates under `brand/email-templates/`, idempotency keys, allowlist XSS/CSP sandbox, light/dark multi-viewport snapshots (optional Playwright), `--images-off` CTA checks, and reader-state/promise-integrity QA. Never sends email directly (`resend` owns dispatch). |
-| 3. Video Craft and Export | `mktg media` (`probe`, `check`, `encode`, `loudnorm`, `sample`, `readability`) + `video-content` | `ffmpeg`/`ffprobe` H.264 High@4.1 `yuv420p` `+faststart` `bt709` encode, HDR `--tonemap` guard, two-pass `loudnorm` (`-14 LUFS`), privacy contact-sheet sampling, `cropdetect` full-frame checks, and honest sampled-vs-playback reporting. |
+| 3. Video Craft and Export | `mktg media` (`probe`, `check`, `encode`, `loudnorm`, `sample`, `readability`) + `video-content` | `ffmpeg`/`ffprobe` H.264 High with automatic level selection `yuv420p` `+faststart` `bt709` encode, HDR `--tonemap` guard, two-pass `loudnorm` (`-14 LUFS`), privacy contact-sheet sampling, `cropdetect` full-frame checks, and honest sampled-vs-playback reporting. |
 | 4. Visual Ad Concept and QA | `mktg ad` (`init`, `concept`, `render`, `check`, `pack`) + `creative` | Direction confirmation gate, Jaccard concept divergence check, locked SHA-256 brand-asset pins, multi-backend hooks (`html`, `gemini`, `higgsfield`), native pixel-size verification, and non-legal-approval handoff packs. |
 | 5. Research Rigor and Anti-Slop QA | `mktg brand research`, `mktg brand evidence --strict`, `mktg lint copy` | 4-table evidence packs with duplicate-fact detection, blind-review packets, epistemic tag enforcement (`[Documented]`, `[Observed]`, `[Inferred]`), Compound Pack headers, and structural copy linting (em dashes, Claims Blacklist, unattributed numbers, meta-commentary). |
 
@@ -689,7 +689,7 @@ Source of truth: [`src/core/command-registry.ts`](src/core/command-registry.ts).
 | `mktg release` | - | Clean tree check, tests, semver bump, CHANGELOG, commit, tag, optional npm publish (`--confirm`, `--skip-publish`) |
 | `mktg index` | `build`, `query`, `status` | Build and query `.mktg/index.json` |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Divergent visual ad concepts with SHA-256 locked brand assets and QA |
-| `mktg lint` | `copy` | Deterministic zero-LLM structural lint for marketing copy, briefs, emails, and ads |
+| `mktg lint` | `copy`, `campaign` | Check copy, calendars, thread lengths, account targets, attachments and duplicate slots |
 | `mktg tool` | - | List (`--list`) or dispatch the 12 standalone zero-dep MIT marketing CLIs |
 
 Operator indexes: [`skills/cmo/rules/cli-runtime-index.md`](skills/cmo/rules/cli-runtime-index.md), [`skills/cmo/rules/publish-index.md`](skills/cmo/rules/publish-index.md), [`skills/cmo/rules/studio-api-index.md`](skills/cmo/rules/studio-api-index.md).
@@ -956,6 +956,18 @@ node scripts/verify-bundle.mjs
 ### `mktg publish` exits `4` with `failed > 0` or stops on a corrupt Postiz marker
 
 Since v0.9.0, any failed item (including during `--dry-run`) exits `4` with the full result payload so failures are never silently reported as success. A corrupt Postiz sent-marker halts the run rather than archiving and re-sending duplicates. Inspect `adapters[].results[]` in the JSON output and resolve the marker or credentials before re-running.
+
+### Review an existing social calendar
+
+Use the [campaign review guide](docs/campaign-review.md) for the JSON format, an editable example, and a Typefully update preview.
+
+```sh
+mktg lint campaign marketing/calendar.json --json
+mktg media encode source.mov preview.mp4 --audio-file effects.wav --dry-run --json
+mktg media check preview.mp4 --require-audio --json
+```
+
+The calendar report separates thread parts from entries and compares each connected profile with the intended account. The effects track replaces all source audio. Run the actual encode to a fresh output after inspecting its preview, then check and listen to it.
 
 ### Typefully publishing fails (retired v1 API)
 

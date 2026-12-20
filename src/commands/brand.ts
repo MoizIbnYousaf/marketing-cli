@@ -1,4 +1,5 @@
 // mktg brand — Brand memory management
+import { parseCreativeKit } from "../core/creative-kit";
 import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, type CommandHandler, type CommandSchema, type BrandBundle, type GlobalFlags, type CommandResult } from "../types";
 import { isKeyOf } from "../core/routing";
 import { invalidArgs, ioError, notFound, parseJsonInput, rejectControlChars, sandboxPath, validateResourceId } from "../core/errors";
@@ -534,85 +535,6 @@ const handleEvidence = async (args: readonly string[], flags: GlobalFlags): Prom
 
 // ─── Kit: parse creative-kit.md into structured brand tokens ───
 
-/** Extract a hex color from a markdown line like "- **Primary:** #6366F1 (indigo)" */
-const extractHex = (line: string): string | null => {
-  const match = line.match(/#([0-9a-fA-F]{6})\b/);
-  return match ? `#${match[1]}` : null;
-};
-
-/** Extract the text value after the bold label: "- **Primary:** value here" → "value here" */
-const extractValue = (line: string): string | null => {
-  const match = line.match(/\*\*[^*]+\*\*:?\s*(.+)/);
-  if (!match) return null;
-  const val = match[1]!.replace(/<!--.*?-->/g, "").trim();
-  return val.length > 0 ? val : null;
-};
-
-/** Extract a section by ## heading from markdown content */
-const extractSection = (content: string, heading: string): string => {
-  const regex = new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`);
-  const match = content.match(regex);
-  return match?.[1]?.trim() ?? "";
-};
-
-type KitTokens = {
-  colors: { primary: string | null; secondary: string | null; accent: string | null; background: string | null };
-  typography: { headings: string | null; body: string | null; code: string | null };
-  visual: { mood: string | null; photography: string | null; icons: string | null };
-  visualBrandStyle: {
-    primaryAesthetic: string | null;
-    lighting: string | null;
-    backgrounds: string | null;
-    composition: string | null;
-    mood: string | null;
-    avoid: string | null;
-    referencePrompts: string | null;
-  };
-};
-
-const parseCreativeKit = (content: string): KitTokens => {
-  const colorsSection = extractSection(content, "Brand Colors");
-  const typographySection = extractSection(content, "Typography");
-  const visualSection = extractSection(content, "Visual Style");
-  const vbsSection = extractSection(content, "Visual Brand Style");
-
-  const colorsLines = colorsSection.split("\n");
-  const typographyLines = typographySection.split("\n");
-  const visualLines = visualSection.split("\n");
-  const vbsLines = vbsSection.split("\n");
-
-  const findLine = (lines: string[], key: string): string =>
-    lines.find(l => l.toLowerCase().includes(key.toLowerCase())) ?? "";
-
-  return {
-    colors: {
-      primary: extractHex(findLine(colorsLines, "primary")) ?? extractValue(findLine(colorsLines, "primary")),
-      secondary: extractHex(findLine(colorsLines, "secondary")) ?? extractValue(findLine(colorsLines, "secondary")),
-      accent: extractHex(findLine(colorsLines, "accent")) ?? extractValue(findLine(colorsLines, "accent")),
-      background: extractHex(findLine(colorsLines, "background")) ?? extractValue(findLine(colorsLines, "background")),
-    },
-    typography: {
-      headings: extractValue(findLine(typographyLines, "heading")),
-      body: extractValue(findLine(typographyLines, "body")),
-      code: extractValue(findLine(typographyLines, "code")),
-    },
-    visual: {
-      mood: extractValue(findLine(visualLines, "mood")),
-      photography: extractValue(findLine(visualLines, "photography")),
-      icons: extractValue(findLine(visualLines, "icon")),
-    },
-    visualBrandStyle: {
-      primaryAesthetic: extractValue(findLine(vbsLines, "primary aesthetic")),
-      lighting: extractValue(findLine(vbsLines, "lighting")),
-      backgrounds: extractValue(findLine(vbsLines, "background")),
-      composition: extractValue(findLine(vbsLines, "composition")),
-      mood: extractValue(findLine(vbsLines, "mood")),
-      avoid: extractValue(findLine(vbsLines, "avoid")),
-      referencePrompts: extractValue(findLine(vbsLines, "reference prompt")),
-    },
-  };
-};
-
 const KIT_SECTIONS = ["colors", "typography", "visual", "visualBrandStyle"] as const;
 type KitSection = (typeof KIT_SECTIONS)[number];
 
@@ -644,7 +566,7 @@ const handleKit = async (args: readonly string[], flags: GlobalFlags): Promise<C
       source: "creative-kit.md",
       freshness: "template" as const,
       completeness: 0,
-      message: "creative-kit.md is still a template. Run /visual-style to populate it.",
+      message: "creative-kit.md is still a template. Use the creative skill to populate it.",
     });
   }
 
