@@ -268,8 +268,10 @@ describe("mktg email studio", () => {
   });
 });
 
+const hasFfmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
+
 describe("mktg media (real ffmpeg lavfi)", () => {
-  test("probe, check, encode, loudnorm, sample, readability on synthetic 2s clip", async () => {
+  test.skipIf(!hasFfmpeg)("probe, check, encode, loudnorm, sample, readability on synthetic 2s clip", async () => {
     const src = join(dir, "src.mp4");
     const enc = join(dir, "enc.mp4");
     const norm = join(dir, "norm.mp4");

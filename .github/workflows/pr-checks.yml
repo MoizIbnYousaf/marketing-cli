@@ -19,22 +19,21 @@ jobs:
       - name: Install dependencies
         run: bun install
 
-      - name: Run tests
-        run: bun test
-
-      - name: Type check
-        run: bun x tsc --noEmit
-
       - name: Build CLI + install mktg shim
-        # Studio server tests bridge to a real `mktg` binary on PATH
-        # (studio/lib/mktg.ts spawns `mktg <cmd> --json`). Build dist and
-        # shim it via bun against the checkout.
+        # Build dist before tests so bundle-integrity tests can verify dist/cli.js,
+        # and shim `mktg` on PATH for Studio server tests (studio/lib/mktg.ts).
         run: |
           bun run build
           mkdir -p "$HOME/.local/bin"
           printf '#!/bin/sh\nexec "%s/.bun/bin/bun" "%s/src/cli.ts" "$@"\n' "$HOME" "$GITHUB_WORKSPACE" > "$HOME/.local/bin/mktg"
           chmod +x "$HOME/.local/bin/mktg"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: bun test
+
+      - name: Type check
+        run: bun x tsc --noEmit
 
       - name: Skill & manifest hygiene checks
         run: |
