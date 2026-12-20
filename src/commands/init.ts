@@ -6,6 +6,7 @@ import { ok, type CommandHandler, type CommandResult, type CommandSchema, type B
 import { scaffoldBrand } from "../core/brand";
 import { loadManifest, installSkills, installSkillsWithAiAgentSkills } from "../core/skills";
 import { loadAgentManifest, installAgents } from "../core/agents";
+import { parseHostFlag, resolveHostTargets, VALID_HOST_SELECTORS } from "../core/hosts";
 import { invalidArgs, parseJsonInput, rejectControlChars } from "../core/errors";
 import { validatePublicUrl, fetchWithSizeCap } from "../core/url-validation";
 import { isTTY, writeStderr, green, bold, dim, yellow } from "../core/output";
@@ -23,18 +24,19 @@ export const schema: CommandSchema = {
     { name: "--skip-skills", type: "boolean", required: false, description: "Skip skill installation" },
     { name: "--skip-agents", type: "boolean", required: false, description: "Skip agent installation" },
     { name: "--yes", type: "boolean", required: false, description: "Accept defaults without prompting" },
-    { name: "--json", type: "string", required: false, description: "JSON input for non-interactive mode" },
+    { name: "--host", type: "string", required: false, default: "claude", description: "Target host(s) for skill/agent install: claude | codex | antigravity | cursor | opencode | pi | cline | windsurf | auto | all" },
   ],
   output: {
-    "project.name": "string — detected project name",
-    "brand.created": "string[] — brand files created",
-    "skills.installed": "string[] — skills installed",
-    "agents.installed": "string[] — agents installed",
-    "doctor.passed": "boolean — health check result",
+    "project.name": "string - detected project name",
+    "brand.created": "string[] - brand files created",
+    "skills.installed": "string[] - skills installed",
+    "agents.installed": "string[] - agents installed",
+    "doctor.passed": "boolean - health check result",
   },
   examples: [
     { args: "mktg init --yes", description: "Init with defaults" },
-    { args: "mktg init --json '{\"business\":\"SaaS\",\"goal\":\"launch\"}'", description: "Non-interactive init" },
+    { args: "mktg init --input '{\"business\":\"SaaS\",\"goal\":\"launch\"}'", description: "Non-interactive init via global --input" },
+    { args: "mktg init --yes --host all", description: "Install skills and agents across all supported hosts" },
   ],
   vocabulary: ["init", "setup", "initialize", "get started"],
 };
@@ -65,13 +67,17 @@ type InitInput = {
   readonly goal?: string;
 };
 
-// Parse init-specific flags from args
-const parseInitFlags = (args: readonly string[]) => {
+// Parse init-specific flags from args.
+// Prefer global `--input '<json>'` (passed via flags.jsonInput).
+// `--json={...}` is kept strictly as a deprecated alias when its value starts with `{`
+// so it never collides with global boolean `--json`.
+const parseInitFlags = (args: readonly string[], globalJsonInput?: string) => {
   let skipBrand = false;
   let skipSkills = false;
   let skipAgents = false;
   let yes = false;
-  let jsonInput: string | undefined;
+  let jsonInput: string | undefined = globalJsonInput;
+  let deprecatedJsonPayload = false;
   let fromUrl: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
@@ -80,13 +86,20 @@ const parseInitFlags = (args: readonly string[]) => {
     else if (arg === "--skip-skills") skipSkills = true;
     else if (arg === "--skip-agents") skipAgents = true;
     else if (arg === "--yes" || arg === "-y") yes = true;
-    else if (arg.startsWith("--json=")) jsonInput = arg.slice(7);
-    else if (arg === "--from" && args[i + 1]) { fromUrl = args[i + 1]; i++; }
+    else if (arg === "--host" && args[i + 1]) { i++; }
+    else if (arg.startsWith("--host=")) { /* handled by parseHostFlag */ }
+    else if (arg.startsWith("--json=")) {
+      const val = arg.slice(7);
+      if (val.trimStart().startsWith("{")) {
+        jsonInput ??= val;
+        deprecatedJsonPayload = true;
+      }
+    } else if (arg === "--from" && args[i + 1]) { fromUrl = args[i + 1]; i++; }
     else if (arg.startsWith("--from=")) fromUrl = arg.slice(7);
     else if (!arg.startsWith("--")) jsonInput ??= arg;
   }
 
-  return { skipBrand, skipSkills, skipAgents, yes, jsonInput, fromUrl };
+  return { skipBrand, skipSkills, skipAgents, yes, jsonInput, deprecatedJsonPayload, fromUrl };
 };
 
 // Fetch URL and extract brand signals
@@ -256,7 +269,21 @@ const getInput = async (
 };
 
 export const handler: CommandHandler<InitResult> = async (args, flags) => {
-  const initFlags = parseInitFlags(args);
+  const hostSelector = parseHostFlag(args, "claude");
+  if (!hostSelector) {
+    return invalidArgs(
+      `Invalid --host value. Use one of: ${VALID_HOST_SELECTORS.join(", ")}.`,
+      ["mktg init --yes --host claude", "mktg init --yes --host all"],
+    );
+  }
+  const resolvedHosts = resolveHostTargets(hostSelector);
+  const skillTargetDirs = resolvedHosts.uniqueSkillDirs.map((t) => t.dir);
+  const agentTargetDirs = resolvedHosts.uniqueAgentDirs.map((t) => t.dir);
+
+  const initFlags = parseInitFlags(args, flags.jsonInput);
+  if (initFlags.deprecatedJsonPayload) {
+    writeStderr("warning: --json=<payload> is deprecated; use --input '<payload>' instead.");
+  }
   const cwd = flags.cwd;
 
   // Step 0: Detect project
@@ -355,7 +382,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
         if (delegated.binary && delegated.failed.length > 0 && isTTY() && !flags.json) {
           writeStderr(`  ${yellow("●")} ai-agent-skills delegation failed — falling back to direct install`);
         }
-        const installedSkills = await installSkills(manifest, flags.dryRun, flags.cwd);
+        const installedSkills = await installSkills(manifest, flags.dryRun, flags.cwd, skillTargetDirs);
         skillsResult = {
           installed: installedSkills.installed,
           skipped: installedSkills.skipped,
@@ -363,7 +390,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
         };
         if (isTTY() && !flags.json) {
           const total = skillsResult.installed.length;
-          writeStderr(`  ${green("✓")} ${total} skills installed to ~/.claude/skills/`);
+          writeStderr(`  ${green("✓")} ${total} skills installed to ${skillTargetDirs.join(", ")}`);
           if (skillsResult.skipped.length > 0) {
             writeStderr(`  ${dim(`${skillsResult.skipped.length} skills not yet bundled (skipped)`)}`);
           }
@@ -386,10 +413,10 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     }
     try {
       const agentManifest = await loadAgentManifest();
-      agentsResult = await installAgents(agentManifest, flags.dryRun);
+      agentsResult = await installAgents(agentManifest, flags.dryRun, agentTargetDirs);
       if (isTTY() && !flags.json) {
         const total = agentsResult.installed.length;
-        writeStderr(`  ${green("✓")} ${total} agents installed to ~/.claude/agents/`);
+        writeStderr(`  ${green("✓")} ${total} agents installed to ${agentTargetDirs.join(", ")}`);
       }
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : "unknown error";

@@ -327,7 +327,7 @@ Content pieces planned: {N}
 ## Formatted Output Structure
 
 When presenting the completed keyword plan to the user, follow the output
-format specification from `_system/output-format.md`. The terminal output
+quality bar from `/cmo` `rules/quality-gate.md`. The terminal output
 uses the premium formatting system. The markdown file saved to disk uses
 standard markdown.
 

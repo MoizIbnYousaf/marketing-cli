@@ -10,7 +10,7 @@ export const PRESENTATION_ADAPTER_ORDER = ["mktg-native", "postiz", "typefully",
 export const ADAPTERS: Record<string, (items: PublishItem[], confirm: boolean, cwd: string, ndjson: boolean, campaign: string) => Promise<AdapterResult>> = {
   "mktg-native": (items, confirm, cwd, ndjson, campaign) => publishNative(items, confirm, cwd, ndjson, campaign),
   postiz: (items, confirm, cwd, ndjson, campaign) => publishPostiz({ items, confirm, cwd, ndjson, campaign }),
-  typefully: (items, confirm, _cwd, ndjson, _campaign) => publishTypefully(items, confirm, ndjson),
+  typefully: (items, confirm, cwd, ndjson, campaign) => publishTypefully(items, confirm, ndjson, { cwd, campaign }),
   resend: (items, confirm, _cwd, ndjson, _campaign) => publishResend(items, confirm, ndjson),
   file: (items, confirm, cwd, ndjson, _campaign) => publishFile(items, confirm, cwd, ndjson),
 };

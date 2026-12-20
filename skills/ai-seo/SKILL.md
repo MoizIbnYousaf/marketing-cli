@@ -1,6 +1,6 @@
 ---
 name: ai-seo
-description: "Builds, measures, and improves an Answer Engine Optimization program across ChatGPT, Perplexity, Claude, Gemini, Google AI Overviews, and Copilot. Use for AEO, GEO, LLMO, AI search visibility, AI citations, brand mentions, answer-engine monitoring, llms.txt, AI crawler audits, or questions like 'what does AI say about us?' and 'why are competitors cited instead of us?'."
+description: "Build, measure, or audit Answer Engine Optimization across ChatGPT, Perplexity, Claude, Gemini, Google AI Overviews, and Copilot. Answers: what does AI say about us, why are competitors cited instead of us, and is llms.txt or crawler access blocking citations? For classic rankings and technical audits, see seo-audit. For blog drafts, see seo-content."
 category: seo
 tier: nice-to-have
 layer: execution

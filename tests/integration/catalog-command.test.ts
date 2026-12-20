@@ -141,11 +141,11 @@ describe("catalog info", () => {
 });
 
 // =========================================================================
-// catalog sync (v1 is read-only)
+// catalog sync (live GitHub Releases check, dry-run by default)
 // =========================================================================
 
-describe("catalog sync (v1 read-only)", () => {
-  test("returns per-catalog items with pinned version + v1 error note", async () => {
+describe("catalog sync (dry-run default)", () => {
+  test("returns per-catalog items with pinned version and dryRun flag", async () => {
     const { stdout, exitCode } = await runCli(["catalog", "sync", "--json"]);
     expect(exitCode).toBe(0);
     const parsed = JSON.parse(stdout);
@@ -155,8 +155,11 @@ describe("catalog sync (v1 read-only)", () => {
     const postiz = parsed.catalogs.find((c: { name: string }) => c.name === "postiz");
     expect(postiz).toBeDefined();
     expect(postiz.from_version).toBe("v2.26.4");
-    expect(postiz.to_version).toBeNull();
-    expect(postiz.error).toMatch(/not yet implemented/);
+    expect(typeof postiz.changed).toBe("boolean");
+    expect(postiz.to_version === null || typeof postiz.to_version === "string").toBe(true);
+    if (postiz.error !== undefined) {
+      expect(postiz.error).not.toMatch(/not yet implemented/);
+    }
   });
 
   test("--catalog filter narrows to one entry", async () => {

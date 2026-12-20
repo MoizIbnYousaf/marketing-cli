@@ -1,9 +1,12 @@
 // mktg catalog — Manage upstream-catalog registry
 // Subcommands: list, info, sync, status, add. Read-only except `add`.
 
+import { renameSync, writeFileSync } from "node:fs";
 import { ok, err, type CommandHandler, type CommandResult, type CommandSchema, type CatalogEntry, type GlobalFlags, type CatalogLoadResult } from "../types";
 import { invalidArgs, rejectControlChars, validateResourceId, parseJsonInput } from "../core/errors";
 import { loadCatalogManifest, getCatalog, computeConfiguredStatus, DEFAULT_BUILTIN_PUBLISH_ADAPTERS } from "../core/catalogs";
+import { compareSemver } from "../core/semver";
+import { validatePublicUrl, fetchWithSizeCap } from "../core/url-validation";
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -150,49 +153,59 @@ export const infoSchema: CommandSchema = {
 
 export const syncSchema: CommandSchema = {
   name: "sync",
-  description: "Report each catalog's pinned version. NOTE: upstream drift detection is NOT yet implemented — to_version is always null and every item carries an explicit 'unimplemented' error string",
+  description: "Check upstream GitHub Releases for catalog version drift (read-only by default; pass --apply --confirm to bump version_pinned atomically)",
   flags: [
-    { name: "--dry-run", type: "boolean", required: false, default: false, description: "No-op today — sync never mutates" },
+    { name: "--dry-run", type: "boolean", required: false, default: true, description: "Read-only drift check (default)" },
+    { name: "--apply", type: "boolean", required: false, default: false, description: "Bump version_pinned in catalogs-manifest.json (requires --confirm)" },
+    { name: "--confirm", type: "boolean", required: false, default: false, description: "Confirm manifest update when used with --apply" },
     { name: "--catalog", type: "string", required: false, description: "Limit to a single catalog" },
   ],
   output: {
-    "catalogs": "Array<{name, from_version, to_version, changed, error}> — per-catalog pinned version (drift check unimplemented)",
+    "catalogs": "Array<{name, from_version, to_version, changed, release_url?, error?}> - per-catalog upstream drift result",
     "catalogs.*.name": "string",
-    "catalogs.*.from_version": "string — currently pinned version",
-    "catalogs.*.to_version": "null — always null until upstream drift detection is implemented",
-    "catalogs.*.changed": "false — always false until drift detection is implemented",
-    "catalogs.*.error": "string — always present: 'upstream version check not yet implemented'",
+    "catalogs.*.from_version": "string - currently pinned version",
+    "catalogs.*.to_version": "string | null - latest GitHub Release tag when reachable",
+    "catalogs.*.changed": "boolean - true when upstream latest > from_version",
+    "catalogs.*.release_url": "string? - GitHub Release URL when available",
+    "catalogs.*.error": "string? - present when upstream lookup failed",
     "summary.total": "number",
-    "summary.changed": "number — always 0 until drift detection is implemented",
-    "summary.errors": "number — equals total (every item reports unimplemented)",
+    "summary.changed": "number",
+    "summary.errors": "number",
     "dryRun": "boolean",
+    "applied": "boolean",
   },
   examples: [
     { args: "mktg catalog sync --json", description: "Check all catalogs for upstream version drift" },
     { args: "mktg catalog sync --catalog postiz --json", description: "Check one catalog only" },
+    { args: "mktg catalog sync --apply --confirm --json", description: "Bump pinned versions in catalogs-manifest.json" },
   ],
-  vocabulary: ["catalog sync", "upstream version"],
+  vocabulary: ["catalog sync", "upstream version", "drift"],
 };
 
 export const statusSchema: CommandSchema = {
   name: "status",
-  description: "Configured-state snapshot across all catalogs. Health probes are NOT implemented — healthy is always null rather than guessed",
-  flags: [],
+  description: "Configured-state snapshot across all catalogs. Pass --probe for opt-in SSRF-guarded reachability checks (5s timeout).",
+  flags: [
+    { name: "--probe", type: "boolean", required: false, default: false, description: "Send lightweight HEAD/GET reachability probes to each configured resolved_base" },
+  ],
   output: {
-    "catalogs": "Array<{name, configured, healthy, detail}>",
+    "catalogs": "Array<{name, configured, healthy, latencyMs?, httpStatus?, detail}>",
     "catalogs.*.name": "string",
-    "catalogs.*.configured": "boolean — all auth env vars set",
-    "catalogs.*.healthy": "null — always null until reachability probes are implemented (never guessed)",
-    "catalogs.*.detail": "string — human-readable status message",
+    "catalogs.*.configured": "boolean - all auth env vars set",
+    "catalogs.*.healthy": "boolean | null - null when --probe is not set or unconfigured",
+    "catalogs.*.latencyMs": "number? - probe round-trip time in ms (only with --probe)",
+    "catalogs.*.httpStatus": "number? - HTTP status from probe (only with --probe)",
+    "catalogs.*.detail": "string - human-readable status message",
     "summary.total": "number",
     "summary.configured": "number",
-    "summary.healthy": "number — always 0 until probes are implemented",
+    "summary.healthy": "number",
   },
   examples: [
-    { args: "mktg catalog status --json", description: "All catalog health at a glance" },
+    { args: "mktg catalog status --json", description: "Offline configured-state snapshot" },
+    { args: "mktg catalog status --probe --json", description: "Live reachability probes for configured catalogs" },
     { args: "mktg catalog status --fields summary --json", description: "Summary counts only" },
   ],
-  vocabulary: ["catalog status", "catalog health"],
+  vocabulary: ["catalog status", "catalog health", "probe"],
 };
 
 export const addSchema: CommandSchema = {
@@ -313,11 +326,143 @@ const handleInfo = async (args: readonly string[]): Promise<CommandResult<InfoRe
   });
 };
 
+export type CatalogReleaseFetchResult =
+  | { readonly ok: true; readonly tag: string; readonly releaseUrl?: string }
+  | { readonly ok: false; readonly error: string };
+
+export type CatalogProbeFetchResult = {
+  readonly healthy: boolean;
+  readonly latencyMs: number;
+  readonly httpStatus?: number;
+  readonly detail: string;
+};
+
+/** Parse a GitHub repo URL into `{ owner, repo }`. Returns null for non-GitHub URLs. */
+export const parseGitHubRepoUrl = (repoUrl: string): { owner: string; repo: string } | null => {
+  try {
+    const parsed = new URL(repoUrl.trim());
+    if (parsed.hostname !== "github.com" && parsed.hostname !== "www.github.com") return null;
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length < 2) return null;
+    const owner = segments[0]!;
+    const repo = segments[1]!.replace(/\.git$/i, "");
+    if (!owner || !repo) return null;
+    return { owner, repo };
+  } catch {
+    return null;
+  }
+};
+
+const defaultReleaseFetcher = async (entry: CatalogEntry): Promise<CatalogReleaseFetchResult> => {
+  const repo = parseGitHubRepoUrl(entry.repo_url);
+  if (!repo) {
+    return { ok: false, error: `Unsupported repo_url (expected https://github.com/<owner>/<repo>): ${entry.repo_url}` };
+  }
+  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/releases/latest`;
+  const validated = validatePublicUrl(apiUrl);
+  if (!validated.ok) {
+    return { ok: false, error: `Release API URL rejected: ${validated.message}` };
+  }
+
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "marketing-cli/catalog-sync",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  const fetched = await fetchWithSizeCap(validated.url, {
+    timeoutMs: 8000,
+    maxBytes: 1024 * 1024,
+    headers,
+  });
+  if (!fetched.ok) {
+    return { ok: false, error: fetched.message };
+  }
+
+  try {
+    const body = JSON.parse(fetched.text) as { tag_name?: unknown; html_url?: unknown };
+    if (typeof body.tag_name !== "string" || body.tag_name.trim().length === 0) {
+      return { ok: false, error: "GitHub release payload missing tag_name" };
+    }
+    const releaseUrl = typeof body.html_url === "string" ? body.html_url : undefined;
+    return {
+      ok: true,
+      tag: body.tag_name.trim(),
+      ...(releaseUrl !== undefined ? { releaseUrl } : {}),
+    };
+  } catch (e) {
+    return { ok: false, error: `Invalid GitHub JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+};
+
+let catalogReleaseFetcher: (entry: CatalogEntry) => Promise<CatalogReleaseFetchResult> = defaultReleaseFetcher;
+
+/** Test seam: swap in a mock release fetcher (returns previous fetcher for restore). */
+export const setCatalogReleaseFetcher = (
+  fn: (entry: CatalogEntry) => Promise<CatalogReleaseFetchResult>,
+): ((entry: CatalogEntry) => Promise<CatalogReleaseFetchResult>) => {
+  const prev = catalogReleaseFetcher;
+  catalogReleaseFetcher = fn;
+  return prev;
+};
+
+const defaultProbeFetcher = async (baseUrl: string): Promise<CatalogProbeFetchResult> => {
+  const validated = validatePublicUrl(baseUrl);
+  if (!validated.ok) {
+    return { healthy: false, latencyMs: 0, detail: `probe blocked: ${validated.message}` };
+  }
+  const started = performance.now();
+  try {
+    let resp = await fetch(validated.url, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (resp.status === 405) {
+      resp = await fetch(validated.url, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+      });
+    }
+    const latencyMs = Math.round(performance.now() - started);
+    const healthy = resp.status >= 200 && resp.status < 500;
+    return {
+      healthy,
+      latencyMs,
+      httpStatus: resp.status,
+      detail: healthy
+        ? `reachable (HTTP ${resp.status} in ${latencyMs}ms)`
+        : `unhealthy (HTTP ${resp.status} in ${latencyMs}ms)`,
+    };
+  } catch (e) {
+    const latencyMs = Math.round(performance.now() - started);
+    return {
+      healthy: false,
+      latencyMs,
+      detail: `unreachable: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+};
+
+let catalogProbeFetcher: (baseUrl: string) => Promise<CatalogProbeFetchResult> = defaultProbeFetcher;
+
+/** Test seam: swap in a mock reachability prober (returns previous prober for restore). */
+export const setCatalogProbeFetcher = (
+  fn: (baseUrl: string) => Promise<CatalogProbeFetchResult>,
+): ((baseUrl: string) => Promise<CatalogProbeFetchResult>) => {
+  const prev = catalogProbeFetcher;
+  catalogProbeFetcher = fn;
+  return prev;
+};
+
 type SyncItem = {
   readonly name: string;
   readonly from_version: string;
   readonly to_version: string | null;
   readonly changed: boolean;
+  readonly release_url?: string;
   readonly error?: string;
 };
 
@@ -325,37 +470,82 @@ type SyncResult = {
   readonly catalogs: readonly SyncItem[];
   readonly summary: { readonly total: number; readonly changed: number; readonly errors: number };
   readonly dryRun: boolean;
+  readonly applied: boolean;
 };
 
-const parseSyncFlags = (args: readonly string[]): { catalogFilter?: string } => {
+const parseSyncFlags = (args: readonly string[]): { catalogFilter?: string; apply: boolean; confirm: boolean } => {
+  let catalogFilter: string | undefined;
+  let apply = false;
+  let confirm = false;
   for (let i = 0; i < args.length; i++) {
-    const next = args[i + 1];
-    if (args[i] === "--catalog" && next !== undefined) return { catalogFilter: next };
     const a = args[i];
-    if (a && a.startsWith("--catalog=")) return { catalogFilter: a.slice(10) };
+    const next = args[i + 1];
+    if (a === "--catalog" && next !== undefined) {
+      catalogFilter = next;
+      i++;
+    } else if (a && a.startsWith("--catalog=")) {
+      catalogFilter = a.slice(10);
+    } else if (a === "--apply") {
+      apply = true;
+    } else if (a === "--confirm") {
+      confirm = true;
+    }
   }
-  return {};
+  return { ...(catalogFilter !== undefined ? { catalogFilter } : {}), apply, confirm };
 };
 
-const handleSync = async (args: readonly string[]): Promise<CommandResult<SyncResult>> => {
+const handleSync = async (args: readonly string[], flags: GlobalFlags): Promise<CommandResult<SyncResult>> => {
   const result = await loadCatalogManifest();
   if (!result.ok) return loadErrorToResult(result);
 
-  const { catalogFilter } = parseSyncFlags(args);
+  const { catalogFilter, apply, confirm } = parseSyncFlags(args);
   const entries = Object.values(result.manifest.catalogs).filter(c =>
     !catalogFilter || c.name === catalogFilter,
   );
 
-  // v1: read-only. We do NOT hit the network in this implementation — that
-  // comes in a follow-up PR that wires GitHub Releases API. Returning
-  // to_version: null with a clear detail is honest about the v1 scope.
-  const items: SyncItem[] = entries.map(c => ({
-    name: c.name,
-    from_version: c.version_pinned,
-    to_version: null,
-    changed: false,
-    error: "upstream version check not yet implemented",
-  }));
+  const items: SyncItem[] = await Promise.all(
+    entries.map(async (c): Promise<SyncItem> => {
+      const fetched = await catalogReleaseFetcher(c);
+      if (!fetched.ok) {
+        return {
+          name: c.name,
+          from_version: c.version_pinned,
+          to_version: null,
+          changed: false,
+          error: fetched.error,
+        };
+      }
+      const changed = compareSemver(fetched.tag, c.version_pinned) > 0;
+      return {
+        name: c.name,
+        from_version: c.version_pinned,
+        to_version: fetched.tag,
+        changed,
+        ...(fetched.releaseUrl !== undefined ? { release_url: fetched.releaseUrl } : {}),
+      };
+    }),
+  );
+
+  const wantsApply = apply && confirm && !flags.dryRun;
+  let applied = false;
+  if (wantsApply && items.some(i => i.changed && i.to_version !== null)) {
+    const { getPackageRoot } = await import("../core/paths");
+    const { join } = await import("node:path");
+    const manifestPath = join(getPackageRoot(), "catalogs-manifest.json");
+    const nextCatalogs: Record<string, CatalogEntry> = { ...result.manifest.catalogs };
+    for (const item of items) {
+      if (item.changed && item.to_version) {
+        const current = nextCatalogs[item.name];
+        if (current) {
+          nextCatalogs[item.name] = { ...current, version_pinned: item.to_version };
+        }
+      }
+    }
+    const tmpPath = `${manifestPath}.tmp.${process.pid}`;
+    writeFileSync(tmpPath, JSON.stringify({ ...result.manifest, catalogs: nextCatalogs }, null, 2) + "\n");
+    renameSync(tmpPath, manifestPath);
+    applied = true;
+  }
 
   return ok({
     catalogs: items,
@@ -364,7 +554,8 @@ const handleSync = async (args: readonly string[]): Promise<CommandResult<SyncRe
       changed: items.filter(i => i.changed).length,
       errors: items.filter(i => i.error !== undefined).length,
     },
-    dryRun: true,
+    dryRun: !applied,
+    applied,
   });
 };
 
@@ -372,6 +563,8 @@ type StatusItem = {
   readonly name: string;
   readonly configured: boolean;
   readonly healthy: boolean | null;
+  readonly latencyMs?: number;
+  readonly httpStatus?: number;
   readonly detail: string;
 };
 
@@ -380,24 +573,41 @@ type StatusResult = {
   readonly summary: { readonly total: number; readonly configured: number; readonly healthy: number };
 };
 
-const handleStatus = async (): Promise<CommandResult<StatusResult>> => {
+const handleStatus = async (args: readonly string[]): Promise<CommandResult<StatusResult>> => {
   const result = await loadCatalogManifest();
   if (!result.ok) return loadErrorToResult(result);
 
-  const items: StatusItem[] = Object.values(result.manifest.catalogs).map(c => {
-    const s = computeConfiguredStatus(c);
-    const detail = s.configured
-      ? `configured — ${c.transport} transport to ${s.resolvedBase ?? "<no base>"}`
-      : `unconfigured — missing: ${s.missingEnvs.join(", ")}`;
-    return {
-      name: c.name,
-      configured: s.configured,
-      // v1 does not actually ping the upstream; "healthy" stays null until a
-      // follow-up wires health probes. configured=false → healthy=null is honest.
-      healthy: null,
-      detail,
-    };
-  });
+  const wantsProbe = args.includes("--probe");
+  const items: StatusItem[] = await Promise.all(
+    Object.values(result.manifest.catalogs).map(async (c): Promise<StatusItem> => {
+      const s = computeConfiguredStatus(c);
+      if (!s.configured) {
+        return {
+          name: c.name,
+          configured: false,
+          healthy: null,
+          detail: `unconfigured - missing: ${s.missingEnvs.join(", ")}`,
+        };
+      }
+      if (!wantsProbe || !s.resolvedBase) {
+        return {
+          name: c.name,
+          configured: true,
+          healthy: null,
+          detail: `configured - ${c.transport} transport to ${s.resolvedBase ?? "<no base>"}`,
+        };
+      }
+      const probe = await catalogProbeFetcher(s.resolvedBase);
+      return {
+        name: c.name,
+        configured: true,
+        healthy: probe.healthy,
+        latencyMs: probe.latencyMs,
+        ...(probe.httpStatus !== undefined ? { httpStatus: probe.httpStatus } : {}),
+        detail: `${s.resolvedBase}: ${probe.detail}`,
+      };
+    }),
+  );
 
   return ok({
     catalogs: items,
@@ -530,8 +740,8 @@ export const handler: CommandHandler = async (args, flags) => {
   switch (sub) {
     case "list": return handleList(args, flags);
     case "info": return handleInfo(args);
-    case "sync": return handleSync(args);
-    case "status": return handleStatus();
+    case "sync": return handleSync(args, flags);
+    case "status": return handleStatus(args);
     case "add": return handleAdd(args, flags);
     default:
       return invalidArgs(

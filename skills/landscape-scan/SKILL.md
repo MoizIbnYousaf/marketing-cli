@@ -1,6 +1,6 @@
 ---
 name: landscape-scan
-description: "Scan the current market landscape and produce a ground-truth ecosystem snapshot. Chains /last30days for live research, validates with user, and writes brand/landscape.md with a Claims Blacklist that hard-gates all content generation. Use when: \"landscape\", \"ecosystem\", \"market snapshot\", \"ground truth\", \"what's happening\", \"refresh landscape\", \"market trends\", or before any content campaign to verify claims."
+description: "Scan the live market landscape to write brand/landscape.md with ecosystem maps, recent shifts, and a Claims Blacklist that gates all content. Answers: what actually changed recently and which claims are safe to make? For deep single-competitor growth teardowns, see reverse-engineer-marketing. For positioning angles, see positioning-angles."
 ---
 
 # /landscape-scan -- Ground-Truth Ecosystem Snapshot
@@ -223,104 +223,9 @@ Do NOT auto-update other brand files. Only flag and suggest.
 
 ---
 
-## Output Format
+## Output Format & Presentation
 
-Write `./brand/landscape.md` with this structure:
-
-```markdown
----
-title: Market Landscape
-type: landscape-scan
-skill: landscape-scan
-date: [ISO date]
-ecosystem_segments: [number]
-claims_blacklisted: [number]
-market_shifts_tracked: [number]
-freshness_days: 0
-research_sources: [list of source types used]
----
-
-# Market Landscape -- [Product/Project Name]
-
-## Ecosystem Map
-
-### Market Category
-[One-line definition of the market category this product operates in]
-
-### Ecosystem Segments
-
-#### Segment: [Name]
-- **Players:** [Company 1], [Company 2], [Company 3]
-- **Current state:** [What's happening in this segment right now]
-- **Trajectory:** [growing/stable/declining/consolidating]
-- **Signal:** [Specific evidence -- funding round, product launch, trend data]
-
-#### Segment: [Name]
-[Same structure]
-
----
-
-## Market Shifts (Last 30 Days)
-
-### [Shift 1: Descriptive Title]
-- **What happened:** [Factual description]
-- **Source:** [URL or source type]
-- **Impact on us:** [How this affects our positioning/strategy]
-- **Urgency:** [high/medium/low]
-
-### [Shift 2: Descriptive Title]
-[Same structure]
-
----
-
-## Claims Blacklist
-
-> These claims MUST NOT appear in any marketing content.
-> Every content-generating skill reads this section as a hard gate.
-
-### Blacklisted Claims
-
-| # | Claim | Reason | Evidence | Blacklisted Date |
-|---|-------|--------|----------|-----------------|
-| 1 | "[Specific claim text]" | [Why it's false/misleading] | [Source] | [ISO date] |
-| 2 | "[Specific claim text]" | [Why it's false/misleading] | [Source] | [ISO date] |
-
-### Verified Safe Claims
-- "[Claim]" -- verified [date], source: [source]
-- "[Claim]" -- verified [date], source: [source]
-
----
-
-## Competitive Movement
-
-### New Entrants
-- **[Company]** -- [What they do, when they appeared, threat level]
-
-### Pricing Shifts
-- **[Company]** -- [Old pricing] -> [New pricing], [date]
-
-### Positioning Shifts
-- **[Company]** -- was "[old positioning]", now "[new positioning]"
-
-### Exits/Acquisitions
-- **[Company]** -- [What happened], [date]
-
----
-
-## Ecosystem Opportunities
-
-1. **[Opportunity]** -- [Why this matters now, based on landscape data]
-2. **[Opportunity]** -- [Why this matters now]
-3. **[Opportunity]** -- [Why this matters now]
-
----
-
-## Raw Research Notes
-
-[Condensed notes from /last30days or web research, with source URLs]
-```
-
----
+Exact `brand/landscape.md` template sections (Ecosystem Map, Market Shifts, Claims Blacklist, Competitive Movement, Ecosystem Opportunities, Raw Research Notes) and terminal presentation rules live in [references/output-template.md](references/output-template.md). Load it when formatting the final snapshot.
 
 ## Progressive Enhancement Levels
 
@@ -331,54 +236,6 @@ research_sources: [list of source types used]
 | L2 | + competitors.md, positioning.md | Verified blacklist against known claims, competitor movement tracking |
 | L3 | + /last30days live research | Full ground-truth snapshot, evidence-backed blacklist, source URLs |
 | L4 | + existing landscape.md (refresh) | Delta analysis, trend tracking over time, blacklist evolution |
-
----
-
-## Output Presentation
-
-### Header
-
-```
-================================================
-
-  MARKET LANDSCAPE SCAN
-  [Product/Project Name]
-  Generated [Month Day, Year]
-
-================================================
-```
-
-### Files Saved
-
-```
-  FILES SAVED
-
-  ./brand/landscape.md               ok
-```
-
-### What's Next
-
-```
-  WHAT'S NEXT
-
-  Your ecosystem snapshot is built with {N}
-  segments mapped, {N} market shifts tracked,
-  and {N} claims blacklisted. All content skills
-  will now respect the Claims Blacklist.
-
-  -> /competitive-intel     Update competitor
-                            teardowns with new
-                            landscape data (~15 min)
-  -> /positioning-angles    Rebuild angles against
-                            verified ground truth
-                            (~15 min)
-  -> /direct-response-copy  Write copy that avoids
-                            blacklisted claims
-                            (~15 min)
-
-  Or tell me what you're working on and
-  I'll route you.
-```
 
 ---
 

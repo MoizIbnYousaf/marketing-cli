@@ -1,8 +1,6 @@
 ---
 name: higgsfield-generate
-version: 0.3.0
-description: "Use when the user wants to generate an image or video via Higgsfield AI. Covers 30+ models: Soul V2, Seedance 2.0, Kling 3.0, Veo 3.1, GPT Image 2, Nano Banana 2. Also covers Marketing Studio: branded ad video/image with avatars and products."
-argument-hint: "[prompt] [--model <name>] [--image <path-or-id>]"
+description: "Generate AI images or videos via Higgsfield (30+ models including Soul, Seedance, Kling, Veo, GPT Image, Nano Banana) and Marketing Studio avatar ads. Answers: which model and aspect ratio fit this brief? For Gemini Nano Banana images, see image-gen. For creative concepts and scripts first, see creative."
 allowed-tools:
   - Bash
   - Read
@@ -13,10 +11,12 @@ reads:
   - brand/voice-profile.md
   - brand/creative-kit.md
 writes: []
-author: Higgsfield AI (ported by moiz)
 license: MIT
-user-invocable: true
 metadata:
+  version: "0.3.0"
+  argument-hint: "[prompt] [--model <name>] [--image <path-or-id>]"
+  author: "Higgsfield AI (ported by moiz)"
+  user-invocable: true
   openclaw:
     emoji: 🎬
 ---
@@ -35,13 +35,12 @@ Submit jobs to any Higgsfield model. Wraps the `higgsfield` CLI. Covers generic 
 - Anything involving Seedance, Kling, Veo, Soul, Nano Banana, Flux, GPT Image
 
 **Route elsewhere if:**
-- User wants to train a reusable face identity → `higgsfield-soul-id`
-- User wants a mode-enhanced product photoshoot → `higgsfield-product-photoshoot`
 - User just needs a one-off image without Higgsfield → `image-gen` (Gemini, free tier)
+- User needs multi-concept visual ad direction or creative packs → `creative` / `mktg ad`
 
 ## On Activation
 
-1. Read `brand/voice-profile.md` and `brand/creative-kit.md` if present (`creative-kit.md` is written by `/visual-style`). Use brand context to inform model choice and prompt style where relevant. All files are optional — zero-context operation is fine.
+1. Read `brand/voice-profile.md` and `brand/creative-kit.md` if present (`creative-kit.md` is managed via `creative`). Use brand context to inform model choice and prompt style where relevant. All files are optional — zero-context operation is fine.
 2. Check CLI: `higgsfield account status`. If not on `$PATH`, surface install command (see Optional dependency section). If session expired, prompt auth.
 3. Pick a model from the workflow below. Ask one question at a time if context is missing.
 
@@ -87,14 +86,14 @@ Skip both checks if `higgsfield account status` already prints account info.
 1. **Pick a model.** Practical defaults from production use:
 
    **Image:**
-   - Brand product visual (Pinterest pin, lifestyle, hero banner, ad pack, virtual try-on) → use `higgsfield-product-photoshoot` instead. NOT this skill.
+   - Brand product visual (Pinterest pin, lifestyle, hero banner, ad pack, virtual try-on) → see `creative` (`modes/product-photo.md`) for brief/prompt structure, then generate here or via `image-gen`.
    - Branded ad image with avatar + product (Marketing Studio shape) → Marketing Studio Image (see Marketing Studio below)
    - Aesthetic UGC / fashion editorial / lifestyle character → Soul 2.0
    - Cinematic still frame → Soul Cinema
    - Highly characterful creative persona (text-only, distinctive) → Soul Cast
    - Locations / environments / no-people scenes → Soul Location (best in class)
    - Vector illustrations OR face edit + complex scene swap → Seedream 4.5
-   - Soul Character (reference id from `higgsfield-soul-id`) → Soul 2.0 for stills, Soul Cinema for cinematic
+   - Soul Character (existing Soul reference id) → Soul 2.0 for stills, Soul Cinema for cinematic
    - Fast and cheap iteration → Z Image
    - Character or cartoon-style work → Nano Banana 2; step up to Nano Banana Pro on hard cases
    - **Default for everything else → GPT Image 2.** Graphic design, UI, banners, typography, and high-fidelity general generation.
@@ -227,7 +226,7 @@ See `references/troubleshooting.md` for more.
 
 | Anti-pattern | Why it fails | Instead |
 |---|---|---|
-| Using `higgsfield-generate` for product photoshoots | Bypasses the mode-specific prompt enhancer — output is noticeably lower quality for product brand imagery. | Route to `higgsfield-product-photoshoot` any time a product + specific output format is involved. |
+| Generating product photoshoots without a brief | Generic prompts produce noticeably lower quality for product brand imagery. | Start from `creative` (`modes/product-photo.md`) any time a product + specific output format is involved. |
 | Batching all context questions upfront | Users disengage when asked 5 things at once. Model choice and media inputs can often be inferred. | Ask at most one clarifying question before submitting. Pick a sensible default. |
 | Using `--generate-audio` with `seedance_2_0` | The flag isn't accepted by Seedance — it silently breaks. | Use `--audio <path>` for Seedance lipsync/soundtrack; use `--generate-audio true` only for `marketing_studio_video`. |
 | Printing raw job JSON to chat | Dumps internal IDs and noise. Users want a URL. | Always extract and present only the result URL plus a one-line summary. |

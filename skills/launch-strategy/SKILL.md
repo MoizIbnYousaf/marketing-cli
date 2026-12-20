@@ -1,6 +1,6 @@
 ---
 name: launch-strategy
-description: "When the user wants to plan a product launch, feature announcement, release strategy, or go-to-market plan. Also use when the user mentions 'launch plan', 'go to market', 'GTM', 'Product Hunt', 'beta launch', 'how do I launch', 'pre-launch', 'launch checklist', 'distribution plan', 'release strategy', 'feature announcement', or is about to ship something and needs a distribution plan."
+description: "Plan a product launch, feature announcement, beta rollout, or go-to-market sequence with pre-launch, launch-day, and post-launch phases. Answers: is this ready for a big launch or a soft release, and which channels move first? For directory submission packs, see startup-launcher. For drafting a formal launch brief, see marketing-brief."
 category: strategy
 tier: must-have
 reads:

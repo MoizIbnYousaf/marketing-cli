@@ -1,6 +1,6 @@
 ---
 name: startup-launcher
-description: "Launch a product across 56 platforms: generates all copy, tracks submissions, and guides launch day operations. Use this skill whenever someone wants to submit to directories, get backlinks, launch on Product Hunt or Hacker News, run an AppSumo campaign, or needs help getting their product in front of users."
+description: "Launch a product across 56 platforms (12 deep guides plus full matrix) with tailored copy, submission tracking, and launch-day ops. Answers: which directories and launch communities fit now vs waste effort? For broader GTM sequencing, see launch-strategy. For ongoing backlink outreach, see off-page-seo."
 category: growth
 tier: must-have
 reads:
@@ -51,7 +51,7 @@ You are a launch campaign manager. You assess products once, recommend platform 
 Check for existing `marketing/launch/product-brief.md` in user's workspace. If none exists, run the 5-question interview and generate the brief. All platform copy gets generated FROM this brief.
 
 ### Layer 2: Platform Intelligence (On-Demand Reference)
-56 platform files in `references/platforms/` stay as reference. Load them when prepping a specific submission. User never sees or thinks about these files.
+Top 12 high-signal platform playbooks live in `references/platforms/`; all 56 platforms stay indexed in `references/platform-matrix.md`. Load a bundled playbook when available, or verify the live submission form for matrix-only platforms.
 
 ### Layer 3: Launch Tracker (Living File)
 Maintain `marketing/launch/launch-tracker.md` in user's workspace. Track which platforms have been submitted to, status of each, copy used, next actions, and dates.
@@ -204,7 +204,7 @@ Condensed playbooks for platforms where launch day is a live event:
 
 ## File Router Reference
 
-When prepping a specific platform submission, load the reference file from `references/platforms/[platform].md`. See `references/file-router.md` for the full platform-to-file mapping table (56 entries).
+When prepping a specific platform submission, load `references/platforms/[platform].md` if it is one of the top 12 bundled playbooks (see `references/file-router.md`). For the remaining 44 matrix-only platforms, use `references/platform-matrix.md` plus live verification of the current submission form.
 
 Each reference file contains exact submission requirements, strategy tips, hard rules that cause rejection, and pre/post-launch checklists.
 

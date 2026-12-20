@@ -1,105 +1,65 @@
-# Quality Gate — AI Slop Audit
+# Quality Gate: Pre-Ship Pipeline & AI Slop Audit
 
-After ANY content skill produces text output (copy, emails, social posts, SEO articles, lead magnets, landing pages), run this quality gate before presenting to the user.
+Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
 
-## When to Apply
+## 4 Structural Anti-Slop Dimensions
 
-Apply after these skills produce output:
-- `direct-response-copy` (all modes: generate, edit, cold email)
-- `seo-content` (single article and programmatic)
-- `email-sequences` (all sequence types)
-- `content-atomizer` (all platform variants)
-- `newsletter` (editorial content)
-- `lead-magnet` (all written sections)
-- `social-campaign` (Phase 3 is this audit)
-- `competitor-alternatives` (comparison copy)
+Fix the production gap, not just synonyms:
+1. **Empty polish:** Well-formatted prose with no falsifiable idea, concrete example, evidence, or decision.
+2. **Reader-effort dumping:** Unsynthesized length shifting verification or interpretation onto the reader.
+3. **Unjustified proliferation:** Variants created without distinct audience or distribution jobs.
+4. **Hype exceeding proof:** Hooks, urgency, or superlatives stronger than cited evidence.
 
-Do NOT apply to:
-- Research output (audience profiles, competitive intel, keyword plans)
-- Strategy documents (launch plans, pricing analysis)
-- Technical output (schema markup, SEO audit reports)
+## How to Audit (Gate 2)
 
-Strategy documents use a separate gate: after the draft is complete, invoke `mktg-strategy-reviewer` using `rules/sub-agents.md`. This tests decision logic and evidence; it does not apply copy-polish rules or rewrite the plan.
-
-## How to Audit
-
-1. Read the full reference: [references/ai-slop-patterns.md](../references/ai-slop-patterns.md)
-2. Read the output in sequence, not paragraph by paragraph
-3. Check structural patterns (em dashes, triple anaphora, dramatic reveals)
-4. Check transition filler ("Here's why", "Here's the thing", "The reality is")
-5. Check vocabulary tells ("landscape", "delve", "nuanced", "multifaceted")
-6. If multiple pieces: check batch-level patterns (uniform openings, identical rhythm)
-7. Fix anything that fails — rewrite, don't just flag
-8. If `brand/voice-profile.md` exists, compare output against the documented voice
-
-## The Rule
-
-**If the output reads like AI wrote it, rewrite it until it doesn't.** The quality gate is not a checklist to pass — it's a standard to meet. Every piece of text that leaves /cmo should sound like a human who happens to be very good at marketing wrote it.
-
----
+1. Run `mktg lint copy <file...>` (em dashes, unresolved markers, Claims Blacklist, unattributed metrics, duplicates, meta-commentary).
+2. Read [references/ai-slop-patterns.md](../references/ai-slop-patterns.md) and scan the full draft in sequence.
+3. Check structural patterns (triple anaphora, "It's not X, it's Y", dramatic reveals), filler openers, vocabulary tells, and batch-level uniformity.
+4. Compare against `brand/voice-profile.md` and rewrite failing lines in place.
 
 ## Full Pre-Ship Pipeline
 
-The AI slop audit is one of four gates. Before any content ships (landing page goes live, email sequence triggers, posts schedule, article publishes), run them in this order:
-
 | # | Gate | Purpose | How /cmo invokes | Fail behavior |
 |---|---|---|---|---|
-| 1 | Structural first pass | Structural check — hook, thesis, promise, stakes. Fastest gate; kills obvious misses early. | /cmo runs the checklist in [Structural first pass](#structural-first-pass) below — pass/fail + rework recommendations. If the user has the external `editorial-first-pass` skill installed, also run `/editorial-first-pass <path>`. | On fail: bounce back to the content skill for a second pass. Don't proceed to gate 2. |
-| 2 | This AI slop audit | Line-by-line pattern detection against the full reference at `references/ai-slop-patterns.md`. | /cmo runs [How to Audit](#how-to-audit) above on every asset a content skill has not already audited itself (`social-campaign` runs it as its Phase 3), and on batches (e.g., atomizer output). If the user has the external `ai-check` skill installed, also run it. | On fail: rewrite the flagged lines in place. Don't pass slop to a reviewer. |
-| 3 | `mktg-content-reviewer` agent | Voice-profile consistency — does this sound like the brand documented in `brand/voice-profile.md`? | Spawn via Agent tool — see `rules/sub-agents.md` for the pattern. Returns structured score + drift report. Pass = `VERDICT: SHIP` (overall ≥ 8/10, the agent's own band); `SHIP WITH FIXES` or `REWRITE` is a fail. | On fail: loop back to the content skill with the specific rewrite recommendations. |
-| 4 | `mktg-seo-analyst` agent (SEO assets only) | Keyword-plan adherence — primary/secondary keywords, search intent match, on-page basics, AI search readiness. | Spawn via Agent tool. Reads `brand/keyword-plan.md` + `brand/audience.md` + `brand/competitors.md`. Pass = overall score ≥ 8/10 (the agent reports a score but no verdict, so this file sets the bar to match gate 3). | On fail: loop back with keyword-gap recommendations. |
+| 1 | Structural first pass | Hook, thesis, promise, stakes. Fastest gate; kills misses early. | Run [Structural first pass](#structural-first-pass) below; if external `editorial-first-pass` is installed, run it as advisory. | Bounce back to the content skill before gate 2. |
+| 2 | AI slop audit | Line-by-line check against `references/ai-slop-patterns.md` + `mktg lint copy`. | Run [How to Audit](#how-to-audit) on every asset not self-audited; if external `ai-check` is installed, run it as advisory. | Rewrite flagged lines in place before review. |
+| 3 | `mktg-content-reviewer` agent | Voice-profile consistency and AI detection gate. | Spawn agent (or load `references/agents/content-reviewer.md`). Pass = `VERDICT: SHIP` (overall ≥ 8/10, the agent's own band). | Loop back with exact Before/After fixes. |
+| 4 | `mktg-seo-analyst` agent (SEO assets only) | Keyword targeting, intent match, on-page and AI-search readiness. | Spawn agent (or load `references/agents/seo-analyst.md`). Pass = overall score ≥ 8/10. | Loop back with ranked keyword-gap fixes. |
 
-Gates 1 and 2 need nothing beyond this package: /cmo runs them from this file. `editorial-first-pass` and `ai-check` are not part of marketing-cli; when they are installed they add a second opinion to gates 1 and 2, and when they are not, the gate still runs. The checks in this file decide gates 1 and 2; an installed external skill is advisory only. Run it without stopping the pipeline: if it asks which path to take, record its findings and continue with this file's verdict, and if the two disagree, report both and go with this file's. Gates 3 and 4 are the review agents marketing-cli installs to `~/.claude/agents/`.
+The checks in this file decide gates 1 and 2; an installed external skill is advisory only. Run it without stopping the pipeline: if it asks which path to take, record its findings and continue with this file's verdict, and if the two disagree, report both and go with this file's. Gates 3 and 4 use `agents/review/` (or inline copies in `references/agents/`).
 
 ### Structural first pass
 
-Read the whole asset once, then answer each question with yes or no:
+Answer yes or no for the full asset:
+1. **Hook:** Headline and first 3 sentences earn attention without throat-clearing?
+2. **Thesis:** One arguable claim within the first 150 words?
+3. **Promise:** At least 3 of: transformation, urgency, credibility, specificity, emotional pull?
+4. **Stakes:** Clear by paragraph 4 why it matters now or what ignoring it costs?
 
-1. **Hook:** do the headline and first three sentences give the reader a reason to keep going, without throat-clearing or background first?
-2. **Thesis:** is there one specific, arguable main claim (someone could disagree with it), stated in a sentence or two within the first 150 words?
-3. **Promise:** does the opening give a reason to keep reading through at least three of: a transformation (what the reader gets or becomes), urgency (why now), credibility (why trust this), specificity (a concrete number, framework or outcome), emotional pull (desire, fear, curiosity)?
-4. **Stakes:** is it clear, by the fourth paragraph at the latest, why this matters to this reader now or what it costs to ignore?
+Any "no" fails Gate 1 with one concrete rework note per failed item.
 
-Any "no" fails the gate. Return the failed questions with one rework recommendation each.
+### Gate Matrix
 
-**Which gates apply to which outputs:**
-
-| Output | Gate 1 | Gate 2 | Gate 3 | Gate 4 |
+| Output | G1 | G2 | G3 | G4 |
 |---|---|---|---|---|
-| Landing page (`direct-response-copy`) | ✓ | ✓ | ✓ | ✓ if SEO is a goal |
-| Sales copy, cold email | ✓ | ✓ | ✓ | — |
-| SEO article (`seo-content`) | ✓ | ✓ | ✓ | ✓ |
-| Email sequence (`email-sequences`) | ✓ (per email) | ✓ | ✓ (batch) | — |
-| Newsletter issue (`newsletter`) | ✓ | ✓ | ✓ | — |
-| Lead magnet (`lead-magnet`) | ✓ | ✓ | ✓ | — |
-| Atomized social posts (`content-atomizer`) | — (platform-native check instead) | ✓ (batch-level) | ✓ (batch) | — |
-| Comparison page (`competitor-alternatives`) | ✓ | ✓ | ✓ | ✓ |
-| AI-search asset (`ai-seo`) | ✓ | ✓ | ✓ | ✓ |
-| Research / strategy output | — | — | — | — (no gates on research) |
-| Visual assets | — (visual review happens in `visual-style` → `brand-kit-playground`) | — | — | — |
+| Landing page (`direct-response-copy`) | Yes | Yes | Yes | If SEO |
+| Sales copy, cold email | Yes | Yes | Yes | - |
+| SEO article (`seo-content`), comparison (`competitor-alternatives`), `ai-seo` | Yes | Yes | Yes | Yes |
+| `email-sequences`, `newsletter`, `lead-magnet` | Yes | Yes | Yes | - |
+| Atomized social (`content-atomizer`) | - | Yes (batch) | Yes (batch) | - |
+| Research / strategy | - | - | - | - |
+| Visual assets | `brand-kit-playground` / `mktg ad check` | - | - | - |
 
-**Skipping gates is an anti-pattern.** /cmo doesn't skip gates to save time. If the user demands a skip, surface the risk first:
-
-> *"You want to ship the landing page without the content-reviewer gate. That risks voice drift — my last review on similar content flagged 3 tone issues. OK with you?"*
-
-The user can override. /cmo never silently bypasses.
-
----
-
-## Named pipeline: `pre-ship-gates`
-
-When /cmo needs to run the full gate chain on one asset:
+Never skip gates silently. If the user asks to bypass, name the concrete risk first and confirm.
 
 ```
 PIPELINE: pre-ship-gates
 INPUT:    <file path>
 STEPS:
-  1. Structural first pass (this file; plus /editorial-first-pass <path> if installed) → PASS required
-  2. AI slop audit (this file; plus ai-check if installed)                              → rewrite in place
-  3. Agent: mktg-content-reviewer   → VERDICT: SHIP (overall ≥ 8/10) required
-  4. Agent: mktg-seo-analyst        → overall ≥ 8/10 required (SEO assets only)
+  1. Structural first pass (plus editorial-first-pass if installed) -> PASS required
+  2. AI slop audit + mktg lint copy (plus ai-check if installed) -> rewrite in place
+  3. Agent: mktg-content-reviewer -> VERDICT: SHIP (overall ≥ 8/10) required
+  4. Agent: mktg-seo-analyst -> overall ≥ 8/10 required (SEO assets only)
 OUTPUT:   ready-to-ship flag + final asset path
-FAIL:     return to the content skill with aggregated recommendations
+FAIL:     return to content skill with aggregated fixes
 ```
-
-Announce the pipeline to the user before running — they see the investment up front, approve once, and let it compound.

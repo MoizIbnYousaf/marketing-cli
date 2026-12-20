@@ -1,6 +1,6 @@
 ---
 name: churn-prevention
-description: "Designs cancel flow UX, dunning email sequences, win-back campaigns, and retention triggers. Covers the full churn prevention lifecycle from early warning signals to 90-day win-back."
+description: "Design cancel flow UX, dunning email sequences, win-back campaigns, and retention triggers from early warning signals to 90-day win-back. Answers: why are subscribers cancelling, and which save offer avoids discount churn? For pricing tiers or offer design, see pricing-strategy. For general email flows, see email-sequences."
 allowed-tools: []
 ---
 

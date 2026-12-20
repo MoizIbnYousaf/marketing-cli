@@ -1,6 +1,6 @@
 ---
 name: referral-program
-description: "Designs viral referral programs with incentive structures, sharing mechanics, and tracking. Covers one-sided, two-sided, tiered, and milestone models with viral coefficient calculations."
+description: "Design viral referral and affiliate programs with one-sided, two-sided, tiered, or milestone incentives, sharing mechanics, and K-factor tracking. Answers: will rewards drive profitable referrals or attract gaming? For launch distribution, see launch-strategy. For pricing and packaging, see pricing-strategy."
 allowed-tools: []
 ---
 

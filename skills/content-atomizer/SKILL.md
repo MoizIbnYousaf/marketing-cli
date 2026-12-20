@@ -1,6 +1,6 @@
 ---
 name: content-atomizer
-description: "Take one piece of long-form content and atomize it into 10-20 platform-specific posts across 8 platforms (Twitter/X, LinkedIn, Instagram, Reddit, TikTok, YouTube, Threads, Bluesky). Turns blog posts, podcasts, videos, and newsletters into native social content for each platform. Use this skill whenever someone has existing content they want to distribute: even if they don't say 'atomize' explicitly."
+description: "Repurpose one long-form asset (blog, podcast, video, or newsletter) into native posts across X, LinkedIn, Instagram, Reddit, TikTok, YouTube, Threads, and Bluesky. Answers: which hooks deserve a thread vs carousel vs short post? For end-to-end campaign scheduling, see social-campaign. For posting directly, see typefully or postiz."
 category: distribution
 tier: must-have
 reads:

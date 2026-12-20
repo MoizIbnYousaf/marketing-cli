@@ -5,21 +5,19 @@
 > **For `/cmo` runtime indexes**, read `skills/cmo/rules/cli-runtime-index.md`,
 > `skills/cmo/rules/publish-index.md`, and
 > `skills/cmo/rules/studio-api-index.md`.
-> **For `/axi` (AXI catalog router)**, read `skills/axi/SKILL.md` and `skills/axi/rules/`.
 > **For agent/skill contributor guidance**, read `AGENTS.md`.
 > This file is the project's development contract: architecture, standards, and rules.
 
 ## What This Is
 
-A TypeScript/Bun agent-native marketing playbook CLI. 47 marketing skills (74 playbook + `/cmo` + `/axi`), 7 agents (4 research + 3 review), 25 commands, 2 upstream catalogs (postiz, openseo). The Studio dashboard (Next.js + Bun API) ships inside the same tarball and is launched via `mktg studio`.
+A TypeScript/Bun agent-native marketing playbook CLI. 51 marketing skills (50 playbook + `/cmo`), 7 agents (4 research + 3 review), 29 commands, 2 upstream catalogs (postiz, openseo). The Studio dashboard (Next.js + Bun API) ships inside the same tarball and is launched via `mktg studio`.
 
 | Component | Count | Purpose |
 |---|---|---|
-| `mktg` CLI | 25 commands | Infrastructure: setup, health, skill management, catalog registry, verification, and orchestration |
+| `mktg` CLI | 29 commands | Infrastructure: setup, health, skill management, catalog registry, verification, and orchestration |
 | `/cmo` skill | 1 orchestrator | Routes every marketing request to the right skill |
-| `/axi` skill | 1 orchestrator | Routes agent-tool work to AXI-catalog CLIs (gh-axi, chrome-devtools-axi, …) |
 | `brand/` directory | 10 memory files (+ SCHEMA.md) | Persistent marketing memory, compounds across sessions |
-| Marketing skills | 47 total (46 playbook + `/cmo`) | The playbook, installed to `~/.claude/skills/` |
+| Marketing skills | 51 total (50 playbook + `/cmo`) | The playbook, installed across supported hosts |
 | Marketing agents | 7 | Parallel sub-agents for research + independent review, installed to `~/.claude/agents/` |
 | Upstream catalogs | 2 | External OSS projects mktg builds on (postiz = 30+ social providers via REST API, AGPL-firewalled; openseo = SEO data plane via research_adapters + MCP) |
 | Studio dashboard | 1 | Next.js + Bun API workspace member at `studio/`, bundled in the tarball, launched via `mktg studio` |
@@ -52,7 +50,7 @@ src/
 │   ├── skill-add.ts    # External skill chaining (mktg skill add)
 │   ├── agents.ts       # Agent registry, install to ~/.claude/agents/
 │   └── transcribe.ts   # whisper.cpp + yt-dlp + ffmpeg pipeline
-skills/                  # 47 SKILL.md files installed to ~/.claude/skills/
+skills/                  # 51 SKILL.md files installed across supported hosts
 skills-manifest.json     # Definitive skill list with metadata
 agents/                  # Agent .md files (research/ + review/) installed to ~/.claude/agents/
 agents-manifest.json     # Definitive agent list with metadata

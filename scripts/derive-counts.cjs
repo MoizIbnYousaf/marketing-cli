@@ -1,24 +1,22 @@
 #!/usr/bin/env node
 
-// Single-source the skill count across every public surface.
+// Single-source the skill count, version, and descriptions across every public
+// host manifest and surface.
 //
-// Source of truth: `skills-manifest.json`. The maintainer's mental model is
-// "N marketing skills + 1 orchestrator (cmo)" so we expose two numbers:
+// Source of truth:
+//   - skills-manifest.json (skill counts: marketingSkillCount = total - 1, totalSkillCount = total)
+//   - agents-manifest.json (agent count)
+//   - package.json (canonical name and version)
 //
-//   - marketingSkillCount = manifest.skills.length - 1 (excludes cmo)
-//   - totalSkillCount     = manifest.skills.length
-//
-// Surfaces below get rewritten via JSON-field patches or anchored regex.
-// Any string of the form "<digit>+ skills" or "<digit>+ marketing skills" in a
-// targeted surface is rewritten to the canonical count.
-//
-// Wired as a prepack step BEFORE prepack-strip-workspaces.cjs (see
-// package.json scripts.prepack). Idempotent — safe to run repeatedly.
+// Modes:
+//   node scripts/derive-counts.cjs          Write updated counts/descriptions in place
+//   node scripts/derive-counts.cjs --check  Read-only CI parity check (exit 1 on drift)
 
 const fs = require("node:fs");
 const path = require("node:path");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const CHECK_MODE = process.argv.includes("--check");
 
 const log = (message) => {
   if (process.env.MKTG_PREPACK_QUIET !== "1") {
@@ -30,33 +28,33 @@ const log = (message) => {
 // Source of truth
 // ---------------------------------------------------------------------------
 
-const skillsManifestPath = path.join(REPO_ROOT, "skills-manifest.json");
-const skillsManifest = JSON.parse(fs.readFileSync(skillsManifestPath, "utf-8"));
-// skills-manifest.json shape: { version, redirects, skills: { <name>: {...} } }
-// — the skills field is a keyed object, not an array.
+const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf-8"));
+const canonicalName = pkg.name;
+const canonicalVersion = pkg.version;
+
+const skillsManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "skills-manifest.json"), "utf-8"));
 const skillKeys =
   skillsManifest.skills && typeof skillsManifest.skills === "object"
     ? Object.keys(skillsManifest.skills)
     : null;
 if (!skillKeys || skillKeys.length === 0) {
-  console.error("[derive-counts] skills-manifest.json has no .skills entries — refusing to run.");
+  console.error("[derive-counts] skills-manifest.json has no .skills entries - refusing to run.");
   process.exit(1);
 }
 if (!skillKeys.includes("cmo")) {
-  console.error("[derive-counts] skills-manifest.json missing the `cmo` entry — refusing to run.");
+  console.error("[derive-counts] skills-manifest.json missing the `cmo` entry - refusing to run.");
   process.exit(1);
 }
 const totalSkillCount = skillKeys.length;
 const marketingSkillCount = totalSkillCount - 1;
 
-const agentsManifestPath = path.join(REPO_ROOT, "agents-manifest.json");
-const agentsManifest = JSON.parse(fs.readFileSync(agentsManifestPath, "utf-8"));
+const agentsManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "agents-manifest.json"), "utf-8"));
 const agentKeys =
   agentsManifest.agents && typeof agentsManifest.agents === "object"
     ? Object.keys(agentsManifest.agents)
     : null;
 if (!agentKeys || agentKeys.length === 0) {
-  console.error("[derive-counts] agents-manifest.json has no .agents entries — refusing to run.");
+  console.error("[derive-counts] agents-manifest.json has no .agents entries - refusing to run.");
   process.exit(1);
 }
 const agentCount = agentKeys.length;
@@ -67,20 +65,79 @@ const PACKAGE_DESCRIPTION = `Agent-native marketing playbook: ${totalSkillCount}
 const CODEX_LONG_DESCRIPTION = `Install one CLI and give your agent ${marketingSkillCount} marketing skills, ${agentCount} research/review agents, persistent brand memory, native publishing workflows, and a local marketing studio.`;
 
 // ---------------------------------------------------------------------------
-// JSON field patches
+// JSON field patches across all 14-host native manifests
 // ---------------------------------------------------------------------------
 
-/** @type {Array<{file: string, patches: Array<{path: ReadonlyArray<string|number>, value: string}>}>} */
+/** @type {Array<{file: string, required?: boolean, patches: Array<{path: ReadonlyArray<string|number>, value: string}>}>} */
 const JSON_PATCHES = [
-  { file: "package.json",                    patches: [{ path: ["description"], value: PACKAGE_DESCRIPTION }] },
-  { file: ".claude-plugin/plugin.json",      patches: [{ path: ["description"], value: PLUGIN_DESCRIPTION }] },
-  { file: ".claude-plugin/marketplace.json", patches: [{ path: ["plugins", 0, "description"], value: PLUGIN_DESCRIPTION }] },
-  { file: ".codex-plugin/plugin.json",       patches: [
+  { file: "package.json", required: true, patches: [{ path: ["description"], value: PACKAGE_DESCRIPTION }] },
+  { file: "plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".antigravity-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".claude-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".claude-plugin/marketplace.json", required: true, patches: [
+    { path: ["plugins", 0, "name"], value: canonicalName },
+    { path: ["plugins", 0, "version"], value: canonicalVersion },
+    { path: ["plugins", 0, "description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".codex-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
     { path: ["description"], value: PLUGIN_DESCRIPTION },
     { path: ["interface", "longDescription"], value: CODEX_LONG_DESCRIPTION },
   ] },
-  { file: "gemini-extension.json",           patches: [{ path: ["description"], value: PLUGIN_DESCRIPTION }] },
+  { file: ".cursor-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".omp-plugin/marketplace.json", required: true, patches: [
+    { path: ["plugins", 0, "name"], value: canonicalName },
+    { path: ["plugins", 0, "version"], value: canonicalVersion },
+    { path: ["plugins", 0, "description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".kimi-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+    { path: ["interface", "longDescription"], value: CODEX_LONG_DESCRIPTION },
+  ] },
+  { file: ".grok-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: ".devin-plugin/plugin.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
+  { file: "gemini-extension.json", required: true, patches: [
+    { path: ["name"], value: canonicalName },
+    { path: ["version"], value: canonicalVersion },
+    { path: ["description"], value: PLUGIN_DESCRIPTION },
+  ] },
 ];
+
+const getAt = (root, p) => {
+  let cursor = root;
+  for (const key of p) {
+    if (cursor === null || typeof cursor !== "object") return undefined;
+    cursor = cursor[key];
+  }
+  return cursor;
+};
 
 const setAt = (root, p, value) => {
   let cursor = root;
@@ -93,32 +150,77 @@ const setAt = (root, p, value) => {
   cursor[p[p.length - 1]] = value;
 };
 
+const drifts = [];
 let touched = 0;
 
-for (const { file, patches } of JSON_PATCHES) {
+for (const { file, required, patches } of JSON_PATCHES) {
   const fullPath = path.join(REPO_ROOT, file);
   if (!fs.existsSync(fullPath)) {
-    log(`skipping missing file: ${file}`);
+    if (required && CHECK_MODE) {
+      drifts.push(`missing required manifest: ${file}`);
+    } else {
+      log(`skipping missing file: ${file}`);
+    }
     continue;
   }
   const before = fs.readFileSync(fullPath, "utf-8");
   const json = JSON.parse(before);
-  for (const { path: p, value } of patches) setAt(json, p, value);
-  const after = JSON.stringify(json, null, 2) + "\n";
-  if (after !== before) {
-    fs.writeFileSync(fullPath, after);
-    log(`rewrote ${file}`);
-    touched++;
+  if (CHECK_MODE) {
+    for (const { path: p, value } of patches) {
+      const actual = getAt(json, p);
+      if (actual !== value) {
+        drifts.push(`${file} [${p.join(".")}]: expected ${JSON.stringify(value)}, got ${JSON.stringify(actual)}`);
+      }
+    }
+  } else {
+    for (const { path: p, value } of patches) setAt(json, p, value);
+    const after = JSON.stringify(json, null, 2) + "\n";
+    if (after !== before) {
+      fs.writeFileSync(fullPath, after);
+      log(`rewrote ${file}`);
+      touched++;
+    }
+  }
+}
+
+// Host-specific structural invariants in --check mode
+if (CHECK_MODE) {
+  const rootPluginPath = path.join(REPO_ROOT, "plugin.json");
+  if (fs.existsSync(rootPluginPath)) {
+    const rootPlugin = JSON.parse(fs.readFileSync(rootPluginPath, "utf-8"));
+    if ("$schema" in rootPlugin) {
+      drifts.push("plugin.json must remain schema-less (no $schema key)");
+    }
+  }
+  const codexMarketPath = path.join(REPO_ROOT, ".agents/plugins/marketplace.json");
+  if (!fs.existsSync(codexMarketPath)) {
+    drifts.push("missing required manifest: .agents/plugins/marketplace.json");
+  } else {
+    const cm = JSON.parse(fs.readFileSync(codexMarketPath, "utf-8"));
+    const src = cm.plugins?.[0]?.source;
+    if (!src || src.source !== "local" || src.path !== "./") {
+      drifts.push('.agents/plugins/marketplace.json must use {"source": "local", "path": "./"}');
+    }
+  }
+  const ompMarketPath = path.join(REPO_ROOT, ".omp-plugin/marketplace.json");
+  if (fs.existsSync(ompMarketPath)) {
+    const om = JSON.parse(fs.readFileSync(ompMarketPath, "utf-8"));
+    if (!om.plugins?.[0]?.version) {
+      drifts.push(".omp-plugin/marketplace.json plugins[0].version is required for omp updates");
+    }
+  }
+  for (const requiredFile of [".opencode/plugins/marketing-cli.js", ".pi/extensions/marketing-cli.ts"]) {
+    if (!fs.existsSync(path.join(REPO_ROOT, requiredFile))) {
+      drifts.push(`missing required host adapter: ${requiredFile}`);
+    }
+  }
+  if (!pkg.pi || !Array.isArray(pkg.pi.extensions) || !Array.isArray(pkg.pi.skills)) {
+    drifts.push("package.json missing pi.{extensions,skills} config");
   }
 }
 
 // ---------------------------------------------------------------------------
-// Markdown / TS surface patches — anchored regex on count tokens.
-//
-// Pattern: any "(\d+)\s+(marketing\s+)?skills" inside a known surface gets
-// rewritten to the canonical count. We do NOT do a global rewrite — a sweep
-// would touch CHANGELOG.md (frozen historical claims) and skills/cmo/SKILL.md
-// (anti-pattern callouts). The surface list is explicit and small.
+// Markdown / TS surface patches - anchored regex on count tokens.
 // ---------------------------------------------------------------------------
 
 /** @type {Array<{file: string, replacements: Array<{pattern: RegExp, replacement: string}>}>} */
@@ -133,24 +235,13 @@ const TEXT_PATCHES = [
   {
     file: "studio/CLAUDE.md",
     replacements: [
-      // "<n> marketing skills" → canonical marketing-skill count
       { pattern: /(\d+)\s+marketing\s+skills/g, replacement: `${marketingSkillCount} marketing skills` },
-      // "<n> skills" (top-level total claim) → canonical total.
-      // Negative lookahead `(?![-\w)])` excludes:
-      //   - "skills-manifest" (hyphenated identifiers)
-      //   - "skills.json" (extensions/sentence-internal)
-      //   - "skills)" — parenthesized sub-counts in section headers like
-      //     "### Foundation (11 skills)" must NOT be rewritten; those are
-      //     category-internal sub-totals, not the canonical total.
       { pattern: /\b(\d+)\s+skills(?![-\w)])/g, replacement: `${totalSkillCount} skills` },
     ],
   },
   {
     file: "studio/app/layout.tsx",
     replacements: [
-      // The meta description is the only "<n> skills" string in this file.
-      // Anchored to the surrounding "powered by /cmo" prose so we don't
-      // accidentally rewrite an unrelated count.
       {
         pattern: /(powered by \/cmo[^"]*?)(\d+)(\s+skills)/g,
         replacement: `$1${totalSkillCount}$3`,
@@ -170,11 +261,24 @@ for (const { file, replacements } of TEXT_PATCHES) {
   for (const { pattern, replacement } of replacements) {
     after = after.replace(pattern, replacement);
   }
-  if (after !== before) {
+  if (CHECK_MODE) {
+    if (after !== before) {
+      drifts.push(`${file} has stale skill count (run node scripts/derive-counts.cjs)`);
+    }
+  } else if (after !== before) {
     fs.writeFileSync(fullPath, after);
     log(`rewrote ${file}`);
     touched++;
   }
 }
 
-log(`done. counts: ${marketingSkillCount} marketing skills + 1 orchestrator = ${totalSkillCount} total. files touched: ${touched}.`);
+if (CHECK_MODE) {
+  if (drifts.length > 0) {
+    console.error(`[derive-counts] --check FAILED (${drifts.length} drift(s)):`);
+    for (const d of drifts) console.error(`  - ${d}`);
+    process.exit(1);
+  }
+  console.log(`[derive-counts] --check OK: ${marketingSkillCount} marketing + 1 orchestrator = ${totalSkillCount} skills, ${agentCount} agents, v${canonicalVersion} across all host manifests.`);
+} else {
+  log(`done. counts: ${marketingSkillCount} marketing skills + 1 orchestrator = ${totalSkillCount} total. files touched: ${touched}.`);
+}

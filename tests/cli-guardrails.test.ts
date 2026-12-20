@@ -67,12 +67,12 @@ describe("--cwd must exist", () => {
 });
 
 describe("per-subcommand --help", () => {
-  test("mktg skill upgrade --help --json returns the upgrade subcommand schema", async () => {
-    const { stdout, exitCode } = await run(["skill", "upgrade", "--help", "--json"]);
+  test("mktg skill unregister --help --json returns the unregister subcommand schema", async () => {
+    const { stdout, exitCode } = await run(["skill", "unregister", "--help", "--json"]);
     expect(exitCode).toBe(0);
     const schema = JSON.parse(stdout);
-    expect(schema.name).toBe("upgrade");
-    expect(schema.flags.map((f: { name: string }) => f.name)).toContain("--dry-run");
+    expect(schema.name).toBe("unregister");
+    expect(schema.flags.map((f: { name: string }) => f.name)).toContain("--confirm");
   });
 });
 

@@ -1,6 +1,6 @@
 # Hormozi's Offer Framework
 
-From "$100M Offers" — the system for creating offers so good people feel stupid saying no.
+From "$100M Offers" - the system for creating offers so good people feel stupid saying no.
 
 ---
 
@@ -23,7 +23,7 @@ The goal: Make the offer so asymmetrically valuable that saying "no" feels irrat
 
 ### The numerator (maximize these):
 
-**Dream Outcome:** The transformation. Not the process—the end state. What does their life look like AFTER?
+**Dream Outcome:** The transformation. Not the process-the end state. What does their life look like AFTER?
 - Not "fitness coaching" but "lose 20 lbs and keep it off"
 - Not "marketing help" but "$100K in new revenue"
 - Not "course access" but "launch your business in 30 days"
@@ -51,7 +51,7 @@ The goal: Make the offer so asymmetrically valuable that saying "no" feels irrat
 
 If time delay or effort approaches zero, value approaches infinity.
 
-This is why "instant" and "effortless" solutions command premium prices—even when the outcome is the same as slower, harder alternatives.
+This is why "instant" and "effortless" solutions command premium prices-even when the outcome is the same as slower, harder alternatives.
 
 ---
 
@@ -65,11 +65,11 @@ A mediocre offer to a starving crowd beats a great offer to an indifferent marke
 
 ### The three criteria:
 
-1. **Massive Pain** — Not a mild inconvenience. Genuine suffering, financial loss, urgent problem.
+1. **Massive Pain**: Not a mild inconvenience. Genuine suffering, financial loss, urgent problem.
 
-2. **Purchasing Power** — They have money and willingness to spend it on solutions.
+2. **Purchasing Power**: They have money and willingness to spend it on solutions.
 
-3. **Easy to Target** — You can reach them through identifiable channels.
+3. **Easy to Target**: You can reach them through identifiable channels.
 
 ### Evergreen markets:
 
@@ -150,10 +150,10 @@ Stack the high-value elements into a comprehensive bundle.
 
 ### Why higher prices work:
 
-1. **Price signals quality** — People infer that expensive = better
-2. **Higher investment = higher commitment** — $5,000 customers implement more than $500 customers
-3. **Forces you to over-deliver** — You can't charge premium and under-deliver
-4. **Attracts better customers** — Premium buyers complain less, implement more, get better results
+1. **Price signals quality**: People infer that expensive = better
+2. **Higher investment = higher commitment**: $5,000 customers implement more than $500 customers
+3. **Forces you to over-deliver**: You can't charge premium and under-deliver
+4. **Attracts better customers**: Premium buyers complain less, implement more, get better results
 
 ### The pricing test:
 
@@ -219,17 +219,14 @@ Bonuses increase perceived value without discounting.
 
 ### Rules:
 
-1. **Each bonus solves a specific objection** — "What if I don't have time?" → Bonus: Quick-Start Templates
-2. **Name bonuses specifically** — Not "Bonus: Templates" but "The $2,000 Copy Swipe File"
-3. **Assign value to each** — State what it would cost separately
-4. **Stack until bonus value exceeds offer price** — If offer is $2,000, bonuses should total $5,000+
+1. **Each bonus solves a specific objection.** Example: "What if I do not have time?" leads to a focused quick-start template set.
+2. **Name bonuses specifically by what they do.** Describe the concrete deliverable instead of vague labels or inflated price tags with no real standalone comparable.
+3. **Only state a standalone price if you actually sell it separately.** Made-up `"Worth $X"` valuations erode trust with sophisticated buyers.
+4. **Keep bonuses additive, never exaggerated.** A small set of genuinely useful bonuses beats stacking inflated valuations above the core offer price.
 
 ### Bonuses vs. Discounts:
 
-Never discount. Add bonuses instead.
-
-Discounting says "my price is negotiable."
-Bonuses say "the price is fixed, but I'll add more value."
+Be cautious with acquisition discounts: discount-seekers churn noticeably faster than full-price buyers and coupons anchor the product as cheap. Prefer adding relevant value (onboarding help, templates, faster time to first win) over cutting headline price.
 
 ---
 

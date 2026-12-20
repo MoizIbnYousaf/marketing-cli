@@ -1,6 +1,6 @@
 ---
 name: off-page-seo
-description: "Ongoing link-building campaigns that raise domain authority and expand a site's KD ceiling beyond what on-page work alone can earn. Use when the user mentions 'off-page SEO', 'link building', 'directory link building', 'backlink campaign', 'listicle placements', 'guest posts', 'outreach targets', 'get listed in listicles', or asks 'how do I get more domain authority'."
+description: "Run link-building campaigns via directories, listicle placements, guest posts, and digital PR to raise domain authority. Answers: how do we earn real backlinks safely and raise our KD ceiling beyond on-page work? For technical site fixes, see seo-audit. For directory launch packs, see startup-launcher."
 category: seo
 tier: nice-to-have
 reads:

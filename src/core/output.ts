@@ -320,11 +320,13 @@ export const truncateHeadWithHint = (s: string, max: number, hint: string): { te
 export const truncateTailWithHint = (s: string, max: number, hint: string): string =>
   s.length <= max ? s : `${truncationHint(s.length, max, hint)}\n${s.slice(s.length - max)}`;
 
-export const dim = (s: string): string => (isTTY() ? `\x1b[2m${s}\x1b[0m` : s);
-export const bold = (s: string): string => (isTTY() ? `\x1b[1m${s}\x1b[0m` : s);
-export const green = (s: string): string => (isTTY() ? `\x1b[32m${s}\x1b[0m` : s);
-export const red = (s: string): string => (isTTY() ? `\x1b[31m${s}\x1b[0m` : s);
-export const yellow = (s: string): string => (isTTY() ? `\x1b[33m${s}\x1b[0m` : s);
+const useColor = (): boolean => isTTY() && !process.env.NO_COLOR;
+
+export const dim = (s: string): string => (useColor() ? `\x1b[2m${s}\x1b[0m` : s);
+export const bold = (s: string): string => (useColor() ? `\x1b[1m${s}\x1b[0m` : s);
+export const green = (s: string): string => (useColor() ? `\x1b[32m${s}\x1b[0m` : s);
+export const red = (s: string): string => (useColor() ? `\x1b[31m${s}\x1b[0m` : s);
+export const yellow = (s: string): string => (useColor() ? `\x1b[33m${s}\x1b[0m` : s);
 
 // Format a successful result for terminal display
 const formatForTerminal = <T>(data: T): string => {

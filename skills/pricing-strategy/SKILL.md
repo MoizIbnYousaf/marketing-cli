@@ -1,6 +1,6 @@
 ---
 name: pricing-strategy
-description: "When the user wants help with pricing decisions, packaging, monetization strategy, or subscription models. Also use when the user mentions 'pricing', 'price', 'monetization', 'freemium', 'Van Westendorp', 'how much should I charge', 'pricing tiers', 'good-better-best', 'SaaS pricing', 'subscription model', 'free vs paid', 'packaging', 'pricing page', 'annual vs monthly', or is deciding between free and paid models."
+description: "Design pricing tiers, value metrics, packaging, freemium vs paid models, SaaS offers, guarantees, and ethical scarcity without inflated bonuses. Answers: how much should we charge, is discounting hurting retention, and what offer lowers buyer risk? For cancel/dunning saves, see churn-prevention. For positioning hooks, see positioning-angles."
 category: strategy
 tier: must-have
 reads:
@@ -339,8 +339,36 @@ Identifies which features customers value most:
 
 ---
 
+## Offer Construction & Diagnostics
+
+Better copy on a weak offer compounds slowly. Before lowering price, diagnose the offer itself using the value equation:
+
+```text
+Value = (Dream Outcome x Perceived Likelihood) / (Time Delay x Effort & Sacrifice)
+```
+
+Score each lever 1 to 10; fix the lowest lever first rather than rebuilding everything at once:
+1. **Identify the business type** (self-serve SaaS, service, course, coaching, info product, high-ticket B2B).
+2. **State the current offer plainly** (name, price, core deliverable, guarantee, deadline).
+3. **Audit the 6 components** (core deliverable, honest bonuses, guarantee, real scarcity/urgency, name, price and payment structure).
+4. **Project lift honestly**: plan for 10 to 40% relative lift per single component change; multiply lifts rather than adding them, and validate with `ab-testing`.
+
+Deep-dive references (adapted from Corey Haines's MIT `offers` skill):
+- [references/saas-offers.md](references/saas-offers.md): why acquisition discounting backfires (discount-askers churn roughly 2x higher) and four worked SaaS offer patterns.
+- [references/guarantee-design.md](references/guarantee-design.md): choosing conditional, unconditional, or outcome-linked guarantees without over-promising.
+- [references/scarcity-urgency.md](references/scarcity-urgency.md): building real capacity or cohort urgency without fake countdown timers.
+
+### Offer Red Lines & Banned Vocabulary
+- **No bonus inflation**: do not attach `"Worth $X"` or `"$Y value"` tags without a real standalone comparable price.
+- **No fake urgency or manipulative scarcity**: avoid artificial countdown timers or `"limited time"` claims with no real cutoff.
+- **No vague hype or over-promised guarantees**: avoid `"game-changing"`, `"revolutionary"`, `"10x"`, `"secret"`, and `"100% guaranteed"` without explicit conditions. Use specific numbers, concrete deliverables, and real timelines.
+- **No reflexive acquisition discounting**: reserve discounts for existing-customer upgrades or real seasonal windows; raise perceived value or reduce time-to-value instead.
+
+---
+
 ## Related Skills
 
 - **churn-prevention**: For cancel flows, save offers, and reducing revenue churn
 - **page-cro**: For optimizing pricing page conversion
+- **ab-testing**: For testing pricing and offer changes with statistical rigor
 - **marketing-psychology**: For pricing psychology principles

@@ -60,6 +60,10 @@ const SMOKE_CASES: Record<string, SmokeCase> = {
   "ship-check": { args: () => ["ship-check", "--dry-run", "--json"], key: "checks" },
   cmo: { args: () => ["cmo", "help me market this app", "--dry-run", "--json"], key: "prompt" },
   release: { args: () => ["release", "patch", "--dry-run", "--json"], key: "version_old" },
+  index: { args: (tmpCwd) => ["index", "status", "--json", "--cwd", tmpCwd], key: "exists" },
+  ad: { args: (tmpCwd) => ["ad", "init", "smoke-demo", "--confirm-direction", "Test direction", "--dry-run", "--json", "--cwd", tmpCwd], key: "campaign" },
+  lint: { args: () => ["lint", "copy", "--input", '{"text":"Clean sentence."}', "--json"], key: "issues" },
+  tool: { args: () => ["tool", "--list", "--json"], key: "tools" },
 };
 
 describe("mktg full command surface", () => {

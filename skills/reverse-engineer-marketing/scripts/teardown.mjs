@@ -1063,7 +1063,7 @@ async function cmdDetect(domain) {
     domain,
     pulled: new Date().toISOString().slice(0, 10),
     source,
-    note: 'Heuristic. Confirm the industry with the user, then load references/industries/<pack>.md. A company can fit two packs (a marketplace for local services).',
+    note: 'Heuristic. Confirm the industry with the user, then load references/industries-guide.md (<pack>). A company can fit two packs (a marketplace for local services).',
     packs,
     tools,
     linked_tools: linked,

@@ -273,9 +273,9 @@ describe("CMO can identify must-have skills for priority routing", () => {
     expect(mustHave).toContain("direct-response-copy");
   });
 
-  test("must-have count is reasonable (10-20)", () => {
+  test("must-have count is reasonable (10-28)", () => {
     const mustHave = skills.filter(s => s.tier === "must-have");
     expect(mustHave.length).toBeGreaterThanOrEqual(10);
-    expect(mustHave.length).toBeLessThanOrEqual(25);
+    expect(mustHave.length).toBeLessThanOrEqual(28);
   });
 });

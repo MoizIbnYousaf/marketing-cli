@@ -1,6 +1,6 @@
 ---
 name: lead-magnet
-description: "Create high-converting free resources that capture emails and build trust. Produces complete lead magnets (ebooks, checklists, templates, toolkits, quizzes) with landing page copy, thank-you page, and follow-up email sequence. Use when someone needs a list-building asset, wants to grow their email list, needs an opt-in incentive, a content upgrade, a gated download, or top-of-funnel content."
+description: "Create high-converting opt-in assets (ebooks, checklists, templates, toolkits, quizzes) with landing page, thank-you page, and follow-up sequence. Answers: will this incentive attract buyers or freebie hunters? For interactive calculators/widgets, see free-tool-strategy. For outbound prospect CSVs, see lead-generation."
 category: copy-content
 tier: must-have
 reads:

@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: "Create new marketing skills for the mktg playbook. Use when the agent needs to add a new capability, someone says 'create a skill', 'new skill', 'add a marketing skill', 'extend the playbook', 'I need a skill for X', 'build a skill', 'make a skill for Y', or 'add capability for Z'. Also use when someone wants to capture a marketing workflow they just did into a reusable skill, or when they say 'turn this into a skill'."
+description: "Author and register a new marketing skill for the mktg playbook with valid frontmatter, brand I/O, and routing metadata. Answers: should this repeated workflow become a reusable skill or stay a one-off prompt? For editing existing brand docs, see document-review. Not for general software coding skills."
 allowed-tools: []
 ---
 

@@ -1,30 +1,19 @@
-// mktg cmo — CLI-invokable /cmo wrapper via headless Claude Code spawn
+// mktg cmo - CLI-invokable /cmo wrapper via headless agent CLI spawn
 //
-// Thin bridge between the mktg CLI and the /cmo skill that lives in
-// Claude Code. Agents (and tests) that need to drive /cmo from a
-// non-interactive context shell out through this command rather than
-// building their own Claude Code session handling.
+// Thin bridge between the mktg CLI and the /cmo skill across Claude Code,
+// Codex, and Antigravity CLIs. Agents and tests that need to drive /cmo from
+// a non-interactive context shell out through this command rather than
+// building their own runner session handling.
 //
-// Under the hood: `claude -p <prompt> --output-format json --no-session-persistence`
-// with sensible defaults that match /cmo's allowed-tools declaration.
-//
-// M4 Pass 1 surface:
-//   mktg cmo <prompt>                    → spawn, return structured CmoResponse
-//   mktg cmo <prompt> --json             → JSON envelope for agent consumption
-//   mktg cmo <prompt> --dry-run --json   → preview what would be spawned, no LLM call
-//   mktg cmo --json                      → require prompt, return INVALID_ARGS
-//
-// Agent DX 21/21 notes:
-//   Axis 1: structured CmoResponse, never prose
-//   Axis 2: prompt is the raw payload; no translation loss
-//   Axis 3: schema exposes every flag + response field
-//   Axis 4: --fields works over response/metadata/routing
-//   Axis 5: prompt validated via rejectControlChars (a prompt may legitimately
-//           contain newlines/tabs, but NOT NUL / backspace / bell)
-//   Axis 6: --dry-run is safe by construction — returns the exact argv that
-//           WOULD run without invoking claude
-//   Axis 7: schema, README and skills/cmo/rules/command-reference.md document this command
+// Surface:
+//   mktg cmo <prompt>                    -> spawn, return structured CmoResponse
+//   mktg cmo <prompt> --runner codex     -> spawn codex exec
+//   mktg cmo <prompt> --runner agy       -> spawn agy -p
+//   mktg cmo <prompt> --json             -> JSON envelope for agent consumption
+//   mktg cmo <prompt> --dry-run --json   -> preview argv, zero LLM cost
+//   mktg cmo --json                      -> require prompt, return INVALID_ARGS
 
+import { basename } from "node:path";
 import { ok, err, type CommandHandler, type CommandSchema } from "../types";
 import { flagValue } from "../core/args";
 import { isTTY, writeStderr, bold, dim, green } from "../core/output";
@@ -60,7 +49,12 @@ export interface CmoResponse {
   readonly mode: "dry-run" | "execute";
   readonly routing?: CmoRouting;
   readonly metadata: {
+    readonly runner: "claude" | "codex" | "agy";
+    readonly binary: string;
+    readonly version: string;
+    /** @deprecated Use runner-neutral `binary`. */
     readonly claudeBinary: string;
+    /** @deprecated Use runner-neutral `version`. */
     readonly claudeVersion: string;
     readonly cwd: string;
     readonly allowedTools: string;
@@ -140,7 +134,7 @@ export const schema: CommandSchema = {
     routing:
       "{ skillSuggested?, confidence?, evidence? }? — heuristic parse of routing cues from the response",
     metadata:
-      "{ claudeBinary, claudeVersion, cwd, allowedTools, timeoutMs, model? } — spawn environment",
+      "{ runner, binary, version, claudeBinary, claudeVersion, cwd, allowedTools, timeoutMs, model? } - spawn environment (claudeBinary/claudeVersion kept as deprecated aliases)",
     preview:
       "{ cmd: string[], env: Record<string, string> }? — dry-run only; exact argv that would be spawned",
     stderrTail: "string? — bounded tail of stderr when spawn errored",
@@ -247,6 +241,8 @@ const rejectDangerousControlChars = (s: string, label: string):
 // Handler
 // ------------------------------------------------------------------
 
+const VALUE_FLAGS = new Set(["--timeout", "--model", "--allowed-tools", "--runner"]);
+
 export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
   // Extract positional prompt (every arg that doesn't start with --).
   // Multiple positionals are concatenated with spaces; most callers will
@@ -256,7 +252,7 @@ export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
     const a = args[i]!;
     if (a.startsWith("--")) {
       // Skip the flag and its value for flags that take one
-      if (["--timeout", "--model", "--allowed-tools"].includes(a) && args[i + 1]) {
+      if (VALUE_FLAGS.has(a) && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) {
         i++;
       }
       continue;
@@ -323,7 +319,7 @@ export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
     if (bin === CLAUDE_BIN) {
       resolvedBinary = resolveClaudeBin();
     } else {
-      const found = Bun.which(bin);
+      const found = Bun.which(bin, { PATH: process.env.PATH ?? "" });
       resolvedBinary = found ?? null;
     }
     if (resolvedBinary) break;
@@ -340,12 +336,15 @@ export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
     );
   }
   const binary = resolvedBinary ?? candidates[0]!;
-  const claudeVersion = resolvedBinary ? await probeClaudeVersion(resolvedBinary) : "unresolved";
+  const runnerVersion = resolvedBinary ? await probeClaudeVersion(resolvedBinary) : "unresolved";
+  const binBase = basename(binary).replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+  const resolvedRunner: "claude" | "codex" | "agy" =
+    binBase === "codex" ? "codex" : binBase === "agy" ? "agy" : "claude";
 
   // --- Build argv ---
-  const cmd: string[] = binary === "codex"
+  const cmd: string[] = resolvedRunner === "codex"
     ? [binary, "exec", prompt]
-    : binary === "agy"
+    : resolvedRunner === "agy"
       ? [binary, "-p", prompt]
       : [
           binary,
@@ -358,8 +357,11 @@ export const handler: CommandHandler<CmoResponse> = async (args, flags) => {
         ];
 
   const metadata: CmoResponse["metadata"] = {
+    runner: resolvedRunner,
+    binary,
+    version: runnerVersion,
     claudeBinary: binary,
-    claudeVersion,
+    claudeVersion: runnerVersion,
     cwd: flags.cwd,
     allowedTools,
     timeoutMs,
@@ -490,8 +492,9 @@ const printTtyPreview = (r: CmoResponse): void => {
   if (!r.preview) return;
   writeStderr("");
   writeStderr(`  ${bold("mktg cmo")} ${dim("(dry-run)")}`);
-  writeStderr(`  ${dim("binary:")}  ${r.metadata.claudeBinary}`);
-  writeStderr(`  ${dim("version:")} ${r.metadata.claudeVersion}`);
+  writeStderr(`  ${dim("runner:")}  ${r.metadata.runner}`);
+  writeStderr(`  ${dim("binary:")}  ${r.metadata.binary}`);
+  writeStderr(`  ${dim("version:")} ${r.metadata.version}`);
   writeStderr(`  ${dim("prompt:")}  ${r.prompt}`);
   writeStderr(`  ${dim("timeout:")} ${r.metadata.timeoutMs / 1000}s`);
   writeStderr(`  ${dim("would run:")}`);

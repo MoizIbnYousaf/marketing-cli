@@ -15,7 +15,7 @@ portions of its text, in the skill body or in files under `references/`:
 | marketing-cli skill | Upstream skill it draws on |
 |---|---|
 | `churn-prevention` | `churn-prevention` |
-| `pricing-strategy` | `pricing` |
+| `pricing-strategy` | `pricing`, `offers` (`saas-offers.md`, `guarantee-design.md`, `scarcity-urgency.md`, value-equation/diagnostic loop) |
 | `competitor-alternatives` | `competitors` |
 | `referral-program` | `referrals` |
 | `launch-strategy` | `launch` |
@@ -32,6 +32,11 @@ portions of its text, in the skill body or in files under `references/`:
 | `ai-seo` | `ai-seo` (`scripts/check-ai-crawlers.mjs`) |
 | `social-campaign` | `social` (`references/x-algorithm.md`) |
 | `creative` | `ad-creative` (`assets/creative-review-template.html`) |
+| `attribution` | `attribution` (adapted to `brand/*.md`; GitHub tool-registry links removed) |
+| `ab-testing` | `ab-testing` (adapted to `brand/*.md`) |
+| `ads` | `ads` (adapted to `brand/*.md`; AdPlug, Magister, Ploy promos and pt-BR medical CFM block removed) |
+
+Twelve standalone zero-dependency Node CLIs from `tools/clis/` in the same MIT repository (`google-search-console.js`, `ga4.js`, `plausible.js`, `dub.js`, `beehiiv.js`, `kit.js`, `paddle.js`, `resend.js`, `google-ads.js`, `meta-ads.js`, `tolt.js`, `dataforseo.js`) are also covered by this MIT notice (`Copyright (c) 2025 Corey Haines`).
 
 The first nine are the entries marked `"source": "v1"` in `skills-manifest.json`.
 The content has since been rewritten to this project's skill contract (brand

@@ -1,6 +1,6 @@
 ---
 name: image-gen
-description: "Generate images using the brand's visual identity and Gemini API. Reads brand/creative-kit.md for visual style, crafts narrative prompts, and produces images via Gemini's Nano Banana image models. Supports on-brand and freestyle modes. Use when the user needs a blog header, social graphic, product shot, hero image, banner, thumbnail, or any generated image. Also use proactively when building content that would benefit from visuals."
+description: "Generate brand-grounded blog headers, hero visuals, social graphics, product shots, banners, and thumbnails via Gemini Nano Banana image models using brand/creative-kit.md. Answers: does this image match our visual identity and aspect ratio? For Higgsfield video or avatar models, see higgsfield-generate. For briefs only, see creative."
 reads:
   - brand/voice-profile.md
   - brand/positioning.md

@@ -1,6 +1,6 @@
 # Content Spec YAML Schema
 
-The content spec is the shared contract between all skills in the video pipeline. Written by `/slideshow-script`, read by `/paper-marketing` agents, ffmpeg, and Remotion.
+The content spec is the shared contract across the video pipeline, read by design tools, ffmpeg, and Remotion (`remotion-video`).
 
 ## Schema
 
@@ -8,7 +8,7 @@ The content spec is the shared contract between all skills in the video pipeline
 # Required fields
 spec_version: 1                    # Schema version
 project: string                    # Project name (kebab-case)
-content_type: string               # tiktok-slideshow | instagram-carousel | instagram-post | youtube-short
+content_type: string               # vertical-slideshow | instagram-carousel | instagram-post | youtube-short
 scripting_framework: string        # AIDA | PAS | BAB | star-story-solution | stat-flip
 
 # Platform spec
@@ -61,7 +61,7 @@ Examples:
 
 | Consumer | What They Read | How They Use It |
 |----------|---------------|-----------------|
-| /paper-marketing agents | `slides[].type`, `slides[].headline/subhead/body`, `visual_direction` | Layout decisions, text content, archetype-aware design |
+| Design agents | `slides[].type`, `slides[].headline/subhead/body`, `visual_direction` | Layout decisions, text content, archetype-aware design |
 | ffmpeg (v1/v1.5) | `slides[].index`, `platform.width/height` | Slice coordinates, crossfade timing |
 | Remotion (v2) | `slides[].type`, `slides[].animation_hint`, full slide content | Archetype component selection, spring configs, text |
 | /video-content | `platform`, `cta`, `voice_constraints` | Output format, overlays, TTS voice settings |

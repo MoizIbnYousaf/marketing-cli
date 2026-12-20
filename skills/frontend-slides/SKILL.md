@@ -1,6 +1,6 @@
 ---
 name: frontend-slides
-description: "Create stunning, animation-rich HTML presentations from scratch or by converting PowerPoint files. Zero dependencies: single HTML files with inline CSS/JS. Use when the user wants a presentation, pitch deck, conference talk slides, HTML slideshow, slide deck, investor deck, demo day slides, keynote-style presentation, or says 'make slides', 'presentation', 'pitch deck', 'conference talk', 'convert my PPT', 'HTML slides', 'talk slides', or wants."
+description: "Build zero-dependency, animation-rich single-file HTML slide decks from scratch or by converting PowerPoint files. Answers: how should a pitch deck, investor deck, conference talk, or demo-day story pace visually across slides? For interactive brand token previews, see brand-kit-playground. For video output, see video-content or remotion-video."
 ---
 
 # Frontend Slides

@@ -1,6 +1,6 @@
 ---
 name: competitor-alternatives
-description: "Creates high-converting 'X vs Y' and 'X alternatives' SEO pages that capture comparison search traffic. Researches competitors, writes honest comparison content, and adds schema markup (FAQPage, ItemList). Use when someone needs alternatives pages, comparison content, or says 'alternatives page', 'vs page', 'comparison', 'competitor alternatives', 'X vs Y page', or wants to capture competitor brand search traffic with SEO content."
+description: "Create honest 'X vs Y' and 'X alternatives' SEO pages with comparison tables and FAQPage/ItemList schema. Answers: which rival keywords are worth targeting and how do we compare fairly without sounding biased? For internal competitor research first, see competitive-intel. For general blog posts, see seo-content."
 category: seo
 tier: nice-to-have
 reads:

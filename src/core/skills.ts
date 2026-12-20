@@ -5,11 +5,25 @@ import { spawnSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { mkdir, chmod, stat } from "node:fs/promises";
 import { userHome } from "./user-home";
+import { getExternalPluginSearchRoots, getExternalSkillSearchRoots, safeRealpath } from "./hosts";
 import type { SkillsManifest, SkillManifestEntry, ExternalSkillEntry } from "../types";
 import { getPackageRoot } from "./paths";
 
-// Where skills get installed for the agent
-const SKILLS_INSTALL_DIR = join(userHome(), ".claude", "skills");
+// Default install dir (Claude Code). Pass targetDir(s) for multi-host parity.
+const defaultSkillsInstallDir = (): string => join(userHome(), ".claude", "skills");
+
+const dedupeDirs = (dirs: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const dir of dirs) {
+    const real = safeRealpath(dir);
+    if (!seen.has(real)) {
+      seen.add(real);
+      unique.push(dir);
+    }
+  }
+  return unique;
+};
 
 // Load the manifest from package root
 export const loadManifest = async (): Promise<SkillsManifest> => {
@@ -45,11 +59,13 @@ export const getSkill = (
 // Check which skills are installed
 export const getInstallStatus = async (
   manifest: SkillsManifest,
+  targetDir?: string,
 ): Promise<Record<string, { installed: boolean; path: string }>> => {
+  const installRoot = targetDir ?? defaultSkillsInstallDir();
   const result: Record<string, { installed: boolean; path: string }> = {};
 
   for (const name of getSkillNames(manifest)) {
-    const skillDir = join(SKILLS_INSTALL_DIR, name);
+    const skillDir = join(installRoot, name);
     const skillFile = join(skillDir, "SKILL.md");
     const exists = await Bun.file(skillFile).exists();
     result[name] = { installed: exists, path: skillDir };
@@ -83,19 +99,18 @@ const copySkillDir = async (bundledDir: string, installDir: string): Promise<voi
   }
 };
 
-// Install all skills from the package to ~/.claude/skills/
-export const installSkills = async (
+// Install all bundled skills into a single target directory
+export const installSkillsInDir = async (
   manifest: SkillsManifest,
+  targetDir: string,
   dryRun: boolean = false,
-  cwd?: string,
 ): Promise<{ installed: string[]; skipped: string[]; failed: Array<{ name: string; reason: string }> }> => {
   const installed: string[] = [];
   const skipped: string[] = [];
   const failed: Array<{ name: string; reason: string }> = [];
 
-  // Ensure install dir exists
   if (!dryRun) {
-    await mkdir(SKILLS_INSTALL_DIR, { recursive: true });
+    await mkdir(targetDir, { recursive: true });
   }
 
   const writes: Promise<void>[] = [];
@@ -107,7 +122,6 @@ export const installSkills = async (
 
     const bundledExists = await bundledFile.exists();
     if (!bundledExists) {
-      // Skill is in manifest but not bundled yet (phantom or pending)
       skipped.push(name);
       continue;
     }
@@ -117,7 +131,7 @@ export const installSkills = async (
       continue;
     }
 
-    const installDir = join(SKILLS_INSTALL_DIR, name);
+    const installDir = join(targetDir, name);
 
     writes.push(
       (async () => {
@@ -133,6 +147,30 @@ export const installSkills = async (
   }
 
   await Promise.all(writes);
+  return { installed, skipped, failed };
+};
+
+// Install all skills from the package to ~/.claude/skills/ (or deduplicated targetDirs)
+export const installSkills = async (
+  manifest: SkillsManifest,
+  dryRun: boolean = false,
+  cwd?: string,
+  targetDirs?: readonly string[],
+): Promise<{ installed: string[]; skipped: string[]; failed: Array<{ name: string; reason: string }> }> => {
+  const targets = dedupeDirs(targetDirs && targetDirs.length > 0 ? targetDirs : [defaultSkillsInstallDir()]);
+  const installedSet = new Set<string>();
+  const skippedSet = new Set<string>();
+  const failed: Array<{ name: string; reason: string }> = [];
+
+  for (const dir of targets) {
+    const res = await installSkillsInDir(manifest, dir, dryRun);
+    for (const name of res.installed) installedSet.add(name);
+    for (const name of res.skipped) skippedSet.add(name);
+    for (const f of res.failed) failed.push(f);
+  }
+
+  const installed = Array.from(installedSet);
+  const skipped = Array.from(skippedSet);
 
   // Write installed versions to .mktg/skill-versions.json
   if (!dryRun && cwd && installed.length > 0) {
@@ -175,16 +213,19 @@ const hasSkillChanges = async (bundledDir: string, installedDir: string): Promis
   return false;
 };
 
-// Update skills — re-copy bundled skills over installed ones
-// Returns which skills were updated (content changed)
-export const updateSkills = async (
+// Update bundled skills inside a single target directory
+export const updateSkillsInDir = async (
   manifest: SkillsManifest,
+  targetDir: string,
   dryRun: boolean = false,
-  cwd?: string,
-): Promise<{ updated: string[]; unchanged: string[]; notBundled: string[]; versionChanges: Array<{ skill: string; from: string; to: string }> }> => {
+): Promise<{ updated: string[]; unchanged: string[]; notBundled: string[] }> => {
   const updated: string[] = [];
   const unchanged: string[] = [];
   const notBundled: string[] = [];
+
+  if (!dryRun) {
+    await mkdir(targetDir, { recursive: true });
+  }
 
   for (const name of getSkillNames(manifest)) {
     const bundledDir = getBundledSkillPath(name);
@@ -196,7 +237,7 @@ export const updateSkills = async (
       continue;
     }
 
-    const installDir = join(SKILLS_INSTALL_DIR, name);
+    const installDir = join(targetDir, name);
     const changed = await hasSkillChanges(bundledDir, installDir);
 
     if (!changed) {
@@ -209,6 +250,38 @@ export const updateSkills = async (
       await copySkillDir(bundledDir, installDir);
     }
   }
+
+  return { updated, unchanged, notBundled };
+};
+
+// Update skills - re-copy bundled skills over installed ones
+// Returns which skills were updated (content changed)
+export const updateSkills = async (
+  manifest: SkillsManifest,
+  dryRun: boolean = false,
+  cwd?: string,
+  targetDirs?: readonly string[],
+): Promise<{ updated: string[]; unchanged: string[]; notBundled: string[]; versionChanges: Array<{ skill: string; from: string; to: string }> }> => {
+  const targets = dedupeDirs(targetDirs && targetDirs.length > 0 ? targetDirs : [defaultSkillsInstallDir()]);
+  const updatedSet = new Set<string>();
+  const unchangedSet = new Set<string>();
+  const notBundledSet = new Set<string>();
+
+  for (const dir of targets) {
+    const res = await updateSkillsInDir(manifest, dir, dryRun);
+    for (const name of res.updated) {
+      updatedSet.add(name);
+      unchangedSet.delete(name);
+    }
+    for (const name of res.unchanged) {
+      if (!updatedSet.has(name)) unchangedSet.add(name);
+    }
+    for (const name of res.notBundled) notBundledSet.add(name);
+  }
+
+  const updated = Array.from(updatedSet);
+  const unchanged = Array.from(unchangedSet);
+  const notBundled = Array.from(notBundledSet);
 
   // Track version changes
   const versionChanges: Array<{ skill: string; from: string; to: string }> = [];
@@ -234,7 +307,8 @@ export const updateSkills = async (
 };
 
 // Get the skills install directory path
-export const getSkillsInstallDir = (): string => SKILLS_INSTALL_DIR;
+export const getSkillsInstallDir = (targetDir?: string): string =>
+  targetDir ?? defaultSkillsInstallDir();
 
 export const findAiAgentSkillsBinary = (): string | null => {
   const pathValue = process.env.PATH ?? "";
@@ -359,34 +433,30 @@ export const findExternalSkill = async (nameOrPath: string): Promise<string | nu
     return null;
   }
 
-  // Search locations in priority order
-  const candidates = [
-    join(home, ".claude", "skills", nameOrPath, "SKILL.md"),
-  ];
-
-  // Check direct skill path first
-  for (const candidate of candidates) {
+  // Search direct skill roots across all supported hosts (realpath-deduplicated)
+  for (const root of getExternalSkillSearchRoots(home)) {
+    const candidate = join(root, nameOrPath, "SKILL.md");
     if (await Bun.file(candidate).exists()) {
       return candidate.replace(/\/SKILL\.md$/, "");
     }
   }
 
-  // Search plugins directories: ~/.claude/plugins/*/skills/<name>/SKILL.md
-  const pluginsDir = join(home, ".claude", "plugins");
-  try {
-    const glob = new Bun.Glob(`*/skills/${nameOrPath}/SKILL.md`);
-    for await (const match of glob.scan(pluginsDir)) {
-      return join(pluginsDir, match).replace(/\/SKILL\.md$/, "");
-    }
-  } catch { /* plugins dir may not exist */ }
+  // Search plugin directories across Claude, Antigravity/Gemini, and Codex caches
+  for (const pluginsDir of getExternalPluginSearchRoots(home)) {
+    try {
+      const glob = new Bun.Glob(`*/skills/${nameOrPath}/SKILL.md`);
+      for await (const match of glob.scan(pluginsDir)) {
+        return join(pluginsDir, match).replace(/\/SKILL\.md$/, "");
+      }
+    } catch { /* plugins dir may not exist */ }
 
-  // Search nested plugins: ~/.claude/plugins/*/plugins/*/skills/<name>/SKILL.md
-  try {
-    const glob = new Bun.Glob(`*/plugins/*/skills/${nameOrPath}/SKILL.md`);
-    for await (const match of glob.scan(pluginsDir)) {
-      return join(pluginsDir, match).replace(/\/SKILL\.md$/, "");
-    }
-  } catch { /* plugins dir may not exist */ }
+    try {
+      const glob = new Bun.Glob(`*/plugins/*/skills/${nameOrPath}/SKILL.md`);
+      for await (const match of glob.scan(pluginsDir)) {
+        return join(pluginsDir, match).replace(/\/SKILL\.md$/, "");
+      }
+    } catch { /* plugins dir may not exist */ }
+  }
 
   return null;
 };

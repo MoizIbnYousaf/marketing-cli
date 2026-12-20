@@ -87,24 +87,24 @@ describe("e2e: derive-counts is idempotent against a clean tree", () => {
 // ===========================================================================
 
 describe("e2e: derive-counts repairs real surface drift", () => {
-  test("introduces '51 skills' in package.json description and the script restores 56", () => {
+  test("introduces '99 skills' in package.json description and the script restores canonical count", () => {
     const counts = readManifestCounts();
     const original = readFileSync(join(PROJECT_ROOT, "package.json"), "utf-8");
-    expect(original).not.toContain("51 skills");
+    expect(original).not.toContain("99 skills");
 
     captureAndMutate("package.json", (orig) =>
-      orig.replace(`${counts.total} skills`, "51 skills"),
+      orig.replace(`${counts.total} skills`, "99 skills"),
     );
 
     const drifted = readFileSync(join(PROJECT_ROOT, "package.json"), "utf-8");
-    expect(drifted).toContain("51 skills");
+    expect(drifted).toContain("99 skills");
 
     const result = runScript();
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("rewrote package.json");
 
     const repaired = readFileSync(join(PROJECT_ROOT, "package.json"), "utf-8");
-    expect(repaired).not.toContain("51 skills");
+    expect(repaired).not.toContain("99 skills");
     expect(repaired).toContain(`${counts.total} skills`);
   });
 
