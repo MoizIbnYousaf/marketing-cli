@@ -8,7 +8,7 @@
 
 ## Repository Landscape
 
-`marketing-cli` is the canonical source of truth for the `mktg` CLI, `/cmo`, skills, agents, manifests, publishing adapters, and the Studio app under `studio/`.
+`marketing-cli` is the canonical source of truth for the `mktg` CLI (`29` commands), `/cmo`, `51` skills (`50` playbook + `/cmo`), `7` agents, `2` upstream catalogs (`postiz`, `openseo`), `12` standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), `5` clean-room local-first flows, manifests, publishing adapters, and the Studio app under `studio/`.
 
 | Repository | Role | Boundary |
 |---|---|---|
@@ -28,15 +28,16 @@ Resolve sibling repos in order: explicit env overrides (`MKTG_CLI_PATH`, `MKTG_S
 
 ## Universal Multi-Host Distribution (v0.9.0)
 
-One canonical `skills/` directory feeds all host manifests with zero build step for end users:
+One canonical `skills/` directory feeds all host manifests across 14+ agent hosts with zero build step for end users:
 - Schema-less root `plugin.json` (**never** add an Agent Plugins `$schema` key, which breaks Codex truncation limits and strict frontmatter loaders).
-- Native manifests: `.claude-plugin/`, `.codex-plugin/` + `.agents/plugins/marketplace.json`, `.antigravity-plugin/`, `.cursor-plugin/`, `.omp-plugin/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`, `gemini-extension.json`.
+- Native manifests: `.claude-plugin/` (`plugin.json` + `marketplace.json`), `.codex-plugin/` + `.agents/plugins/marketplace.json`, `.antigravity-plugin/`, `.cursor-plugin/`, `.omp-plugin/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`, `gemini-extension.json`.
 - Thin runtime adapters: `.opencode/plugins/marketing-cli.js`, `.pi/extensions/marketing-cli.ts` (`package.json#pi`).
-- Keep manifest counts/versions in lockstep via `node scripts/derive-counts.cjs --check` and `scripts/verify-bundle.mjs`.
+- CLI skill/agent sync: `mktg update --host all` targets all 8 CLI-sync host IDs defined in `src/core/hosts.ts` (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `pi`, `cline`, `windsurf`) with symlink-safe deduplication (`--host auto` default).
+- Keep manifest counts/versions in lockstep via `node scripts/derive-counts.cjs --check` and `node scripts/verify-bundle.mjs`.
 
 ## Agent / Persona Registry (7)
 
-Installed to `~/.claude/agents/` by `mktg init`/`update`, and mirrored inline under `skills/cmo/references/agents/` for hosts without standalone custom-agent support.
+Installed across hosts by `mktg init` / `mktg update --host all` (e.g. `~/.claude/agents/` for Claude Code), and mirrored inline under `skills/cmo/references/agents/` for hosts without standalone custom-agent support. Frontmatter `name:` uses the `mktg-` prefix below; `agents-manifest.json` keys and filenames omit the prefix.
 
 | Agent | Category | Writes | Reads / Methodology | Spawned When |
 |---|---|---|---|---|
@@ -49,6 +50,15 @@ Installed to `~/.claude/agents/` by `mktg init`/`update`, and mirrored inline un
 | `mktg-strategy-reviewer` | review | none (verdict only) | strategic brand files | high-stakes strategy |
 
 Rules: never ask questions during autonomous runs; never call other agents (`/cmo` orchestrates); pass file paths not full prose; reserve capacity for independent blind review on full research packs; keep review personas read-only.
+
+## Clean-Room & Tool Surfaces (v0.9.0)
+
+- **Local Marketing Space:** `brand/references/` (7 taxonomy categories) + `mktg index` (`.mktg/index.json`).
+- **Campaign Email Studio:** `mktg email` (immutable versions, sanitized preview/snapshot, copy QA; dispatch stays in `mktg publish --adapter resend`).
+- **Video Craft & Export:** `mktg media` (`ffprobe`/`ffmpeg` encode, loudnorm, sampling, readability) + `video-content` / `remotion-video`.
+- **Visual Ad Packs:** `mktg ad` (direction gate, SHA-pinned assets, concept divergence, native-size QA, `legalApproval: "not-claimed"`).
+- **Research Rigor & Anti-Slop QA:** `mktg brand research`, `mktg brand evidence --strict`, `mktg lint copy`.
+- **Standalone MIT CLIs:** `mktg tool --list` dispatches the 12 zero-dependency Node scripts under `tools/clis/` (`google-search-console`, `ga4`, `plausible`, `dub`, `beehiiv`, `kit`, `paddle`, `resend`, `google-ads`, `meta-ads`, `tolt`, `dataforseo`).
 
 ## Security Posture
 
@@ -84,5 +94,5 @@ Every command in `src/commands/` must provide: typed `CommandResult<T>`, `--json
 - Runtime: **Bun** (`>= 1.1.0`). Rebuild CLI after source edits: `bun run build`.
 - Typecheck: `bun run typecheck`.
 - Tests: `bun test` (CLI, real temp-dir I/O, no mocks); `bun run --cwd studio test` (never bare `bun test` inside `studio/`, which sweeps Lighthouse perf fixtures).
-- CI guards: `node scripts/check-versions.mjs`, `node scripts/check-hidden-content.mjs`, `node scripts/check-json-duplicates.mjs`, `node scripts/check-em-dash.mjs`, `node scripts/derive-counts.cjs --check`, `node scripts/verify-bundle.mjs`.
+- CI guards: `node scripts/check-versions.mjs`, `node scripts/check-em-dash.mjs`, `node scripts/check-json-duplicates.mjs`, `node scripts/check-hidden-content.mjs`, `node scripts/derive-counts.cjs --check`, `node scripts/verify-bundle.mjs`, `bun run --cwd studio typecheck`, `bun run --cwd studio lint:em-dash` (and `bun scripts/check-brand-io.ts`, enforced by `tests/manifest-brand-io.test.ts`).
 - Studio API (`:3001`) uses bearer auth (`~/.mktg/.runtime/studio-token`, mode 0600). Always align `MKTG_PROJECT_ROOT` with the CLI target project root.

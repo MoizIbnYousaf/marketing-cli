@@ -36,9 +36,9 @@ portions of its text, in the skill body or in files under `references/`:
 | `ab-testing` | `ab-testing` (adapted to `brand/*.md`) |
 | `ads` | `ads` (adapted to `brand/*.md`; AdPlug, Magister, Ploy promos and pt-BR medical CFM block removed) |
 
-Twelve standalone zero-dependency Node CLIs from `tools/clis/` in the same MIT repository (`google-search-console.js`, `ga4.js`, `plausible.js`, `dub.js`, `beehiiv.js`, `kit.js`, `paddle.js`, `resend.js`, `google-ads.js`, `meta-ads.js`, `tolt.js`, `dataforseo.js`) are also covered by this MIT notice (`Copyright (c) 2025 Corey Haines`).
+Twelve standalone zero-dependency Node CLIs from `tools/clis/` in the same MIT repository (`google-search-console.js`, `ga4.js`, `plausible.js`, `dub.js`, `beehiiv.js`, `kit.js`, `paddle.js`, `resend.js`, `google-ads.js`, `meta-ads.js`, `tolt.js`, `dataforseo.js`) are also covered by this MIT notice (`Copyright (c) 2025 Corey Haines`). See [tools/clis/LICENSE](tools/clis/LICENSE) and [tools/clis/manifest.json](tools/clis/manifest.json).
 
-The first nine are the entries marked `"source": "v1"` in `skills-manifest.json`.
+The first nine rows above are the entries from `coreyhaines31/marketingskills` marked `"source": "v1"` in `skills-manifest.json` (`remotion-video` also carries `"source": "v1"` in the manifest, but is an original clean-room skill in this repository, not derived from Corey Haines' library).
 The content has since been rewritten to this project's skill contract (brand
 memory under `brand/`, no skill-to-skill calls) and has diverged from upstream.
 
@@ -131,3 +131,31 @@ Detection snippets and GTM recipes under `skills/conversion-tracking/assets/` ar
 Skills mirrored from other repositories record their source in an
 `upstream.json` next to the skill and credit it in an attribution footer in
 their `SKILL.md`.
+
+## Compound Engineering Plugin (Architectural Inspiration)
+
+- Source: https://github.com/everyinc/compound-engineering-plugin
+- License: MIT
+
+Compound Engineering Plugin informed architectural patterns in `marketing-cli`, including Compound Pack frontmatter headers (`applies_when`, `status`, `evidence`) and compounding knowledge workflows documented in `brand/SCHEMA.md`. No source code is vendored from that repository.
+
+## Remotion (Clean-Room Workflow & Runtime License Note)
+
+- Source: https://github.com/remotion-dev/remotion
+
+`skills/remotion-video/` is an original clean-room marketing workflow skill licensed under this repository's MIT License. It does not vendor Remotion API documentation and does not add `remotion` or `@remotion/*` packages as dependencies of `marketing-cli`.
+
+The Remotion runtime software itself is governed by Remotion's own license (not MIT): free for individuals and teams up to 3 people, with a paid company license required for organizations of 4 or more people. Review Remotion's license terms before running production renders in larger organizations.
+
+## External Runtime Catalogs (Not Vendored)
+
+These upstream projects are integrated over HTTP/MCP APIs only and are not vendored or linked as npm dependencies:
+
+| Catalog | Source | License | Integration Boundary |
+|---|---|---|---|
+| `postiz` | https://github.com/gitroomhq/postiz-app | AGPL-3.0 | AGPL-firewalled raw HTTP `fetch` API only (`POSTIZ_API_KEY` / `POSTIZ_API_BASE`). Zero `@postiz/*` packages installed or vendored. |
+| `openseo` | https://github.com/every-app/open-seo | MIT | HTTP/MCP SEO data plane (`OPENSEO_MCP_URL` / `OPENSEO_API_KEY`). No source code vendored. |
+
+## Proprietary Content Exclusion
+
+Zero OpenAI Proprietary content, skills, or plugin source code is claimed, vendored, or included in `marketing-cli`. All bundled skills, agents, commands, and clean-room flows are either original MIT-licensed work in this repository or attributed MIT adaptations listed above.
