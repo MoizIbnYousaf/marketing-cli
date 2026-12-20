@@ -43,14 +43,18 @@ Commands:
   update     Force-update skills
   schema     Introspect CLI commands and output shapes
   skill      Skill lifecycle management (info, validate, graph, check, register)
-  brand      Brand memory management (export, import, freshness, refs, evidence)
+  brand      Brand memory management (export, import, freshness, refs, research, evidence)
   run        Load a skill and log execution
   route      Score a free-text ask against skill routing triggers
   seo        OpenSEO project link / keyword sync / status
   release    Version bump + changelog + git tag (+ optional publish)
   transcribe Audio/video → transcript via whisper.cpp (YouTube, TikTok, podcasts, local files)
-  media      Video delivery hygiene via ffprobe/ffmpeg (probe, check, encode)
-  email      Versioned HTML email templates and local viewport preview (new, save, list, versions, preview)
+  media      Video delivery hygiene via ffprobe/ffmpeg (probe, check, encode, loudnorm, sample, readability)
+  email      Versioned HTML email templates and local viewport preview (list, get, new, save, versions, preview, snapshot, qa)
+  index      Local reference index (.mktg/index.json): build, query, status
+  ad         Visual ad packs (init, concept add, render, check, pack)
+  lint       Zero-LLM copy & anti-slop linter (copy)
+  tool       Standalone zero-dep marketing CLI dispatcher (--list)
   context    Brand context compiler — token-budgeted JSON artifact
   publish    Distribution pipeline — push content to platforms
   compete    Competitor change monitor — detect changes, route to skills

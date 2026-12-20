@@ -1,6 +1,6 @@
 ---
 name: brand-voice
-description: "Define or extract a consistent brand voice that other skills can use. Three modes: Extract (analyze existing content), Build (interview-based), Auto-Scrape (from URL). Use when copy sounds generic, when starting any new project, when voice feels inconsistent across channels, when onboarding a new brand, or when any skill needs voice-profile.md but it doesn't exist yet. This is always the first skill to run for a new project."
+description: "Define, extract, or auto-scrape a brand voice profile into brand/voice-profile.md. Answers: why does our copy sound generic or inconsistent, and what tone rules should every channel follow? Run first for a new project. For visual style and image prompts, see creative. For auditing all brand files, see document-review."
 category: foundation
 tier: must-have
 reads:
@@ -31,7 +31,7 @@ This skill defines that voice. Either by extracting it from existing content,
 building it strategically from scratch, or auto-scraping a URL to analyze a
 brand's public presence.
 
-For output formatting, see /cmo [rules/output-format.md](../cmo/rules/output-format.md).
+For output quality checks, see /cmo [rules/quality-gate.md](../cmo/rules/quality-gate.md).
 
 ---
 

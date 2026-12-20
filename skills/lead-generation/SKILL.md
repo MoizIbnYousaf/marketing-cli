@@ -1,16 +1,16 @@
 ---
 name: lead-generation
-version: 0.1.0
-description: "Generate enriched ICP-based lead lists with Exa Agent, including structured scoring and CSV output. Use when generating leads, building prospect lists, finding companies to sell to, outbound research, or ICP-based company discovery. Triggers on leads, lead gen, prospect list, find companies, ICP, outbound list. Distinct from lead-magnet (content asset that captures emails)."
+description: "Build enriched, scored ICP prospect lists and CSVs via Exa Agent for outbound research and company discovery. Answers: which companies match our ICP and who should outbound prioritize? Distinct from lead-magnet (gated content that captures inbound emails) and audience-research (persona docs)."
 allowed-tools:
   - Bash
   - Read
   - Write
   - Skill
-author: Exa Labs (ported by mktg)
 license: MIT
-user-invocable: true
 metadata:
+  version: "0.1.0"
+  author: "Exa Labs (ported by mktg)"
+  user-invocable: true
   openclaw:
     emoji: 🎯
 ---

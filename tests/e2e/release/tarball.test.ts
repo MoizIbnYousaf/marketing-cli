@@ -105,9 +105,10 @@ describe("e2e: required files ship in the tarball", () => {
     "studio/server/http.ts",
     "studio/server/routes/brand.ts",
     "CONTEXT.md",
-    "AGENTS.md",
     "studio/package.json",
     "studio/bin/mktg-studio.ts",
+    "plugin.json",
+    "tools/clis/manifest.json",
   ];
 
   test("every required file is present in the tarball manifest", () => {
@@ -116,14 +117,12 @@ describe("e2e: required files ship in the tarball", () => {
     expect(missing).toEqual([]);
   });
 
-  test("studio/docs ships markdown docs (architecture, FAQ, cmo-api etc.)", () => {
-    const docs = packReport.files
-      .map((f) => f.path)
-      .filter((p) => p.startsWith("studio/docs/"));
-    expect(docs).toContain("studio/docs/architecture.md");
-    expect(docs).toContain("studio/docs/cmo-api.md");
-    expect(docs).toContain("studio/docs/FAQ.md");
-    expect(docs).toContain("studio/docs/SHIPPING.md");
+  test("studio/docs markdown and contributor-only docs are excluded by tarball diet", () => {
+    const paths = packReport.files.map((f) => f.path);
+    expect(paths.filter((p) => p.startsWith("studio/docs/"))).toEqual([]);
+    expect(paths).not.toContain("AGENTS.md");
+    expect(paths).not.toContain("studio/AGENTS.md");
+    expect(paths).not.toContain("studio/CLAUDE.md");
   });
 
   test("at least one skill SKILL.md per skill directory ships", () => {
@@ -196,8 +195,8 @@ describe("e2e: published package.json description carries canonical skill count"
       description: string;
     };
     expect(pkg.description).toContain(String(canonicalTotal));
-    expect(pkg.description).not.toContain("51 skills");
-    expect(pkg.description).not.toContain("50 skills");
+    expect(pkg.description).not.toContain("99 skills");
+    expect(pkg.description).not.toContain("98 skills");
   });
 
   test("all 4 plugin manifest descriptions reference the canonical total", () => {
@@ -217,8 +216,8 @@ describe("e2e: published package.json description carries canonical skill count"
 
     for (const desc of [claude.description, marketplace.plugins[0]!.description, codex.description, gemini.description]) {
       expect(desc).toContain(String(canonicalTotal));
-      expect(desc).not.toContain("51 skills");
-      expect(desc).not.toContain("50 skills");
+      expect(desc).not.toContain("99 skills");
+      expect(desc).not.toContain("98 skills");
     }
     expect(codex.interface.longDescription).toContain(`${canonicalMarketing} marketing skills`);
   });

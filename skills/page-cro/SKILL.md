@@ -1,6 +1,6 @@
 ---
 name: page-cro
-description: "Audits existing landing pages for conversion rate optimization. Scores hero section, CTA placement, social proof, objection handling, and form friction on a 1-10 scale. Use when someone says 'audit my landing page', 'improve conversions', 'why isn't my page converting', 'CRO audit', 'landing page feedback', 'optimize my signup page', 'page review', 'conversion rate', 'bounce rate is high', 'nobody is signing up', or anything about improving an."
+description: "Audit an existing landing page for conversion rate optimization, scoring hero, CTA, proof, objections, and form friction 1-10 with concrete before/after rewrites. Answers: why isn't this page converting and which P0 fix matters most? For multi-step signup/checkout flows, see conversion-flow-cro. For A/B test sizing and stopping rules, see ab-testing."
 allowed-tools: []
 ---
 

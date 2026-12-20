@@ -4,14 +4,14 @@ Two YAML files bridge the skills in the video pipeline. Both use filesystem path
 
 ## Handoff YAML
 
-**Written by:** `/paper-marketing` Phase 6
+**Written by:** Upstream design handoff (optional)
 **Read by:** `/video-content` Phase 1
 **Path:** `marketing/handoffs/{name}-handoff.yaml`
 
 ```yaml
 handoff_version: 1
 project: lumi                           # Project name
-content_type: tiktok-slideshow                 # Content type
+content_type: vertical-slideshow                 # Content type
 selected_variation: data-led                   # Which design direction was chosen
 
 artboard:
@@ -58,11 +58,11 @@ extracted_jsx:                                  # Optional: HTML/CSS per slide f
 
 ## Content Spec YAML
 
-**Written by:** `/slideshow-script` Phase 6 (or `/paper-marketing` Phase 2d when standalone)
-**Read by:** `/paper-marketing` agents, `/video-content` for Remotion
+**Written by:** Upstream script step (optional)
+**Read by:** Design/creative step, `/video-content` for Remotion
 **Path:** `marketing/content-specs/{project}-{framework}.yaml`
 
-See `skills/slideshow-script/references/content-spec-schema.md` for the full schema.
+See `references/slideshow-spec-schema.md` for the full schema.
 
 ### Key Fields for Each Consumer
 
@@ -92,8 +92,8 @@ Always use the `spring_` prefix. These map directly to Remotion spring configs:
 
 | Error | Recovery |
 |-------|---------|
-| Content spec YAML missing | Ask user: "Run /slideshow-script first, or provide content manually?" |
-| Handoff YAML missing | Ask user: "Run /paper-marketing first, or provide PNG path manually?" |
+| Content spec YAML missing | Ask user: "Provide slide content manually or generate via `creative` / `references/slideshow-spec-schema.md`?" |
+| Handoff YAML missing | Ask user: "Provide PNG path or slide directory manually?" |
 | Image height not divisible by slide_count | Round down, warn user about potential cropping |
 | Content spec has invalid animation_hint | Default to `spring_smooth`, warn |
 | Handoff brand_snapshot missing fields | Fall back to reading `brand/creative-kit.md` directly |

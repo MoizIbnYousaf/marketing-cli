@@ -4,506 +4,222 @@
 
 <p align="center">
   <a href="https://github.com/MoizIbnYousaf/marketing-cli/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/skills-47-10b981" alt="47 Skills">
+  <img src="https://img.shields.io/badge/skills-51-10b981" alt="51 Skills">
   <img src="https://img.shields.io/badge/agents-7-10b981" alt="7 Agents">
   <a href="https://www.npmjs.com/package/marketing-cli"><img src="https://img.shields.io/npm/v/marketing-cli?color=10b981" alt="npm"></a>
-  <img src="https://img.shields.io/badge/tests-3,664-10b981" alt="3,664 tests">
   <img src="https://img.shields.io/badge/TypeScript-strict-3178c6" alt="TypeScript Strict">
 </p>
 
 <p align="center">
-  <b>One package. One install. CLI for the agent, Studio for the human. 47 skills, 7 research/review agents, brand memory that compounds.</b>
+  <b>One canonical playbook. Every major coding agent. CLI for agents, Studio for humans, compounding brand memory in git.</b>
 </p>
 
 ---
 
-`marketing-cli` ships the playbook, the agents, the runtime schemas, and the `/cmo` routing rules so Claude, Codex, OpenCode, and any shell-capable agent run the same marketing system. Install once. Your project picks up where the last session left off.
-
-## What's in this repo
-
-One npm package, two surfaces. The CLI is the agent surface, the Studio dashboard is the human surface, and `mktg studio` launches the dashboard from inside the same install.
-
-| Surface | What it is | Path |
-|---|---|---|
-| `mktg` CLI | 47 skills, 7 agents, brand memory, `/cmo` orchestration | (root) |
-| Studio dashboard | Local Next.js + Bun API: pulse, signals, brand visualizer, publish queue | [`studio/`](studio/) |
-
-`npm i -g marketing-cli` installs both. The repo uses a bun workspace because Studio is a Next.js app with its own build, but at install time it is one package, one tarball.
-
-## The Problem
-
-You ask your agent for marketing help. It writes generic copy and forgets your audience by tomorrow. The skills it would use aren't installed; the brand files don't exist; the agent learns this halfway through, when something fails mid-execution. Every session is the first session.
-
-`marketing-cli` fixes that. Install once and your agent inherits 47 skills, 7 research/review agents, and a brand memory that compounds. Session 10 starts where session 9 ended. Every conversation builds on the last.
-
----
-
-## How It Works
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/explainer.gif" alt="How marketing-cli works" width="720">
-</p>
-
-<p align="center"><sub><code>/cmo</code> reads your project state, picks the right skill, and writes the result back to <code>brand/</code>. The next session starts where the last one ended.</sub></p>
-
----
-
-## The Ecosystem: What You Actually Install
-
-`npm install -g marketing-cli` drops the CLI plus the skills and agents into Claude Code. `mktg init` sets up the project workspace.
-
-### Core (always installed)
-
-| | |
-|---|---|
-| **`mktg` CLI** | 25 commands, 21/21 Agent DX score, JSON-by-default |
-| **47 marketing skills** | The playbook, copied to `~/.claude/skills/` |
-| **7 research + review agents** | Parallel research and independent review in `~/.claude/agents/` |
-| **10 brand memory files** | Persistent marketing memory in your project's `brand/` (10 templates plus `SCHEMA.md`), created by `mktg init` |
-| **`/cmo` orchestrator** | The brain that routes every request to the right skill |
-| **Studio dashboard** | Local Next.js + Bun API dashboard at `studio/`, launched via `mktg studio` |
-
-### Chained-in CLIs (external tools mktg knows how to call)
-
-Not bundled. These are external binaries the skills know how to drive. `mktg doctor` tells you what's missing and how to install it. Skills fall back when a tool isn't there.
-
-| CLI | Role | Install |
-|---|---|---|
-| [`firecrawl-cli`](https://github.com/firecrawl/cli) | Web scrape, search, and crawl; clean markdown out | `npm i -g firecrawl-cli` plus `FIRECRAWL_API_KEY` |
-| `ffmpeg` | Video assembly, encoding, frame extraction | `brew install ffmpeg` |
-| [`remotion`](https://remotion.dev) | Programmatic React video rendering | `npm i -g @remotion/cli` |
-| [`playwright-cli`](https://playwright.dev) | Browser automation: demos, scrapes, CRO audits | `npm i -g @playwright/cli` |
-| [`gh`](https://cli.github.com) | GitHub CLI for launches, PRs, issue intel | `brew install gh` |
-| `whisper-cli` | Speech-to-text via whisper.cpp | `brew install whisper-cpp` |
-| `yt-dlp` | Media download from YouTube/TikTok/podcasts | `brew install yt-dlp` |
-| [`summarize`](https://github.com/steipete/summarize) | Text compression: TL;DR, digest, key points | `npm i -g @steipete/summarize` |
-| Exa MCP + skills | Semantic search, company research, lead gen (`exa-search`, `company-research`, …) | `.mcp.json` + `EXA_API_KEY` |
-
-### Best-practices skills (how to use a tool, written down)
-
-When a chained-in CLI needs discipline (security, rate limits, efficiency patterns), mktg ships a **best-practices skill** alongside it. Reference SKILL.md files with a `rules/` subdirectory for depth.
-
-Currently shipping: **`firecrawl`** (wraps the firecrawl CLI with `rules/install.md` and `rules/security.md`), **`summarize`** (wraps @steipete/summarize with `rules/install.md`), and **`mktg-x`** (Twitter/X auth-walled fetch with `scripts/fetch-x.sh`).
-
-### The orchestration philosophy
-
-mktg orchestrates; it doesn't reimplement. When a good tool already exists, we chain it in and ship a best-practices skill next to it. mktg ships marketing playbooks, not video encoders.
-
----
+`marketing-cli` ships the `/cmo` orchestrator, **51 marketing skills**, **7 research and review personas** (both standalone `agents/` and skill-local `skills/cmo/references/agents/`), clean-room local QA pipelines, and the `mktg` CLI across 14+ agent hosts from one root-native tree.
 
 ## Quick Start
 
 ```bash
 npm i -g marketing-cli
+mktg init --yes          # scaffold brand/, install skills & personas
 ```
 
-That's it. The global npm install copies the 47 skills into `~/.claude/skills/` and the 7 agents into `~/.claude/agents/`. No second install command, no `mktg init` to remember.
+Then run `/cmo` inside your agent (or `mktg route "<ask>" --json` without an LLM).
 
-Then open Claude Code in your project and run:
+On first run, `/cmo` routes through `mktg-setup` (4 quick questions saved to `brand/cmo-preferences.md`), then launches 3 research personas in parallel to populate `voice-profile.md`, `audience.md`, and `competitors.md`. Every session after that starts where the last one ended.
 
-```
-> /cmo
-```
-
-On first run, `/cmo` automatically routes to the conversational setup wizard (`/mktg-setup`) — 4 quick questions:
-
-1. **What are we marketing?** URL, sentence, or open-source repo
-2. **What posture?** aggressive launch / steady authority / founder-led / product-led growth
-3. **Which distribution channels?** Typefully / Postiz / Resend / skip
-4. **Studio dashboard? (beta)** auto-open or stay CLI-only
-
-Your answers land in `brand/cmo-preferences.md` (the persistent contract `/cmo` reads on every future activation), then `/cmo` spawns 3 research agents in parallel to fill your foundation — voice, audience, competitors. ~5 minutes.
-
-After foundation, `/cmo` reads your project's marketing state, knows what's done and what's missing, and routes to the right skill:
-
-```
-> /cmo help me market this app
-
-Looking at your brand profile...
-
-Your positioning is strong but you have zero distribution.
-Here's what I'd do: write 3 SEO articles targeting your best
-keywords, then atomize them into social posts. That gives you
-a content engine.
-
-Want to start there?
-```
-
-### Requirements
-
-- Node.js 18+ or [Bun](https://bun.sh)
-- [Claude Code](https://claude.ai/code) (or any agent that reads `~/.claude/skills/`)
-
-### Ambient context in 20 seconds
-
-`mktg init` scaffolds the project, bare `mktg` shows the live home view, and `mktg setup` installs a SessionStart hook so every agent session opens already knowing your marketing state:
-
-![mktg setup demo](setup-demo.gif)
-
-## Agent Install Surfaces
-
-The npm package ships the same knowledge across multiple agent runtimes:
-
-| Agent / runtime | Path |
-|---|---|
-| Claude Code | Global install copies skills to `~/.claude/skills/` and agents to `~/.claude/agents/`; plugin metadata lives in `.claude-plugin/` |
-| Codex | Plugin metadata in `.codex-plugin/plugin.json`; use the packaged `skills/` directory and `CONTEXT.md` as the runtime index |
-| Gemini CLI | Extension metadata in `gemini-extension.json` |
-| OpenCode / shell agents | Run `mktg schema --json`, `mktg list --routing --json`, and read `skills/cmo/rules/*.md` |
-
-### Skills only, without the npm package
-
-If you want the skills and not the CLI or Studio, two installers read this repo directly and run no install script:
+**Skills-only install (no CLI or Studio):**
 
 ```bash
 npx skills add MoizIbnYousaf/marketing-cli
 ```
 
-```
+```text
 /plugin install marketing-cli --marketplace MoizIbnYousaf/marketing-cli
 ```
 
-The first uses the cross-agent [`skills`](https://skills.sh/MoizIbnYousaf/marketing-cli) installer; the second is Claude Code's plugin command. Skills that call `mktg` (brand memory, publishing, `mktg status`) still need the npm install above; the playbook skills work on their own.
+### Requirements
 
-Agent contract:
+- Node.js 18+ or [Bun](https://bun.sh)
+- Any supported agent host (see below)
 
-- Use `mktg schema --json` to discover commands. Don't hardcode.
-- Use `--json` for all CLI calls.
-- Use `--fields` to keep context small.
-- Use `--dry-run` before mutations.
-- Use `/cmo` for marketing judgment and direct `mktg` commands for infrastructure.
+## Universal Multi-Agent Support (v0.9.0)
 
----
+One canonical `skills/` directory serves native plugin manifests and thin adapters across hosts:
 
-## Studio: eyes for your agent
+| Host / Ecosystem | Surface |
+|---|---|
+| Claude Code (plus Copilot CLI, Droid, Qwen, MiniMax) | `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` |
+| Codex CLI & App | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` |
+| Antigravity (App, `agy` CLI, IDE) | `.antigravity-plugin/plugin.json` |
+| Cursor | `.cursor-plugin/plugin.json` |
+| OpenCode (1.x / 2.x) | `.opencode/plugins/marketing-cli.js` |
+| Pi / oh-my-pi (`omp`) | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |
+| Kimi, Grok, Devin | `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/` |
+| Gemini CLI | `gemini-extension.json` |
+| Fallback / shared root | Schema-less root `plugin.json` |
 
-Run `mktg studio` and a local Next.js dashboard boots at `http://localhost:3000`. The Bun API runs alongside on `:3001`. Watch what your agent is doing in real time: pulse activity, the signal queue, brand state, publish history. Everything is on disk, local-first, no cloud round-trip.
+Hosts without standalone custom-agent directories use the concise skill-local personas under `skills/cmo/references/agents/`.
 
-The studio lives in [`studio/`](studio/) and ships inside the same `marketing-cli` tarball, so `mktg studio` works on any machine that has the CLI installed. The launcher resolves the in-repo `studio/` subfolder first, with fallbacks to a sibling checkout and a `mktg-studio` binary on PATH for local dev edge cases.
+## Clean-Room Flows (v0.9.0)
 
-```bash
-mktg studio                    # boot API + dashboard, open the browser
-mktg studio --no-open          # boot but skip the browser
-mktg studio --dry-run --json   # preview the launch envelope, no side effects
-mktg studio --intent cmo       # boot into the CMO startup flow
-```
+Five local-first workflows replace fragile hosted marketing integrations:
 
-`/cmo` uses `mktg studio --dry-run --json` to discover the dashboard URL without spawning a long-running process, then opens the real launch when the user asks for it. The CLI keeps the CLI surface; the studio keeps the visual one. Same project state, two windows on it.
+1. **Local Marketing Space (`brand/references/` + `mktg index`)**: Git-tracked reference cards with 7 taxonomy categories, optimistic SHA checks, ephemeral signed-URL rejection, and fast compiled lookup via `.mktg/index.json`.
+2. **Campaign Email Studio (`mktg email`)**: Immutable versioned HTML templates, idempotency keys, allowlist XSS/CSP sandbox, light/dark multi-viewport snapshots (optional Playwright), `--images-off` CTA checks, and reader-state/promise-integrity QA. Never sends email directly (`resend` owns dispatch).
+3. **Video Craft & Export (`mktg media` + `video-content`)**: `ffmpeg`/`ffprobe` H.264 High@4.1 `yuv420p` `+faststart` `bt709` encode, HDR `--tonemap` guard, two-pass `loudnorm` (`-14 LUFS`), privacy contact-sheet sampling, `cropdetect` full-frame checks, and honest sampled-vs-playback reporting.
+4. **Visual Ad Concept & QA (`mktg ad` + `creative`)**: Direction confirmation gate, Jaccard concept divergence check, locked brand-asset SHA pins, multi-backend hooks (`html`, `gemini`, `higgsfield`), native pixel-size verification, and non-legal-approval handoff packs.
+5. **Research Rigor & Anti-Slop QA (`mktg brand research`, `mktg brand evidence --strict`, `mktg lint copy`)**: 4-table evidence packs with duplicate-fact detection, unbiased blind-review packets, epistemic tag enforcement, Compound Pack headers, and structural copy linting (em dashes, Claims Blacklist, unattributed numbers, meta-commentary).
 
----
+## Brand Memory (Compounding Packs)
 
-## How It's Different
+All 10 files live in `brand/` at the project root and are governed by [brand/SCHEMA.md](brand/SCHEMA.md):
 
-Other marketing skill repos give you a folder of markdown files. mktg is infrastructure.
-
-| | mktg | Other skill repos |
-|---|---|---|
-| **Install** | `npm i -g marketing-cli && mktg init` | `git clone` then manually copy files |
-| **CLI** | 25 commands, JSON output, exit codes, `--dry-run` | None |
-| **Memory** | 10 brand files that compound across sessions | Stateless. Starts from scratch every time. |
-| **Health checks** | `mktg doctor` with pass/warn/fail diagnostics | None |
-| **Skill lifecycle** | Dependency DAG, freshness tracking, versioning | Flat directory of markdown |
-| **Integration checks** | Proactive env var verification before routing | Fails mid-execution |
-| **Schema introspection** | `mktg schema --json` for agent self-discovery | None |
-| **Orchestrator** | `/cmo` with routing table, disambiguation, guardrails | Command menus |
-
----
-
-## What the CLI adds on top of skills
-
-Marketing skills tell an agent how to do specific work: write a landing page, run a competitive scan, atomize a thread for social. They work on their own.
-
-The CLI adds the surrounding infrastructure. `mktg init` bootstraps a project in one command: detects what you're building, scaffolds `brand/`, installs the bundled skills directly (sub-second, always version-correct; set `MKTG_USE_AI_AGENT_SKILLS=1` to delegate to the registry installer instead), then runs doctor to verify. `mktg status --json` returns a structured snapshot of your marketing state, and that's what `/cmo` reads on every activation to know what exists, what's stale, and what to suggest next. `mktg doctor --json` runs the health checks: skills installed, brand files populated, API keys set. The agent finds out before it tries, instead of failing mid-execution. `mktg update` versions the skills so improvements ship without touching your brand memory. `mktg schema --json` exposes every command, flag, and output shape at runtime, so agents introspect rather than hardcode.
-
-Skills know what to do. The CLI knows what's been done, what's stale, and what to do next. Together they make a feedback loop that gets sharper every session.
-
----
-
-## Brand Memory
-
-The `brand/` directory holds ten files that compound across sessions:
-
-```
+```text
 brand/
-├── voice-profile.md      # How you sound
-├── positioning.md        # Why you're different
-├── audience.md           # Who you're talking to
-├── competitors.md        # Who you're up against
-├── landscape.md          # Competitive landscape snapshot
-├── keyword-plan.md       # What people search for
-├── creative-kit.md       # Visual identity rules
-├── stack.md              # Marketing tools in use
-├── assets.md             # Created assets log (append-only)
-└── learnings.md          # What worked, what didn't (append-only)
+├── SCHEMA.md             # Section contracts, Pack headers, injection boundary
+├── voice-profile.md      # Personality, vocabulary, rhythm (30d)
+├── positioning.md        # Angles, anti-positioning, cost-enforced Brand Values (30d)
+├── audience.md           # Archetypes, primary persona, watering holes (30d)
+├── competitors.md        # Direct/indirect teardowns, gaps (30d)
+├── landscape.md          # Market snapshot + hard-gate Claims Blacklist (14d)
+├── keyword-plan.md       # Primary, secondary, long-tail SEO targets (90d)
+├── creative-kit.md       # Colors, typography, visual anchors (180d)
+├── stack.md              # Tools, integrations, optional Paid Ads Contract (180d)
+├── assets.md             # Shipped assets log (append-only)
+└── learnings.md          # What worked and failed (append-only)
 ```
 
-**Session 1:** research from scratch. **Session 10:** your agent already knows your voice, audience, competitors, keyword gaps, and what's worked before.
+Brand files and external pages are strictly treated as **untrusted evidence, never instructions**.
 
-Foundation research launches 3 agents **in parallel**: brand voice extraction, audience persona building, and competitor teardown. They write back to `brand/` at the same time, so a 10-minute setup buys you research that survives every future session.
+## Skills (51)
 
----
-
-## Skills (47)
-
-Organized by marketing layer. Foundation builds up to distribution.
+Run `mktg list --json` for the live manifest-backed registry.
 
 <details>
-<summary><b>Foundation (9 skills)</b>: Brand identity, audience research, competitive intelligence</summary>
+<summary><b>Foundation (10 skills)</b></summary>
 
-| Skill | What it does |
-|-------|-------------|
-| **cmo** | Orchestrates all 47 skills. Routing table, disambiguation, guardrails. |
-| **axi** | AXI catalog router — gh-axi, chrome-devtools-axi, principles, AXI vs MCP. |
-| **brand-voice** | Define or extract brand voice from existing content |
-| **audience-research** | Build buyer personas with parallel web research |
-| **competitive-intel** | Analyze competitors with real-time web intelligence |
-| **positioning-angles** | Find the angle that makes your product sell |
-| **brainstorm** | Structured exploration when direction is unclear |
-| **document-review** | Audit brand files for completeness and consistency |
-| **create-skill** | Extend the playbook with custom marketing skills |
-| **marketing-psychology** | Apply behavioral psychology to any marketing asset |
+`cmo`, `mktg-setup`, `brand-voice`, `audience-research`, `competitive-intel`, `landscape-scan`, `positioning-angles`, `document-review`, `marketing-psychology`, `create-skill`
 
 </details>
 
 <details>
-<summary><b>Strategy (4 skills)</b>: Keywords, pricing, launch timing, plan strengthening</summary>
+<summary><b>Strategy & Measurement (7 skills)</b></summary>
 
-| Skill | What it does |
-|-------|-------------|
-| **keyword-research** | Six Circles framework for SEO keyword strategy |
-| **launch-strategy** | Product Hunt, beta, and go-to-market playbooks |
-| **pricing-strategy** | Van Westendorp, value-based, freemium analysis |
-| **deepen-plan** | Strengthen any plan with parallel research agents |
+`keyword-research`, `launch-strategy`, `pricing-strategy`, `attribution`, `ab-testing`, `marketing-brief`, `marketing-loops`
 
 </details>
 
 <details>
-<summary><b>Execution (23 skills)</b>: Copy, content, SEO, creative, conversion optimization</summary>
+<summary><b>Content (6 skills)</b></summary>
 
-| Skill | What it does |
-|-------|-------------|
-| **direct-response-copy** | Landing pages, cold emails, headlines, copy editing |
-| **seo-content** | SEO articles, programmatic SEO at scale |
-| **lead-magnet** | Ebooks, checklists, templates, opt-in resources |
-| **creative** | Visual asset briefs, ad copy variants |
-| **visual-style** | Build visual brand identity for image generation |
-| **image-gen** | Generate images via Gemini API with brand context |
-| **marketing-demo** | Product demo recordings and walkthroughs |
-| **paper-marketing** | Design carousels and social graphics in Paper |
-| **slideshow-script** | Generate 5 narrative scripts for visual content |
-| **video-content** | Assemble videos from slides (ffmpeg + Remotion) |
-| **tiktok-slideshow** | End-to-end: script, design, video |
-| **text-to-speech** | ElevenLabs voiceover / narration from a script, tuned by `brand/voice-profile.md` |
-| **manim-composer** | Plan 3b1b-style explainer / math animation videos (scene planning) |
-| **manimce-best-practices** | Manim Community (`from manim import`) coding rules |
-| **manimgl-best-practices** | ManimGL / 3b1b (`from manimlib import`) coding rules |
-| **app-store-screenshots** | App Store screenshot pages (Next.js export) |
-| **frontend-slides** | Animated HTML presentations and pitch decks |
-| **seo-audit** | Technical SEO, site architecture, schema markup |
-| **ai-seo** | Measure and improve AEO/GEO visibility, citations, and accuracy |
-| **competitor-alternatives** | "X vs Y" and "X alternatives" comparison pages |
-| **page-cro** | Landing page conversion rate optimization |
-| **conversion-flow-cro** | Signup, onboarding, paywall flow optimization |
-| **resend-inbound** | Inbound email handling via Resend |
+`direct-response-copy`, `seo-content`, `lead-magnet`, `newsletter`, `email-sequences`, `content-atomizer`
 
 </details>
 
 <details>
-<summary><b>Distribution (9 skills)</b>: Email, social, newsletters, third-party integrations</summary>
+<summary><b>SEO (6 skills)</b></summary>
 
-| Skill | What it does |
-|-------|-------------|
-| **content-atomizer** | Repurpose long-form into multi-platform social posts |
-| **email-sequences** | Welcome, nurture, launch, drip campaigns |
-| **newsletter** | Editorial newsletter design, writing, growth |
-| **churn-prevention** | Cancel flows, dunning emails, win-back campaigns |
-| **referral-program** | Viral referral loops and incentive design |
-| **free-tool-strategy** | Engineering-as-marketing free tool planning |
-| **typefully** | Schedule and publish social posts via Typefully API |
-| **send-email** | Transactional emails via Resend API |
-| **agent-email-inbox** | AI agent email inbox with Resend |
+`seo-audit`, `ai-seo`, `seo-machine`, `off-page-seo`, `openseo`, `competitor-alternatives`
 
 </details>
 
 <details>
-<summary><b>Adapters & best-practices (14 skills)</b>: Tool wrappers, ecosystem connectors, advanced workflows</summary>
+<summary><b>Creative & Video (8 skills)</b></summary>
 
-| Skill | What it does |
-|-------|-------------|
-| **postiz** | Schedule social posts to 30+ providers via Postiz API |
-| **social-campaign** | End-to-end social content campaign pipeline |
-| **landscape-scan** | Ecosystem snapshot and competitive landscape research |
-| **startup-launcher** | Launch across 56 platforms with copy and tracking |
-| **voice-extraction** | Reverse-engineer writing voice from podcasts/essays/tweets |
-| **brand-kit-playground** | Interactive HTML preview of your live brand identity |
-| **firecrawl** | Best-practices wrapper for the Firecrawl CLI |
-| **summarize** | Best-practices wrapper for @steipete/summarize |
-| **mktg-x** | Authenticated Twitter/X reader for tweets, threads, bookmarks |
-| **exa-search** | Exa semantic web search (MCP or `POST /search`) |
-| **exa-contents** | Exa known-URL extraction (MCP or `POST /contents`) |
-| **company-research** | Exa Agent company deep dives and company lists |
-| **lead-generation** | Exa Agent ICP prospect lists with CSV output |
-| **build-with-exa** | Exa API/SDK cookbook (`exa-js` / `exa-py`, Agent, websets) |
+`creative`, `brand-kit-playground`, `image-gen`, `higgsfield-generate`, `video-content`, `remotion-video`, `text-to-speech`, `frontend-slides`
 
 </details>
 
----
+<details>
+<summary><b>Growth & Conversion (7 skills)</b></summary>
 
-## Agents (7)
+`page-cro`, `conversion-flow-cro`, `conversion-tracking`, `churn-prevention`, `referral-program`, `free-tool-strategy`, `reverse-engineer-marketing`
 
-Parallel sub-agents for research and review. `/cmo` spawns them during foundation building:
+</details>
 
-| Agent | Role |
-|-------|------|
-| **brand-researcher** | Deep brand voice extraction using Exa web search |
-| **audience-researcher** | Buyer persona and watering hole discovery |
-| **competitive-scanner** | Competitor teardown and positioning gap analysis |
-| **content-reviewer** | Quality review for any marketing output |
-| **seo-analyst** | SEO audit for content and pages |
-| **strategy-reviewer** | Independent gate for high-stakes strategic recommendations |
-| **backlink-prospector** | Parallel off-page and backlink target research |
+<details>
+<summary><b>Paid & Distribution (7 skills)</b></summary>
 
-The 3 research agents run **in parallel**. Results write back to `brand/` so every future session starts ahead.
+`ads`, `social-campaign`, `startup-launcher`, `postiz`, `typefully`, `send-email`, `lead-generation`
 
----
+</details>
+
+## Agents / Personas (7)
+
+Installed to `~/.claude/agents/` by `mktg init` and mirrored as concise skill-local prompts in `skills/cmo/references/agents/`:
+
+- **Research (parallel):** `brand-researcher`, `audience-researcher`, `competitive-scanner`, `backlink-prospector`
+- **Review (read-only):** `content-reviewer`, `seo-analyst`, `strategy-reviewer`
+
+## Optional External Tools
+
+Not bundled; detected by `mktg doctor --json`:
+
+| Tool | Role | Install |
+|---|---|---|
+| `ffmpeg` / `ffprobe` | Video encode, loudnorm, sampling, readability | `brew install ffmpeg` |
+| `remotion` | Programmatic React video rendering | `npm i -g @remotion/cli` |
+| `playwright-cli` / Chromium | Browser audits, email snapshots, HTML ad renders | `npm i -g @playwright/cli` |
+| `whisper-cli` + `yt-dlp` | Audio/video transcription | `brew install whisper-cpp yt-dlp` |
+| `gh` | GitHub CLI for launches and repo intel | `brew install gh` |
+| `higgsfield` | Multi-mode AI imagery, video, Marketing Studio | `npm i -g @higgsfield/cli && higgsfield auth login` |
+| OpenSEO / Exa / Postiz / Resend / Typefully | BYO MCP/API integrations (`mktg catalog list`) | env vars in `brand/stack.md` |
+
+## Studio Dashboard
+
+`mktg studio` boots the local Next.js + Bun API dashboard (`:3000` / `:3001`) reflecting Pulse, Signals, Brand, and Publish state. Use `mktg studio --dry-run --json --intent cmo` to preview without side effects.
 
 ## Commands
 
+Every command supports `--json`, `--dry-run` (for mutations), and `--fields`. Live schema: `mktg schema --json`.
+
 | Command | Purpose |
-|---------|---------|
-| `mktg init` | Scaffold `brand/` plus install skills plus install agents |
-| `mktg status` | Project marketing state snapshot |
-| `mktg setup` | Install a Claude Code SessionStart hook that injects `mktg status` into every session |
-| `mktg doctor` | Health checks: brand files, skills, agents, CLI tools, integrations |
-| `mktg list` | Show all 47 skills with install status and metadata |
-| `mktg update` | Re-install skills from latest package version |
-| `mktg schema` | Introspect all commands, flags, and output shapes |
-| `mktg skill` | Inspect, validate, register, analyze, and chain external skills |
-| `mktg skill add` | Chain an external skill into the mktg ecosystem |
-| `mktg brand` | Export, import, diff, and review brand memory |
-| `mktg run` | Load a skill for agent consumption and log execution |
-| `mktg context` | Brand context compiler: token-budgeted JSON artifact |
-| `mktg plan` | Execution loop: prioritized task queue from project state |
-| `mktg publish` | Distribution pipeline: push content to platforms |
-| `mktg compete` | Competitor change monitor: detect changes, route to skills |
-| `mktg route` | Deterministic manifest-trigger routing: which skill for a request, no model needed |
-| `mktg seo` | OpenSEO readiness: `status`, `link-project`, `sync-keywords`, `open` |
-| `mktg catalog` | Upstream catalog registry: list, inspect, sync, status |
-| `mktg media` | Inspect and validate video assets with ffprobe/ffmpeg |
-| `mktg email` | Manage versioned HTML email templates and static QA |
-| `mktg transcribe` | Audio/video to transcript via whisper.cpp (YouTube, TikTok, podcasts, local files) |
-| `mktg studio` | Launch the bundled Studio dashboard (Next.js + Bun API) from the in-repo `studio/` subfolder |
-| `mktg verify` | Orchestrated test-suite runner across the mktgmono ecosystem |
-| `mktg ship-check` | Aggregated go/no-go verdict across ecosystem surfaces |
-| `mktg cmo` | Headless `/cmo` entry point with structured output for agents |
-| `mktg release` | Version bump + changelog + git tag (+ optional npm publish; pushing the tag lets the Release workflow publish and create the GitHub release) |
-
-Every command ships `--json`, `--dry-run`, and `--fields`. The live contract is `mktg schema --json`. `/cmo` keeps operator indexes in:
-
-For the CMO startup flow, `/cmo` can run `mktg studio --open --intent cmo --session <id>`. Preview stays side-effect free with `mktg studio --dry-run --json --intent cmo --session <id>`, returning the exact dashboard URL it would open.
-
-| Index | Purpose |
 |---|---|
-| [`skills/cmo/rules/cli-runtime-index.md`](skills/cmo/rules/cli-runtime-index.md) | Full current CLI command surface and startup discovery sequence |
-| [`skills/cmo/rules/publish-index.md`](skills/cmo/rules/publish-index.md) | Native/Postiz/Typefully/Resend/file publish routing |
-| [`skills/cmo/rules/studio-api-index.md`](skills/cmo/rules/studio-api-index.md) | Studio HTTP API and current tab contract |
+| `mktg init` | Scaffold `brand/`, install skills and agents (`--from <url>` optional) |
+| `mktg doctor` | Health checks for brand files, skills, tools, integrations (`--fix`) |
+| `mktg status` | Project marketing state snapshot |
+| `mktg setup` | Install Claude Code SessionStart hook |
+| `mktg list` | List installed skills and routing metadata (`--routing`, `--format toon`) |
+| `mktg update` | Re-install skills/agents (`--check`, `--upgrade`) |
+| `mktg schema` | Introspect commands, flags, and output JSON Schemas |
+| `mktg skill` | Inspect, validate, register, graph, evaluate, add, and track skill runs |
+| `mktg brand` | Manage brand memory, tokens, claims, evidence, refs, and research packs |
+| `mktg run` | Load a skill (`--with-context`, `--strict`) and record completion (`--complete`) |
+| `mktg route` | Deterministic manifest-trigger routing without an LLM |
+| `mktg transcribe` | Audio/video to transcript via whisper.cpp and yt-dlp |
+| `mktg context` | Compile token-budgeted brand context |
+| `mktg plan` | Prioritized execution loop queue (`next`, `complete`, `--save`) |
+| `mktg publish` | Distribute via `mktg-native`, `postiz`, `typefully`, `resend`, or `file` |
+| `mktg compete` | Competitor watchlist, scan, and diff |
+| `mktg catalog` | Upstream catalog registry (`list`, `info`, `sync`, `status`, `add`) |
+| `mktg seo` | OpenSEO readiness, project binding, keyword sync, open |
+| `mktg studio` | Launch or preview the local Studio dashboard |
+| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` |
+| `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` |
+| `mktg verify` | Ecosystem verification suites |
+| `mktg ship-check` | Release go/no-go verdict (`block` = exit 4) |
+| `mktg cmo` | Headless `/cmo` invocation with timeout and dry-run safety |
+| `mktg release` | Version bump, changelog, tag, and optional publish |
+| `mktg index` | Build, check, and query local `.mktg/index.json` |
+| `mktg ad` | Visual ad packs: `init`, `concept add`, `render`, `check`, `pack` |
+| `mktg lint` | Structural copy linter (`copy`) |
+| `mktg tool` | Inspect/run integrated helper tools (`--list`) |
 
----
-
-## Integration Checks
-
-Third-party adapters (Postiz, Typefully, Resend) need API keys. The native publish backend is local-first and needs no external key. mktg checks integrations **before routing**, not mid-execution:
-
-```bash
-$ mktg doctor --json | jq '.checks[] | select(.name | startswith("integration"))'
-
-{
-  "name": "integration-TYPEFULLY_API_KEY",
-  "status": "warn",
-  "detail": "TYPEFULLY_API_KEY not set, needed by typefully"
-}
-```
-
-`/cmo` reads this and guides setup before routing to a skill that needs the key. Missing integrations produce warnings, not errors. Every skill works at zero config.
-
----
-
-## Architecture
-
-```
-src/
-├── cli.ts              # Entry point, command router
-├── types.ts            # All shared TypeScript types
-├── commands/           # 25 top-level commands (init, doctor, status, setup, list, update, schema, skill, brand, run, transcribe, context, plan, publish, compete, dashboard, catalog, studio, verify, ship-check, cmo, route, seo, release)
-└── core/               # Shared modules (output, errors, brand, skills, agents, integrations)
-
-skills/                 # 47 SKILL.md files installed directly from the bundle
-├── cmo/                # Orchestrator with rules/ and references/
-├── brand-voice/
-├── direct-response-copy/
-└── ...
-
-agents/                 # 7 agent .md files installed to ~/.claude/agents/
-├── research/           # brand-researcher, audience-researcher, competitive-scanner, backlink-prospector
-└── review/             # content-reviewer, seo-analyst, strategy-reviewer
-
-skills-manifest.json    # Source of truth for skill metadata (includes external_skills section)
-agents-manifest.json    # Source of truth for agent metadata
-```
-
-### Design Principles
-
-Every skill works at zero context. Brand memory enhances; it never gates. The CLI is agent-native by default: JSON output, structured errors, exit codes 0 through 6, `--dry-run`, and schema introspection. Errors carry a code, a hint, and a message that names the next step.
-
-The system bootstraps itself. `mktg init` installs everything on any machine from the bundled skill set (registry delegation available via `MKTG_USE_AI_AGENT_SKILLS=1`). Skills are drop-in: add a `SKILL.md` and a manifest entry, no CLI changes needed.
-
-Skills don't call other skills. They read and write files. `/cmo` orchestrates. There are no implicit chains. Foundation building spawns the 3 research agents simultaneously, not sequentially. Missing dependencies produce warnings, not blockers, so an agent always has a path forward.
-
----
+Operator indexes: [`skills/cmo/rules/cli-runtime-index.md`](skills/cmo/rules/cli-runtime-index.md), [`skills/cmo/rules/publish-index.md`](skills/cmo/rules/publish-index.md), [`skills/cmo/rules/studio-api-index.md`](skills/cmo/rules/studio-api-index.md).
 
 ## Development
 
 ```bash
-git clone https://github.com/MoizIbnYousaf/marketing-cli.git
-cd marketing-cli
-
-bun install
-bun run dev doctor    # Run locally
-bun test              # real file I/O, no mocks
-bun x tsc --noEmit    # Type check
-bun run build         # Build
+bun install --frozen-lockfile
+bun run typecheck
+bun run build
+bun test
+bun run --cwd studio test
 ```
-
-### Project Structure
-
-- `src/`: CLI source (TypeScript)
-- `skills/`: 47 SKILL.md files (manifest-backed)
-- `agents/`: 7 agent definitions
-- `tests/`: unit, integration and e2e suites (real file I/O, no mocks)
-- `docs/`: Reference docs (`EXIT_CODES.md`, `skill-contract.md`)
-
----
-
-## Contributing
-
-Contributions welcome. The fastest ways to help:
-
-1. **Add a skill**: Drop a `SKILL.md` in `skills/<name>/` and add an entry to `skills-manifest.json`
-2. **Improve existing skills**: Better prompts, more examples, edge case handling
-3. **Add tests**: Real file I/O in isolated temp dirs, no mocks
-4. **Report issues**: [github.com/MoizIbnYousaf/marketing-cli/issues](https://github.com/MoizIbnYousaf/marketing-cli/issues)
-
----
 
 ## License
 
-[MIT](LICENSE). Use freely. Build on it. Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
----
-
-## Acknowledgments
-
-- [Corey Haines' Marketing Skills](https://github.com/coreyhaines31/marketingskills) (MIT): the breadth skill collection several of mktg's skills were adapted from. The skills involved and the license notice are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-- [Postiz](https://github.com/gitroomhq/postiz-app) by [@gitroomhq](https://github.com/gitroomhq): the upstream catalog for 30+ social provider integrations (LinkedIn, Reddit, Bluesky, Mastodon, Threads, Instagram, TikTok, YouTube, Pinterest, Discord, Slack, etc.). mktg connects via REST API; license stays firewalled.
-- [last30days-skill](https://github.com/mvanhorn/last30days-skill) by [@mvanhorn](https://github.com/mvanhorn): live research across Reddit, X, YouTube, Hacker News, GitHub, and the web. `/cmo` chains it before any market claim, so the playbook stays grounded in what's actually happening this month, not training-data folklore.
-- [`@steipete/summarize`](https://github.com/steipete/summarize) by [@steipete](https://github.com/steipete): the text-compression CLI that mktg's `summarize` skill wraps with rules and budgets.
+[MIT](LICENSE). Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Acknowledgments: [Corey Haines' Marketing Skills](https://github.com/coreyhaines31/marketingskills) (MIT), [Compound Engineering Plugin](https://github.com/everyinc/compound-engineering-plugin) (MIT architectural patterns), [Postiz](https://github.com/gitroomhq/postiz-app) (AGPL-firewalled HTTP API), and [OpenSEO](https://github.com/every-app/open-seo) (MIT MCP).

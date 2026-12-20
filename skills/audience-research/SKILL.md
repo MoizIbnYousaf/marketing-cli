@@ -1,6 +1,6 @@
 ---
 name: audience-research
-description: "Build detailed buyer personas and audience profiles from research. Use this skill whenever the user mentions audience, buyer persona, ideal customer, target market, ICP, watering holes, 'who am I selling to', customer research, or audience profile."
+description: "Build buyer personas, ICP profiles, and switching-dynamics maps from research. Answers: who should we sell to first, what triggers them to switch, and where do they hang out? Writes brand/audience.md. For finding a named prospect CSV, see lead-generation. For crafting the value hook, see positioning-angles."
 ---
 
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.

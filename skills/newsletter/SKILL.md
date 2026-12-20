@@ -1,6 +1,6 @@
 ---
 name: newsletter
-description: "Design, write, and grow editorial newsletters with consistent voice and format. Creates newsletter strategy, templates, and growth playbook. Use when someone wants to start a newsletter, improve an existing one, grow subscribers, write a newsletter issue, plan newsletter content, or set up on Substack, Beehiiv, Ghost, or ConvertKit."
+description: "Design, write, and grow recurring editorial newsletters on Substack, Beehiiv, Ghost, or ConvertKit with repeatable formats and issue templates. Answers: what reader promise keeps subscribers opening every week? For automated lifecycle sequences, see email-sequences. For transactional Resend sends, see send-email."
 category: distribution
 tier: nice-to-have
 reads:

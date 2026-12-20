@@ -17,6 +17,16 @@
 import { writeStdout } from "../output";
 import { type AdapterResult, type AdapterResultItem, type PublishItem, allFailedCounts } from "./types";
 import { finalizeAdapterResult, pushDryRunSkip } from "./adapters";
+import {
+  acquireMarkerLock,
+  markerFilePath,
+  persistSentMarker,
+  readSentMarker,
+  removeSentMarker,
+  sentMarkerKey,
+  type SentMarker,
+} from "./markers";
+import { uploadTypefullyMedia } from "./typefully-media";
 
 const DEFAULT_API_BASE = "https://api.typefully.com/v2";
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -183,10 +193,28 @@ const failureDetail = async (resp: Response): Promise<string> => {
   return text.length > 0 ? `HTTP ${resp.status}: ${text}` : `HTTP ${resp.status}`;
 };
 
+export type PublishTypefullyOptions = {
+  readonly cwd?: string;
+  readonly campaign?: string;
+};
+
+const extractMediaPaths = (metadata: Metadata): string[] => {
+  const raw = metadata.media_paths;
+  if (Array.isArray(raw)) return raw.filter((p): p is string => typeof p === "string" && p.length > 0);
+  if (typeof raw === "string" && raw.length > 0) return [raw];
+  return [];
+};
+
+const withoutMarkerEntry = (marker: SentMarker<"typefully">, key: string): SentMarker<"typefully"> => {
+  const { [key]: _dropped, ...rest } = marker.sent;
+  return { ...marker, sent: rest };
+};
+
 export const publishTypefully = async (
   items: PublishItem[],
   confirm: boolean,
   ndjson: boolean,
+  opts?: PublishTypefullyOptions,
 ): Promise<AdapterResult> => {
   const apiKey = process.env.TYPEFULLY_API_KEY;
   const results: AdapterResultItem[] = [];
@@ -203,40 +231,163 @@ export const publishTypefully = async (
     return { adapter: "typefully", items: items.length, ...allFailedCounts(items.length), errors: ["TYPEFULLY_API_KEY not set"], results };
   }
 
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    const problem = planProblem(item);
-    if (problem !== null) {
-      results.push({ item: i, status: "failed", detail: problem });
-      line(i);
-      continue;
+  const useMarkers = confirm && Boolean(opts?.cwd) && Boolean(opts?.campaign);
+  const mPath = useMarkers ? markerFilePath(opts!.cwd!, opts!.campaign!, "typefully") : null;
+  let lock: Awaited<ReturnType<typeof acquireMarkerLock>> | null = null;
+  let marker: SentMarker<"typefully"> | null = null;
+  let markerExisted = false;
+
+  if (useMarkers && mPath) {
+    lock = await acquireMarkerLock(mPath, "Typefully");
+    if (!lock.ok) {
+      for (let i = 0; i < items.length; i++) {
+        results.push({ item: i, status: "failed", detail: lock.detail });
+        line(i);
+      }
+      return { adapter: "typefully", items: items.length, ...allFailedCounts(items.length), errors: [lock.detail], results };
     }
-    if (!confirm) {
-      pushDryRunSkip(results, "typefully", i, `Would publish: ${item.content.slice(0, 80)}...`, ndjson);
-      continue;
+    const read = await readSentMarker(mPath, opts!.campaign!, "typefully");
+    if (read.state === "corrupt") {
+      await lock.release();
+      const msg = `Corrupt sent-marker at ${mPath} (${read.detail}). Nothing was sent.`;
+      for (let i = 0; i < items.length; i++) {
+        results.push({ item: i, status: "failed", detail: msg });
+        line(i);
+      }
+      return { adapter: "typefully", items: items.length, ...allFailedCounts(items.length), errors: [msg], results };
     }
-    try {
-      const socialSet = await resolveSocialSet(apiKey, item.metadata ?? {});
-      if (!socialSet.ok) {
-        results.push({ item: i, status: "failed", detail: socialSet.detail });
-      } else {
+    marker = read.marker;
+    markerExisted = read.state === "present";
+  }
+
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      const problem = planProblem(item);
+      if (problem !== null) {
+        results.push({ item: i, status: "failed", detail: problem });
+        line(i);
+        continue;
+      }
+      if (!confirm) {
+        pushDryRunSkip(results, "typefully", i, `Would publish: ${item.content.slice(0, 80)}...`, ndjson);
+        continue;
+      }
+      try {
+        const socialSet = await resolveSocialSet(apiKey, item.metadata ?? {});
+        if (!socialSet.ok) {
+          results.push({ item: i, status: "failed", detail: socialSet.detail });
+          line(i);
+          continue;
+        }
+
+        const platforms = [...platformsFor(item.metadata ?? {})];
+        const mediaPaths = extractMediaPaths(item.metadata ?? {});
+        const uploadedIds: string[] = [];
+        const mediaHashes: string[] = [];
+        let uploadFailed: string | null = null;
+        for (const mp of mediaPaths) {
+          const up = await uploadTypefullyMedia({
+            apiBase: typefullyApiBase(),
+            apiKey,
+            socialSetId: socialSet.id,
+            filePath: mp,
+            ...(opts?.cwd ? { cwd: opts.cwd } : {}),
+          });
+          if (!up.ok) {
+            uploadFailed = up.detail;
+            break;
+          }
+          uploadedIds.push(up.mediaId);
+          mediaHashes.push(up.sha256);
+        }
+        if (uploadFailed !== null) {
+          results.push({ item: i, status: "failed", detail: uploadFailed });
+          line(i);
+          continue;
+        }
+
+        const existingMediaIds = Array.isArray(item.metadata?.media_ids)
+          ? (item.metadata.media_ids as unknown[]).filter((id): id is string => typeof id === "string" && id.length > 0)
+          : [];
+        const allMediaIds = [...existingMediaIds, ...uploadedIds];
+        const itemToSend: PublishItem = allMediaIds.length > existingMediaIds.length
+          ? { ...item, metadata: { ...(item.metadata ?? {}), media_ids: allMediaIds } }
+          : item;
+
+        const publishAtKey = requestedPublishAt(itemToSend) ?? "draft";
+        const key = marker && mPath
+          ? sentMarkerKey(opts!.campaign!, `${item.content}||publish_at:${publishAtKey}`, platforms, mediaHashes)
+          : null;
+        if (marker && key && marker.sent[key]) {
+          const prev = marker.sent[key]!;
+          if (prev.state === "pending") {
+            results.push({
+              item: i,
+              status: "failed",
+              detail: `Unconfirmed: a previous run sent this item to Typefully at ${prev.postedAt} without recording the answer. Check Typefully before re-sending.`,
+            });
+          } else {
+            results.push({ item: i, status: "skipped", detail: `Already sent on Typefully (${prev.postedAt})` });
+          }
+          line(i);
+          continue;
+        }
+
+        if (marker && mPath && key) {
+          marker = {
+            ...marker,
+            sent: { ...marker.sent, [key]: { postedAt: new Date().toISOString(), providers: platforms, state: "pending" } },
+          };
+          await persistSentMarker(mPath, marker);
+        }
+
         const resp = await fetch(`${typefullyApiBase()}/social-sets/${socialSet.id}/drafts`, {
           method: "POST",
           headers: authHeaders(apiKey),
-          body: JSON.stringify(buildTypefullyDraft(item)),
+          body: JSON.stringify(buildTypefullyDraft(itemToSend)),
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
         if (!resp.ok) {
+          if (marker && mPath && key) {
+            marker = withoutMarkerEntry(marker, key);
+            await persistSentMarker(mPath, marker);
+          }
           results.push({ item: i, status: "failed", detail: await failureDetail(resp) });
         } else {
           const read = await readAnswer(resp);
-          results.push(read.ok ? { item: i, ...outcome(item, read.answer) } : { item: i, status: "failed", detail: read.detail });
+          if (read.ok) {
+            if (marker && mPath && key) {
+              marker = {
+                ...marker,
+                sent: {
+                  ...marker.sent,
+                  [key]: { postedAt: new Date().toISOString(), providers: platforms, remoteId: String(read.answer.id) },
+                },
+              };
+              await persistSentMarker(mPath, marker);
+            }
+            results.push({ item: i, ...outcome(itemToSend, read.answer) });
+          } else {
+            if (marker && mPath && key) {
+              marker = withoutMarkerEntry(marker, key);
+              await persistSentMarker(mPath, marker);
+            }
+            results.push({ item: i, status: "failed", detail: read.detail });
+          }
         }
+      } catch (e) {
+        results.push({ item: i, status: "failed", detail: e instanceof Error ? e.message : "Unknown error" });
       }
-    } catch (e) {
-      results.push({ item: i, status: "failed", detail: e instanceof Error ? e.message : "Unknown error" });
+      line(i);
     }
-    line(i);
+  } finally {
+    if (marker && mPath && !markerExisted && Object.keys(marker.sent).length === 0) {
+      await removeSentMarker(mPath);
+    }
+    if (lock && lock.ok) {
+      await lock.release();
+    }
   }
 
   return finalizeAdapterResult("typefully", items, results);

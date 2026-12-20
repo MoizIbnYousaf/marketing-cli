@@ -1,6 +1,6 @@
 ---
 name: marketing-brief
-description: "Draft clean-room marketing briefs using four templates: full launch brief, executive one-pager, creative/video brief, and rollout/ramp operations brief. Confirms message direction before drafting, uses [TO FILL OUT] markers instead of invented facts, enforces epistemic tagging, and runs a fresh-context deduplication sweep. Use when asked to write a launch brief, campaign brief, creative brief, one-pager, or rollout plan."
+description: "Draft clean-room marketing briefs using 4 templates: launch brief, executive one-pager, creative/video brief, and rollout/ramp plan. Uses [TO FILL OUT] markers, epistemic tags, and dedup sweeps instead of invented facts. Answers: is message direction clear enough to brief execution? For full GTM sequencing, see launch-strategy."
 allowed-tools: []
 ---
 

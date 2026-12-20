@@ -25,9 +25,16 @@ const marketingSkillCount = totalSkillCount - 1; // excludes cmo
 
 const SURFACES: readonly string[] = [
   "package.json",
+  "plugin.json",
+  ".antigravity-plugin/plugin.json",
   ".claude-plugin/plugin.json",
   ".claude-plugin/marketplace.json",
   ".codex-plugin/plugin.json",
+  ".cursor-plugin/plugin.json",
+  ".omp-plugin/marketplace.json",
+  ".kimi-plugin/plugin.json",
+  ".grok-plugin/plugin.json",
+  ".devin-plugin/plugin.json",
   "gemini-extension.json",
   "studio/README.md",
   "studio/CLAUDE.md",

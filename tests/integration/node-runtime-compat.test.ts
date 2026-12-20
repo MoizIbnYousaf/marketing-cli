@@ -86,7 +86,7 @@ describe("dist/cli.js runs cleanly under node (Bun polyfill regression)", () => 
     const buildResult = await new Promise<number>((resolve, reject) => {
       const proc = spawn(
         "bun",
-        ["build", "src/cli.ts", "--outdir", "dist", "--target", "node"],
+        ["build", "src/cli.ts", "--outdir", "dist", "--target", "node", "--external", "playwright", "--external", "playwright-core"],
         { cwd: REPO_ROOT, stdio: "inherit" },
       );
       proc.on("error", reject);

@@ -1,6 +1,6 @@
 ---
 name: text-to-speech
-description: "Convert text to speech using ElevenLabs voice AI. Use when generating audio from text, creating voiceovers, building voice apps, or synthesizing speech in 70+ languages."
+description: "Generate voiceovers, narration, and multi-language audio via ElevenLabs TTS. Answers: which voice profile, pacing, and pronunciation fixes sound natural for this script? For assembling audio into a finished video, see video-content or remotion-video. For writing the script first, see creative."
 ---
 
 > Requires internet access and an ElevenLabs API key (`ELEVENLABS_API_KEY`). Adapted from the upstream ElevenLabs skill (MIT).

@@ -1,157 +1,43 @@
-# Studio API Index
+# Studio API & Integration Index
 
-This is the /cmo routing index for `mktg-studio`. Runtime Studio schema wins:
-if this file conflicts with `GET /api/schema`, trust the running Studio.
+Live `GET /api/schema` wins over this file. Studio (API `:3001`, Next.js UI `:3000`) is a local reflector; `/cmo` stays the orchestrator. Absence of Studio is normal, never an error.
 
-## Detect And Discover
+## Detect & Auth
 
 ```bash
 STUDIO=${STUDIO_BASE:-http://localhost:3001}
-curl -fsS -m 2 "$STUDIO/api/health" >/dev/null
-curl -fsS "$STUDIO/api/schema" | jq '.routes[].path'
-curl -fsS "$STUDIO/api/schema?route=/api/navigate" | jq
-```
-
-If health is not reachable, continue in CLI-only mode. Studio is a reflector,
-not a durable dependency.
-
-Auth: Every route except the public ones needs the Studio bearer token; without it the
-server answers `401 UNAUTHORIZED`. The public routes are `/api/health`,
-`/api/schema`, `/api/help` and the localhost-only browser bootstrap
-`/api/auth/bootstrap` (`PUBLIC_PATHS` in `studio/lib/auth.ts`). The token lives
-at `~/.mktg/.runtime/studio-token` (mode 0600; `MKTG_STUDIO_TOKEN_PATH` or
-`MKTG_STUDIO_TOKEN_DIR` move it) and goes in the header
-`Authorization: Bearer <token>`. If Studio was started with a
-`MKTG_STUDIO_TOKEN` of 32+ characters in its env, that value is the token and
-the file is not read.
-
-```bash
+curl -fsS -m 2 "$STUDIO/api/health" >/dev/null || echo "standalone"
 AUTH="Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)"
-curl -fsS -H "$AUTH" "$STUDIO/api/activity?limit=1" >/dev/null
 ```
+Public paths: `/api/health`, `/api/schema`, `/api/help`, localhost `/api/auth/bootstrap`. Every other route requires the bearer token (`~/.mktg/.runtime/studio-token`, mode 0600, or `MKTG_STUDIO_TOKEN` env >= 32 chars).
 
-## Boot Studio Explicitly
-
-Do not rely on hidden Claude hooks or browser automation to start Studio. If the
-user asks for a visual dashboard, or if the best next step is easier to
-inspect in Studio, use the CLI launcher:
-
-```bash
-mktg studio --open --intent cmo --session <id>
-```
-
-For agent-safe discovery, preview first:
+## Launch (Explicit Only)
 
 ```bash
 mktg studio --dry-run --json --intent cmo --session <id>
+mktg studio --open --intent cmo --session <id>
 ```
+Never auto-launch if `brand/cmo-preferences.md` sets `Studio.studio_enabled: no`. Resolution order: `MKTG_STUDIO_BIN` -> bundled `studio/bin/mktg-studio.ts` -> legacy sibling `mktg-studio/` -> `PATH`.
 
-The preview response returns the exact `urls.dashboard` value, for example:
+## Primary Tabs
 
-```text
-http://localhost:3000/dashboard?mode=cmo&session=<id>
-```
+`pulse`, `signals`, `publish`, `brand` (legacy `trends` maps to `signals` with `filter.mode = "radar"`; `audience`/`opportunities` map to `pulse`).
 
-`mktg studio` prefers `MKTG_STUDIO_BIN` when explicitly set, then the bundled
-`studio/bin/mktg-studio.ts`, then the legacy sibling checkout, then `mktg-studio`
-on PATH. Preview mode is always
-side-effect free; launch mode starts the local Bun API and Next.js dashboard.
+## Agent Verbs (Order of Operations)
 
-## Primary Navigation Contract
+1. `POST /api/activity/log` (record start/completion; never send full artifacts)
+2. `POST /api/brand/note`, `/api/brand/write`, or `/api/brand/refresh` (invalidate SWR after `brand/*.md` changes)
+3. `POST /api/opportunities/push` (surface recommended next action on Pulse)
+4. `POST /api/navigate` (at most once per turn: `{"tab":"publish"|"signals"|"brand"|"pulse"}`)
+5. `POST /api/toast` (short transient confirmation only)
 
-Current primary tabs:
+Reads: `GET /api/schema`, `GET /api/seo/status`, `GET /api/plan/next`, `GET /api/plan`, `GET /api/compete`, `GET /api/compete/scan`.
 
-```text
-pulse, signals, publish, brand
-```
+## Mirror vs Hide
+- **Mirror:** artifact-producing skill runs, brand writes, publish outcomes (using exact CLI status enum: `queued-local`, `draft-external`, `sent`, `written-file`, `failed`, `skipped`), scans, next actions.
+- **Hide:** read-only checks (`status`, `doctor`, `list`, `schema`), `--dry-run` previews, scratch work, failed probes.
 
-Legacy callers are remapped by the Studio server:
-
-| Legacy tab | Current destination |
-|---|---|
-| `trends` | `signals` with `filter.mode = "radar"` |
-| `audience` | `pulse` |
-| `opportunities` | `pulse` |
-
-Trend radar is not its own tab. Use:
-
-```json
-{"tab":"signals","filter":{"mode":"radar"}}
-```
-
-## Agent-Verbs
-
-| Verb | Endpoint | Use |
-|---|---|---|
-| Schema fetch | `GET /api/schema` | Discover live route, body, enum, and dry-run support. |
-| Log | `POST /api/activity/log` | Append one meaningful action to the Activity panel. |
-| Brand note | `POST /api/brand/note` | Tell Studio that /cmo wrote or edited a brand file externally. |
-| Brand write | `POST /api/brand/write` | Atomic Studio-mediated brand write with optimistic locking. |
-| Push action | `POST /api/opportunities/push` | Add a next action that Pulse can surface. |
-| Navigate | `POST /api/navigate` | Move the dashboard to the user's next useful view. |
-| Toast | `POST /api/toast` | Short transient user-visible confirmation. |
-| Brand refresh | `POST /api/brand/refresh` | Re-run/refresh foundation data when the user explicitly wants it. |
-| SEO readiness | `GET /api/seo/status` | OpenSEO readiness snapshot (named state, binding, .seo inventory, keyword-plan state, `openUrl` deep link) — drives the Pulse SEO readiness card. |
-| Next action | `GET /api/plan/next` | `mktg plan next --json` bridged; `{task: PlanTask\|null}` — drives the Pulse "Next actions" card. `GET /api/plan` returns the full queue. |
-| Competitor war-room | `GET /api/compete` | `mktg compete list --json` bridged; Signals tab war-room list (name, url, last change). `GET /api/compete/scan` runs `mktg compete scan --json` (network; slow). |
-
-## Payload Patterns
-
-Log:
-
-```json
-{
-  "kind": "skill-run",
-  "skill": "landscape-scan",
-  "summary": "Refreshed landscape and wrote brand/landscape.md",
-  "filesChanged": ["brand/landscape.md"]
-}
-```
-
-Push next action:
-
-```json
-{
-  "skill": "seo-content",
-  "reason": "Fresh keyword plan exists but no launch article has been drafted.",
-  "priority": 80
-}
-```
-
-Navigate to Publish:
-
-```json
-{"tab":"publish","filter":{"adapter":"mktg-native"}}
-```
-
-Navigate to Trend radar:
-
-```json
-{"tab":"signals","filter":{"mode":"radar"}}
-```
-
-## What To Mirror
-
-- Skill runs that produce user-visible artifacts.
-- Brand file writes and refreshes.
-- Native, Postiz, Typefully, Resend, or file publish actions. Report them with the CLI's per-item status vocabulary (`queued-local`, `draft-external`, `sent`, `written-file`, `failed`, `skipped`) — Studio labels match the CLI enum 1:1, so a native queue write shows as `queued-local`, never as network-published.
-- Recommended next actions that should appear on Pulse.
-- One navigation event when the user's attention should move.
-
-## What Not To Mirror
-
-- Read-only setup checks such as `mktg status`, `mktg doctor`, `mktg list`, or `mktg schema`.
-- Dry-runs, unless the user explicitly asked to inspect a preview.
-- Internal scratch work, prompt planning, or failed probes that do not change user-visible state.
-- Repeated navigations during one turn.
-
-## Order Of Operations
-
-1. `POST /api/activity/log` for the start or completion event.
-2. `POST /api/brand/note` or `POST /api/brand/write` if brand memory changed.
-3. `POST /api/opportunities/push` if a next action exists.
-4. `POST /api/navigate` if the user should look somewhere specific.
-5. `POST /api/toast` for the short confirmation.
-
-Keep calls fire-and-forget. If Studio returns non-2xx, continue the real work
-and do not block the user on dashboard reflection.
+## Failure Handling & Boundaries
+- Fire-and-forget: on non-2xx or offline, log one line to stderr and continue standalone. Never retry-loop, queue, or backfill.
+- Never import `@postiz/*` (AGPL firewall). Never persist API keys in Studio code or `brand/`.
+- Always pass `--cwd` / `MKTG_PROJECT_ROOT` matching the active project root so Studio and CLI share `brand/` and `.mktg/`.

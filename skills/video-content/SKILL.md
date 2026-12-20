@@ -1,6 +1,6 @@
 ---
 name: video-content
-description: "Three-tier video pipeline: ffmpeg Quick (5s, instant) → ffmpeg Enhanced with Ken Burns (15s, polished) → Remotion Animated (60-90s, production-grade). Takes static slides from image-gen/creative or any PNGs and assembles them into platform-ready video."
+description: "Assemble static PNG slides or assets into platform-ready videos via a three-tier pipeline (ffmpeg Quick, ffmpeg Enhanced Ken Burns, or Remotion handoff), with craft and QA checks. Answers: does this need fast ffmpeg stitching or custom React motion? For brand-new Remotion compositions, see remotion-video. For encode/loudnorm/50 MiB checks, use mktg media."
 category: creative
 tier: nice-to-have
 reads:
@@ -34,6 +34,7 @@ Three-tier video pipeline from static slides to platform-ready video. ffmpeg boo
 For three-tier details, see [rules/three-tiers.md](rules/three-tiers.md).
 For Remotion slide archetypes, see [references/remotion-archetypes.md](references/remotion-archetypes.md).
 For ffmpeg recipes, see [references/ffmpeg-recipes.md](references/ffmpeg-recipes.md).
+For demo recording, composition, VO, and honest verification QA, see [references/edit-and-qa.md](references/edit-and-qa.md).
 
 ## ffmpeg Bookend Architecture
 
@@ -62,8 +63,8 @@ END (always): ffmpeg post-process
 
 Check for these artifacts (in order of preference):
 
-1. **Handoff YAML** at `marketing/handoffs/{name}-handoff.yaml` — written by /paper-marketing
-2. **Content spec YAML** at `marketing/content-specs/{name}.yaml` — written by /slideshow-script
+1. **Handoff YAML** at `marketing/handoffs/{name}-handoff.yaml` (optional external design handoff)
+2. **Content spec YAML** at `marketing/content-specs/{name}.yaml` (see `references/slideshow-spec-schema.md`)
 3. **Exported PNG** — user provides path to tall artboard export
 4. **Slide directory** — user provides path to individual slide PNGs
 
@@ -81,9 +82,9 @@ If no artifacts exist, ask the user:
 "What slides should I turn into a video?"
 
 Options:
-1. "I have a Paper export PNG" — provide path
-2. "I have individual slide PNGs" — provide directory
-3. "Run /paper-marketing first" — go back to design phase
+1. "I have a tall artboard export PNG" - provide path
+2. "I have individual slide PNGs" - provide directory
+3. "Generate slide visuals with /creative or /image-gen first"
 ```
 
 ### Phase 2: ffmpeg Slice (START bookend)
@@ -181,7 +182,7 @@ See [references/ffmpeg-recipes.md](references/ffmpeg-recipes.md) for full Ken Bu
    bunx remotion render src/index.ts TikTokSlideshow output_v2.mp4
    ```
 
-Read the remotion-best-practices skill at `~/.claude/skills/remotion-best-practices/SKILL.md` for animation rules, and load specific rule files as needed (transitions.md, timing.md, text-animations.md, etc.).
+Route full programmatic React/Remotion compositions through the `remotion-video` skill and follow its animation and asset-loading rules.
 
 ### Phase 5: ffmpeg Post-Process (END bookend)
 
@@ -239,10 +240,10 @@ Video ready:
 ## Standalone Usage
 
 This skill works independently:
-- `/video-content` alone — provide any slide PNGs, get video
-- `/paper-marketing` → `/video-content` — design + assemble (no scripting)
-- `/slideshow-script` → `/video-content` — skip Paper, use existing images
-- Any PNG source → `/video-content` — works with Canva exports, screenshots, anything
+- `/video-content` alone: provide any slide PNGs or footage, get platform-ready video
+- `/creative` or `/image-gen` -> `/video-content`: design visuals, then assemble
+- `/remotion-video` -> `/video-content`: render programmatic film, then probe/encode/QA
+- Any PNG or MP4 source -> `/video-content`: works with screenshots, screen recordings, or exports
 
 ## Prerequisites
 
@@ -274,15 +275,19 @@ This skill works independently:
 - **ffmpeg bookends everything** — slice at start, post-process at end, regardless of tier
 - **Tiers are progressive** — v1 is instant, v1.5 is better, v2 is production. User chooses speed vs quality.
 - **Content spec drives everything** — slide types, animation hints, and voice constraints come from YAML
-- **Remotion best practices** — always load the remotion-best-practices skill for v2 work
+- **Remotion handoff** - use `remotion-video` for programmatic React/Remotion builds
 - **No hardcoded content** — all text, colors, and timing come from content spec + brand files
 
 ## Non-Slideshow Editing & Delivery Hygiene
 
-- **Full-frame demos:** Show real product UI full-frame rather than cramped bento cards; capture real pointer movement (no synthetic agent click rings).
-- **Recording privacy sweep:** Check notifications, bookmarks, emails, tokens, and desktop wallpaper before export.
-- **Voiceover & audio:** Run a pronunciation dry-run on product names and acronyms; apply J/L cuts and audio ducking so narration stays clear.
-- **Project retention:** Retain editable source projects under `project/` alongside exported renders so cuts remain reproducible.
-- **Honest review scope:** Explicitly separate sampled-frame inspection from full end-to-end playback review (never claim audio/motion QA from stills alone).
-- **Automated delivery check:** Run `mktg media probe <file> --json` and `mktg media check <file> --platform x|linkedin|both --json` before publishing (`<= 50 MiB`, H.264 `yuv420p`, `+faststart`, `bt709` color tags).
-- Consolidated references: `references/slideshow-spec-schema.md` and `references/slideshow-frameworks.md`.
+Read [references/edit-and-qa.md](references/edit-and-qa.md) in full before editing footage, recording product demos, adding voiceover, or reporting QA. Non-negotiables:
+
+- **Full-frame demos (no bento cards):** Product UI and footage fill the frame edge-to-edge. Do not wrap recordings in decorative cards or bento grids (`mktg media readability` checks borders via `cropdetect`).
+- **Real OS mouse pointer only:** Show natural OS cursor motion. Disable synthetic agent cursor overlays and click rings.
+- **Intro text only by default:** Add subtitles, section headers, or callouts only when requested or needed for muted-feed accessibility.
+- **Recording privacy sweep:** Inspect notifications, bookmarks, emails, tokens, and personal tabs before recording and after export (`mktg media sample --count 12`).
+- **VO pronunciation test:** Dry-run a short line containing unfamiliar brand/product names before rendering the full track; apply J/L cuts, music ducking, and `mktg media loudnorm`.
+- **Project retention:** Keep editable project files under `project/` alongside exported renders.
+- **Honest review scope:** Separate `ffprobe`/file stats, `ebur128` loudness, `sampled-frames-only` stills, and full-speed playback QA (never claim playback QA from stills alone).
+- **Automated delivery check:** Run `mktg media encode|loudnorm|sample|readability|check` before publishing (`<= 50 MiB`, H.264 `yuv420p`, `+faststart`, `bt709` color tags; use `--tonemap` for HDR sources).
+- Consolidated references: `references/slideshow-spec-schema.md`, `references/slideshow-frameworks.md`, and `references/edit-and-qa.md`.

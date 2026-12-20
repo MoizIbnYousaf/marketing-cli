@@ -1,6 +1,6 @@
 ---
 name: free-tool-strategy
-description: "Plans free tools, calculators, generators, and interactive widgets that attract target audience through search and social sharing. Engineering as marketing: build something useful, capture leads."
+description: "Plan free tools, calculators, generators, and interactive widgets as engineering-as-marketing assets for search and social sharing. Answers: is this tool worth building vs a guide, and how does it capture leads naturally? For gated PDFs or checklists, see lead-magnet. For SEO page batches, see seo-machine."
 allowed-tools: []
 ---
 

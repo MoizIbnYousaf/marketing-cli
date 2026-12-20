@@ -35,6 +35,10 @@ export const COMMANDS: Record<string, CommandLoader> = {
   "ship-check": () => import("../commands/ship-check"),
   cmo: () => import("../commands/cmo"),
   release: () => import("../commands/release"),
+  index: () => import("../commands/index"),
+  ad: () => import("../commands/ad"),
+  lint: () => import("../commands/lint"),
+  tool: () => import("../commands/tool"),
 };
 
 export const TOP_LEVEL_COMMANDS = Object.freeze(Object.keys(COMMANDS));

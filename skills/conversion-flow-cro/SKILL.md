@@ -1,6 +1,6 @@
 ---
 name: conversion-flow-cro
-description: "Optimizes multi-step conversion flows including signup, onboarding, upgrade, and checkout. Maps each step, identifies friction and drop-off risks, then recommends specific copy/UX changes with A/B test plans."
+description: "Audit and optimize multi-step flows (signup, onboarding, upgrade, checkout) by mapping friction, drop-off, and copy/UX fixes. Answers: where are users stalling and should we cut a step or rewrite microcopy? For single landing pages, see page-cro. For test sizing and stopping rules, see ab-testing."
 allowed-tools: []
 ---
 

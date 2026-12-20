@@ -1,6 +1,6 @@
 ---
 name: competitive-intel
-description: "Research and analyze competitors to find positioning gaps and strategic opportunities. Use this skill whenever the user mentions competitors, competitive analysis, competitor teardown, market landscape, 'who else does this', 'how are we different', or competitor research."
+description: "Produce a structured competitor snapshot, positioning gap map, and landscape matrix. Answers: who else solves this, where are rivals crowded, and how are we different? For a dated teardown of how one competitor actually grew, see reverse-engineer-marketing. For SEO comparison pages, see competitor-alternatives."
 ---
 
 > **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.

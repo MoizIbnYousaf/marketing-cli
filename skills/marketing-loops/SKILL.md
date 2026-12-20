@@ -1,6 +1,6 @@
 ---
 name: marketing-loops
-description: "Design a recurring marketing job an AI agent runs on a cadence or trigger: what a daily or weekly check should do, what state it keeps under .mktg/, its guardrails, and when it should stop. Covers SEO and ads checks, churn watches, and outbound triage. For one-off ideas see cmo."
+description: "Design recurring marketing jobs an agent runs on a cadence or trigger: what daily or weekly checks do, state under .mktg/, guardrails, and stop conditions (SEO, ads, churn, outbound triage). Answers: should this check be automated or run manually? For one-off marketing ideas or campaigns, see cmo."
 metadata:
   version: 1.9.1
 ---

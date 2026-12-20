@@ -1,6 +1,6 @@
 ---
 name: document-review
-description: "Audits brand/ files for completeness, consistency, and freshness. Use when the agent or user wants to review brand files, audit marketing docs, check brand consistency, verify brand health, or assess what's missing from brand memory. Produces a structured audit report with per-file scores, cross-file contradiction detection, staleness flags, and recommended next skills to run. This is the quality gate for the brand memory system."
+description: "Audit brand/ files for completeness, freshness, staleness, and cross-file contradictions, returning per-file scores and next-skill fixes. Answers: is our brand memory trustworthy before launching a campaign? For first-time setup, see mktg-setup. For editing individual voice rules, see brand-voice."
 allowed-tools: []
 ---
 

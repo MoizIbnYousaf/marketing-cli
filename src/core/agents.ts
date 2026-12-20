@@ -1,17 +1,32 @@
-// mktg — Agent registry, install, and integrity verification
+// mktg - Agent registry, install, and integrity verification
 // Reads agents-manifest.json, copies bundled agents to ~/.claude/agents/
+// or any host-specific agents dir resolved via core/hosts.ts.
 
 import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { userHome } from "./user-home";
+import { safeRealpath } from "./hosts";
 import type { AgentsManifest } from "../types";
 import { getPackageRoot } from "./paths";
 
-// Where agents get installed — auto-discovered by Claude Code
-const AGENTS_INSTALL_DIR = join(userHome(), ".claude", "agents");
+// Default install dir (Claude Code). Pass targetDir(s) for multi-host parity.
+const defaultAgentsInstallDir = (): string => join(userHome(), ".claude", "agents");
 
 // Namespace prefix to avoid collisions with other agents
 const AGENT_PREFIX = "mktg-";
+
+const dedupeDirs = (dirs: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const dir of dirs) {
+    const real = safeRealpath(dir);
+    if (!seen.has(real)) {
+      seen.add(real);
+      unique.push(dir);
+    }
+  }
+  return unique;
+};
 
 // Load the manifest from package root
 export const loadAgentManifest = async (): Promise<AgentsManifest> => {
@@ -42,11 +57,13 @@ const getBundledAgentPath = (manifest: AgentsManifest, agentName: string): strin
 // Check which agents are installed
 export const getAgentInstallStatus = async (
   manifest: AgentsManifest,
+  targetDir?: string,
 ): Promise<Record<string, { installed: boolean; path: string }>> => {
+  const installRoot = targetDir ?? defaultAgentsInstallDir();
   const result: Record<string, { installed: boolean; path: string }> = {};
 
   for (const name of getAgentNames(manifest)) {
-    const agentFile = join(AGENTS_INSTALL_DIR, installedName(name));
+    const agentFile = join(installRoot, installedName(name));
     const exists = await Bun.file(agentFile).exists();
     result[name] = { installed: exists, path: agentFile };
   }
@@ -54,18 +71,18 @@ export const getAgentInstallStatus = async (
   return result;
 };
 
-// Install all agents from the package to ~/.claude/agents/
-export const installAgents = async (
+// Install all bundled agents into a single target directory
+export const installAgentsInDir = async (
   manifest: AgentsManifest,
+  targetDir: string,
   dryRun: boolean = false,
 ): Promise<{ installed: string[]; skipped: string[]; failed: string[] }> => {
   const installed: string[] = [];
   const skipped: string[] = [];
   const failed: string[] = [];
 
-  // Ensure install dir exists
   if (!dryRun) {
-    await mkdir(AGENTS_INSTALL_DIR, { recursive: true });
+    await mkdir(targetDir, { recursive: true });
   }
 
   const writes: Promise<void>[] = [];
@@ -85,7 +102,7 @@ export const installAgents = async (
       continue;
     }
 
-    const installPath = join(AGENTS_INSTALL_DIR, installedName(name));
+    const installPath = join(targetDir, installedName(name));
 
     writes.push(
       (async () => {
@@ -101,13 +118,38 @@ export const installAgents = async (
   }
 
   await Promise.all(writes);
-
   return { installed, skipped, failed };
 };
 
-// Update agents — re-copy bundled agents over installed ones
-export const updateAgents = async (
+// Install all agents from the package to ~/.claude/agents/ (or deduplicated targetDirs)
+export const installAgents = async (
   manifest: AgentsManifest,
+  dryRun: boolean = false,
+  targetDirs?: readonly string[],
+): Promise<{ installed: string[]; skipped: string[]; failed: string[] }> => {
+  const targets = dedupeDirs(targetDirs && targetDirs.length > 0 ? targetDirs : [defaultAgentsInstallDir()]);
+  const installedSet = new Set<string>();
+  const skippedSet = new Set<string>();
+  const failedSet = new Set<string>();
+
+  for (const dir of targets) {
+    const res = await installAgentsInDir(manifest, dir, dryRun);
+    for (const name of res.installed) installedSet.add(name);
+    for (const name of res.skipped) skippedSet.add(name);
+    for (const name of res.failed) failedSet.add(name);
+  }
+
+  return {
+    installed: Array.from(installedSet),
+    skipped: Array.from(skippedSet),
+    failed: Array.from(failedSet),
+  };
+};
+
+// Update agents inside a single target directory
+export const updateAgentsInDir = async (
+  manifest: AgentsManifest,
+  targetDir: string,
   dryRun: boolean = false,
 ): Promise<{ updated: string[]; unchanged: string[]; notBundled: string[]; failed: string[] }> => {
   const updated: string[] = [];
@@ -115,14 +157,13 @@ export const updateAgents = async (
   const notBundled: string[] = [];
   const failed: string[] = [];
 
-  // Ensure install dir exists (may not if agents were never installed)
   if (!dryRun) {
-    await mkdir(AGENTS_INSTALL_DIR, { recursive: true });
+    await mkdir(targetDir, { recursive: true });
   }
 
   for (const name of getAgentNames(manifest)) {
     const bundledPath = getBundledAgentPath(manifest, name);
-    const installPath = join(AGENTS_INSTALL_DIR, installedName(name));
+    const installPath = join(targetDir, installedName(name));
 
     const bundledFile = Bun.file(bundledPath);
     const installedFile = Bun.file(installPath);
@@ -160,5 +201,39 @@ export const updateAgents = async (
   return { updated, unchanged, notBundled, failed };
 };
 
+// Update agents - re-copy bundled agents over installed ones
+export const updateAgents = async (
+  manifest: AgentsManifest,
+  dryRun: boolean = false,
+  targetDirs?: readonly string[],
+): Promise<{ updated: string[]; unchanged: string[]; notBundled: string[]; failed: string[] }> => {
+  const targets = dedupeDirs(targetDirs && targetDirs.length > 0 ? targetDirs : [defaultAgentsInstallDir()]);
+  const updatedSet = new Set<string>();
+  const unchangedSet = new Set<string>();
+  const notBundledSet = new Set<string>();
+  const failedSet = new Set<string>();
+
+  for (const dir of targets) {
+    const res = await updateAgentsInDir(manifest, dir, dryRun);
+    for (const name of res.updated) {
+      updatedSet.add(name);
+      unchangedSet.delete(name);
+    }
+    for (const name of res.unchanged) {
+      if (!updatedSet.has(name)) unchangedSet.add(name);
+    }
+    for (const name of res.notBundled) notBundledSet.add(name);
+    for (const name of res.failed) failedSet.add(name);
+  }
+
+  return {
+    updated: Array.from(updatedSet),
+    unchanged: Array.from(unchangedSet),
+    notBundled: Array.from(notBundledSet),
+    failed: Array.from(failedSet),
+  };
+};
+
 // Get the agents install directory path
-export const getAgentsInstallDir = (): string => AGENTS_INSTALL_DIR;
+export const getAgentsInstallDir = (targetDir?: string): string =>
+  targetDir ?? defaultAgentsInstallDir();

@@ -170,7 +170,7 @@ Skills that depend on external data must declare their research mode:
   RESEARCH MODE
   ├── Web search      ✗ not available
   ├── Data quality: UNKNOWN
-  └── To upgrade: connect Exa (`exa-search` / MCP) or firecrawl
+  └── To upgrade: connect Exa MCP or OpenSEO MCP
 ```
 
 Always show this signal. Never silently relabel missing data as estimated. If the user provides an explicit estimate, label it as an assumption and prefix it with `~`.

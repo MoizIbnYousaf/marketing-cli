@@ -1,6 +1,6 @@
 ---
 name: mktg-setup
-description: "First-run conversational setup wizard for marketing-cli. Use when /cmo detects no populated brand files and no cmo-preferences.md, when the user just installed marketing-cli for the first time, or when they say things like \"set up marketing\", \"start marketing\", \"marketing wizard\", \"I just installed marketing-cli\", \"onboard me\", \"first time\", \"initial setup\"."
+description: "Run the first-run conversational onboarding wizard to initialize brand/ files and cmo-preferences.md when a project has no brand memory yet. Answers: which starter files and integrations should we set up first? For auditing an already-populated brand/, see document-review. For voice-only setup, see brand-voice."
 allowed-tools:
   - Bash(mktg *)
   - Bash(mkdir *)
@@ -103,7 +103,7 @@ This is the single most important answer. It shapes which skills `/cmo` prioriti
 |---|---|
 | aggressive-launch | `launch-strategy`, `startup-launcher`, `social-campaign`, `direct-response-copy` |
 | steady-authority | `seo-content`, `keyword-research`, `newsletter`, `ai-seo` |
-| founder-led | `brand-voice`, `voice-extraction`, `content-atomizer`, `mktg-x` |
+| founder-led | `brand-voice`, `content-atomizer`, `social-campaign`, `typefully` |
 | product-led-growth | `free-tool-strategy`, `referral-program`, `lead-magnet`, `conversion-flow-cro` |
 
 ---
