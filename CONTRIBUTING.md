@@ -35,13 +35,30 @@ bun run build                       # Build to dist/
 ## Project layout
 
 ```
-src/cli.ts           Entry point + command router
-src/types.ts         All shared types (CommandResult, ExitCode, etc.)
-src/commands/        One file per command
-src/core/            Shared infrastructure: output, errors, brand, skills, agents
-skills/              76 SKILL.md files following the drop-in contract
-agents/              7 agent .md files (4 research, 3 review)
-tests/               Unit + integration + e2e (all real I/O in temp dirs)
+src/cli.ts                 Entry point + command router
+src/types.ts               All shared types (CommandResult, ExitCode, etc.)
+src/commands/              One file per command
+src/core/                  Shared infrastructure: output, errors, brand, skills, agents, env-local
+skills/                    SKILL.md files following the drop-in contract (indexed by skills-manifest.json)
+agents/                    Agent .md files under research/ and review/ (indexed by agents-manifest.json)
+tools/clis/                Zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
+studio/                    Local Next.js dashboard + Bun API server + SQLite workspace member
+scripts/                   Hygiene and release scripts (derive-counts.cjs, verify-bundle.mjs, check-*.mjs)
+tests/                     Unit + integration + e2e (all real I/O in temp dirs)
+plugin.json                Root schema-less plugin manifest
+gemini-extension.json      Gemini CLI extension manifest
+.antigravity-plugin/       Antigravity host manifest
+.claude-plugin/            Claude Code plugin and marketplace manifests
+.codex-plugin/             Codex plugin manifest
+.agents/                   Codex local marketplace manifest
+.cursor-plugin/            Cursor plugin manifest
+.omp-plugin/               Oh My Pi marketplace manifest
+.opencode/                 OpenCode runtime plugin adapter
+.pi/                       Pi runtime extension adapter
+.kimi-plugin/              Kimi plugin manifest
+.grok-plugin/              Grok plugin manifest
+.devin-plugin/             Devin plugin manifest
+hooks/                     Host lifecycle hook definitions
 ```
 
 ## Adding a skill
@@ -51,14 +68,18 @@ Skills follow a drop-in contract. No CLI code changes needed.
 1. Read [`docs/skill-contract.md`](docs/skill-contract.md) (the full spec)
 2. Create `skills/<skill-name>/SKILL.md` with the required frontmatter (`name`, `description`)
 3. Add the entry to `skills-manifest.json` with category, layer, and tier
-4. Run `bun test`; manifest consistency tests will catch mismatches
+4. Run `node scripts/derive-counts.cjs` to sync derived manifest/doc counts
+5. Run `bun test` and `node scripts/check-versions.mjs`; manifest and convention tests will catch mismatches
 
 > [!WARNING]
-> Never hardcode skill counts in tests or documentation. Read from `skills-manifest.json` or use `toBeGreaterThanOrEqual`. Hardcoded counts break every time someone adds a skill.
+> Never hardcode skill counts in tests or documentation. Read from `skills-manifest.json`, run `node scripts/derive-counts.cjs`, or use `toBeGreaterThanOrEqual`. Hardcoded counts break every time someone adds a skill.
 
 ### Skill quality bar
 
-- Under 500 lines. Offload depth to `references/` subdirectories.
+- Under 500 lines (`validateSkill` warns above 500). Offload depth to `references/` subdirectories.
+- Under 36 KB byte cap (Codex read-cap ratchet enforced by `tests/skill-conventions.test.ts`).
+- Description budget: at most 500 characters per skill and 24,000 characters total across all skills (enforced by `scripts/check-versions.mjs` and `tests/skill-conventions.test.ts`).
+- Cross-harness cleanliness: no `$ARGUMENTS` or `CLAUDE_SKILL_DIR` references, no broken relative markdown links, no zombie references to deleted skills, and no hidden content flagged by `scripts/check-hidden-content.mjs`.
 - "On Activation" section reads `brand/` files with explicit fallback behavior when files are missing or empty.
 - "Anti-Patterns" section explains *why* each anti-pattern is wrong; "what to do instead" alone is incomplete.
 - Progressive enhancement: the skill works at zero brand context (L0) and gets better with full brand memory (L4).
@@ -103,12 +124,20 @@ Every assertion checks real output from a real operation. If a test needs a bran
 
 The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to `main` and every pull request:
 
-1. `bun test`: full test suite
-2. `bun x tsc --noEmit`: type check
-3. `bun run build`: CLI build
-4. `bun run --cwd studio test`: Studio test suite
-5. `bun run --cwd studio typecheck`: Studio type check
-6. Studio `bun run lint:em-dash`: em-dash lint
+1. `bun install`: install workspace dependencies
+2. `bun run build`: build `dist/cli.js` before tests so bundle-integrity tests can verify it (CI also shims `mktg` on `PATH` for Studio server tests)
+3. `bun test`: full CLI test suite
+4. `bun x tsc --noEmit`: CLI type check
+5. Skill & manifest hygiene checks:
+   - `node scripts/check-versions.mjs`
+   - `node scripts/check-em-dash.mjs`
+   - `node scripts/check-json-duplicates.mjs`
+   - `node scripts/check-hidden-content.mjs`
+   - `node scripts/derive-counts.cjs --check`
+   - `node scripts/verify-bundle.mjs`
+6. `bun run --cwd studio test`: Studio test suite
+7. `bun run --cwd studio typecheck`: Studio type check
+8. `bun run lint:em-dash` (in `studio/`): Studio em-dash lint
 
 All must pass. There is no way to skip them.
 
@@ -116,8 +145,11 @@ All must pass. There is no way to skip them.
 
 Before opening a pull request, verify:
 
+- [ ] `bun run build` succeeds
 - [ ] `bun test` passes locally
 - [ ] `bun x tsc --noEmit` reports zero errors
+- [ ] Hygiene checks pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs`)
+- [ ] `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run --cwd studio lint:em-dash` pass if Studio files changed
 - [ ] `bun run dev -- doctor --json` shows no regressions
 - [ ] No hardcoded skill or agent counts anywhere
 - [ ] New commands have integration tests in `tests/integration/`

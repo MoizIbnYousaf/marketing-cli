@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+No unreleased changes yet.
+
+## [0.9.0] - 2026-12-20
+
+### Added
+
+- **4 new skills (47 -> 51 total: 50 marketing skills + 1 `/cmo` orchestrator):** `attribution`, `ab-testing`, `ads`, and clean-room `remotion-video` (plus Remotion detection in the tool registry). Offers guidance folded into `pricing-strategy`.
+- **12 zero-dependency standalone MIT Node CLIs under `tools/clis/`** (`beehiiv`, `dataforseo`, `dub`, `ga4`, `google-ads`, `google-search-console`, `kit`, `meta-ads`, `paddle`, `plausible`, `resend`, `tolt`), indexed by `tools/clis/manifest.json` and accessible via `mktg tool`.
+- **5 clean-room end-to-end CMO flows:** `brand-kit`, `brief`, `ad`, `email-template`, and `video-ops`.
+- **4 new CLI commands (27 -> 29 total after removing 2 legacy commands):** `mktg ad`, `mktg lint`, `mktg index`, and `mktg tool`.
+- **Universal 14-host root-native manifests and adapters** (`plugin.json`, `gemini-extension.json`, `.antigravity-plugin/`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.cursor-plugin/`, `.omp-plugin/`, `.opencode/`, `.pi/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`) plus `mktg update --host all`.
+- **Bundle integrity verifier:** `scripts/verify-bundle.mjs`, wired into `.github/workflows/pr-checks.yml`.
+
+### Changed
+
+- Purged round-2 bloat, obsolete docs, and duplicate binaries; tarball shrunk from 2.19 MB to 1.50 MB (-31.5%).
+- Removed `src/commands/skill-check-upstream.ts` and `src/commands/skill-upgrade.ts`.
+
+### Fixed
+
+- Fixed Typefully media dedupe, TTY output determinism, and `playwright-core` bundle externals.
+- CI (`pr-checks.yml`): build the CLI before running tests so bundle-integrity tests verify `dist/cli.js`, and skip the lavfi ffmpeg test when `ffmpeg` is absent (`8458b8c`).
+
+## [0.8.0] - 2026-12-19
+
+### Added
+
+- **4 clean-room skills:** `conversion-tracking`, `marketing-brief`, `marketing-loops`, and `reverse-engineer-marketing`.
+- **2 new CLI commands:** `mktg email` and `mktg media` (27 commands total in `v0.8.0`).
+- **7th agent:** `strategy-reviewer` (7 agents total: 4 research, 3 review).
+- **CI hygiene gates:** `scripts/check-versions.mjs`, `scripts/check-em-dash.mjs`, `scripts/check-json-duplicates.mjs`, `scripts/check-hidden-content.mjs`, and `scripts/hidden-content-allowlist.json`.
+- Studio editorial command center redesign, secure WebMCP tool surface, OpenSEO 0.1.6 integration, and evidence-led strategy review (landed on `main` after `v0.7.0`).
+
+### Removed
+
+- **Skill prune (76 -> 47 skills, 15.9k description chars total):** removed 33 redundant or external-delegated skills (`axi`, `brainstorm`, `deepen-plan`, `marketing-demo`, `paper-marketing`, `slideshow-script`, `tiktok-slideshow`, `app-store-screenshots`, `resend-inbound`, `agent-email-inbox`, `visual-style`, `voice-extraction`, `firecrawl`, `mktg-x`, `summarize`, `remotion-best-practices`, `cmo-remotion`, `higgsfield-soul-id`, `higgsfield-product-photoshoot`, `exa-search`, `exa-contents`, `build-with-exa`, `company-research`, `openseo-project-setup`, `openseo-coach`, `openseo-keyword-research`, `openseo-keyword-clustering`, `openseo-competitive-landscape`, `openseo-competitor-analysis`, `openseo-link-prospecting`, `manim-composer`, `manimce-best-practices`, `manimgl-best-practices`).
+- Removed `src/commands/dashboard.ts` and stale `.amp/services.yaml` loopback test (`7e11e36`).
+
 ### Fixed
 
 - **`mktg studio` could not start from an npm install.** The package shipped `studio/server.ts` without the `studio/server/` directory it imports. `studio/server` is now in `files`, and the tarball test requires it.
@@ -53,25 +91,21 @@
 - `CONTEXT.md`, `AGENTS.md` and a new `THIRD_PARTY_NOTICES.md` ship in the npm package. The notices file carries the MIT notice for the skills adapted from Corey Haines' Marketing Skills.
 
 
-### Added
-
-- Studio command center, secure WebMCP tool surface, OpenSEO 0.1.6, and evidence-led strategy review shipped on `main` after `v0.7.0` and are not yet on npm
-
 ## v0.7.0
 
 ### feat
 
-- opt-in TOON output via global `--format <json|toon>` (AXI principle 1) — JSON stays the default contract, errors always stay JSON (npm 0.7.0 was published from a commit after the `v0.7.0` tag, and that commit includes this)
+- opt-in TOON output via global `--format <json|toon>` (AXI principle 1): JSON stays the default contract, errors always stay JSON (npm 0.7.0 was published from a commit after the `v0.7.0` tag, and that commit includes this)
 - agent-contract hardening + AXI alignment + repo-wide drift cleanup
-- OpenSEO backend-awareness + onboarding handoff (OpenSEO S5 — native feel)
+- OpenSEO backend-awareness + onboarding handoff (OpenSEO S5: native feel)
 - Pulse SEO readiness card + /api/seo/status bridge + self-host docs (OpenSEO S4)
-- mktg seo command group — binding, named readiness, keyword sync contract (OpenSEO S3)
+- mktg seo command group: binding, named readiness, keyword sync contract (OpenSEO S3)
 - adapt 7 OpenSEO workflow skills + Backend Selection rewiring (OpenSEO S2)
 - portable mktg route + dashboard JSON-only + studio resolve doctor check (M4)
 - research_adapters capability + mcp block + openseo catalog (OpenSEO S1) + sync/status honesty (P9-B)
 - per-item status truth enum + Studio label parity
 - one-shot activation envelope + rich prerequisites with --strict
-- honest run lifecycle — event loaded|completed, --complete/--writes/--result
+- honest run lifecycle: event loaded|completed, --complete/--writes/--result
 - add /axi as main AXI catalog router
 - first-class Exa agent-skills (search, contents, company, leads)
 - add seo-machine + off-page-seo (Exa-native SEO infrastructure) (#35)
@@ -84,7 +118,7 @@
 - bundled skill install by default; ai-agent-skills delegation opt-in via MKTG_USE_AI_AGENT_SKILLS=1
 - freshness test uses 91d window; strip em-dashes from UI source (lint guard)
 - re-export normalizeSignalRow after signals route extract
-- thermo-review follow-ups — studio status type parity, catalog base_default, playbook drift lock, run.ts extraction
+- thermo-review follow-ups: studio status type parity, catalog base_default, playbook drift lock, run.ts extraction
 - drop em-dash from dx comment (lint guard)
 - accept ?fields= masks on empty lists (fresh-DB parity)
 - replace em-dash in queue comment for CI lint guard
@@ -103,11 +137,11 @@
 - split postiz adapter into focused modules
 - single --fields choke point + peel content/publish studio routes
 - extract shared project/brand assessment into project-assess
-- finish thermo quick-wins — args/monorepo, OpenSEO contract, SSRF, dead UI
+- finish thermo quick-wins: args/monorepo, OpenSEO contract, SSRF, dead UI
 - extract wrapRoute handlers from server.ts
 - split publish.ts into focused core/publish modules
 - split skill-lifecycle.ts into focused modules
-- simplify pass — canonical args helpers, cast-free guard, shared template state, writer index
+- simplify pass: canonical args helpers, cast-free guard, shared template state, writer index
 
 ### docs
 
@@ -135,13 +169,13 @@
 
 - drop unused CONTENT_REINDEX_BODY void in content routes
 - market mktg with real brand memory + launch artifacts
-- v0.6.0 — seo-machine + off-page-seo + Exa-native rebuild
+- v0.6.0: seo-machine + off-page-seo + Exa-native rebuild
 - release v0.5.7
 
 ### test
 
 - diagnostic output for activity fields probe in CI
-- unique port for agent-dx suite (3993) — 3997 collides with mktg-bridge-routes
+- unique port for agent-dx suite (3993): 3997 collides with mktg-bridge-routes
 - add lane 7 lighthouse + bundle assertions report
 - real end-to-end coverage across 9 lanes
 
@@ -154,9 +188,9 @@
 - skills: add manim-composer, manimce/manimgl best practices, text-to-speech; update manifest
 - Merge pull request #54 from MoizIbnYousaf/cursor/thermo-repo-pass2-ccd8
 - Merge pull request #53 from MoizIbnYousaf/cursor/thermo-repo-quality-ccd8
-- Merge PR #52: feat(plan): OpenSEO backend-awareness + onboarding handoff (OpenSEO S5 — native feel)
+- Merge PR #52: feat(plan): OpenSEO backend-awareness + onboarding handoff (OpenSEO S5: native feel)
 - Merge PR #51: feat(studio): Pulse SEO readiness card + /api/seo/status bridge + self-host docs (OpenSEO S4)
-- Merge PR #50: feat(seo): mktg seo command group — binding, named readiness, keyword sync contract (OpenSEO S3)
+- Merge PR #50: feat(seo): mktg seo command group: binding, named readiness, keyword sync contract (OpenSEO S3)
 - Merge PR #49: feat(skills): adapt 7 OpenSEO workflow skills + Backend Selection rewiring (OpenSEO S2)
 - Merge PR #39: Dogfood: utilize offline marketing skills into a real GTM pack
 - Merge PR #48: fix: thermo-review follow-ups + simplify pass
@@ -164,7 +198,7 @@
 - Merge PR #46: feat(catalog): research_adapters capability + mcp block + openseo catalog (OpenSEO S1) + sync/status honesty
 - Merge PR #45: feat(publish): per-item status truth enum + Studio label parity (M3)
 - Merge PR #44: feat(cli): one-shot activation envelope + rich prerequisites with --strict (M2)
-- Merge PR #43: feat(cli): honest run lifecycle — event loaded|completed, --complete/--writes/--result (M1)
+- Merge PR #43: feat(cli): honest run lifecycle: event loaded|completed, --complete/--writes/--result (M1)
 - Merge PR #42: ci(studio): run studio tests + typecheck in CI; fix time-of-day funnel flake
 - Merge branch 'cursor/catalog-research-capability-ccd8' into cursor/portable-route-ccd8
 - Merge branch 'cursor/publish-truth-enum-ccd8' into cursor/catalog-research-capability-ccd8
@@ -184,7 +218,7 @@
 
 #### feat
 
-- add `/axi` skill — main AXI ([axi.md](https://axi.md)) catalog router (same role as `/cmo` for marketing). Routes GitHub → `gh-axi`, browser → `chrome-devtools-axi`, plus community AXIs; ships the 10 principles, prefer-AXI vs MCP decision tree, build/review checklist, and benchmark snapshot. Upstream provenance from `kunchenguid/axi`.
+- add `/axi` skill: main AXI ([axi.md](https://axi.md)) catalog router (same role as `/cmo` for marketing). Routes GitHub → `gh-axi`, browser → `chrome-devtools-axi`, plus community AXIs; ships the 10 principles, prefer-AXI vs MCP decision tree, build/review checklist, and benchmark snapshot. Upstream provenance from `kunchenguid/axi`.
 - `mktg doctor` optional CLI checks for `gh-axi` and `chrome-devtools-axi`.
 - `/cmo` ecosystem + disambiguation hand off GitHub/browser/tool-interface questions to `/axi`.
 - Port [exa-labs/agent-skills](https://github.com/exa-labs/agent-skills) as first-class mktg skills: `exa-search`, `exa-contents`, `company-research`, `lead-generation`, `build-with-exa` (with `build-with-exa/references/`).
@@ -192,9 +226,9 @@
 - Wire Exa into `/cmo` routing + disambiguation, ecosystem/recency/safety rules, and all research/review agents.
 - `mktg run` lifecycle (#43): bare `mktg run <skill>` logs `event:"loaded"`; `--complete --writes <paths> --result success|failure` logs `completed`. `mktg plan` / `mktg status` / dashboard count `completed` events only. `--with-context` returns the activation envelope; `--strict` fails on missing prerequisites.
 - `PublishItemStatus` enum (`queued-local | draft-external | sent | written-file | failed | skipped`) as the per-item publish truth; `postType` emitted per item.
-- Catalog contract gains `research_adapters` + `mcp` blocks; register the `openseo` catalog (SEO data plane, `OPENSEO_MCP_URL` / `OPENSEO_API_KEY` readiness) — 2 catalogs now.
+- Catalog contract gains `research_adapters` + `mcp` blocks; register the `openseo` catalog (SEO data plane, `OPENSEO_MCP_URL` / `OPENSEO_API_KEY` readiness): 2 catalogs now.
 - Add 7 `openseo-*` skills (project-setup, keyword-research, keyword-clustering, competitive-landscape, competitor-analysis, link-prospecting, coach) plus the `openseo` router skill; root `.mcp.json` ships an `openseo` MCP server entry.
-- `mktg route "<request>"` — deterministic manifest-trigger routing without a model; `mktg dashboard` deprecated for humans in favor of `mktg studio` (JSON only); `mktg doctor` studio check.
+- `mktg route "<request>"`: deterministic manifest-trigger routing without a model; `mktg dashboard` deprecated for humans in favor of `mktg studio` (JSON only); `mktg doctor` studio check.
 - `mktg seo` (#50-52): `status` (readiness snapshot), `link-project` (`.seo/openseo.json` binding, `--confirm` only when relinking to a different project), `sync-keywords` (atomic OpenSEO Sync section in `brand/keyword-plan.md`), `open`. Studio `GET /api/seo/status` + Pulse SEO readiness card; `mktg plan` emits `seo-link-project` / `seo-connect-openseo` tasks; `/mktg-setup` hands off to `/openseo-project-setup`.
 - Add `text-to-speech` (ElevenLabs voiceover/narration, reads `brand/voice-profile.md`), `manim-composer`, `manimce-best-practices`, `manimgl-best-practices` skills; `/cmo` routes voiceover/narration and explainer/math-animation requests to them.
 - `src/cli.ts` HELP lists `route`, `seo`, `release`, and `--input`.
@@ -202,12 +236,12 @@
 #### Agent contract (breaking where noted)
 
 - JSON output is **compact by default** (one line, fewest tokens); `--pretty` opts into 2-space indentation for humans.
-- Success envelopes now carry `help[]` — the next-step hints an agent should read. Selectable via `--fields help`; a payload with its own `help` key is never clobbered.
+- Success envelopes now carry `help[]`: the next-step hints an agent should read. Selectable via `--fields help`; a payload with its own `help` key is never clobbered.
 - Bare `mktg` renders a home view (health, brand summary, next actions) instead of dumping raw help.
-- New `mktg setup` — installs a Claude Code `SessionStart` hook (`mktg status --fields health,brandSummary,nextActions --json`) so every session starts with ambient marketing context. Idempotent (`changed:false` on re-run), project-scoped by default, `--global` and `--dry-run` supported.
+- New `mktg setup`: installs a Claude Code `SessionStart` hook (`mktg status --fields health,brandSummary,nextActions --json`) so every session starts with ambient marketing context. Idempotent (`changed:false` on re-run), project-scoped by default, `--global` and `--dry-run` supported.
 - **BREAKING** `mktg ship-check` returns `verdict: pass | warn | block` plus an `icon` field (🟢/🟡/🔴). Exit 0 for `pass` and `warn` (was 1), exit 4 for `block` (was 2). `block` returns the FULL report as data (`blockers[]`), not an error envelope.
 - **BREAKING** `mktg publish` `UNSUPPORTED_FLAG` (flag exists but the selected `--adapter` does not support it) is exit 2 `invalid args` (was 6 `not implemented`); suggestions list the adapters that do support it.
-- `mktg skill check-upstream` gains `--dry-run` (returns the plan — `dry_run:true`, `skills[].script`, `source_count` — with zero network). Detected drift now exits 0 (`ok:false`, `summary.drifted`, `skills[].in_sync:false`) — drift is a finding, not a process failure. New `summary.errored`; exit 2 only when EVERY script crashed.
+- `mktg skill check-upstream` gains `--dry-run` (returns the plan: `dry_run:true`, `skills[].script`, `source_count`, with zero network). Detected drift now exits 0 (`ok:false`, `summary.drifted`, `skills[].in_sync:false`): drift is a finding, not a process failure. New `summary.errored`; exit 2 only when EVERY script crashed.
 - Bare `mktg compete` is now `list` (offline watch list: `urls[]`, `total`, `help[]`); the network scan stays behind `mktg compete scan`.
 - **BREAKING** Unrecognised flags return `UNKNOWN_FLAG` (exit 2) with a `Did you mean` hint instead of being silently ignored. Bad `--fields` paths return `UNKNOWN_FIELD` (exit 2).
 - `mktg list` / `mktg catalog list` return **minimal default items** (`{name, category, tier, installed}` / `{name, version_pinned, license, configured, capabilities}`); `--verbose` restores the full entries.
@@ -218,13 +252,13 @@
 #### Skills, scripts, and Studio
 
 - `higgsfield-generate` reads `brand/creative-kit.md` (written by `/visual-style`) so generation inherits brand visual context.
-- `scripts/check-brand-io.ts` + `tests/manifest-brand-io.test.ts` — verify every skill's declared `reads`/`writes` brand files match `skills-manifest.json`.
+- `scripts/check-brand-io.ts` + `tests/manifest-brand-io.test.ts`: verify every skill's declared `reads`/`writes` brand files match `skills-manifest.json`.
 - `/cmo` skill routing table gains rows and disambiguation entries for the new commands and namespaces.
 - Studio API: `GET /api/plan`, `GET /api/plan/next`, `GET /api/compete` (watchlist), plus the Content tab war-room view.
 
 #### refactor
 
-- Split `src/commands/publish.ts` into `src/core/publish/postiz/{client,markers,media,adapter,admin}` (barrel `src/core/publish/postiz/index.ts`); the command file no longer re-exports Postiz internals. Studio `lib/postiz.ts` imports the same client — one Postiz client, no drift.
+- Split `src/commands/publish.ts` into `src/core/publish/postiz/{client,markers,media,adapter,admin}` (barrel `src/core/publish/postiz/index.ts`); the command file no longer re-exports Postiz internals. Studio `lib/postiz.ts` imports the same client: one Postiz client, no drift.
 - Split skill lifecycle into `src/core/skill-*.ts`; canonical `flagValue`/`flagValues` in `src/core/args.ts`.
 - `wrapRoute` rate limiting is perimeter-only (no double-counting on nested routes).
 
@@ -242,9 +276,9 @@
 
 ### feat
 
-- add `seo-machine` skill — end-to-end organic-traffic engine that ships programmatic landing pages (alternatives, comparisons, use-cases, playbooks) on a persistent multi-phase roadmap (`docs/seo-machine.md`). Two modes auto-detected; Initialize / Resume. Stack-native (Next.js, Astro, Rails+Inertia, markdown fallback).
-- add `off-page-seo` skill — backlink + outreach target list generator (directories, listicles, guest-post candidates) with Recipe F referring-domains research. Pairs with the new `mktg-backlink-prospector` agent.
-- add `mktg-backlink-prospector` agent — parallel research sub-agent. 6 agents total now (3 research + 1 backlink prospector + 2 review).
+- add `seo-machine` skill: end-to-end organic-traffic engine that ships programmatic landing pages (alternatives, comparisons, use-cases, playbooks) on a persistent multi-phase roadmap (`docs/seo-machine.md`). Two modes auto-detected; Initialize / Resume. Stack-native (Next.js, Astro, Rails+Inertia, markdown fallback).
+- add `off-page-seo` skill: backlink + outreach target list generator (directories, listicles, guest-post candidates) with Recipe F referring-domains research. Pairs with the new `mktg-backlink-prospector` agent.
+- add `mktg-backlink-prospector` agent: parallel research sub-agent. 6 agents total now (3 research + 1 backlink prospector + 2 review).
 - Exa-native research stack: 7 recipes in `seo-machine/references/exa-recipes.md` + 4 compound recipes in `api-stack-recipes.md` (pain-point cluster discovery, OSS competitor teardown, outreach prospect discovery, newcomer surveillance). Ahrefs demoted to a paid-precision footnote, not chained in.
 - `/cmo` Playbook #9 (SEO Authority Build) forked into Path A (short-horizon authority push) + Path B (programmatic sprint via seo-machine) with 5 sub-playbooks: weekly maintenance loop, post-launch ignition, AI overview chase, /for/ persona discovery, seasonal replanner.
 - DR-cap heuristic + 3-tier confidence labels (`high|medium|estimated`) added to `keyword-research` output schema.
@@ -327,30 +361,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`/mktg-setup` Step 1 splits identity into two AskUserQuestion calls.** Step 1a asks the setup mode ("From a URL", "Local conversational setup", or "Pre-launch / open source / personal brand"); Step 1b captures the URL only when the user picks the URL path; Step 1c captures a one-sentence description on the local/pre-launch paths. The URL is passed straight to `mktg init --from <url>` without wizard-side validation — the CLI is the single source of truth for URL handling. The local path stays end-to-end functional with no URL required.
-- **`brand/cmo-preferences.md` Identity schema** now records `Setup mode: from-url | local | pre-launch`, plus `URL: <captured URL>` when the mode is `from-url`. `/cmo` and Studio read these fields the same way they read every other preference — no schema migration needed for users on the prior shape; the new fields appear on next setup-or-edit.
+- **`/mktg-setup` Step 1 splits identity into two AskUserQuestion calls.** Step 1a asks the setup mode ("From a URL", "Local conversational setup", or "Pre-launch / open source / personal brand"); Step 1b captures the URL only when the user picks the URL path; Step 1c captures a one-sentence description on the local/pre-launch paths. The URL is passed straight to `mktg init --from <url>` without wizard-side validation: the CLI is the single source of truth for URL handling. The local path stays end-to-end functional with no URL required.
+- **`brand/cmo-preferences.md` Identity schema** now records `Setup mode: from-url | local | pre-launch`, plus `URL: <captured URL>` when the mode is `from-url`. `/cmo` and Studio read these fields the same way they read every other preference: no schema migration needed for users on the prior shape; the new fields appear on next setup-or-edit.
 
 ### Internal
 
-- No CLI code changes. SKILL.md only — frontmatter, `allowed-tools`, and `skills-manifest.json` triggers are untouched, so the manifest test (`bun test tests/manifest.test.ts`) continues to pass.
+- No CLI code changes. SKILL.md only: frontmatter, `allowed-tools`, and `skills-manifest.json` triggers are untouched, so the manifest test (`bun test tests/manifest.test.ts`) continues to pass.
 
 ## [0.5.2] - 2026-05-03
 
 ### Changed
 
-- **README rewritten around the new first-run wizard.** Quick Start now reflects the actual zero-install path: `npm i -g marketing-cli` then `/cmo`, which auto-routes to the 4-question wizard. No more `mktg init` step to remember — it's covered by the wizard's foundation flow.
+- **README rewritten around the new first-run wizard.** Quick Start now reflects the actual zero-install path: `npm i -g marketing-cli` then `/cmo`, which auto-routes to the 4-question wizard. No more `mktg init` step to remember: it's covered by the wizard's foundation flow.
 - **npm package description updated** to advertise the wizard, the correct skill count (51), and the Studio (beta) flag, matching the rest of the package's surface.
 
 ### Internal
 
-- No code changes — release-readiness polish ahead of the public repo flip.
+- No code changes: release-readiness polish ahead of the public repo flip.
 
 ## [0.5.1] - 2026-05-03
 
 ### Added
 
-- **Studio (beta) opt-in question** in the first-run wizard. `/mktg-setup` is now a 4-question flow — identity, posture, distribution, Studio. The Studio question is flagged as beta and asks whether the user wants the dashboard auto-opened. The choice is recorded as `studio_enabled: yes|no` in `brand/cmo-preferences.md`.
-- **`/cmo` respects `studio_enabled` on every activation.** If the user opted out, `/cmo` never auto-launches `mktg studio` from foundation flows or recommendations — the user can still launch manually. If they opted in, Studio auto-opens at the end of foundation work and when they ask to "show the dashboard." Returning users without a preferences file get a conservative default (no auto-launch) until they record one.
+- **Studio (beta) opt-in question** in the first-run wizard. `/mktg-setup` is now a 4-question flow : identity, posture, distribution, Studio. The Studio question is flagged as beta and asks whether the user wants the dashboard auto-opened. The choice is recorded as `studio_enabled: yes|no` in `brand/cmo-preferences.md`.
+- **`/cmo` respects `studio_enabled` on every activation.** If the user opted out, `/cmo` never auto-launches `mktg studio` from foundation flows or recommendations: the user can still launch manually. If they opted in, Studio auto-opens at the end of foundation work and when they ask to "show the dashboard." Returning users without a preferences file get a conservative default (no auto-launch) until they record one.
 
 ### Changed
 
@@ -361,8 +395,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **First-run conversational setup wizard (`/mktg-setup`).** Brand-new skill that fires automatically the first time a user invokes `/cmo` in a fresh project. Three AskUserQuestion calls — identity (URL or sentence), posture (aggressive launch / steady authority / founder-led / product-led growth), and distribution preferences — then writes the answers to `brand/cmo-preferences.md` and hands off to `/cmo`'s foundation flow which spawns the 3 research agents in parallel. The skill records a small set of decisions as a persistent contract — the runtime brain — instead of trying to fill every brand file inline.
-- **`brand/cmo-preferences.md`** — new persistent file recording the user's posture and distribution preferences. `/cmo` reads it on every activation and uses it to shape skill prioritization (e.g., `aggressive-launch` posture pushes `launch-strategy` and `startup-launcher` to the front of the queue).
+- **First-run conversational setup wizard (`/mktg-setup`).** Brand-new skill that fires automatically the first time a user invokes `/cmo` in a fresh project. Three AskUserQuestion calls (identity (URL or sentence), posture (aggressive launch / steady authority / founder-led / product-led growth), and distribution preferences) then writes the answers to `brand/cmo-preferences.md` and hands off to `/cmo`'s foundation flow which spawns the 3 research agents in parallel. The skill records a small set of decisions as a persistent contract (the runtime brain) instead of trying to fill every brand file inline.
+- **`brand/cmo-preferences.md`**: new persistent file recording the user's posture and distribution preferences. `/cmo` reads it on every activation and uses it to shape skill prioritization (e.g., `aggressive-launch` posture pushes `launch-strategy` and `startup-launcher` to the front of the queue).
 - **`/cmo` first-run detection.** Activation flow now checks for `brand/cmo-preferences.md` and routes to `/mktg-setup` automatically when missing. Returning users with populated brand files but no preferences file get a one-time suggestion to record posture for sharper downstream prioritization.
 
 ### Changed
@@ -449,28 +483,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Upstream catalogs** — a new first-class concept for integrating OSS projects mktg builds on top of. Parallel to `skills/` and `agents/`. Shipped with the `postiz` catalog (social scheduling, 30+ providers).
+- **Upstream catalogs**: a new first-class concept for integrating OSS projects mktg builds on top of. Parallel to `skills/` and `agents/`. Shipped with the `postiz` catalog (social scheduling, 30+ providers).
 - **`mktg catalog` command** with subcommands `list`, `info <name>`, `sync`, `status`, `add <name>`. Full DX treatment: `--json`, `--dry-run`, `--fields`, `--confirm`, schema entry, typed `CommandResult`.
-- **Postiz publish adapter** (`mktg publish --adapter postiz`) — raw-fetch REST API integration, two-step flow (resolve integrations → post drafts), per-campaign sent-marker dedupe at `.mktg/publish/<campaign>-postiz.json`. No `@postiz/node` dependency (AGPL firewall).
-- **`--list-integrations` flag** on `mktg publish` — queries connected providers via the adapter, returns structured list for skill "On Activation" feature detection.
-- **`postiz` skill** (`skills/postiz/SKILL.md`) — agent-facing entry for platform-scoped distribution ("post to linkedin", "post to reddit", "post to bluesky", "post to mastodon", "post to threads", "schedule via postiz"). Zero trigger collisions with existing skills.
-- **`catalogs-manifest.json`** — registry for upstream catalog entries, shipped in the npm package.
-- **`/cmo` upgraded to end-to-end orchestrator** — full coverage of all 50 skills, 5 sub-agents, 10 named multi-skill playbooks (Full Product Launch, Content Engine, Founder Voice Rebrand, Conversion Audit, Retention Recovery, Visual Identity, Video Content, Email Infrastructure, SEO Authority Build, Newsletter Launch), L0–L4 progressive enhancement ladder, full `mktg` command reference, brand-file-to-skills reverse index, error recovery + degraded-mode playbook, quality gate integration (`ai-check`, `editorial-first-pass`, `mktg-content-reviewer`, `mktg-seo-analyst`), multi-project awareness, learning loop via `mktg plan --learning`.
+- **Postiz publish adapter** (`mktg publish --adapter postiz`): raw-fetch REST API integration, two-step flow (resolve integrations → post drafts), per-campaign sent-marker dedupe at `.mktg/publish/<campaign>-postiz.json`. No `@postiz/node` dependency (AGPL firewall).
+- **`--list-integrations` flag** on `mktg publish`: queries connected providers via the adapter, returns structured list for skill "On Activation" feature detection.
+- **`postiz` skill** (`skills/postiz/SKILL.md`): agent-facing entry for platform-scoped distribution ("post to linkedin", "post to reddit", "post to bluesky", "post to mastodon", "post to threads", "schedule via postiz"). Zero trigger collisions with existing skills.
+- **`catalogs-manifest.json`**: registry for upstream catalog entries, shipped in the npm package.
+- **`/cmo` upgraded to end-to-end orchestrator**: full coverage of all 50 skills, 5 sub-agents, 10 named multi-skill playbooks (Full Product Launch, Content Engine, Founder Voice Rebrand, Conversion Audit, Retention Recovery, Visual Identity, Video Content, Email Infrastructure, SEO Authority Build, Newsletter Launch), L0–L4 progressive enhancement ladder, full `mktg` command reference, brand-file-to-skills reverse index, error recovery + degraded-mode playbook, quality gate integration (`ai-check`, `editorial-first-pass`, `mktg-content-reviewer`, `mktg-seo-analyst`), multi-project awareness, learning loop via `mktg plan --learning`.
 
 ### Changed
 
-- **Revised `CatalogEntry` type** — stress-tested against cal.com + listmonk. Uses `capabilities: {publish_adapters, scheduling_adapters, email_adapters}` rather than a flat `adapters: string[]`, `transport: "sdk" | "http"` with nullable `sdk_reference`, and a generalized `auth: {style, base_env, credential_envs[], header_format}` supporting bearer / basic / oauth2 / none.
-- **Extended `PublishItem.metadata`** — now `Readonly<Record<string, string | readonly string[] | undefined>>` to support postiz's `providers: string[]` handoff and future catalog adapters.
-- **`getNestedValue` (src/core/output.ts)** — now walks arrays, enabling `--fields` traversal of nested arrays like `catalog list --fields catalogs.name`. Fixes a previously flagged audit gap.
-- **Publish adapter registry now first-class** — `BUILTIN_PUBLISH_ADAPTERS` exported from `src/commands/publish.ts` for load-time collision detection in `src/core/catalogs.ts`. Catalogs that declare overlapping adapter names fail with `CATALOG_COLLISION` at load time.
-- **`social-campaign` Phase 5** — extended with conditional postiz routing. Typefully path (Case A) preserved verbatim for users without postiz; Postiz path (Case B) activates when the catalog is configured. Zero behavior change for existing users.
-- **CLAUDE.md / AGENTS.md / CONTEXT.md / README.md** — new "Upstream Catalogs" section (distinct from Ecosystem), Drop-in Catalog Contract (parallel to Skill + Agent contracts), `mktg catalog` usage patterns, and bumped component counts across the board: 50 skills / 16 commands / 1 upstream catalog.
-- **Stale test counts replaced** — `cli.test.ts`, `cli-updated.test.ts`, `json-output-contract.test.ts` switched from hardcoded `toHaveLength(15)` / `toHaveLength(49)` to `toBeGreaterThanOrEqual` per the project's "never hardcode counts" testing convention.
+- **Revised `CatalogEntry` type**: stress-tested against cal.com + listmonk. Uses `capabilities: {publish_adapters, scheduling_adapters, email_adapters}` rather than a flat `adapters: string[]`, `transport: "sdk" | "http"` with nullable `sdk_reference`, and a generalized `auth: {style, base_env, credential_envs[], header_format}` supporting bearer / basic / oauth2 / none.
+- **Extended `PublishItem.metadata`**: now `Readonly<Record<string, string | readonly string[] | undefined>>` to support postiz's `providers: string[]` handoff and future catalog adapters.
+- **`getNestedValue` (src/core/output.ts)**: now walks arrays, enabling `--fields` traversal of nested arrays like `catalog list --fields catalogs.name`. Fixes a previously flagged audit gap.
+- **Publish adapter registry now first-class**: `BUILTIN_PUBLISH_ADAPTERS` exported from `src/commands/publish.ts` for load-time collision detection in `src/core/catalogs.ts`. Catalogs that declare overlapping adapter names fail with `CATALOG_COLLISION` at load time.
+- **`social-campaign` Phase 5**: extended with conditional postiz routing. Typefully path (Case A) preserved verbatim for users without postiz; Postiz path (Case B) activates when the catalog is configured. Zero behavior change for existing users.
+- **CLAUDE.md / AGENTS.md / CONTEXT.md / README.md**: new "Upstream Catalogs" section (distinct from Ecosystem), Drop-in Catalog Contract (parallel to Skill + Agent contracts), `mktg catalog` usage patterns, and bumped component counts across the board: 50 skills / 16 commands / 1 upstream catalog.
+- **Stale test counts replaced**: `cli.test.ts`, `cli-updated.test.ts`, `json-output-contract.test.ts` switched from hardcoded `toHaveLength(15)` / `toHaveLength(49)` to `toBeGreaterThanOrEqual` per the project's "never hardcode counts" testing convention.
 
 ### Security
 
-- **AGPL firewall** — `package.json` test asserts `@postiz/node` is never added as a dependency in any of `dependencies`, `devDependencies`, `peerDependencies`, or `optionalDependencies`. A separate test asserts no source file imports or requires from `@postiz/node`. Mktg stays MIT-clean while integrating with an AGPL-3.0 upstream via REST API.
-- **License allowlist on catalog load** — `loadCatalogManifest` rejects catalogs that declare a copyleft license (AGPL, GPL, LGPL) unless `transport === "http"` AND `sdk_reference === null`, enforcing the network-boundary model at load time.
+- **AGPL firewall**: `package.json` test asserts `@postiz/node` is never added as a dependency in any of `dependencies`, `devDependencies`, `peerDependencies`, or `optionalDependencies`. A separate test asserts no source file imports or requires from `@postiz/node`. Mktg stays MIT-clean while integrating with an AGPL-3.0 upstream via REST API.
+- **License allowlist on catalog load**: `loadCatalogManifest` rejects catalogs that declare a copyleft license (AGPL, GPL, LGPL) unless `transport === "http"` AND `sdk_reference === null`, enforcing the network-boundary model at load time.
 
 ### Tests
 

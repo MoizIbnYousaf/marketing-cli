@@ -22,9 +22,9 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--format toon` | ~40% smaller TOON encoding for large successful list reads |
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
 | `--input <json>` | Raw JSON payload for mutating commands |
-| `--dry-run` / `--confirm` | Preview without side effects / authorize destructive or external writes |
-| `--ndjson` | Streaming newline-delimited JSON for list/batch commands |
-| `--verbose` / `--full` | Expanded item shapes / full schema dump |
+| `--dry-run` / `--confirm` (cmd) | Preview without side effects / authorize destructive or external writes |
+| `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
+| `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
 | `--cwd <path>` | Override target project root (exits 2 if missing) |
 
 ## Exit Codes
@@ -44,7 +44,8 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 ### Bootstrap & Discovery
 ```bash
 mktg init --yes --json                       # scaffold brand/ + install skills/personas
-mktg setup --json                            # install Claude Code SessionStart hook
+mktg update --host all --dry-run --json      # preview skill/agent sync across all 8 CLI-sync host IDs
+mktg setup --json                            # install Claude Code SessionStart hook (use --host all for status)
 mktg doctor --json --fields passed,checks
 mktg status --json --fields health,brandSummary,integrations,nextActions
 mktg index status --json                     # compiled .mktg/index.json health
@@ -123,7 +124,7 @@ mktg seo link-project --input '{"projectId":"proj_123","domain":"example.com"}' 
 mktg seo sync-keywords --dry-run --json
 mktg compete list --json                    # offline; use `compete scan` to fetch
 mktg studio --dry-run --json --intent cmo --session <id>
-mktg tool --list --json
+mktg tool --list --json                     # list 12 standalone MIT CLIs in tools/clis/ (run: mktg tool <name> [args])
 ```
 
 ### Research Backend Matrix

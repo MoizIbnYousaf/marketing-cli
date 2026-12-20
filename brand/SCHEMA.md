@@ -38,16 +38,20 @@ last_updated: 2026-12-20
 | `competitors.md` | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | `competitive-intel` |
 | `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist | 14 days (content-grounding) / 90 days (general) | `landscape-scan` |
 | `keyword-plan.md` | What people search for | Primary, Secondary, Long-tail | 90 days | `keyword-research` |
-| `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days | `creative` |
+| `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days (note: `mktg brand kit` warns > 90d; `mktg index` defaults to 30d) | `brand-kit-playground`, `creative` |
 | `stack.md` | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual (`mktg init` scaffolds template) |
-| `assets.md` | Created assets log | Append-only | never stale | any skill that ships an asset (e.g. `seo-content`, `video-content`, `image-gen`, `higgsfield-generate`, `remotion-video`) |
+| `assets.md` | Created assets log | Append-only | never stale | `brand-kit-playground`, `frontend-slides`, `image-gen`, `seo-content`, `social-campaign`, `video-content` (plus manual/post-ship logging) |
 | `learnings.md` | What worked/didn't | Append-only | never stale | skills appending post-run learnings via `mktg brand append-learning` / `mktg run <skill> --learning` |
 
-> **Writer declarations are checked.** `skills-manifest.json` `reads`/`writes` (bare `x.md`) must match each `SKILL.md` frontmatter `reads:`/`writes:` (`brand/x.md`). Run `bun scripts/check-brand-io.ts` to verify; `tests/manifest-brand-io.test.ts` enforces it. `brand/visual-style.md` is not a brand file; visual style lives in `creative-kit.md` > `## Visual Brand Style` (written by `creative`).
+> **Writer declarations are checked.** `skills-manifest.json` `reads`/`writes` (bare `x.md`) must match each `SKILL.md` frontmatter `reads:`/`writes:` (`brand/x.md`). Run `bun scripts/check-brand-io.ts` to verify; `tests/manifest-brand-io.test.ts` enforces it. `brand/visual-style.md` is not a brand file; visual style lives in `creative-kit.md` > `## Visual Brand Style`.
+
+> **Freshness calculation by command:** `mktg brand freshness` computes each file's interval as the minimum `review_interval_days` across its manifest writers (30d fallback if none). `mktg brand kit` flags `creative-kit.md` stale after 90 days. `mktg index` uses `14d` for `landscape.md`, `90d` for `keyword-plan.md`, and `30d` for other brand files.
 
 > **Non-templated companion:** `brand/cmo-preferences.md` is written by `mktg-setup` (4-question wizard) and read by `/cmo` on every activation (90-day freshness, not in `BRAND_FILES`). When missing on fresh installs, `/cmo` routes to `mktg-setup`.
 
-> **Local reference cards (v0.9.0):** Durable pointers live under `brand/references/index.json` and `brand/references/<slug>.md`, managed by `mktg brand refs list|scan|add|update|rename|retire|verify`. Ephemeral signed URLs are rejected.
+> **Local reference cards (v0.9.0):** Durable pointers live under `brand/references/index.json` and `brand/references/<slug>.md`, managed by `mktg brand refs list|scan|add|update|rename|retire|verify`. All 7 taxonomy categories (`src/commands/brand.ts`): `brand-design`, `product-info`, `audience-market`, `customer-data`, `planning-ops`, `performance-revenue`, `assets-templates`. Ephemeral signed URLs are rejected (`EPHEMERAL_URL_REJECTED`). `mktg index` compiles `brand/`, `brand/references/`, `brand/email-templates/`, `brand/research/`, `brand/campaigns/`, and `skills/` into `.mktg/index.json`.
+
+> **Research evidence packs (v0.9.0):** `mktg brand research init|check|blind-review-packet <slug>` scaffolds and validates 4-table packs under `brand/research/<slug>/` (`sources-inventory.json`, `evidence-pack.json`, `evidence-pack.md`). Finding `basis` values: `Documented`, `Observed`, `Reported`, `Calculated`, `Modeled`, `Inferred`. Full or `--require-blind-review` packs require `blind-review.md` under `--strict`.
 
 ## Section Contracts
 
@@ -72,7 +76,7 @@ Required output of `landscape-scan`. Lists ecosystem claims determined false, st
 
 ### `creative-kit.md` > `## Visual Brand Style`
 
-Optional but recommended. Free-form description of visual aesthetic used by `image-gen`, `creative`, and `higgsfield-generate`. Exposed structurally via `mktg brand kit get visual --json`.
+Optional but recommended. Free-form description of visual aesthetic used by `image-gen`, `creative`, and `higgsfield-generate`. Exposed structurally via `mktg brand kit get visualBrandStyle --json` (`visual` returns `## Visual Style`: `mood`, `photography`, `icons`).
 
 ### `positioning.md` > `## Anti-Positioning`
 

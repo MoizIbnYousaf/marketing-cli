@@ -8,11 +8,11 @@ indexes under `skills/cmo/rules/`:
 
 | File | What it covers |
 |------|----------------|
-| [skill-contract.md](skill-contract.md) | Skill format spec — frontmatter, body structure, manifest entry, validation |
-| [transcribe.md](transcribe.md) | `mktg transcribe` command — usage, flags, pipeline, dependencies |
-| [EXIT_CODES.md](EXIT_CODES.md) | Exit code reference — codes 0-6, constructors, agent usage |
-| [cli-improvement-plan.md](cli-improvement-plan.md) | Phased CLI improvement plan — honest run lifecycle, plan/publish truth, portable route |
-| [openseo-integration-plan.md](openseo-integration-plan.md) | Plan to make OpenSEO the first-class SEO data plane inside mktg |
+| [skill-contract.md](skill-contract.md) | Skill format spec: frontmatter, body structure, manifest entry, cross-harness CI checks, and validation |
+| [transcribe.md](transcribe.md) | `mktg transcribe` command: usage, flags, pipeline, and dependencies |
+| [EXIT_CODES.md](EXIT_CODES.md) | Exit code reference: codes 0-6, constructors, findings vs failures, and security utilities |
+| [cli-improvement-plan.md](cli-improvement-plan.md) | Phased CLI improvement plan: honest run lifecycle, plan/publish truth, and portable route |
+| [openseo-integration-plan.md](openseo-integration-plan.md) | Historical OpenSEO integration plan (decision history; see `mktg seo status --json` and `catalogs-manifest.json` for current v0.1.6 contract) |
 
 ## Subdirectories
 
