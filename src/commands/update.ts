@@ -11,7 +11,7 @@
 
 import { ok, err, type CommandHandler, type CommandResult, type CommandSchema } from "../types";
 import { loadManifest, updateSkillsInDir, readSkillVersions, writeSkillVersions } from "../core/skills";
-import { loadAgentManifest, updateAgentsInDir } from "../core/agents";
+import { loadAgentManifest, syncPluginManifests, updateAgentsInDir } from "../core/agents";
 import { bold, dim, green, yellow, red, isTTY, truncateTailWithHint } from "../core/output";
 import { compareSemver } from "../core/semver";
 import {
@@ -279,6 +279,8 @@ const runSync = async (
   const skillResultsByReal = new Map<string, SkillSyncBucket>();
   const agentResultsByReal = new Map<string, AgentSyncBucket>();
   const hostSummaries: HostSyncSummary[] = [];
+
+  await syncPluginManifests(resolved.hosts, flags.dryRun);
 
   for (const target of resolved.hosts) {
     let skillsRes = skillResultsByReal.get(target.realSkillsDir);

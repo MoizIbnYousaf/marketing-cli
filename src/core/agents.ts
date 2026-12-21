@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { userHome } from "./user-home";
-import { safeRealpath } from "./hosts";
+import { safeRealpath, type ResolvedHostTarget } from "./hosts";
 import type { AgentsManifest } from "../types";
 import { getPackageRoot } from "./paths";
 
@@ -52,6 +52,24 @@ const getBundledAgentPath = (manifest: AgentsManifest, agentName: string): strin
   const entry = manifest.agents[agentName];
   if (!entry) throw new Error(`Agent ${agentName} not in manifest`);
   return join(getPackageRoot(), "agents", entry.file);
+};
+
+// Antigravity loads a plugin folder only when it has a plugin.json, so a sync into that
+// folder has to put the bundled one next to the skills and agents.
+export const syncPluginManifests = async (
+  hosts: readonly ResolvedHostTarget[],
+  dryRun: boolean = false,
+): Promise<string[]> => {
+  const written: string[] = [];
+  for (const host of hosts) {
+    if (!host.pluginManifestPath) continue;
+    const bundled = await Bun.file(join(getPackageRoot(), ".antigravity-plugin", "plugin.json")).text();
+    const installed = Bun.file(host.pluginManifestPath);
+    if ((await installed.exists()) && (await installed.text()) === bundled) continue;
+    if (!dryRun) await Bun.write(host.pluginManifestPath, bundled);
+    written.push(host.pluginManifestPath);
+  }
+  return written;
 };
 
 // Check which agents are installed

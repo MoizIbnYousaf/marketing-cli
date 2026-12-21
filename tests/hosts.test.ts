@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   safeRealpath,
   scanRemotionPlugins,
 } from "../src/core/hosts";
+import { syncPluginManifests } from "../src/core/agents";
 import { handler as setupHandler } from "../src/commands/setup";
 
 let home: string;
@@ -83,8 +84,40 @@ describe("core/hosts", () => {
     const resolved = resolveHostTargets("all", { home, env: {} });
     const codex = resolved.hosts.find((h) => h.host === "codex")!;
     expect(codex.aliasedSkillsTo).toBe("claude");
-    // Only 7 unique skill dirs instead of 8
-    expect(resolved.uniqueSkillDirs.length).toBe(7);
+    // Antigravity reads ~/.agents/skills too, so 6 unique skill dirs instead of 8
+    expect(resolved.hosts.find((h) => h.host === "antigravity")!.aliasedSkillsTo).toBe("claude");
+    expect(resolved.uniqueSkillDirs.length).toBe(6);
+  });
+
+  test("antigravity shares ~/.agents/skills with codex and keeps its plugin folder on its own", () => {
+    const shared = resolveHostTargets("auto", { home, env: { MKTG_HOSTS: "codex,antigravity" } });
+    expect(shared.uniqueSkillDirs.map((d) => d.host)).toEqual(["codex"]);
+    expect(shared.uniqueAgentDirs.map((d) => d.host)).toEqual(["codex", "antigravity"]);
+
+    const alone = resolveHostTargets("antigravity", { home, env: {} });
+    expect(alone.uniqueSkillDirs[0]!.dir).toBe(
+      join(home, ".gemini", "config", "plugins", "marketing-cli", "skills"),
+    );
+  });
+
+  test("a sync writes the manifest Antigravity needs to load the plugin", async () => {
+    const manifest = join(home, ".gemini", "config", "plugins", "marketing-cli", "plugin.json");
+    const hosts = resolveHostTargets("all", { home, env: {} }).hosts;
+
+    expect(await syncPluginManifests(hosts, true)).toEqual([manifest]);
+    expect(existsSync(manifest)).toBe(false);
+    expect(await syncPluginManifests(hosts)).toEqual([manifest]);
+    expect(JSON.parse(readFileSync(manifest, "utf8")).name).toBe("marketing-cli");
+    expect(await syncPluginManifests(hosts)).toEqual([]);
+  });
+
+  test("bundled agents name no host-specific model, which makes Antigravity skip them", async () => {
+    const root = join(import.meta.dir, "..", "agents");
+    const files = [...new Bun.Glob("{research,review}/*.md").scanSync(root)];
+    expect(files.length).toBe(7);
+    for (const file of files) {
+      expect(readFileSync(join(root, file), "utf8")).toMatch(/^model: inherit$/m);
+    }
   });
 
   test("scanRemotionPlugins detects copies across hosts and flags stale versions", () => {
