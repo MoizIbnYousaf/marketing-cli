@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-No unreleased changes yet.
+### Fixed
+
+- **Antigravity never loaded the synced plugin:** `mktg init` and `mktg update` filled `~/.gemini/config/plugins/marketing-cli/` without a `plugin.json`, so Antigravity ignored the folder. They now write it.
+- **Antigravity skipped the 4 research agents** because it rejects `model: opus`. All 7 agents now use `model: inherit`, the model of the session that starts them.
+- **No second copy of every skill in Antigravity:** when Codex is a target too, both share `~/.agents/skills`, which Antigravity also reads.
+- `backlink-prospector` uses whichever Exa search tool the host has.
 
 ## [0.9.0] - 2026-12-20
 

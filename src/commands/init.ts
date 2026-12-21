@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ok, type CommandHandler, type CommandResult, type CommandSchema, type BrandFile } from "../types";
 import { scaffoldBrand } from "../core/brand";
 import { loadManifest, installSkills, installSkillsWithAiAgentSkills } from "../core/skills";
-import { loadAgentManifest, installAgents } from "../core/agents";
+import { loadAgentManifest, installAgents, syncPluginManifests } from "../core/agents";
 import { parseHostFlag, resolveHostTargets, VALID_HOST_SELECTORS } from "../core/hosts";
 import { invalidArgs, parseJsonInput, rejectControlChars } from "../core/errors";
 import { validatePublicUrl, fetchWithSizeCap } from "../core/url-validation";
@@ -414,6 +414,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     try {
       const agentManifest = await loadAgentManifest();
       agentsResult = await installAgents(agentManifest, flags.dryRun, agentTargetDirs);
+      await syncPluginManifests(resolvedHosts.hosts, flags.dryRun);
       if (isTTY() && !flags.json) {
         const total = agentsResult.installed.length;
         writeStderr(`  ${green("✓")} ${total} agents installed to ${agentTargetDirs.join(", ")}`);

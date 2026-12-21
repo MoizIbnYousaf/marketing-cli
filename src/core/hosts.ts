@@ -264,6 +264,9 @@ export type ResolveHostOptions = {
  * When two hosts resolve to the same realpath (e.g. `~/.agents/skills -> ~/.claude/skills`),
  * the second host is marked with `aliasedSkillsTo: "claude"` and omitted from `uniqueSkillDirs`
  * so installers perform exactly one write.
+ *
+ * Antigravity also reads `~/.agents/skills`, where Codex gets its skills. When both are
+ * targets, Antigravity shares that folder, so it does not list every skill twice.
  */
 export const resolveHostTargets = (
   selector: HostSelector = "auto",
@@ -271,8 +274,6 @@ export const resolveHostTargets = (
 ): ResolvedHostTargets => {
   const home = options.home ?? userHome();
   const env = options.env ?? process.env;
-  const antigravityMode = options.antigravityMode ?? "plugin";
-
   let ids: HostId[];
   if (selector === "all") {
     ids = [...VALID_HOST_IDS];
@@ -290,6 +291,8 @@ export const resolveHostTargets = (
   } else {
     ids = [selector];
   }
+
+  const antigravityMode = options.antigravityMode ?? (ids.includes("codex") ? "skills" : "plugin");
 
   const seenSkillReal = new Map<string, HostId>();
   const seenAgentReal = new Map<string, HostId>();

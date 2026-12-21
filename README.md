@@ -267,7 +267,7 @@ Hosts without standalone custom-agent directories use the concise skill-local pe
 |---|---|---|---|---|
 | `claude` | Claude Code | `~/.claude/skills` | `~/.claude/agents` | Supported (`.claude/settings.json` `SessionStart`) |
 | `codex` | Codex | `~/.agents/skills` | `~/.codex/agents` | Not supported (sync only) |
-| `antigravity` | Antigravity | `~/.gemini/config/plugins/marketing-cli/skills` (or `~/.agents/skills` in `skills` mode) | `~/.gemini/config/plugins/marketing-cli/agents` | Not supported (uses plugin manifest) |
+| `antigravity` | Antigravity | `~/.gemini/config/plugins/marketing-cli/skills`, or `~/.agents/skills` when Codex is a target too | `~/.gemini/config/plugins/marketing-cli/agents` | Not supported (uses plugin manifest) |
 | `cursor` | Cursor | `~/.cursor/skills` | `~/.cursor/agents` | Not supported (uses `.cursor-plugin/`) |
 | `opencode` | OpenCode | `~/.config/opencode/skills` | `~/.config/opencode/agents` | Not supported (uses `.opencode/plugins/`) |
 | `pi` | Pi | `~/.pi/agent/skills` | `~/.pi/agent/agents` | Not supported (uses `.pi/extensions/`) |
