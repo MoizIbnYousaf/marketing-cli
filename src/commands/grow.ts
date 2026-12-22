@@ -5,17 +5,16 @@ import { ok, type CommandHandler, type CommandResult, type CommandSchema, type G
 import { invalidArgs, ioError, parseJsonInput } from "../core/errors";
 import { isTTY } from "../core/output";
 import { appendLearning } from "../core/brand";
-import { lintText, loadClaimsBlacklist } from "../core/copy-lint";
 import { getSkill, resolveManifest } from "../core/skills";
 import { logRun } from "../core/run-log";
-import { validateCompletionWrites } from "../core/run-flags";
 import { localDate } from "../core/local-date";
-import { readFields } from "../core/growth/fields";
-import { GROW_ACTIONS, INPUTS, isGrowAction, type GrowAction } from "../core/growth/inputs";
-import { addMove, agreeMove, approveMove, dropMove, liveMove, liveMoves, madeMove, measureMove, moveFor, openMove } from "../core/growth/moves";
-import { nextStep, type NextStep } from "../core/growth/next";
+import { commandFor, GROW_ACTIONS, isGrowAction, type GrowAction } from "../core/growth/inputs";
+import { addMove, agreeMove, approveMove, dropMove, liveMove, liveMoves, madeMove, measureMove, moveFor, noteProgress, openMove, readFinished } from "../core/growth/moves";
+import { nextStep } from "../core/growth/next";
+import { checkFinished } from "../core/growth/proof";
 import { addReading, setFocus, setGoal } from "../core/growth/setup";
-import { GROWTH_FILE, GROWTH_PAGE, hashFiles, loadGrowth, saveGrowth } from "../core/growth/store";
+import type { NextStep } from "../core/growth/step";
+import { GROWTH_FILE, GROWTH_PAGE, hashFiles, loadGrowth, refreshPage, saveGrowth } from "../core/growth/store";
 import { paceOf, type Pace } from "../core/growth/sums";
 import { renderTerminal } from "../core/growth/terminal";
 import type { Growth, Outcome } from "../core/growth/types";
@@ -26,14 +25,15 @@ const ACTION_HELP: Readonly<Record<GrowAction, string>> = {
   focus: "Name the one stage that holds growth back, with the counts that show it",
   move: "Choose one move, with the number that means it worked and when to stop",
   agree: "Record the owner's yes to who it is for, what it says, and its proof",
-  made: "Record the finished files. Refuses missing files and copy with errors",
-  approve: "Record the owner's yes to the exact final files",
+  made: "Record the finished files and who read them. Refuses missing files, copy errors and customer counts outside the agreed proof",
+  approve: "Record the owner's yes to the exact final files. Checks the copy again",
   live: "Record that it went out. Refused when a file changed after the yes",
+  progress: "Save news about a move that is still out. No verdict yet",
   measure: "Record the result, and add what was learned to brand/learnings.md",
   drop: "Stop a move that is not worth finishing, and say why",
 };
 
-const TAKES_ID: readonly GrowAction[] = ["agree", "made", "approve", "live", "measure", "drop"];
+const TAKES_ID: readonly GrowAction[] = ["agree", "made", "approve", "live", "progress", "measure", "drop"];
 
 const actionSchema = (name: GrowAction): CommandSchema => ({
   name,
@@ -41,7 +41,7 @@ const actionSchema = (name: GrowAction): CommandSchema => ({
   flags: [],
   ...(TAKES_ID.includes(name) && { positional: { name: "move", description: "Move id. Leave out when only one move fits", required: false } }),
   output: { saved: "string: what was recorded", next: "NextStep: the step after this one", dryRun: "boolean" },
-  examples: [{ args: `mktg grow ${name} --input '${INPUTS[name]}' --json`, description: ACTION_HELP[name] }],
+  examples: [{ args: commandFor(name), description: ACTION_HELP[name] }],
 });
 
 export const schema: CommandSchema = {
@@ -55,7 +55,7 @@ export const schema: CommandSchema = {
     focus: "{stage, why, on} | null: the one thing holding growth back",
     now: "{id, name, state} | null: the move being made",
     waiting: "Array<{id, name, due}>: moves that are out and need time",
-    next: "{step, who, say, do, ask?, sums?, stages?, skills?, show?, move?, until?, command}: the one next step. who 'owner' means show them and wait",
+    next: "{step, who, say, do, ask?, sums?, stages?, skills?, show?, claims?, proof?, limits?, move?, until?, command}: the one next step. who 'owner' means show them and wait",
     files: "{data, page}: where this is saved",
   },
   examples: [
@@ -89,34 +89,6 @@ export const growView = (growth: Growth, today: string): GrowView => {
   };
 };
 
-const TEXT_FILE_RE = /\.(md|mdx|txt|html?)$/i;
-
-const numbersIn = (text: string): readonly string[] => (text.match(/\d[\d,.]*/g) ?? []).map((n) => n.replace(/[,.]+$/, "").replace(/,/g, ""));
-
-/** A count the owner agreed is proven may appear in the finished copy. */
-const isAgreedProof = (line: string, proof: string): boolean => {
-  const proven = new Set(numbersIn(proof));
-  const claimed = numbersIn(line);
-  return claimed.length > 0 && claimed.every((n) => proven.has(n));
-};
-
-/** Finished work must exist and pass the copy check before the owner reads it. */
-const checkFiles = async (cwd: string, files: readonly string[], proof: string): Promise<Outcome<readonly string[]>> => {
-  const real = await validateCompletionWrites(cwd, files);
-  if (!real.ok) return { ok: false, message: real.message.replace("Invalid --writes: ", "") };
-  const claims = await loadClaimsBlacklist(cwd);
-  const texts = await Promise.all(files.filter((f) => TEXT_FILE_RE.test(f)).map(async (f) => ({ file: f, text: await Bun.file(`${cwd}/${f}`).text() })));
-  const problems = texts.flatMap(({ file, text }) => {
-    const lines = text.split("\n");
-    return lintText(file, text, claims, { strict: true })
-      .filter((i) => i.severity === "error")
-      .filter((i) => i.rule !== "unsupported-claim" || !isAgreedProof(lines[i.line - 1] ?? "", proof))
-      .map((i) => (i.rule === "unsupported-claim" ? { ...i, message: `This count or result is not in the agreed proof ("${proof}"). Take it out, or agree the message again with its proof` } : i));
-  });
-  if (problems.length > 0) return { ok: false, message: problems.slice(0, 8).map((p) => `${p.file}:${p.line} ${p.message}`).join("; ") };
-  return { ok: true, value: files };
-};
-
 type Applied = Outcome<{ readonly growth: Growth; readonly saved: string; readonly after?: () => Promise<unknown> }>;
 
 const change = (result: Outcome<Growth>, saved: string): Applied => (result.ok ? { ok: true, value: { growth: result.value, saved } } : result);
@@ -135,20 +107,25 @@ const applyAction = async (action: GrowAction, id: string | undefined, raw: unkn
   const move = found.value;
   if (action === "agree") return change(agreeMove(growth, move, raw), `The message for '${move.id}' is agreed`);
   if (action === "made") {
-    const f = readFields(raw);
-    const files = f.list("files", "the finished files, from the project folder");
-    if (f.problems.length > 0) return { ok: false, message: f.problems.join("; ") };
-    const checked = await checkFiles(cwd, files, move.message!.proof);
+    const finished = readFinished(raw);
+    if (!finished.ok) return finished;
+    const { files, review } = finished.value;
+    const checked = await checkFinished(cwd, files, move.message!.proof);
     if (!checked.ok) return checked;
-    const record = { skill: move.skill ?? "cmo", timestamp: new Date().toISOString(), event: "completed", result: "success", writes: files, brandFilesChanged: [], note: `move ${move.id}` } as const;
-    return { ok: true, value: { growth: madeMove(growth, move, files), saved: `'${move.id}' is made and passed the copy check`, after: () => logRun(cwd, record) } };
+    const claims = checked.value.length;
+    const record = { skill: move.skill ?? "cmo", timestamp: new Date().toISOString(), event: "completed", result: "success", writes: files, brandFilesChanged: [], note: `move ${move.id}, read by ${review.by}` } as const;
+    return { ok: true, value: {
+      growth: madeMove(growth, move, finished.value, checked.value),
+      saved: `'${move.id}' is made and has no copy errors${claims > 0 ? `. ${claims} ${claims === 1 ? "line makes a claim" : "lines make claims"} the owner should judge` : ""}`,
+      after: () => logRun(cwd, record),
+    } };
   }
   if (action === "approve") {
-    const hashes = await hashFiles(cwd, move.files);
-    const missing = move.files.filter((file) => hashes[file] === undefined);
-    if (missing.length > 0) return { ok: false, message: `These files are gone: ${missing.join(", ")}` };
-    return change(approveMove(growth, move, raw, today, hashes), `'${move.id}' is approved`);
+    const checked = await checkFinished(cwd, move.files, move.message!.proof);
+    if (!checked.ok) return checked;
+    return change(approveMove(growth, move, raw, today, await hashFiles(cwd, move.files), checked.value), `'${move.id}' is approved`);
   }
+  if (action === "progress") return change(noteProgress(growth, move, raw, today), `The news about '${move.id}' is saved`);
   if (action === "live") return change(liveMove(growth, move, raw, today), `'${move.id}' is out`);
   const measured = measureMove(growth, move, raw, today);
   if (!measured.ok) return measured;
@@ -175,15 +152,24 @@ export const handler: CommandHandler<GrowView | GrowSaved> = async (args, flags)
   const [action, id] = args.filter((a) => !a.startsWith("--"));
   const loaded = await loadGrowth(flags.cwd);
   if (!loaded.ok) return ioError(GROWTH_FILE, loaded.message);
-  if (action === undefined) return showView(loaded.value, flags, today);
+  if (action === undefined) {
+    if (!flags.dryRun) await refreshPage(flags.cwd, loaded.value, today);
+    return showView(loaded.value, flags, today);
+  }
   if (!isGrowAction(action)) return invalidArgs(`Unknown step '${action}'`, [`Steps: ${GROW_ACTIONS.join(", ")}`, "Run mktg grow --json to see the next one"]);
-  const template = `mktg grow ${action} --input '${INPUTS[action]}' --json`;
+  const template = commandFor(action, id);
   if (!flags.jsonInput) return invalidArgs(`mktg grow ${action} needs --input`, [template]);
   const input = parseJsonInput<unknown>(flags.jsonInput);
   if (!input.ok) return invalidArgs(input.message, [template]);
   const applied = await applyAction(action, id, input.data, loaded.value, flags.cwd, today);
-  if (!applied.ok) return invalidArgs(applied.message, [template]);
-  const { growth, saved, after } = applied.value;
+  if (!applied.ok) {
+    const now = nextStep(loaded.value, today);
+    return applied.notNow
+      ? invalidArgs(`${applied.message}. The next step is ${now.step}`, [now.command ?? "mktg grow --json"])
+      : invalidArgs(applied.message, [template]);
+  }
+  const { growth, after } = applied.value;
+  const saved = flags.dryRun ? `Nothing was saved (dry run). It would say: ${applied.value.saved}` : applied.value.saved;
   if (!flags.dryRun) {
     const written = await saveGrowth(flags.cwd, growth, today);
     if (!written.ok) return ioError(GROWTH_FILE, written.message);

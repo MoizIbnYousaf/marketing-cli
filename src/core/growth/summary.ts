@@ -2,8 +2,9 @@
 // so every door gives the same next step as `mktg grow`.
 
 import { localDate } from "../local-date";
-import { nextStep, type NextStep } from "./next";
+import { nextStep } from "./next";
 import { loadGrowth, saveGrowth } from "./store";
+import type { NextStep } from "./step";
 import { paceOf } from "./sums";
 import type { Move } from "./types";
 
@@ -48,7 +49,7 @@ export const rememberSaidGoal = async (cwd: string, said: string): Promise<void>
   await saveGrowth(cwd, { ...loaded.value, saidGoal: said.trim().slice(0, 300) }, localDate());
 };
 
-/** What a skill needs to know to do its part of the current move. */
+/** What a skill needs to know to do its part of the current move. It outranks the skill's own habits. */
 export type MoveBrief = {
   readonly move: string;
   readonly goal: string;
@@ -58,6 +59,7 @@ export type MoveBrief = {
   readonly proof: string;
   readonly limits: string | null;
   readonly folder: string;
+  readonly rule: string;
   /** What earlier moves taught, newest first. */
   readonly lessons: readonly string[];
 };
@@ -87,6 +89,7 @@ export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBri
     proof,
     limits: business?.limits ?? null,
     folder: `marketing/${move.id}/`,
+    rule: "Where this skill names another folder, tone, length or score, this brief wins. The questions it answers are not asked again.",
     lessons: lessonsFrom(moves),
   };
 };

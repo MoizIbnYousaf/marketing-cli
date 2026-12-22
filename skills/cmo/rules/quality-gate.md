@@ -33,7 +33,7 @@ The checks in this file decide gates 1 and 2; an installed external skill is adv
 Answer yes or no for the full asset:
 1. **Hook:** Headline and first 3 sentences earn attention without throat-clearing?
 2. **Thesis:** One arguable claim within the first 150 words?
-3. **Promise:** At least 3 of: transformation, urgency, credibility, specificity, emotional pull?
+3. **Promise:** At least 3 of: transformation, urgency, credibility, specificity, emotional pull? Never at the cost of the owner's limits or tone.
 4. **Stakes:** Clear by paragraph 4 why it matters now or what ignoring it costs?
 
 Any "no" fails Gate 1 with one concrete rework note per failed item.

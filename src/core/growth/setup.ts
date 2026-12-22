@@ -12,8 +12,8 @@ const fail = (problems: readonly string[]): { ok: false; message: string } => ({
 export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Growth> => {
   const f = readFields(raw);
   const goal = {
-    outcome: f.text("outcome", "the result in one line, such as \"30 paying cafes by March 31\""),
-    metric: f.text("metric", "what the number counts, such as \"paying cafes\""),
+    outcome: f.text("outcome", "the result in one line, such as \"40 paying members by June 30\""),
+    metric: f.text("metric", "what the number counts, such as \"paying members\""),
     start: f.number("start", "where that number is today"),
     target: f.number("target", "where it should be"),
     by: f.date("by"),
@@ -28,7 +28,7 @@ export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Gr
     }
   }
   const business: Business = {
-    customers: f.text("customers", "who buys today and where they came from"),
+    customers: f.text("customers", "who buys today, where they came from, and what the last few did just before"),
     hoursPerWeek: f.number("hoursPerWeek", "hours the owner can give each week", { min: 0 }),
     monthlyBudget: f.number("monthlyBudget", "money available each month, 0 when there is none", { min: 0 }),
     limits: f.optionalText("limits"),
@@ -42,7 +42,7 @@ export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Gr
 };
 
 export const addReading = (growth: Growth, raw: unknown, today: string): Outcome<Growth> => {
-  if (!growth.goal) return { ok: false, message: "Set the goal first" };
+  if (!growth.goal) return { ok: false, message: "Set the goal first", notNow: true };
   const f = readFields(raw);
   const reading: Reading = {
     on: f.date("on", today),
@@ -51,7 +51,7 @@ export const addReading = (growth: Growth, raw: unknown, today: string): Outcome
     now: f.known("now", `${growth.goal.metric} today`),
     reach: f.known("reach", "how many people found the business"),
     act: f.known("act", "how many took the first step"),
-    buy: f.known("buy", "how many became customers"),
+    buy: f.known("buy", "how many new customers paid in those days, not all of them"),
     left: f.known("left", "how many customers left"),
     source: f.text("source", "where the numbers come from, such as \"Plausible and Stripe\" or \"the owner's count\""),
   };
@@ -66,7 +66,7 @@ export const addReading = (growth: Growth, raw: unknown, today: string): Outcome
 };
 
 export const setFocus = (growth: Growth, raw: unknown, today: string): Outcome<Growth> => {
-  if (!latestReading(growth)) return { ok: false, message: "Record the numbers first" };
+  if (!latestReading(growth)) return { ok: false, message: "Record the numbers first", notNow: true };
   const f = readFields(raw);
   const focus = {
     stage: f.choice("stage", STAGES),

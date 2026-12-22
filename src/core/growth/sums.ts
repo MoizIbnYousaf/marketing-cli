@@ -52,6 +52,7 @@ const step = (from: number | null, to: number | null, fromWord: string, toWord: 
   if (from === null || to === null) return null;
   const line = `${from} ${fromWord} led to ${to} ${toWord}`;
   if (from === 0) return `${line}.`;
+  if (to > from) return `${from} ${fromWord} and ${to} ${toWord}. There are more of the second, so they do not count the same people and give no rate.`;
   if (to < ENOUGH_TO_JUDGE) return `${line}. That is too few to judge the rate.`;
   return `${line}: about ${round((to / from) * 100)} in 100.`;
 };
@@ -60,6 +61,14 @@ const step = (from: number | null, to: number | null, fromWord: string, toWord: 
 export const countWord = (stage: Stage, { goal, business }: Growth): string => {
   const word = wordFor(stage, business);
   return stage === "buy" && word === goal?.metric ? `new ${word}` : word;
+};
+
+/** "about 1 more a week", or "about 1 more every 3 weeks" when it is slower than that. */
+const inPlainPace = (perWeek: number, more: string): string => {
+  const size = Math.abs(perWeek);
+  if (size === 0) return `no ${more}`;
+  if (size >= 0.75) return `about ${Math.round(size)} ${more} a week`;
+  return `about 1 ${more} every ${Math.round(1 / size)} weeks`;
 };
 
 /** Plain sentences an agent can say to the owner as they are. */
@@ -83,8 +92,9 @@ export const sumsOf = (growth: Growth, today: string): readonly string[] => {
   }
   if (goal && pace && !pace.reached && pace.neededPerWeek !== null) {
     const more = goal.target > goal.start ? "more" : "fewer";
-    const soFar = pace.soFarPerWeek === null ? "" : ` So far it has changed by ${pace.soFarPerWeek} a week.`;
-    lines.push(`${pace.now} ${goal.metric} now, and the goal is ${goal.target} by ${plainDate(goal.by, today)}. That needs ${Math.abs(pace.neededPerWeek)} ${more} a week.${soFar}`);
+    const rising = (pace.soFarPerWeek ?? 0) >= 0;
+    const soFar = pace.soFarPerWeek === null ? "" : ` So far it has been ${inPlainPace(pace.soFarPerWeek, rising ? "more" : "fewer")}.`;
+    lines.push(`${pace.now} ${goal.metric} now, and the goal is ${goal.target} by ${plainDate(goal.by, today)}. That needs ${inPlainPace(pace.neededPerWeek, more)}.${soFar}`);
   }
   return lines;
 };

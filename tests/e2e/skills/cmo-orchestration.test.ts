@@ -19,7 +19,7 @@
 import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { userHome } from "../../../src/core/user-home";
-import { NEXT_STEPS } from "../../../src/core/growth/next";
+import { NEXT_STEPS } from "../../../src/core/growth/step";
 import type { SkillsManifest } from "../../../src/types";
 
 const projectRoot = import.meta.dir.replace("/tests/e2e/skills", "");

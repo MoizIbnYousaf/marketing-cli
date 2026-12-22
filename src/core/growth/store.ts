@@ -62,6 +62,16 @@ const writeWhole = async (path: string, content: string): Promise<void> => {
   await rename(temporary, path);
 };
 
+/** Bring the page up to date when a file changed or a day passed. Projects without a goal get no page. */
+export const refreshPage = async (cwd: string, growth: Growth, today: string): Promise<void> => {
+  const data = sandboxPath(cwd, GROWTH_FILE);
+  const page = sandboxPath(cwd, GROWTH_PAGE);
+  if (!data.ok || !page.ok || !(await Bun.file(data.path).exists())) return;
+  const fresh = renderPage(growth, today);
+  const old = await Bun.file(page.path).text().catch(() => null);
+  if (old !== fresh) await writeWhole(page.path, fresh);
+};
+
 export const saveGrowth = async (cwd: string, growth: Growth, today: string): Promise<Outcome<true>> => {
   for (const file of [GROWTH_FILE, GROWTH_PAGE]) {
     const path = sandboxPath(cwd, file);

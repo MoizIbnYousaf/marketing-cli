@@ -39,7 +39,7 @@ export const schema: CommandSchema = {
     event: "'loaded' | 'completed' — what was logged: load events never imply work",
     result: "'success' | 'partial' | 'failed' | null — outcome with --complete; null on loads",
     writes: "string[] | null — validated files recorded with --complete; null on loads",
-    brief: "{move, goal, for, say, proof, limits, folder, lessons} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
+    brief: "{move, goal, for, say, proof, limits, folder, rule, lessons} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
     context: "object | null — with --with-context: {layer, files, tokenEstimate, budgetDropped, templatesSkipped}; null otherwise",
     priorRuns: "object — lastRun timestamp, lastEvent, runCount, and lastResult for this skill",
     learningAppended: "string | null — the table row appended to learnings.md, or null if --learning not provided",
@@ -73,6 +73,16 @@ type RunResult = {
   readonly brief: MoveBrief | null;
   readonly priorRuns: PriorRunContext;
   readonly learningAppended: string | null;
+};
+
+/** The agreed message carries what a move needs, so a blank brand file is no reason to stop. */
+const withoutBrandFiles = (status: PrerequisiteStatus): PrerequisiteStatus => {
+  const { skills, envs, tools, catalogs } = status.missing;
+  return {
+    satisfied: [skills, envs, tools, catalogs].every((list) => (list?.length ?? 0) === 0),
+    missing: { ...status.missing, brandFiles: [] },
+    remediation: status.remediation.filter((line) => !/^(?:Run \/\S+ to (?:create|populate) |(?:Create|Populate) brand\/)/.test(line)),
+  };
 };
 
 export const handler: CommandHandler<RunResult> = async (args, flags) => {
@@ -251,17 +261,18 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
     });
   }
 
+  const brief = withContext ? await briefForSkill(flags.cwd, resolved.name) : null;
   const result: RunResult = {
     skill: resolved.name,
     // The agent has just done the work: sending 10 to 16 KB again tells it nothing.
     content: wantComplete && !args.includes("--with-skill") ? null : content,
-    prerequisites,
+    prerequisites: brief ? withoutBrandFiles(prerequisites) : prerequisites,
     loggedAt: flags.dryRun ? null : now,
     event,
     result: outcome,
     writes: wantComplete ? validatedWrites : null,
     context,
-    brief: withContext ? await briefForSkill(flags.cwd, resolved.name) : null,
+    brief,
     priorRuns,
     learningAppended,
   };

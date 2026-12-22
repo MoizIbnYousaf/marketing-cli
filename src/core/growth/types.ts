@@ -73,7 +73,12 @@ export type Move = {
   readonly name: string;
   readonly stage: Stage;
   readonly why: string;
+  /** The other moves weighed, and why each lost. */
+  readonly ruledOut: string;
   readonly skill: string | null;
+  /** Who sends, posts or does it once it is approved. */
+  readonly doneBy: "owner" | "agent";
+  /** The owner's time. */
   readonly minutes: number;
   /** Money it takes, in the owner's currency. */
   readonly cost: number;
@@ -84,10 +89,16 @@ export type Move = {
   readonly message: Message | null;
   readonly agreedBy: string | null;
   readonly files: readonly string[];
+  /** Whoever read the work without having written it, and what they found. */
+  readonly review: { readonly by: string; readonly found: string } | null;
+  /** Lines of the finished work that make a claim no rule can judge. The owner sees them beside the proof. */
+  readonly claims: readonly string[];
   /** Files edited after the owner's yes. Worked out on every read, so an undone edit keeps the yes. */
   readonly changed: readonly string[];
   readonly approved: { readonly by: string; readonly on: string; readonly hashes: Readonly<Record<string, string>> } | null;
   readonly live: { readonly on: string; readonly where: string } | null;
+  /** News before the date. It is not a verdict. */
+  readonly soFar: { readonly on: string; readonly got: number | null; readonly count: number; readonly note: string } | null;
   readonly result: Result | null;
   readonly droppedBecause: string | null;
 };
@@ -113,4 +124,9 @@ export const EMPTY_GROWTH: Growth = {
   moves: [],
 };
 
-export type Outcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string };
+export type Outcome<T> = { readonly ok: true; readonly value: T } | {
+  readonly ok: false;
+  readonly message: string;
+  /** True when the input is fine and it is this step's turn that has not come, or has passed. */
+  readonly notNow?: boolean;
+};

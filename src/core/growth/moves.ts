@@ -12,9 +12,14 @@ export const openMove = (growth: Growth): Move | null => growth.moves.find((m) =
 export const liveMoves = (growth: Growth): readonly Move[] => growth.moves.filter((m) => m.state === "live");
 
 const fail = (message: string): { ok: false; message: string } => ({ ok: false, message });
+const notNow = (message: string): { ok: false; message: string; notNow: true } => ({ ok: false, message, notNow: true });
 
+const FILLER = new Set(["a", "an", "the", "with", "for", "to", "of", "and", "in", "on", "at", "our", "your"]);
+const ID_WORDS = 4;
+
+/** "Visit 10 nearby cafes with a one-page sheet" becomes visit-10-nearby-cafes: short enough to type. */
 const slug = (name: string): string =>
-  name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "") || "move";
+  name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !FILLER.has(w)).slice(0, ID_WORDS).join("-").slice(0, 48) || "move";
 
 const freshId = (growth: Growth, name: string): string => {
   const base = slug(name);
@@ -39,6 +44,7 @@ const STARTS_FROM = {
   made: ["agreed", "made", "approved"],
   approve: ["made"],
   live: ["approved"],
+  progress: ["live"],
   measure: ["live"],
 } as const satisfies Record<string, readonly MoveState[]>;
 
@@ -47,7 +53,7 @@ export type MoveStep = keyof typeof STARTS_FROM;
 const wrongState = (move: Move, step: MoveStep): string =>
   move.changed.length > 0 && step === "live"
     ? `${move.changed.join(", ")} changed after the owner said yes to '${move.id}'. Do not publish it. Show them the new version and save their yes with mktg grow approve`
-    : `'${move.id}' is ${move.state}; this step needs a move that is ${STARTS_FROM[step].join(" or ")}. Run mktg grow --json for its next step`;
+    : `'${move.id}' is ${move.state}; this step needs a move that is ${STARTS_FROM[step].join(" or ")}`;
 
 /** Find the move a step applies to. The id is optional when only one fits. */
 export const moveFor = (growth: Growth, step: MoveStep, id: string | undefined): Outcome<Move> => {
@@ -55,22 +61,33 @@ export const moveFor = (growth: Growth, step: MoveStep, id: string | undefined):
   if (id !== undefined) {
     const move = growth.moves.find((m) => m.id === id);
     if (!move) return fail(`No move called '${id}'. Moves: ${growth.moves.map((m) => m.id).join(", ") || "none yet"}`);
-    if (!states.includes(move.state)) return fail(wrongState(move, step));
+    if (!states.includes(move.state)) return notNow(wrongState(move, step));
     return { ok: true, value: move };
   }
   const fits = growth.moves.filter((m) => states.includes(m.state));
   if (fits.length === 1) return { ok: true, value: fits[0]! };
   if (fits.length === 0) {
     const open = openMove(growth);
-    return fail(open ? wrongState(open, step) : `No move is ${states[0]} yet. Run mktg grow --json for the next step`);
+    return notNow(open ? wrongState(open, step) : `No move is ${states[0]} yet`);
   }
   return fail(`More than one move is ${states[0]}. Name one: ${fits.map((m) => m.id).join(", ")}`);
 };
 
+/** What a move holds before its files exist, and again when its message changes. */
+const NOTHING_MADE = { files: [], review: null, claims: [], changed: [], approved: null } as const;
+
+/** Hours are a budget too: what the owner can give between now and the result. */
+const tooLong = (move: Move, hoursPerWeek: number, today: string): string | null => {
+  const hours = hoursPerWeek * Math.max(1, Math.ceil(daysBetween(today, move.expect.by) / 7));
+  return move.minutes > hours * 60
+    ? `it takes the owner ${Math.round(move.minutes / 6) / 10} hours and they have ${hours} before ${move.expect.by}, at ${hoursPerWeek} a week; choose a smaller move`
+    : null;
+};
+
 export const addMove = (growth: Growth, raw: unknown, today: string, skillExists: (name: string) => boolean): Outcome<Growth> => {
-  if (!growth.goal || !growth.focus) return fail("Set the goal, the numbers and the focus first");
+  if (!growth.goal || !growth.focus) return notNow("Set the goal, the numbers and the focus first");
   const open = openMove(growth);
-  if (open) return fail(`Finish or drop '${open.id}' first. One move is made at a time`);
+  if (open) return notNow(`Finish or drop '${open.id}' first. One move is made at a time`);
   const f = readFields(raw);
   const e = f.object("expect", "what should change, from which number, to which number, by when");
   const move: Move = {
@@ -78,8 +95,10 @@ export const addMove = (growth: Growth, raw: unknown, today: string, skillExists
     name: f.text("name", "the move in a few words"),
     stage: growth.focus.stage,
     why: f.text("why", "the evidence that this move fixes the focus"),
+    ruledOut: f.text("ruledOut", "the other moves you weighed, and why each lost"),
     skill: f.optionalText("skill"),
-    minutes: f.number("minutes", "the owner's time it takes", { min: 0 }),
+    doneBy: f.choice("doneBy", ["owner", "agent"]),
+    minutes: f.number("minutes", "the owner's time it takes, in minutes", { min: 0 }),
     cost: f.has("cost") ? f.number("cost", "the money it takes", { min: 0 }) : 0,
     expect: {
       what: e.text("what", "the thing you will count"),
@@ -92,10 +111,9 @@ export const addMove = (growth: Growth, raw: unknown, today: string, skillExists
     addedOn: today,
     message: null,
     agreedBy: null,
-    files: [],
-    changed: [],
-    approved: null,
+    ...NOTHING_MADE,
     live: null,
+    soFar: null,
     result: null,
     droppedBecause: null,
   };
@@ -105,6 +123,9 @@ export const addMove = (growth: Growth, raw: unknown, today: string, skillExists
   if (problems.length === 0 && move.cost > budget) problems.push(`it costs ${move.cost} and the owner has ${budget} a month; choose a cheaper move, or ask them and set the goal again with the new budget`);
   if (problems.length === 0 && move.expect.from === move.expect.to) problems.push("expect.to must differ from expect.from");
   if (problems.length === 0 && daysBetween(today, move.expect.by) < 1) problems.push("expect.by must be in the future");
+  if (problems.length === 0 && daysBetween(growth.goal.by, move.expect.by) > 0) problems.push(`expect.by is after the goal's own date, ${growth.goal.by}; choose a move that shows a result sooner`);
+  const long = problems.length === 0 ? tooLong(move, growth.business?.hoursPerWeek ?? 0, today) : null;
+  if (long) problems.push(long);
   if (problems.length > 0) return fail(problems.join("; "));
   return { ok: true, value: { ...growth, moves: [...growth.moves, { ...move, id: freshId(growth, move.name) }] } };
 };
@@ -116,19 +137,32 @@ export const agreeMove = (growth: Growth, move: Move, raw: unknown): Outcome<Gro
     say: f.text("say", "the one thing it says"),
     proof: f.text("proof", "what shows it is true, or \"none yet\""),
   };
-  const agreedBy = f.text("agreedBy", "the name of the person who said yes");
+  const agreedBy = f.person("agreedBy", "the person who said yes");
   if (f.problems.length > 0) return fail(f.problems.join("; "));
-  return { ok: true, value: replace(growth, { ...move, state: "agreed", message, agreedBy, files: [], changed: [], approved: null }) };
+  return { ok: true, value: replace(growth, { ...move, state: "agreed", message, agreedBy, ...NOTHING_MADE }) };
 };
 
-export const madeMove = (growth: Growth, move: Move, files: readonly string[]): Growth =>
-  replace(growth, { ...move, state: "made", files, changed: [], approved: null });
+export type Finished = { readonly files: readonly string[]; readonly review: NonNullable<Move["review"]> };
 
-export const approveMove = (growth: Growth, move: Move, raw: unknown, today: string, hashes: Record<string, string>): Outcome<Growth> => {
+export const readFinished = (raw: unknown): Outcome<Finished> => {
   const f = readFields(raw);
-  const by = f.text("approvedBy", "the name of the person who read the final text and said yes");
+  const files = f.list("files", "the finished files, from the project folder");
+  const r = f.object("review", "who read it that did not write it, and what they found");
+  const review = {
+    by: r.text("by", "who read it: a new agent given only the file and the agreed message, or a person"),
+    found: r.text("found", "what they checked against the proof and the owner's limits, and what was fixed"),
+  };
+  return f.problems.length > 0 ? fail(f.problems.join("; ")) : { ok: true, value: { files, review } };
+};
+
+export const madeMove = (growth: Growth, move: Move, finished: Finished, claims: readonly string[]): Growth =>
+  replace(growth, { ...move, ...NOTHING_MADE, ...finished, claims, state: "made" });
+
+export const approveMove = (growth: Growth, move: Move, raw: unknown, today: string, hashes: Record<string, string>, claims: readonly string[]): Outcome<Growth> => {
+  const f = readFields(raw);
+  const by = f.person("approvedBy", "the person who read the final text and said yes");
   if (f.problems.length > 0) return fail(f.problems.join("; "));
-  return { ok: true, value: replace(growth, { ...move, state: "approved", changed: [], approved: { by, on: today, hashes } }) };
+  return { ok: true, value: replace(growth, { ...move, state: "approved", claims, changed: [], approved: { by, on: today, hashes } }) };
 };
 
 /** Files that are not what the owner said yes to: edited or missing since. */
@@ -141,7 +175,7 @@ export const reopenMove = (growth: Growth, move: Move, changed: readonly string[
 
 export const liveMove = (growth: Growth, move: Move, raw: unknown, today: string): Outcome<Growth> => {
   const f = readFields(raw);
-  const live = { on: f.date("on", today), where: f.text("where", "the link, or the place it happened, such as \"6 cafes visited\"") };
+  const live = { on: f.date("on", today), where: f.text("where", "the link, or the place it happened, such as \"handed out at the Saturday market\"") };
   const by = f.date("by", move.expect.by);
   if (f.problems.length > 0) return fail(f.problems.join("; "));
   if (daysBetween(live.on, today) < 0) return fail("on cannot be in the future; record it once it has happened");
@@ -154,10 +188,26 @@ export const liveMove = (growth: Growth, move: Move, raw: unknown, today: string
 export const minutesUsedThisWeek = (growth: Growth, today: string): number =>
   growth.moves.filter((m) => m.live && daysBetween(m.live.on, today) < 7).reduce((sum, m) => sum + m.minutes, 0);
 
+/** News while a move is still out. It changes nothing but what everyone can see. */
+export const noteProgress = (growth: Growth, move: Move, raw: unknown, today: string): Outcome<Growth> => {
+  const f = readFields(raw);
+  const soFar = {
+    on: today,
+    got: f.known("got", `${move.expect.what} so far`),
+    count: f.number("count", "how many tries that is from, such as visits, calls or people reached", { min: 0 }),
+    note: f.text("note", "what has happened so far"),
+  };
+  return f.problems.length > 0 ? fail(f.problems.join("; ")) : { ok: true, value: replace(growth, { ...move, soFar }) };
+};
+
+/** Its date has come, or the number that means it worked is already in. */
+export const isDue = (move: Move, today: string): boolean =>
+  daysBetween(move.expect.by, today) >= 0 || (move.soFar?.got != null && isReached(move.expect.from, move.expect.to, move.soFar.got));
+
 export const measureMove = (growth: Growth, move: Move, raw: unknown, today: string): Outcome<{ growth: Growth; result: Result }> => {
   const f = readFields(raw);
   const got = f.known("got", `${move.expect.what}, counted the same way as before`);
-  const count = f.number("count", "how many events the result rests on", { min: 0 });
+  const count = f.number("count", "how many tries that is from, such as visits, calls or people reached", { min: 0 });
   const result: Result = {
     on: today,
     got,
@@ -168,7 +218,11 @@ export const measureMove = (growth: Growth, move: Move, raw: unknown, today: str
     learned: f.text("learned", "one instruction the next piece of work can follow"),
     then: f.choice("then", ["keep", "change", "stop"]),
   };
+  const endEarly = f.optionalText("endEarly");
   if (f.problems.length > 0) return fail(f.problems.join("; "));
+  if (result.verdict !== "worked" && daysBetween(today, move.expect.by) > 0 && !endEarly) {
+    return fail(`the result is due ${move.expect.by}, so it is too early to say it fell short. Save the news with mktg grow progress ${move.id}, or add "endEarly" with the reason when it really is over (${move.stopIf})`);
+  }
   // A result can move the bottleneck, so the focus is always chosen again.
   return { ok: true, value: { growth: { ...replace(growth, { ...move, state: "measured", result }), focus: null }, result } };
 };
