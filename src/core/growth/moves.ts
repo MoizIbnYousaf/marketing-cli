@@ -30,29 +30,41 @@ const replace = (growth: Growth, move: Move): Growth => ({
   moves: growth.moves.map((m) => (m.id === move.id ? move : m)),
 });
 
-const NEEDED: Readonly<Record<string, MoveState>> = { agree: "chosen", made: "agreed", approve: "made", live: "approved", measure: "live" };
+/**
+ * The states each step may start from. Going back is allowed: a message can be
+ * agreed again and files made again. Going ahead without a yes is not.
+ */
+const STARTS_FROM = {
+  agree: ["chosen", "agreed", "made", "approved"],
+  made: ["agreed", "made", "approved"],
+  approve: ["made"],
+  live: ["approved"],
+  measure: ["live"],
+} as const satisfies Record<string, readonly MoveState[]>;
 
-const wrongState = (move: Move, state: MoveState): string =>
-  move.changed.length > 0 && state === "approved"
+export type MoveStep = keyof typeof STARTS_FROM;
+
+const wrongState = (move: Move, step: MoveStep): string =>
+  move.changed.length > 0 && step === "live"
     ? `${move.changed.join(", ")} changed after the owner said yes to '${move.id}'. Do not publish it. Show them the new version and save their yes with mktg grow approve`
-    : `'${move.id}' is ${move.state}; this step needs a move that is ${state}. Run mktg grow --json for its next step`;
+    : `'${move.id}' is ${move.state}; this step needs a move that is ${STARTS_FROM[step].join(" or ")}. Run mktg grow --json for its next step`;
 
 /** Find the move a step applies to. The id is optional when only one fits. */
-export const moveFor = (growth: Growth, step: keyof typeof NEEDED, id: string | undefined): Outcome<Move> => {
-  const state = NEEDED[step]!;
+export const moveFor = (growth: Growth, step: MoveStep, id: string | undefined): Outcome<Move> => {
+  const states: readonly MoveState[] = STARTS_FROM[step];
   if (id !== undefined) {
     const move = growth.moves.find((m) => m.id === id);
     if (!move) return fail(`No move called '${id}'. Moves: ${growth.moves.map((m) => m.id).join(", ") || "none yet"}`);
-    if (move.state !== state) return fail(wrongState(move, state));
+    if (!states.includes(move.state)) return fail(wrongState(move, step));
     return { ok: true, value: move };
   }
-  const fits = growth.moves.filter((m) => m.state === state);
+  const fits = growth.moves.filter((m) => states.includes(m.state));
   if (fits.length === 1) return { ok: true, value: fits[0]! };
   if (fits.length === 0) {
     const open = openMove(growth);
-    return fail(open ? wrongState(open, state) : `No move is ${state} yet. Run mktg grow --json for the next step`);
+    return fail(open ? wrongState(open, step) : `No move is ${states[0]} yet. Run mktg grow --json for the next step`);
   }
-  return fail(`More than one move is ${state}. Name one: ${fits.map((m) => m.id).join(", ")}`);
+  return fail(`More than one move is ${states[0]}. Name one: ${fits.map((m) => m.id).join(", ")}`);
 };
 
 export const addMove = (growth: Growth, raw: unknown, today: string, skillExists: (name: string) => boolean): Outcome<Growth> => {
@@ -106,7 +118,7 @@ export const agreeMove = (growth: Growth, move: Move, raw: unknown): Outcome<Gro
   };
   const agreedBy = f.text("agreedBy", "the name of the person who said yes");
   if (f.problems.length > 0) return fail(f.problems.join("; "));
-  return { ok: true, value: replace(growth, { ...move, state: "agreed", message, agreedBy }) };
+  return { ok: true, value: replace(growth, { ...move, state: "agreed", message, agreedBy, files: [], changed: [], approved: null }) };
 };
 
 export const madeMove = (growth: Growth, move: Move, files: readonly string[]): Growth =>

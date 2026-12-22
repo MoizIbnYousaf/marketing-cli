@@ -57,7 +57,7 @@ Public numbers that move with growth and are dated:
 | Counter | Where |
 |---|---|
 | Review count and velocity | `teardown.mjs reviews` for the App Store; G2, Capterra, Trustpilot, and Google Play exports through `reviews --from`. Sudden spikes usually mean a review campaign, which is a move |
-| App store rank and ratings | App Store and Google Play history (see **aso**) |
+| App store rank and ratings | App Store and Google Play history |
 | Developer adoption | `teardown.mjs adoption --npm <pkg> --pypi <pkg> --github <owner/repo>`: monthly downloads and star history (stars need `GITHUB_TOKEN`). Docker pulls and contributors by hand |
 | Browser extensions | Chrome Web Store user counts (Wayback has old counts) |
 | Community size | Discord and Slack member counts on invite pages, subreddit subscribers, forum member counts |
@@ -75,4 +75,4 @@ Add a counter to the timeline when it has dates. A review spike, a marketplace l
 - **What their chat bot and sales team say** about competitors (from stage 3).
 - **Which partners they co-market with:** integration pages, joint webinars, partner directories.
 
-Use this in the gap stage: if they're targeting the user directly, plays should include the user's own comparison pages (see **competitors**).
+Use this in the gap stage: if they're targeting the user directly, plays should include the user's own comparison pages (see **competitor-alternatives**).

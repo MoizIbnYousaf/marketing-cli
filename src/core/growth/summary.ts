@@ -1,7 +1,7 @@
 // mktg growth: the short answer that status, plan and the home screen share,
 // so every door gives the same next step as `mktg grow`.
 
-import { localDate } from "./dates";
+import { localDate } from "../local-date";
 import { nextStep, type NextStep } from "./next";
 import { loadGrowth, saveGrowth } from "./store";
 import { paceOf } from "./sums";

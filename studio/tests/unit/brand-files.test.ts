@@ -160,8 +160,8 @@ describe("computeFreshness", () => {
 
   test("stale content past window", () => {
     const long = "# Voice\n" + "x".repeat(2_000);
-    // voice-profile window is 90d (aligned to CLI manifest); use 91d so this
-    // stays past the window even if the constant moves within reason.
+    // voice-profile window is 30d (BRAND_REVIEW_DAYS in the CLI's src/types.ts);
+    // 91d stays past it even if the number moves within reason.
     const f = computeFreshness("voice-profile.md", long, now - 91 * 86_400_000, now);
     expect(f.freshness).toBe("stale");
   });

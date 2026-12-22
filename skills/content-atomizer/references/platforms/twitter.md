@@ -86,7 +86,7 @@ Unpopular opinion:
 
 [Contrarian statement]
 
-Here's why: [One-line reasoning]
+[One-line reasoning]
 ```
 
 **The Question Tweet:**

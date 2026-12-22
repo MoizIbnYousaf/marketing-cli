@@ -9,7 +9,7 @@ import { handler as grow, type GrowView } from "../src/commands/grow";
 import { handler as init } from "../src/commands/init";
 import { handler as plan } from "../src/commands/plan";
 import { handler as status } from "../src/commands/status";
-import { addDays, localDate, plainDate } from "../src/core/growth/dates";
+import { addDays, plainDate } from "../src/core/growth/dates";
 import { GROW_ACTIONS, INPUTS } from "../src/core/growth/inputs";
 import { nextStep, type NextStep } from "../src/core/growth/next";
 import { renderPage } from "../src/core/growth/page";
@@ -17,6 +17,7 @@ import { STAGE_GUIDE } from "../src/core/growth/stages";
 import { latestReading, sumsOf } from "../src/core/growth/sums";
 import { renderTerminal } from "../src/core/growth/terminal";
 import { EMPTY_GROWTH, STAGES, type Growth } from "../src/core/growth/types";
+import { localDate } from "../src/core/local-date";
 import { loadManifest } from "../src/core/skills";
 import { routePrompt } from "../src/core/skill-router";
 import type { CommandResult } from "../src/types";
@@ -131,6 +132,18 @@ describe("the loop", () => {
   });
 });
 
+describe("going back", () => {
+  test("new files or a new message need a new yes", async () => {
+    await upTo("live");
+    put(FILE, "The owner's own words.\n");
+    expect((await save(["made"], { files: [FILE] })).next.step).toBe("approve");
+    await save(["approve"], { approvedBy: "the founder" });
+    expect((await save(["agree"], { ...MESSAGE, say: "Something else" })).next.step).toBe("make");
+    expect(stored().moves[0]).toMatchObject({ state: "agreed", files: [], approved: null });
+    expect(await refusal(["approve"], { approvedBy: "the founder" })).toContain("needs a move that is made");
+  });
+});
+
 describe("what it refuses", () => {
   test("skipping a step, and one move on top of another", async () => {
     expect(await refusal(["move"], MOVE)).toContain("first");
@@ -159,6 +172,14 @@ describe("what it refuses", () => {
     put(FILE, `A tool ${EM_DASH} it reads invoices.\n`);
     expect(await refusal(["made"], { files: [FILE] })).toContain("em dash");
     expect(stored().moves[0]!.state).toBe("agreed");
+  });
+
+  test("a count that is not in the agreed proof, while an agreed one passes", async () => {
+    await upTo("made");
+    put(FILE, "Trusted by 5,000 customers.\n");
+    expect(await refusal(["made"], { files: [FILE] })).toContain("not in the agreed proof");
+    put(FILE, "Trusted by 14 cafes.\n");
+    expect((await save(["made"], { files: [FILE] })).next.step).toBe("approve");
   });
 
   test("publishing words that changed after the yes", async () => {

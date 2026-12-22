@@ -9,7 +9,7 @@ import { lintText, loadClaimsBlacklist } from "../core/copy-lint";
 import { getSkill, resolveManifest } from "../core/skills";
 import { logRun } from "../core/run-log";
 import { validateCompletionWrites } from "../core/run-flags";
-import { localDate } from "../core/growth/dates";
+import { localDate } from "../core/local-date";
 import { readFields } from "../core/growth/fields";
 import { GROW_ACTIONS, INPUTS, isGrowAction, type GrowAction } from "../core/growth/inputs";
 import { addMove, agreeMove, approveMove, dropMove, liveMove, liveMoves, madeMove, measureMove, moveFor, openMove } from "../core/growth/moves";
@@ -91,13 +91,28 @@ export const growView = (growth: Growth, today: string): GrowView => {
 
 const TEXT_FILE_RE = /\.(md|mdx|txt|html?)$/i;
 
+const numbersIn = (text: string): readonly string[] => (text.match(/\d[\d,.]*/g) ?? []).map((n) => n.replace(/[,.]+$/, "").replace(/,/g, ""));
+
+/** A count the owner agreed is proven may appear in the finished copy. */
+const isAgreedProof = (line: string, proof: string): boolean => {
+  const proven = new Set(numbersIn(proof));
+  const claimed = numbersIn(line);
+  return claimed.length > 0 && claimed.every((n) => proven.has(n));
+};
+
 /** Finished work must exist and pass the copy check before the owner reads it. */
-const checkFiles = async (cwd: string, files: readonly string[]): Promise<Outcome<readonly string[]>> => {
+const checkFiles = async (cwd: string, files: readonly string[], proof: string): Promise<Outcome<readonly string[]>> => {
   const real = await validateCompletionWrites(cwd, files);
   if (!real.ok) return { ok: false, message: real.message.replace("Invalid --writes: ", "") };
   const claims = await loadClaimsBlacklist(cwd);
   const texts = await Promise.all(files.filter((f) => TEXT_FILE_RE.test(f)).map(async (f) => ({ file: f, text: await Bun.file(`${cwd}/${f}`).text() })));
-  const problems = texts.flatMap(({ file, text }) => lintText(file, text, claims, { strict: true }).filter((i) => i.severity === "error"));
+  const problems = texts.flatMap(({ file, text }) => {
+    const lines = text.split("\n");
+    return lintText(file, text, claims, { strict: true })
+      .filter((i) => i.severity === "error")
+      .filter((i) => i.rule !== "unsupported-claim" || !isAgreedProof(lines[i.line - 1] ?? "", proof))
+      .map((i) => (i.rule === "unsupported-claim" ? { ...i, message: `This count or result is not in the agreed proof ("${proof}"). Take it out, or agree the message again with its proof` } : i));
+  });
   if (problems.length > 0) return { ok: false, message: problems.slice(0, 8).map((p) => `${p.file}:${p.line} ${p.message}`).join("; ") };
   return { ok: true, value: files };
 };
@@ -123,7 +138,7 @@ const applyAction = async (action: GrowAction, id: string | undefined, raw: unkn
     const f = readFields(raw);
     const files = f.list("files", "the finished files, from the project folder");
     if (f.problems.length > 0) return { ok: false, message: f.problems.join("; ") };
-    const checked = await checkFiles(cwd, files);
+    const checked = await checkFiles(cwd, files, move.message!.proof);
     if (!checked.ok) return checked;
     const record = { skill: move.skill ?? "cmo", timestamp: new Date().toISOString(), event: "completed", result: "success", writes: files, brandFilesChanged: [], note: `move ${move.id}` } as const;
     return { ok: true, value: { growth: madeMove(growth, move, files), saved: `'${move.id}' is made and passed the copy check`, after: () => logRun(cwd, record) } };

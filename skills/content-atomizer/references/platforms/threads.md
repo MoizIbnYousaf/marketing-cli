@@ -52,7 +52,7 @@ Post 4: Bottom line: [takeaway]
 ```
 [Reshare someone else's post]
 
-This is underrated. Here's why:
+This is underrated.
 [Your take in 2-3 sentences]
 ```
 

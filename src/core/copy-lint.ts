@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { emptyWords, hasNumericClaim, hasProofClaim } from "./claim-lint";
 
 export type LintIssue = {
   readonly file: string;
@@ -8,7 +9,9 @@ export type LintIssue = {
     | "em-dash"
     | "unresolved-markers"
     | "claims-blacklist"
+    | "unsupported-claim"
     | "unattributed-numeric-claims"
+    | "empty-words"
     | "draft-prefix-integrity"
     | "near-duplicate-sentences"
     | "meta-commentary-leak";
@@ -18,7 +21,6 @@ export type LintIssue = {
 };
 
 const UNRESOLVED_RE = /\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}|\b(?:TBD|TODO)\b/g;
-const NUMERIC_CLAIM_RE = /\b\d+(?:\.\d+)?%|\$\d[\d,.]*(?:\s*(?:k|m|b|million|billion))?\b|\b\d+(?:\.\d+)?x\b/i;
 const ATTRIBUTION_RE = /\[(?:Documented|Observed|Inferred|Calculated|Modeled|Reported|E-\d+|TO FILL OUT)\]|https?:\/\/|\S+\.(?:md|json|csv|pdf)\b|\bE-\d{3,}\b/i;
 const META_COMMENTARY_RE = /\b(?:as requested in the prompt|i could not find|based on the brand guidelines provided|as an ai(?: language model)?|here is (?:your|the) revised draft|per your prompt instructions)\b/i;
 
@@ -129,13 +131,37 @@ export function lintText(
       }
     }
 
-    if (!trimmed.startsWith("#") && !trimmed.startsWith("```") && NUMERIC_CLAIM_RE.test(line) && !ATTRIBUTION_RE.test(line)) {
+    // Headings count here: a headline is where "Trusted by 5,000 cafes" goes.
+    const sourced = ATTRIBUTION_RE.test(line);
+    if (!sourced && !trimmed.startsWith("```") && hasProofClaim(line)) {
+      issues.push({
+        file,
+        line: lineNo,
+        rule: "unsupported-claim",
+        severity: "error",
+        message:
+          "Customer count or result with no source. Add the source on this line (URL, file, E-### or an epistemic tag) or remove the claim",
+        snippet: trimmed.slice(0, 120),
+      });
+    } else if (!sourced && !trimmed.startsWith("#") && !trimmed.startsWith("```") && hasNumericClaim(line)) {
       issues.push({
         file,
         line: lineNo,
         rule: "unattributed-numeric-claims",
         severity: "warn",
         message: "Numeric claim lacks inline attribution (citation, path, URL, E-###, or epistemic tag)",
+        snippet: trimmed.slice(0, 120),
+      });
+    }
+
+    const empty = emptyWords(line);
+    if (empty.length > 0) {
+      issues.push({
+        file,
+        line: lineNo,
+        rule: "empty-words",
+        severity: "warn",
+        message: `Says nothing, cut or replace: ${empty.join(", ")}`,
         snippet: trimmed.slice(0, 120),
       });
     }

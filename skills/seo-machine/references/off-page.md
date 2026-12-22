@@ -115,7 +115,7 @@ Add 2-4 off-page phases near the end of the tracker:
 ## What this skill explicitly does NOT do
 
 - **Auto-submit anything.** Submission flows often need real human review (G2 needs a screenshot + URL + verification email; Product Hunt needs a launch coordinator).
-- **Generate outreach emails.** Use the `cold-email` skill for that.
+- **Generate outreach emails.** Use the `direct-response-copy` skill for that.
 - **Track ongoing referring-domain growth.** That's a weekly checking-in task the user owns; the skill just provides the initial target list.
 
 ## Honest caveats

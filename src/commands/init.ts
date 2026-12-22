@@ -2,24 +2,23 @@
 // Non-TTY never prompts. Agent-first.
 
 import { join } from "node:path";
-import { ok, type CommandHandler, type CommandResult, type CommandSchema, type BrandFile } from "../types";
+import { ok, type CommandHandler, type CommandResult, type CommandSchema } from "../types";
 import { scaffoldBrand } from "../core/brand";
 import { loadManifest, installSkills, installSkillsWithAiAgentSkills } from "../core/skills";
 import { loadAgentManifest, installAgents, syncPluginManifests } from "../core/agents";
 import { parseHostFlag, resolveHostTargets, VALID_HOST_SELECTORS } from "../core/hosts";
 import { invalidArgs, parseJsonInput, rejectControlChars } from "../core/errors";
-import { validatePublicUrl, fetchWithSizeCap } from "../core/url-validation";
+import { fromReport, populateFromScrape, readSite, refusedReason, type FromReport, type ScrapedBrand } from "../core/site-source";
 import { isTTY, writeStderr, green, bold, dim, yellow } from "../core/output";
 import { handler as doctorHandler } from "./doctor";
 import { toolInstallHint } from "../core/tool-registry";
 import { rememberSaidGoal } from "../core/growth/summary";
-import { mkdir } from "node:fs/promises";
 
 export const schema: CommandSchema = {
   name: "init",
   description: "Detect project, scaffold brand/, install skills and agents",
   flags: [
-    { name: "--from", type: "string", required: false, description: "URL to scrape for brand data — auto-populates brand/ files from website content" },
+    { name: "--from", type: "string", required: false, description: "Public URL to read for brand data; fills brand/ files from its title, description and headings. See from.status in the result" },
     { name: "--skip-brand", type: "boolean", required: false, description: "Skip brand/ scaffolding" },
     { name: "--skip-skills", type: "boolean", required: false, description: "Skip skill installation" },
     { name: "--skip-agents", type: "boolean", required: false, description: "Skip agent installation" },
@@ -32,6 +31,11 @@ export const schema: CommandSchema = {
     "skills.installed": "string[] - skills installed",
     "agents.installed": "string[] - agents installed",
     "doctor.passed": "boolean - health check result",
+    "from.status": "'read' | 'failed' | 'would-read' | 'skipped' - with --from only: whether the page was read. A failed read does not fail init (exit 0), so branch on this",
+    "from.reason": "string | null - why the page was not read",
+    "from.localSources": "string[] - README.md and index.html when the project has them: what to read instead",
+    "from.next": "string | null - what to do after a failed read; also first in setup.nextSteps",
+    "scraped.filesPopulated": "string[] - with --from, when the page was read (or would be): brand files filled from it",
   },
   examples: [
     { args: "mktg init --yes", description: "Init with defaults" },
@@ -60,6 +64,7 @@ type InitResult = {
     nextSteps: string[];
   };
   readonly project: { name: string; goal: string };
+  readonly from?: FromReport;
 };
 
 type InitInput = {
@@ -100,92 +105,6 @@ const parseInitFlags = (args: readonly string[], globalJsonInput?: string) => {
   }
 
   return { skipBrand, skipSkills, skipAgents, yes, jsonInput, deprecatedJsonPayload, fromUrl };
-};
-
-// Fetch URL and extract brand signals
-type ScrapedBrand = {
-  readonly title: string;
-  readonly description: string;
-  readonly headings: readonly string[];
-  readonly url: string;
-};
-
-const scrapeUrl = async (url: string): Promise<ScrapedBrand | null> => {
-  // Task #23 fixes 2 + 5: validatePublicUrl blocks SSRF targets (localhost,
-  // 169.254.169.254 IMDS, private ranges), fetchWithSizeCap streams the body
-  // with a 10 MB hard cap and a 30s timeout so a hostile host can't OOM the
-  // CLI or wedge init indefinitely.
-  const validated = validatePublicUrl(url);
-  if (!validated.ok) {
-    writeStderr(`warning: --from URL rejected: ${validated.message}`);
-    return null;
-  }
-  try {
-    const result = await fetchWithSizeCap(validated.url, {
-      timeoutMs: 10_000,
-      headers: { "User-Agent": "mktg-cli/1.0 (brand-research)" },
-    });
-    if (!result.ok) {
-      writeStderr(`warning: fetch failed: ${result.message}`);
-      return null;
-    }
-    const html = result.text;
-
-    // Extract title
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = titleMatch?.[1]?.trim().replace(/\s+/g, " ") ?? "";
-
-    // Extract meta description
-    const descMatch = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([\s\S]*?)["']/i)
-      ?? html.match(/<meta[^>]*content=["']([\s\S]*?)["'][^>]*name=["']description["']/i);
-    const description = descMatch?.[1]?.trim() ?? "";
-
-    // Extract headings (h1-h3)
-    const headingRegex = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
-    const headings: string[] = [];
-    let match;
-    while ((match = headingRegex.exec(html)) !== null && headings.length < 10) {
-      const text = match[1]!.replace(/<[^>]+>/g, "").trim().replace(/\s+/g, " ");
-      if (text.length > 2 && text.length < 200) headings.push(text);
-    }
-
-    return { title, description, headings, url };
-  } catch {
-    return null;
-  }
-};
-
-// Populate brand files from scraped data
-const populateFromScrape = async (
-  cwd: string,
-  scraped: ScrapedBrand,
-  dryRun: boolean,
-): Promise<string[]> => {
-  const brandDir = join(cwd, "brand");
-  if (!dryRun) await mkdir(brandDir, { recursive: true });
-  const populated: string[] = [];
-
-  const headingBlock = scraped.headings.length > 0
-    ? scraped.headings.map(h => `- ${h}`).join("\n")
-    : "- (no headings extracted)";
-
-  const files: Partial<Record<BrandFile, string>> = {
-    "voice-profile.md": `# Brand Voice Profile\n\n<!-- Auto-populated from ${scraped.url} by mktg init --from -->\n\n## Voice DNA\n\n- **Tone:** (analyze from website copy)\n- **Personality:** ${scraped.title || "(extracted from site)"}\n- **Vocabulary:** (extract key terms from site)\n\n## Source Material\n\n- **Title:** ${scraped.title}\n- **Description:** ${scraped.description}\n- **Key headings:**\n${headingBlock}\n\n## Do / Don't\n\n| Do | Don't |\n|----|-------|\n| (derive from source material) | (derive from source material) |\n`,
-    "positioning.md": `# Positioning & Angles\n\n<!-- Auto-populated from ${scraped.url} by mktg init --from -->\n\n## Core Positioning\n\n- **Category:** (derive from: ${scraped.title})\n- **For:** (derive from site content)\n- **Unlike:** (research competitors)\n- **We:** ${scraped.description || "(derive from site)"}\n\n## Key Messages from Site\n\n${headingBlock}\n`,
-    "audience.md": `# Audience Research\n\n<!-- Auto-populated from ${scraped.url} by mktg init --from -->\n\n## Primary Audience\n\n- **Who:** (derive from site content and positioning)\n- **Pain points:** (derive from headings: ${scraped.headings.slice(0, 3).join(", ")})\n- **Current solution:** (research needed)\n- **Trigger to buy:** (research needed)\n\n## Source URL\n\n${scraped.url}\n`,
-    "competitors.md": `# Competitive Intelligence\n\n<!-- Auto-populated from ${scraped.url} by mktg init --from -->\n<!-- Run /competitive-intel to fill in with real research -->\n\n## Our Product\n\n- **Name:** ${scraped.title}\n- **Pitch:** ${scraped.description}\n- **URL:** ${scraped.url}\n\n## Competitors\n\n### 1. (research needed)\n- **Positioning:**\n- **Pricing:**\n- **Weakness:**\n`,
-  };
-
-  const writes: Promise<void>[] = [];
-  for (const [file, content] of Object.entries(files)) {
-    if (await Bun.file(join(brandDir, file)).exists()) continue;
-    populated.push(file);
-    if (!dryRun) {
-      writes.push(Bun.write(join(brandDir, file), content).then(() => {}));
-    }
-  }
-  await Promise.all(writes);
-  return populated;
 };
 
 // Detect project info from the working directory
@@ -291,39 +210,40 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
   // Step 0: Detect project
   const project = await detectProject(cwd);
 
-  // Handle --from URL scraping
+  // Handle --from: read the site, and report what happened either way.
+  const { fromUrl } = initFlags;
+  let from: FromReport | null = null;
   let scrapeResult: { populated: string[]; scraped: ScrapedBrand } | null = null;
-  if (initFlags.fromUrl && !initFlags.skipBrand) {
-    const urlCheck = rejectControlChars(initFlags.fromUrl, "URL");
+  if (fromUrl) {
+    const urlCheck = rejectControlChars(fromUrl, "URL");
     if (!urlCheck.ok) return invalidArgs(urlCheck.message);
-    if (flags.dryRun) {
-      if (isTTY() && !flags.json) {
-        writeStderr(`  ${dim("dry-run: would fetch")} ${initFlags.fromUrl}`);
+    const tty = isTTY() && !flags.json;
+    if (initFlags.skipBrand) {
+      from = await fromReport(cwd, fromUrl, "skipped", "--skip-brand leaves brand/ alone, so the page was not read");
+    } else if (flags.dryRun) {
+      const refused = refusedReason(fromUrl);
+      from = await fromReport(cwd, fromUrl, refused ? "failed" : "would-read", refused);
+      if (!refused) {
+        const placeholder = { title: "(dry-run)", description: "(dry-run)", headings: [], url: fromUrl };
+        scrapeResult = { populated: await populateFromScrape(cwd, placeholder, true), scraped: placeholder };
       }
-      const candidates = ["voice-profile.md", "positioning.md", "audience.md", "competitors.md"];
-      const populated = [] as string[];
-      for (const file of candidates) {
-        if (!(await Bun.file(join(cwd, "brand", file)).exists())) populated.push(file);
-      }
-      scrapeResult = { populated, scraped: { title: "(dry-run)", description: "(dry-run)", headings: [], url: initFlags.fromUrl } };
+      if (tty) writeStderr(`  ${dim(refused ? `dry-run: ${refused}` : `dry-run: would read ${fromUrl}`)}`);
     } else {
-    if (isTTY() && !flags.json) {
-      writeStderr(`  Fetching ${initFlags.fromUrl}...`);
-    }
-    const scraped = await scrapeUrl(initFlags.fromUrl);
-    if (scraped) {
-      const populated = await populateFromScrape(cwd, scraped, flags.dryRun);
-      scrapeResult = { populated, scraped };
-      if (isTTY() && !flags.json) {
-        writeStderr(`  ${green("✓")} Extracted brand signals from ${scraped.title || initFlags.fromUrl}`);
-        writeStderr(`  ${dim(`Populated ${populated.length} brand files with site data`)}`);
+      if (tty) writeStderr(`  Fetching ${fromUrl}...`);
+      const read = await readSite(fromUrl);
+      if (read.ok) {
+        const populated = await populateFromScrape(cwd, read.scraped, false);
+        scrapeResult = { populated, scraped: read.scraped };
+        from = await fromReport(cwd, fromUrl, "read");
+        if (tty) {
+          writeStderr(`  ${green("✓")} Extracted brand signals from ${read.scraped.title || fromUrl}`);
+          writeStderr(`  ${dim(`Populated ${populated.length} brand files with site data`)}`);
+        }
+      } else {
+        from = await fromReport(cwd, fromUrl, "failed", read.reason);
+        writeStderr(`warning: --from ${fromUrl}: ${read.reason}. brand/ gets blank templates.`);
       }
-    } else {
-      if (isTTY() && !flags.json) {
-        writeStderr(`  ${yellow("●")} Could not fetch URL — falling back to templates`);
-      }
     }
-    } // close else for !dryRun
   }
 
   // Get user input
@@ -516,6 +436,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
 
   const checks = doctorResult.ok ? doctorResult.data.checks : [];
   const setup = computeSetup(checks);
+  if (from?.next) setup.nextSteps.unshift(from.next);
 
   if (isTTY() && !flags.json) {
     if (doctorPassed) {
@@ -549,6 +470,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     doctor: doctorResult.ok ? doctorResult.data : { passed: false, checks: [] },
     setup,
     project: { name: projectName, goal },
+    ...(from && { from }),
     ...(scrapeResult && {
       scraped: {
         url: scrapeResult.scraped.url,

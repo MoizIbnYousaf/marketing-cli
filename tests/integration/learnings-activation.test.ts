@@ -178,3 +178,30 @@ describe("mktg run --learning", () => {
     expect(parsed.error.code).toBe("INVALID_ARGS");
   });
 });
+
+// UTC+14 and UTC-12 are never on the same date, so at any moment at least one
+// of them differs from the UTC date.
+describe("an entry with no date gets the local one", () => {
+  const entry = JSON.stringify({ action: "Asked for introductions", result: "Two replies", learning: "Ask by name", nextStep: "Ask three more" });
+  const zoned = async (tz: string, args: string[]): Promise<{ row: string; today: string[] }> => {
+    const cwd = await mkdtemp(join(tmpdir(), "mktg-local-date-"));
+    const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date());
+    try {
+      const before = today();
+      const proc = Bun.spawn(["bun", "run", join(import.meta.dir, "../../src/cli.ts"), ...args, "--json", "--cwd", cwd], {
+        stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1", TZ: tz },
+      });
+      const out = JSON.parse(await new Response(proc.stdout).text()) as { appended?: string; learningAppended?: string };
+      return { row: out.appended ?? out.learningAppended ?? "", today: [before, today()] };
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  };
+
+  test.each(["Pacific/Kiritimati", "Etc/GMT+12"])("in %s", async (tz) => {
+    for (const args of [["brand", "append-learning", "--input", entry], ["run", "brand-voice", "--learning", entry]]) {
+      const { row, today } = await zoned(tz, args);
+      expect(today).toContain(row.split("|")[1]!.trim());
+    }
+  });
+});

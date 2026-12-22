@@ -31,7 +31,7 @@ export const schema: CommandSchema = {
     {
       name: "copy",
       description:
-        "Lint one or more files (or --input JSON) for em dashes, unresolved markers, claims blacklist, unattributed numerics, duplicates, and meta-commentary leaks",
+        "Lint one or more files (or --input JSON). Errors: em dashes, claims blacklist, and customer counts or results with no source on the line. Warnings: unresolved markers, other unattributed numbers (a plain price is fine), empty words, duplicates, and meta-commentary leaks",
       flags: [
         {
           name: "--strict",
@@ -46,6 +46,8 @@ export const schema: CommandSchema = {
         errorCount: "number",
         warningCount: "number",
         issues: "Array<{file, line, rule, severity, message, snippet}>",
+        "issues.*.rule":
+          "'em-dash' | 'claims-blacklist' | 'unsupported-claim' | 'unresolved-markers' | 'unattributed-numeric-claims' | 'empty-words' | 'draft-prefix-integrity' | 'near-duplicate-sentences' | 'meta-commentary-leak'",
       },
       examples: [{ args: "mktg lint copy draft.md --strict --json", description: "Lint copy strictly" }],
     },

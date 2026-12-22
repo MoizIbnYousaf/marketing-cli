@@ -161,7 +161,7 @@ const openStep = (move: Move, limits: string | null): NextStep => {
         : `"${name}" is ready for you to read.`,
       do: [
         "Show the owner the exact final text and pictures, in full, and where they will go. Then wait.",
-        "Save the yes only when they give it. If they want changes, edit the files and run the made step's check again.",
+        "Save the yes only when they give it. If they want changes, edit the files and save made again. If they want it to say something else, save agree again.",
       ],
       show: move.files,
       command: command(`approve ${id}`, INPUTS.approve),

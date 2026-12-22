@@ -43,9 +43,9 @@ Product context: check for `brand/stack.md`, `brand/positioning.md`, and `brand/
 
 State these up front so you don't rebuild neighboring skills:
 
-- **General event tracking, tracking plans, UTM setup, GA4/GTM** → **analytics**. Attribution *assumes tracking exists*. The line: analytics = "what events and how to fire them"; attribution = "how touches join to conversions and survive to revenue."
+- **General event tracking, tracking plans, UTM setup, GA4/GTM** → **conversion-tracking**. Attribution *assumes tracking exists*. The line: tracking = "what events and how to fire them"; attribution = "how touches join to conversions and survive to revenue."
 - **Ad-platform pixels, CAPI, server-side conversion tracking** → **conversion-tracking**. Attribution consumes platform-reported numbers and corrects for their bias; it doesn't set up the pixels.
-- **Pipeline stages, lead lifecycle, CRM revenue dashboards** → **revops**. Attribution feeds pipeline data; it doesn't define stages.
+- **Pipeline stages, lead lifecycle, CRM revenue dashboards** → the CRM owner's job; no shipped skill covers it. Attribution feeds pipeline data; it doesn't define stages.
 - **Showing up in / measuring AI search** → **ai-seo**. Attribution names AI traffic as a blind spot only.
 
 ---
