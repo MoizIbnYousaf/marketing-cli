@@ -1,0 +1,34 @@
+{
+ "workspaces": {
+  ".": {
+   "entry": [
+    "src/cli.ts",
+    "scripts/*.{cjs,ts}",
+    "tests/**/*.test.ts",
+    "tests/preload.ts"
+   ],
+   "project": [
+    "src/**/*.ts",
+    "scripts/**/*.{ts,cjs}"
+   ],
+   "bun": false
+  },
+  "studio": {
+   "entry": [
+    "server.ts",
+    "bin/mktg-studio.ts",
+    "app/**/{page,layout,error,loading,not-found,route}.tsx",
+    "next.config.ts",
+    "scripts/*.{ts,mjs}",
+    "tests/**/*.{test,e2e}.ts",
+    "playwright*.config.ts"
+   ],
+   "project": [
+    "**/*.{ts,tsx}",
+    "!.next*/**",
+    "!node_modules/**"
+   ],
+   "bun": false
+  }
+ }
+}
