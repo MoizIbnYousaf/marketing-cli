@@ -115,7 +115,7 @@ const moveStep = (growth: Growth, today: string): NextStep => {
 };
 
 const makeSteps = (move: Move, limits: string | null): readonly string[] => [
-  ...(move.skill ? [`Load the skill: mktg run ${move.skill} --with-context --json. Its brief field holds the agreed message, the proof and the owner's limits.`] : ["Write down exactly what will be said or done, so it can be checked."]),
+  ...(move.skill ? [`Load the skill: mktg run ${move.skill} --with-context --json. Its brief field holds the agreed message, the proof, the owner's limits and the lessons from earlier moves.`] : ["Write down exactly what will be said or done, so it can be checked."]),
   `Save the work in marketing/${move.id}/. Make only what this move needs.`,
   `Claim only what the agreed proof supports: ${move.message!.proof}.`,
   ...(limits ? [`The owner set this limit: ${limits}`] : []),

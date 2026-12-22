@@ -353,9 +353,19 @@ describe("every way in gives the same next step", () => {
   test("a skill loaded for the move gets the agreed message; any other skill does not", async () => {
     await upTo("made", { ...MOVE, skill: "direct-response-copy" } as typeof MOVE);
     expect(await briefForSkill(cwd, "direct-response-copy")).toEqual({
-      move: "Visit six cafes", goal: GOAL.outcome, for: MESSAGE.for, say: MESSAGE.say, proof: MESSAGE.proof, limits: null, folder: "marketing/visit-six-cafes/",
+      move: "Visit six cafes", goal: GOAL.outcome, for: MESSAGE.for, say: MESSAGE.say, proof: MESSAGE.proof, limits: null, folder: "marketing/visit-six-cafes/", lessons: [],
     });
     expect(await briefForSkill(cwd, "seo-content")).toBeNull();
+  });
+
+  test("the next move's skill is told what the last move taught", async () => {
+    await upTo("measure");
+    await save(["measure"], { got: 2, count: 6, source: "founder's count", learned: "Bring one of their own invoices", then: "change" });
+    await save(["focus"], { stage: "reach", why: "Six trials came from people the owner knew" });
+    await save(["move"], { ...MOVE, name: "Visit six more cafes", skill: "direct-response-copy" });
+    await save(["agree"], MESSAGE);
+    const lessons = (await briefForSkill(cwd, "direct-response-copy"))!.lessons;
+    expect(lessons).toEqual(["Visit six cafes (fell short, early sign): Bring one of their own invoices"]);
   });
 
   test("every skill it suggests ships with the package", async () => {

@@ -5,6 +5,7 @@ import { localDate } from "../local-date";
 import { nextStep, type NextStep } from "./next";
 import { loadGrowth, saveGrowth } from "./store";
 import { paceOf } from "./sums";
+import type { Move } from "./types";
 
 export type GrowthSummary = {
   readonly goal: string | null;
@@ -57,7 +58,18 @@ export type MoveBrief = {
   readonly proof: string;
   readonly limits: string | null;
   readonly folder: string;
+  /** What earlier moves taught, newest first. */
+  readonly lessons: readonly string[];
 };
+
+const MAX_LESSONS = 5;
+
+const lessonsFrom = (moves: readonly Move[]): readonly string[] =>
+  moves
+    .flatMap(({ name, result }) => (result ? [{ on: result.on, text: `${name} (${result.verdict}, ${result.strength}): ${result.learned}` }] : []))
+    .sort((a, b) => b.on.localeCompare(a.on))
+    .slice(0, MAX_LESSONS)
+    .map(({ text }) => text);
 
 /** The agreed message, when `skill` is the one chosen for the move being made. */
 export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBrief | null> => {
@@ -67,5 +79,14 @@ export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBri
   const move = moves.find((m) => m.skill === skill && (m.state === "agreed" || m.state === "made"));
   if (!goal || !move?.message) return null;
   const { for: audience, say, proof } = move.message;
-  return { move: move.name, goal: goal.outcome, for: audience, say, proof, limits: business?.limits ?? null, folder: `marketing/${move.id}/` };
+  return {
+    move: move.name,
+    goal: goal.outcome,
+    for: audience,
+    say,
+    proof,
+    limits: business?.limits ?? null,
+    folder: `marketing/${move.id}/`,
+    lessons: lessonsFrom(moves),
+  };
 };
