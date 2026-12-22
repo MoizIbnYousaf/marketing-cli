@@ -40,7 +40,7 @@ const PROBES: Record<string, Probe> = {
   "/api/cmo/playbook":     { path: "/api/cmo/playbook",     body: { name: "voice-research" },      successStatus: [200, 202] },
   "/api/brand/refresh":    { path: "/api/brand/refresh",    body: { seed: true },                  successStatus: [200, 202] },
   "/api/brand/reset":      { path: "/api/brand/reset",      body: {}, extraQuery: "confirm=true",  successStatus: [200, 202] },
-  "/api/settings/env":     { path: "/api/settings/env",     body: { FOO_KEY: "bar" }, extraQuery: "confirm=true", successStatus: [200, 202] },
+  "/api/settings/env":     { path: "/api/settings/env",     body: { EXA_API_KEY: "test-value" }, extraQuery: "confirm=true", successStatus: [200, 202] },
 };
 
 const buildUrl = (base: string, p: Probe, withDryRun: boolean): string => {
@@ -109,7 +109,7 @@ describe("palette endpoints -- destructive routes require ?confirm=true", () => 
     const r = await fetch(`${h.baseUrl}/api/settings/env`, {
       method: "POST",
       headers: { ...h.bearer(), "Content-Type": "application/json" },
-      body: JSON.stringify({ FOO_KEY: "bar" }),
+      body: JSON.stringify({ EXA_API_KEY: "test-value" }),
     });
     expect(r.status).toBe(400);
     const env = (await r.json()) as { ok: false; error: { code: string; fix?: string } };
@@ -138,12 +138,12 @@ describe("palette endpoints -- destructive routes require ?confirm=true", () => 
     const w = await fetch(`${h.baseUrl}/api/settings/env?confirm=true`, {
       method: "POST",
       headers: { ...h.bearer(), "Content-Type": "application/json" },
-      body: JSON.stringify({ FOO_E2E_KEY: "test-value-e2e" }),
+      body: JSON.stringify({ EXA_API_KEY: "test-value-e2e" }),
     });
     expect(w.status).toBe(200);
     const writeBody = (await w.json()) as { ok: boolean; written: string[] };
     expect(writeBody.ok).toBe(true);
-    expect(writeBody.written).toContain("FOO_E2E_KEY");
+    expect(writeBody.written).toContain("EXA_API_KEY");
 
     // Drain frames until we see activity-new with kind=audit. Bound the wait.
     let sawAudit = false;
@@ -157,7 +157,7 @@ describe("palette endpoints -- destructive routes require ?confirm=true", () => 
       if (frame.includes('"activity-new"') && frame.includes('"audit"')) {
         sawAudit = true;
         // Audit row must include the key NAME but NEVER the value.
-        expect(frame).toMatch(/FOO_E2E_KEY/);
+        expect(frame).toMatch(/EXA_API_KEY/);
         expect(frame).not.toMatch(/test-value-e2e/);
         break;
       }

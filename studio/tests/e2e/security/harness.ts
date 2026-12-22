@@ -32,8 +32,8 @@ export interface SecurityHarness {
   readonly proc: Subprocess;
   /** Teardown: kill server, remove temp dir + token file. Idempotent. */
   teardown(): Promise<void>;
-  /** HttpOnly browser-session cookie value for direct fetch assertions. */
-  cookie(): { Cookie: string };
+  /** What the dashboard's browser sends: the session cookie and the page it came from. */
+  cookie(): { Cookie: string; Origin: string };
   /** Helper: bearer headers. */
   bearer(): { Authorization: string };
 }
@@ -142,7 +142,10 @@ export async function startSecurityServer(options: HarnessOptions): Promise<Secu
     tempDir,
     proc,
     teardown,
-    cookie: () => ({ Cookie: `mktg_studio_session=${encodeURIComponent(token)}` }),
+    cookie: () => ({
+      Cookie: `mktg_studio_session=${encodeURIComponent(token)}`,
+      Origin: "http://localhost:3000",
+    }),
     bearer: () => ({ Authorization: `Bearer ${token}` }),
   };
 }

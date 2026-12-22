@@ -60,21 +60,23 @@ are under `studio/`.
 - **Token auth.** Everything except `/api/health`, `/api/schema`, `/api/help`
   and `/api/auth/bootstrap` (`PUBLIC_PATHS` in `lib/auth.ts`) needs the
   bearer token from `~/.mktg/.runtime/studio-token`. Adding a public route
-  needs a reason next to it. Most server tests set `MKTG_STUDIO_AUTH=disabled`.
-  The perimeter tests in `studio/tests/e2e/security/` run in no script or CI
-  job; after touching auth or body parsing run
-  `cd studio && bun test --timeout 120000 tests/e2e/security/`. Four tests in
-  `palette-endpoints.test.ts` fail there today: they post keys that
-  `/api/settings/env` now refuses.
+  needs a reason next to it. Most server tests set `MKTG_STUDIO_AUTH=disabled`;
+  the ones in `tests/e2e/security/` do not.
+- **Changes come from the dashboard.** `lib/change-guard.ts` refuses any request
+  other than a read unless its `Origin` is the dashboard's or it sends the token
+  itself, and refuses a body that is not JSON. It runs for every route, so a new
+  one is covered (`tests/server/request-guards.test.ts`).
 - **A project's `.env.local` is filtered** by the CLI's rule
   (`src/core/env-local.ts`) in the server, the launcher and the `mktg` child;
   Bun runs with `--no-env-file` and an empty `--config`. So
   `MKTG_STUDIO_AUTH=disabled` in a cloned project opens nothing (`tests/server/env-local-trust.test.ts`,
   `env-local-studio-keys.test.ts`, `tests/integration/launcher-env.test.ts`).
+- **Hidden files are off limits** to the content file, asset and media routes: no
+  dotfile, dot-directory or `node_modules`, through a symlink either
+  (`resolveInsideRoot` in `lib/content-manifest.ts`).
 - **Asset and media routes** serve only the types in
   `lib/content-manifest.ts` (media, Markdown, `.pdf .txt .json .jsonl .csv
-  .yaml .yml`), never a dotfile or dot-directory: a root `package.json` is
-  servable, `.env.local`, `.mktg/` and `marketing.db` are not
+  .yaml .yml`): a root `package.json` is servable, `marketing.db` is not
   (`tests/server/assets-route.test.ts`).
 - **`/api/settings/env`** writes only integration keys, never
   `MKTG_STUDIO_AUTH`, `NODE_OPTIONS`, `PATH` or similar

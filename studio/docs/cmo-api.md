@@ -38,6 +38,11 @@ the file is not read.
 on this machine, so the token keeps out other machines and cross-site browser
 pages, not other local processes.
 
+A request that changes something must also come from the dashboard's own page
+(checked by its `Origin` header) or send the token itself, and its body must be
+JSON. The session cookie alone is not enough, because a browser attaches it to
+requests from any page on `localhost`.
+
 ```bash
 curl -H "Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)" http://127.0.0.1:3001/api/skills
 ```
@@ -54,9 +59,9 @@ AUTH="Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)"
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `BAD_INPUT` | 400 | Schema or validator rejection. `fix` names the field |
+| `BAD_INPUT` | 400, 415 | Schema or validator rejection, or a body that is not JSON (415). `fix` names the field |
 | `NOT_FOUND` | 404 | Resource missing |
-| `UNAUTHORIZED` | 401 | Missing/invalid Studio bearer token (see [Authentication](#authentication)), or a missing/invalid upstream credential (e.g. `POSTIZ_API_KEY`) |
+| `UNAUTHORIZED` | 401, 403 | Missing/invalid Studio bearer token (see [Authentication](#authentication)), a change sent from another page (403), or a missing/invalid upstream credential (e.g. `POSTIZ_API_KEY`) |
 | `CONFLICT` | 409 | Optimistic-lock failure (e.g. `POST /api/brand/write` with stale `expectedMtime`). `fix` names the reload-and-merge path |
 | `CONFIRM_REQUIRED` | 400 | Destructive route called without `?confirm=true` |
 | `RATE_LIMITED` | 429 | Local studio limit (60 mutating req/min/IP). Response includes `Retry-After` header |

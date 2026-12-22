@@ -5,7 +5,7 @@
 > **Studio overview & security details:** `./README.md`.
 > **CMO HTTP surface cheatsheet:** `../skills/cmo/rules/studio-api-index.md` and `GET http://localhost:3001/api/schema`.
 
-`studio/` is the bundled local-first visual dashboard inside `marketing-cli` (`v0.10.0`, Bun workspace member). It is not a separate repository or LLM wrapper: `/cmo` (running in any supported agent host) is the brain, `mktg` CLI handles brand/publish/tool operations, and Studio (`:3000` Next.js dashboard + `:3001` Bun API + SQLite + SSE) is the live visual layer.
+`studio/` is the bundled local-first visual dashboard inside `marketing-cli` (`v0.10.1`, Bun workspace member). It is not a separate repository or LLM wrapper: `/cmo` (running in any supported agent host) is the brain, `mktg` CLI handles brand/publish/tool operations, and Studio (`:3000` Next.js dashboard + `:3001` Bun API + SQLite + SSE) is the live visual layer.
 
 ## Core Architecture & Boundaries
 

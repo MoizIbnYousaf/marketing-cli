@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## [0.10.1] - 2026-12-22
+
+If you use Studio, update. While Studio was open, a page from another server on your own computer could write files into your project's `brand/` folder.
+
+### Security
+
+- Studio's file editor no longer opens or saves anything in a hidden file or folder, such as `.claude/settings.json`, or in `node_modules`. A symlink inside the project does not get around it. Before, a program or script using Studio's login could save there.
+- Studio accepts a change only from its own dashboard, or from a program that sends the token. Before, a page from another server on `localhost` could borrow the browser's Studio login, for example to write a brand file. Pages on the internet could not. Request bodies must also be JSON.
+- `GET /api/cmo/content/file` refuses the same hidden paths, and a dry run of a save gives the same refusal as the save.
+
+If a script of yours calls the Studio API, send `Authorization: Bearer <token>` and `Content-Type: application/json`, as the examples in `studio/docs/cmo-api.md` do.
 
 ### Changed
 
