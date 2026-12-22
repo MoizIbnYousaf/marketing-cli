@@ -4,7 +4,7 @@
 > **Root standards:** `../CLAUDE.md` and `../AGENTS.md` are canonical for the `marketing-cli` monorepo.
 > **Studio agent/API overview:** `./AGENTS.md` and `./README.md`.
 
-`studio/` is the bundled Next.js + Bun dashboard inside `marketing-cli` (`v0.9.0`), launched by end users via `mktg studio` (`studio/bin/mktg-studio.ts`). It renders local brand memory (`brand/*.md`), SQLite state (`marketing.db`), live SSE events (`/api/events`), and a hardened HTTP API (`server.ts`) driven by `/cmo`.
+`studio/` is the bundled Next.js + Bun dashboard inside `marketing-cli` (`v0.10.0`), launched by end users via `mktg studio` (`studio/bin/mktg-studio.ts`). It renders local brand memory (`brand/*.md`), SQLite state (`marketing.db`), live SSE events (`/api/events`), and a hardened HTTP API (`server.ts`) driven by `/cmo`.
 
 Canonical skill catalog lives in `../skills-manifest.json` (51 skills: 50 marketing skills + `/cmo` orchestrator; 7 agents).
 

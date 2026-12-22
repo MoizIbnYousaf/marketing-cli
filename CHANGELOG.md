@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.10.0] - 2026-12-21
+
+### If a script of yours calls mktg
+
+- `mktg init --json` returns `project.goal: null` until someone gives a goal. It used to say `"launch"`.
+- `mktg lint copy` now fails on a customer count or a result with no source, so a check that passed before can fail.
+- `mktg publish --confirm` refuses an item whose content is only a file path.
+- `mktg run <skill> --complete` leaves the skill text out of its answer. Add `--with-skill` to get it.
+- `mktg plan` no longer returns "run for the first time" tasks, and lists fewer once there is a goal.
 
 ### The growth loop
 

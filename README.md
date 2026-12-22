@@ -98,7 +98,7 @@ Versions below come directly from [`package.json`](package.json), [`studio/packa
 
 | Layer | Technology | Version / Pin | Notes |
 |---|---|---|---|
-| Package & CLI | `marketing-cli` (`mktg`) | `0.9.0` | Bundled to `dist/cli.js` (`--target node`, `#!/usr/bin/env node`) |
+| Package & CLI | `marketing-cli` (`mktg`) | `0.10.0` | Bundled to `dist/cli.js` (`--target node`, `#!/usr/bin/env node`) |
 | Runtime (dev/test/Studio) | Bun | `>=1.1.0` | Used for `bun test`, `bun build`, `bun:sqlite`, Studio API server, hoisted linker (`bunfig.toml`) |
 | Runtime (published CLI) | Node.js | `>=20.9.0` | Runs `dist/cli.js` via `src/core/runtime-compat.ts` polyfill when Bun is absent |
 | Language | TypeScript | `^5` | `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true` (root) |
@@ -259,7 +259,7 @@ bun run dev -- --version
 bun run dev -- doctor --json
 ```
 
-Prints `mktg v0.9.0` and the JSON health report.
+Prints `mktg v0.10.0` and the JSON health report.
 
 6. **Prepare and start Studio locally (SQLite auto-migrates on boot):**
 
@@ -281,7 +281,7 @@ Expected health check from the API server:
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-Returns JSON with the server health payload and the installed `marketing-cli` version (`0.9.0`).
+Returns JSON with the server health payload and the installed `marketing-cli` version (`0.10.0`).
 
 ## Universal Multi-Agent Support
 
@@ -703,7 +703,7 @@ Every `mktg` command accepts:
 | `--cwd <path>` | Run against another existing directory |
 | `--input <json>` | Pass raw JSON payload to mutating commands |
 | `--help`, `-h` | Show root or per-command/subcommand schema help (`--full` expands group JSON schemas) |
-| `--version`, `-v` | Print CLI version (`0.9.0`) |
+| `--version`, `-v` | Print CLI version (`0.10.0`) |
 
 Run bare `mktg` for a live home view (health, brand summary, skills, next commands), or `mktg schema --json` for the complete runtime schema.
 
