@@ -13,8 +13,8 @@ export const INPUTS = {
   made: '{"files":["<marketing/move-name/file.md>"],"review":{"by":"<who read it and did not write it>","found":"<what they checked against the proof and the limits, and what was fixed>"}}',
   approve: '{"approvedBy":"<the person who read the final text and said yes>"}',
   live: '{"where":"<link, or what happened where>","seen":"<what was there when you opened it, or what the owner told you>","on":"<YYYY-MM-DD, or leave out for today>","by":"<new date for the result, only when the old one is too close>"}',
-  progress: '{"got":<2 or null>,"count":<how many tries that is from: visits, calls, people reached, or null>,"note":"<what has happened so far>"}',
-  measure: '{"got":<number or null>,"count":<how many tries that is from: visits, calls, people reached, or null>,"source":"<where the number comes from>","learned":"<one instruction for next time>","then":"<keep|change|stop>","endEarly":"<only before its date: why it is over>"}',
+  progress: '{"got":<2 or null>,"count":<how many visits, calls or people that is out of, or null>,"note":"<what has happened so far>"}',
+  measure: '{"got":<number or null>,"count":<how many visits, calls or people that is out of, or null>,"source":"<where the number comes from>","learned":"<one instruction for next time>","then":"<keep|change|stop>","endEarly":"<only before its date: why it is over>"}',
   avoid: '{"words":["<a word or name the owner ruled out>"]}',
   drop: '{"because":"<why it is not worth finishing>"}',
 } as const;

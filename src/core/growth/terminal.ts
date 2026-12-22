@@ -8,6 +8,7 @@ import { progressBar, progressOf } from "./page";
 import { STAGE_GUIDE } from "./stages";
 import { isFresh, paceOf } from "./sums";
 import type { Growth } from "./types";
+import { ofTotal } from "./wording";
 
 const MAX_WIDTH = 84;
 const MIN_WIDTH = 32;
@@ -43,7 +44,7 @@ export const renderTerminal = (growth: Growth, today: string, columns: number | 
   };
   if (growth.goal && pace) {
     say(growth.goal.outcome, bold);
-    lines.push(`${green(progressBar(progressOf(growth.goal, pace.now)))}  ${pace.now} of ${pace.target} ${growth.goal.metric}${isFresh(growth, pace, today) ? "" : dim(` on ${plainDate(pace.countedOn, today)}`)}`);
+    lines.push(`${green(progressBar(progressOf(growth.goal, pace.now)))}  ${ofTotal(pace.now, pace.target)} ${growth.goal.metric}${isFresh(growth, pace, today) ? "" : dim(` on ${plainDate(pace.countedOn, today)}`)}`);
     if (!pace.reached && pace.daysLeft > 0) lines.push(dim(`${pace.daysLeft} days left`));
     lines.push("");
   }

@@ -327,7 +327,7 @@ describe("the arithmetic", () => {
     await upTo("move");
     expect(sumsOf(stored(), TODAY)[0]).toBe("In 30 days, 300 site visits led to 6 trials. That is too few to judge the rate.");
     await save(["numbers"], { ...NUMBERS, reach: 1000, act: 50, buy: 25 });
-    expect(sumsOf(stored(), TODAY).slice(0, 2)).toEqual(["In 30 days, 1000 site visits led to 50 trials: about 5 in 100.", "50 trials led to 25 new cafes: about 50 in 100."]);
+    expect(sumsOf(stored(), TODAY).slice(0, 2)).toEqual(["In 30 days, 1,000 site visits led to 50 trials: about 5 in 100.", "50 trials led to 25 new cafes: about 50 in 100."]);
   });
 
   test("more trials than visits is two different crowds, not a rate over 100", async () => {

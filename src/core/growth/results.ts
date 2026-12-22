@@ -5,7 +5,7 @@ import { readFields } from "./fields";
 import { ENOUGH_TO_JUDGE, isReached, round } from "./sums";
 import type { Growth, Move, Outcome, Result } from "./types";
 
-const COUNT_HINT = "how many tries that is from, such as visits, calls or people reached; null when nobody counted";
+const COUNT_HINT = "how many visits, calls or people that is out of; null when nobody counted";
 
 const fail = (message: string): { ok: false; message: string } => ({ ok: false, message });
 
@@ -48,7 +48,7 @@ const verdictOf = (move: Move, got: number | null, count: number | null): Result
 
 const tooMany = (move: Move, got: number | null, count: number | null): string | null =>
   move.expect.outOf !== null && got !== null && count !== null && got > count
-    ? `got is ${got} and count is ${count}; ${got} ${move.expect.what} cannot come from ${count} tries`
+    ? `got is ${got} and count is ${count}; ${got} ${move.expect.what} cannot come out of ${count}`
     : null;
 
 export const noteProgress = (growth: Growth, move: Move, raw: unknown, today: string): Outcome<Growth> => {

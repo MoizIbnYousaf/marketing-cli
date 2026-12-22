@@ -171,7 +171,7 @@ describe("results", () => {
       return judged.ok ? `${judged.value.result.verdict}, ${judged.value.result.strength}, ${judged.value.result.share}` : judged.message;
     };
     expect(judge(41, 1850)).toBe("worked, clear, 2.2 in 100, against 1.1 before");
-    expect(judge(38, 19)).toContain("38 free pages cannot come from 19 tries");
+    expect(judge(38, 19)).toContain("38 free pages cannot come out of 19");
     expect(judge(22, 1900)).toContain("fell short");
   });
 
@@ -181,7 +181,7 @@ describe("results", () => {
 
   test("the table gives the number before and after", async () => {
     await measured(41, 1850);
-    expect(page()).toContain("| 21 from 1900 | 41 from 1850, aimed for 38 | Worked.");
+    expect(page()).toContain("| 21 of 1,900 | 41 of 1,850, aimed for 38 | Worked.");
   });
 
   test("early news comes back as a share", async () => {

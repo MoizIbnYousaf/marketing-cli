@@ -5,6 +5,7 @@
 import type { Growth, Reading, Stage } from "./types";
 import { daysBetween, plainDate } from "./dates";
 import { wordFor } from "./stages";
+import { withCommas } from "./wording";
 
 /** Below this many, a rate can swing on one or two people. */
 export const ENOUGH_TO_JUDGE = 20;
@@ -53,9 +54,9 @@ export const paceOf = (growth: Growth, today: string): Pace | null => {
 
 const step = (from: number | null, to: number | null, fromWord: string, toWord: string): string | null => {
   if (from === null || to === null) return null;
-  const line = `${from} ${fromWord} led to ${to} ${toWord}`;
+  const line = `${withCommas(from)} ${fromWord} led to ${withCommas(to)} ${toWord}`;
   if (from === 0) return `${line}.`;
-  if (to > from) return `${from} ${fromWord} and ${to} ${toWord}. There are more of the second, so they do not count the same people and give no rate.`;
+  if (to > from) return `${withCommas(from)} ${fromWord} and ${withCommas(to)} ${toWord}. There are more of the second, so they do not count the same people and give no rate.`;
   if (to < ENOUGH_TO_JUDGE) return `${line}. That is too few to judge the rate.`;
   return `${line}: about ${round((to / from) * 100)} in 100.`;
 };
@@ -87,7 +88,7 @@ const projection = (growth: Growth, reading: Reading, pace: Pace, today: string)
   const gained = reading.buy - (reading.left ?? 0);
   const expected = Math.round(pace.now + (gained / reading.days) * pace.daysLeft);
   if (expected >= goal.target) return null;
-  return `In those ${reading.days} days the number changed by ${gained}. At that pace it is about ${Math.max(0, expected)} by ${plainDate(goal.by, today)}, not ${goal.target}, so small fixes alone will not get there.`;
+  return `In those ${reading.days} days the number changed by ${gained}. At that pace it is about ${withCommas(Math.max(0, expected))} by ${plainDate(goal.by, today)}, not ${withCommas(goal.target)}, so small fixes alone will not get there.`;
 };
 
 /** Plain sentences an agent can say to the owner as they are. */
@@ -114,7 +115,7 @@ export const sumsOf = (growth: Growth, today: string): readonly string[] => {
     const rising = (pace.soFarPerWeek ?? 0) >= 0;
     const soFar = pace.soFarPerWeek === null ? "" : ` So far it has been ${inPlainPace(pace.soFarPerWeek, rising ? "more" : "fewer")}.`;
     const when = isFresh(growth, pace, today) ? "now" : `on ${plainDate(pace.countedOn, today)}, the last time it was counted`;
-    lines.push(`${pace.now} ${goal.metric} ${when}, and the goal is ${goal.target} by ${plainDate(goal.by, today)}. That needs ${inPlainPace(pace.neededPerWeek, more)}.${soFar}`);
+    lines.push(`${withCommas(pace.now)} ${goal.metric} ${when}, and the goal is ${withCommas(goal.target)} by ${plainDate(goal.by, today)}. That needs ${inPlainPace(pace.neededPerWeek, more)}.${soFar}`);
     const ahead = reading ? projection(growth, reading, pace, today) : null;
     if (ahead) lines.push(ahead);
   }

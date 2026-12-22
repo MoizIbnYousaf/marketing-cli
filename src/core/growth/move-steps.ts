@@ -6,7 +6,7 @@ import { canReadCopy } from "../readable-text";
 import { commandFor } from "./inputs";
 import type { NextStep } from "./step";
 import type { Business, Move } from "./types";
-import { asSentence } from "./wording";
+import { asSentence, ofTotal, withCommas } from "./wording";
 
 /** What the owner ruled out, as one instruction. null when there is nothing. */
 const limitsOf = ({ limits, neverSay }: Business): string | null =>
@@ -38,7 +38,7 @@ const agreeStep = (move: Move, business: Business, limits: string | null): NextS
   message: move.message,
   do: [
     "Show the owner the three lines in message: who it is for, the one thing it says, and what proves it.",
-    `Add what it takes: ${timeIt(move, business.hoursPerWeek)}${move.cost > 0 ? ` and ${business.currency}${move.cost}` : ""}. It worked if "${move.expect.what}" goes from ${move.expect.from} to ${move.expect.to} by ${move.expect.by}. Then wait.`,
+    `Add what it takes: ${timeIt(move, business.hoursPerWeek)}${move.cost > 0 ? ` and ${business.currency}${move.cost}` : ""}. It worked if "${move.expect.what}" goes from ${ofTotal(move.expect.from, move.expect.outOf)} to ${withCommas(move.expect.to)} by ${move.expect.by}. Then wait.`,
     "When there is no proof yet, say \"none yet\". The finished work may then not claim it.",
     ...(limits ? ["Check the three lines against their limits before you show them."] : []),
     `Save it only after they say yes. If they want other words, save those with mktg grow message ${move.id} and show them again.`,
@@ -105,7 +105,7 @@ export const openStep = (move: Move, business: Business): NextStep => {
     step: "make",
     who: "agent",
     move: move.id,
-    say: `The message is agreed: "${move.message.say}" Now I'll make "${move.name}".`,
+    say: `The message is agreed: "${move.message.say}". Now I'll make "${move.name}".`,
     do: makeSteps(move, limits),
     ...(move.skill ? { skills: [move.skill] } : {}),
     ...(limits ? { limits } : {}),
@@ -121,13 +121,13 @@ export const measureStep = (move: Move, today: string): NextStep => {
     move: move.id,
     say: early ? `"${move.name}" already reached its number, before ${plainDate(move.expect.by, today)}. Let's write down what we learned.` : `"${move.name}" has had its time. Did it work?`,
     do: [
-      `Count "${move.expect.what}" the same way as before. It was ${move.expect.from}${move.expect.outOf ? ` from ${move.expect.outOf}` : ""}; ${move.expect.to} means it worked. Ask the owner what only they can see.`,
+      `Count "${move.expect.what}" the same way as before. It was ${ofTotal(move.expect.from, move.expect.outOf)}; ${withCommas(move.expect.to)} means it worked. Ask the owner what only they can see.`,
       ...(move.soFar ? [`The last news, on ${plainDate(move.soFar.on, today)}: ${move.soFar.got ?? "no count"} from ${move.soFar.count ?? "an unknown number"}. ${move.soFar.note}`] : []),
       `You agreed to stop if: ${move.stopIf}`,
       "Say what you learned as an instruction the next piece of work can follow. A result resting on a handful of people is an early sign, not a rule.",
     ],
     ask: [
-      `What is "${move.expect.what}" now, and how many tries is that from?`,
+      `What is "${move.expect.what}" now, and out of how many people or visits?`,
       "Did anyone say why they did it, or why not?",
       ...(move.stage === "buy" || move.stage === "stay" ? [] : ["How many of them went on to pay?"]),
     ],
