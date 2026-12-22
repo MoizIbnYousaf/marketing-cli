@@ -61,7 +61,7 @@ Based on context, classify:
 
 | Launch Type | Signals | Approach |
 |-------------|---------|----------|
-| New product, no audience | No email list, no social, first launch | Focus on Phase 1-3, borrowed channels, community seeding |
+| New product, no audience | No email list, no social, first launch | Focus on Phase 1-3: talk to people directly and borrow an audience, with one owned place (an email list) to keep who shows up |
 | New product, existing audience | Has email list or social following | Focus on Phase 3-5, owned channels first |
 | Major feature update | Existing product, significant new capability | Abbreviated timeline, existing user base + expansion |
 | Minor update | Bug fixes, small improvements | Changelog + email segment, skip full campaign |
@@ -210,8 +210,8 @@ Borrowed channels give instant credibility, but only work if you convert borrowe
 
 | Audience Size | Focus | Why |
 |---|---|---|
-| < 1,000 | Owned channels only (blog, email list) | Build foundation before spending on reach |
-| 1K - 10K | Owned + Rented (social, SEO, ads) | Enough audience to test paid channels |
+| < 1,000 | Direct conversations + one Borrowed channel (a community, newsletter or partner your buyers already follow), all leading to one email list | Posting to your own empty channels reaches nobody. The email list is where you keep people, not where you find them |
+| 1K - 10K | Owned first, then one Rented channel (social, SEO, ads) | The list can now answer and share; add reach where it already responds |
 | 10K+ | All three: Owned + Rented + Borrowed (partnerships, press) | Use existing reach for maximum amplification |
 
 ---
@@ -368,7 +368,7 @@ Add dedicated sections about the new feature/product across your site.
 |-------------|-------------|---------|
 | Producing a 5-page plan when user needs a quick checklist | Minor updates don't warrant full campaigns — overwrought plans get ignored | Ask the launch type first — minor updates get a checklist, not a strategy doc |
 | Running this skill when user needs operational platform submissions | This skill produces plans, not actions — the user will get frustrated waiting for a strategy when they need directory submissions done | Route to /startup-launcher for directory submissions and launch day ops |
-| Recommending all ORB channels regardless of audience size | A <1K audience spreading across 6 channels dilutes effort to zero — focus compounds, scatter doesn't | Use the prioritization matrix — <1K audience should focus on owned only |
+| Recommending all ORB channels regardless of audience size | A <1K audience spreading across 6 channels dilutes effort to zero — focus compounds, scatter doesn't | Use the prioritization matrix: under 1K, talk to people directly and borrow one audience, with an email list to keep them |
 | Writing a plan without asking key context questions first | A plan built on assumptions wastes the user's time and produces generic advice | Always gather context in Phase 1, even if brand/ files exist |
 | Ignoring existing brand/ context and asking everything fresh | Asking questions already answered in brand/ files annoys users who've invested in brand memory | Read brand files first, only ask what's missing or launch-specific |
 | Creating a generic timeline not adapted to launch type | A solo founder doesn't need an 8-week timeline, and a funded team shouldn't compress to 2 weeks | Classify the launch in Phase 2, then adapt timeline from references |

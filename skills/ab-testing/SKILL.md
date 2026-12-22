@@ -375,6 +375,6 @@ Over time, your playbook becomes a library of proven growth patterns specific to
 
 ## Related Skills
 
-- **cro**: For generating test ideas based on CRO principles
-- **analytics**: For setting up test measurement
-- **copywriting**: For creating variant copy
+- **page-cro**: For generating test ideas from a page audit
+- **conversion-tracking**: For setting up test measurement
+- **direct-response-copy**: For creating variant copy

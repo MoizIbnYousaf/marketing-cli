@@ -8,18 +8,13 @@ import { invalidArgs, notFound, DOCS, parseJsonInput, rejectControlChars, valida
 import { resolveManifest, getSkill, getSkillsInstallDir, suggestSkillNames } from "../core/skills";
 import { checkPrerequisites } from "../core/skill-lifecycle";
 import { logRun, getLastRun, getRunHistory, isCompletedRecord } from "../core/run-log";
-import { compileBrandContext, filesForSkillActivation, type ContextFileEntry } from "../core/context-compiler";
+import { contextForSkill, type ActivationContext } from "../core/context-compiler";
 import { parseRunFlags, validateCompletionWrites, isRunOutcome, RUN_OUTCOME_VALUES, type RunOutcome } from "../core/run-flags";
 import { appendLearning, type LearningEntry } from "../core/brand";
+import { flagValue } from "../core/args";
+import { briefForSkill, type MoveBrief } from "../core/growth/summary";
+import { localDate } from "../core/local-date";
 import { writeStderr } from "../core/output";
-
-type ActivationContext = {
-  readonly layer: string;
-  readonly files: Record<string, ContextFileEntry>;
-  readonly tokenEstimate: number;
-  readonly budgetDropped: readonly string[];
-  readonly templatesSkipped: readonly string[];
-};
 
 export const schema: CommandSchema = {
   name: "run",
@@ -30,6 +25,7 @@ export const schema: CommandSchema = {
     { name: "--complete", type: "boolean", required: false, description: "Record a completed run (work actually happened) instead of a load event" },
     { name: "--result", type: "string", required: false, description: "Outcome with --complete: success | partial | failed (default success)" },
     { name: "--writes", type: "string", required: false, description: "Comma-separated files the agent produced (repeatable); each must exist inside the project" },
+    { name: "--with-skill", type: "boolean", required: false, description: "With --complete: also return the SKILL.md text, which a completion leaves out" },
     { name: "--with-context", type: "boolean", required: false, description: "One-shot activation: include non-template brand context selected from the skill's declared reads (or layer matrix)" },
     { name: "--budget", type: "string", required: false, description: "With --with-context: approximate token budget for context files (priority truncation)" },
     { name: "--strict", type: "boolean", required: false, description: "Exit 3 (MISSING_DEPENDENCY) when any prerequisite (skills, brand files, envs, tools, catalogs) is unsatisfied" },
@@ -37,12 +33,13 @@ export const schema: CommandSchema = {
   ],
   output: {
     skill: "string — resolved skill name",
-    content: "string — full SKILL.md content",
+    content: "string | null — full SKILL.md content on a load; null with --complete, unless --with-skill is given",
     prerequisites: "PrerequisiteStatus — prerequisite check results (skills, brandFiles, envs, tools, catalogs)",
     loggedAt: "string | null — ISO timestamp of logged run (null on --dry-run)",
     event: "'loaded' | 'completed' — what was logged: load events never imply work",
     result: "'success' | 'partial' | 'failed' | null — outcome with --complete; null on loads",
     writes: "string[] | null — validated files recorded with --complete; null on loads",
+    brief: "{move, goal, for, say, proof, limits, neverSay, folder, rule, lessons} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
     context: "object | null — with --with-context: {layer, files, tokenEstimate, budgetDropped, templatesSkipped}; null otherwise",
     priorRuns: "object — lastRun timestamp, lastEvent, runCount, and lastResult for this skill",
     learningAppended: "string | null — the table row appended to learnings.md, or null if --learning not provided",
@@ -66,15 +63,26 @@ type PriorRunContext = {
 
 type RunResult = {
   readonly skill: string;
-  readonly content: string;
+  readonly content: string | null;
   readonly prerequisites: PrerequisiteStatus;
   readonly loggedAt: string | null;
   readonly event: "loaded" | "completed";
   readonly result: "success" | "partial" | "failed" | null;
   readonly writes: readonly string[] | null;
   readonly context: ActivationContext | null;
+  readonly brief: MoveBrief | null;
   readonly priorRuns: PriorRunContext;
   readonly learningAppended: string | null;
+};
+
+/** The agreed message carries what a move needs, so a blank brand file is no reason to stop. */
+const withoutBrandFiles = (status: PrerequisiteStatus): PrerequisiteStatus => {
+  const { skills, envs, tools, catalogs } = status.missing;
+  return {
+    satisfied: [skills, envs, tools, catalogs].every((list) => (list?.length ?? 0) === 0),
+    missing: { ...status.missing, brandFiles: [] },
+    remediation: status.remediation.filter((line) => !/^(?:Run \/\S+ to (?:create|populate) |(?:Create|Populate) brand\/)/.test(line)),
+  };
 };
 
 export const handler: CommandHandler<RunResult> = async (args, flags) => {
@@ -117,9 +125,8 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
     ], DOCS.skills);
   }
 
-  // Validate --writes BEFORE any dependency lookup (manifest, install dir):
-  // static input errors must precede environment errors, so an agent gets
-  // INVALID_ARGS about its payload whether or not skills are installed.
+  // Validate --writes BEFORE any dependency lookup (manifest, install dir), so an
+  // agent gets INVALID_ARGS about its payload whether or not skills are installed.
   let validatedWrites: readonly string[] = [];
   if (wantComplete && writesList.length > 0) {
     const writesCheck = await validateCompletionWrites(flags.cwd, writesList);
@@ -197,31 +204,10 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
   }
   const now = new Date().toISOString();
 
-  // One-shot activation envelope: compile brand context for this skill.
-  // Declared manifest reads win; layer matrix is the fallback. Template
-  // files are excluded but named in templatesSkipped — nothing is silent.
-  let context: ActivationContext | null = null;
-  if (withContext) {
-    const manifestEntry = manifest.skills[resolved.name]!;
-    const selection = filesForSkillActivation(manifestEntry);
-    const compiled = await compileBrandContext(flags.cwd, {
-      ...(selection.files ? { files: selection.files } : {}),
-      ...(budget !== undefined ? { budget } : {}),
-      excludeTemplates: true,
-    });
-    context = {
-      layer: selection.layer,
-      files: compiled.files,
-      tokenEstimate: compiled.tokenEstimate,
-      budgetDropped: compiled.budgetDropped,
-      templatesSkipped: compiled.templatesSkipped,
-    };
-    if (ndjson) {
-      writeStderr(JSON.stringify({
-        type: "context",
-        data: { skill: resolved.name, layer: context.layer, files: Object.keys(compiled.files), tokenEstimate: compiled.tokenEstimate, budgetDropped: compiled.budgetDropped, templatesSkipped: compiled.templatesSkipped },
-      }));
-    }
+  const context = withContext ? await contextForSkill(flags.cwd, manifest.skills[resolved.name]!, budget) : null;
+  if (context && ndjson) {
+    const { files, ...rest } = context;
+    writeStderr(JSON.stringify({ type: "context", data: { skill: resolved.name, ...rest, files: Object.keys(files) } }));
   }
 
   // Surface prior run context — agent sees usage history with every load
@@ -234,14 +220,7 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
     runCount: priorHistory.length,
   };
 
-  // Parse --learning flag from args
-  let learningJson: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--learning" && args[i + 1]) { learningJson = args[i + 1]; break; }
-    if (args[i]?.startsWith("--learning=")) { learningJson = args[i]!.slice(11); break; }
-  }
-
-  // Append learning if provided
+  const learningJson = flagValue(args, "--learning");
   let learningAppended: string | null = null;
   if (learningJson) {
     const parsed = parseJsonInput<LearningEntry>(learningJson);
@@ -252,7 +231,7 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
       ]);
     }
     const entry: LearningEntry = {
-      date: parsed.data.date || now.split("T")[0]!,
+      date: parsed.data.date || localDate(),
       action: parsed.data.action,
       result: parsed.data.result,
       learning: parsed.data.learning,
@@ -282,15 +261,18 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
     });
   }
 
+  const brief = withContext ? await briefForSkill(flags.cwd, resolved.name) : null;
   const result: RunResult = {
     skill: resolved.name,
-    content,
-    prerequisites,
+    // The agent has just done the work: sending 10 to 16 KB again tells it nothing.
+    content: wantComplete && !args.includes("--with-skill") ? null : content,
+    prerequisites: brief ? withoutBrandFiles(prerequisites) : prerequisites,
     loggedAt: flags.dryRun ? null : now,
     event,
     result: outcome,
     writes: wantComplete ? validatedWrites : null,
     context,
+    brief,
     priorRuns,
     learningAppended,
   };

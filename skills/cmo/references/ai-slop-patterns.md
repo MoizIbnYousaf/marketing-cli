@@ -32,6 +32,13 @@ Patterns that appear disproportionately in LLM-generated text vs human writing. 
 | "tapestry" | LLM metaphor filler | Delete the metaphor |
 | "nuanced" | LLM hedge word | Be specific about what's complex |
 | "multifaceted" | Same as nuanced | Name the facets |
+| "leverage" (as a verb) | Business filler | "use" |
+| "streamline" | Says faster without saying how | Name the step that went away |
+| "supercharge" | Hype with nothing to check | Say what got better, with a number you can source |
+| "unleash" | Same as supercharge | Same |
+| "game-changer" | Asks for trust instead of earning it | Say what changed |
+| "cutting-edge" | Same | Say what it does that others don't |
+| "unlock growth" (or insights, potential, value) | Promises without naming the result | Name the result |
 | "it's worth noting" | LLM throat-clearing | Just note it |
 | "at the end of the day" | Cliche LLMs lean on | Delete or state the conclusion |
 

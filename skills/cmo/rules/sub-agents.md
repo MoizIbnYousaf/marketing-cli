@@ -16,7 +16,7 @@
 
 ## Dispatch Rules
 
-1. **Batch concurrently.** On first run, spawn the 3 foundation researchers (`brand-researcher`, `audience-researcher`, `competitive-scanner`) in ONE parallel batch. After content/SEO drafts land, spawn `content-reviewer` (+ `seo-analyst` for SEO assets) together.
+1. **Batch concurrently.** When a move needs research, spawn the researchers it needs (`brand-researcher`, `audience-researcher`, `competitive-scanner`) in ONE parallel batch, each with the question the move depends on. After content/SEO drafts land, spawn `content-reviewer` (+ `seo-analyst` for SEO assets) together.
 2. **Pass paths, not full prose.** Hand each worker the target file paths, compact scope, and required output contract so the orchestrator stays thin.
 3. **Reserve capacity for blind review.** For full research packs (`mktg brand research`), use `mktg brand research blind-review-packet <slug>` so the independent reviewer reads raw evidence BEFORE seeing the team's conclusion.
 4. **Leaf separation (merge vs report).** Reconcile conflicting findings explicitly in a merge step; never silently overwrite one agent's finding with another's. Review agents stay read-only by default.

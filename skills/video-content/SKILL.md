@@ -280,6 +280,8 @@ This skill works independently:
 
 ## Non-Slideshow Editing & Delivery Hygiene
 
+For new short videos, return to the source footage and design each opening, action and outcome. Label simple excerpts accurately. For effects-only work, compose or license a synced effects track, replace source audio with `mktg media encode input.mov output.mp4 --audio-file effects.wav` and check the result with `mktg media check output.mp4 --require-audio --json`. Listen to the full export before describing the mix. Use `--mute` only for silence.
+
 Read [references/edit-and-qa.md](references/edit-and-qa.md) in full before editing footage, recording product demos, adding voiceover, or reporting QA. Non-negotiables:
 
 - **Full-frame demos (no bento cards):** Product UI and footage fill the frame edge-to-edge. Do not wrap recordings in decorative cards or bento grids (`mktg media readability` checks borders via `cropdetect`).

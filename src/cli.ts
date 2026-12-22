@@ -20,7 +20,7 @@ import { formatOutput, writeStdout, applyFieldsFilter, toJson } from "./core/out
 import { COMMANDS } from "./core/command-registry";
 import { applyEnvLocal } from "./core/env-local";
 import { buildHomeView } from "./core/home-view";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import pkg from "../package.json";
 
@@ -60,7 +60,7 @@ Commands:
   compete    Competitor change monitor — detect changes, route to skills
   studio     Launch the mktg-studio dashboard (Bun API + Next.js UI)
   verify     Orchestrated test-suite runner across the marketing-cli ecosystem (dry-run planning + live execution)
-  ship-check Aggregated go/no-go 🟢/🟡/🔴 verdict across all ecosystem surfaces (wraps verify + git + typecheck + doctor)
+  ship-check For releasing marketing-cli itself: go/no-go 🟢/🟡/🔴 verdict (wraps verify + git + typecheck + doctor)
   cmo        Invoke /cmo via headless runner (--runner claude|codex|agy|auto) — returns structured CmoResponse
 
 Flags:
@@ -141,6 +141,9 @@ const parseGlobalFlags = (argv: string[]): {
       args.push(arg);
     }
   }
+
+  // `--input -` reads stdin, so text with apostrophes needs no shell quoting.
+  if (jsonInput === "-") jsonInput = readFileSync(0, "utf8");
 
   return { command, args, flags: { json, pretty, format, dryRun, fields, cwd, jsonInput }, formatError };
 };

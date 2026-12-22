@@ -683,7 +683,7 @@ priority keywords or connect OpenSEO for measured metrics.
   │  found and no context provided.              │
   │                                              │
   │  → Tell me what you sell and who you serve   │
-  │  → /start-here to build your full profile    │
+  │  → /cmo to build your full profile           │
   │  → /brand-voice to start with voice          │
   │                                              │
   └──────────────────────────────────────────────┘

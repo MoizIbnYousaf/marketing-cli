@@ -50,6 +50,15 @@ This skill operates in three modes. Select based on what the user needs:
 
 ---
 
+## When you are given a brief
+
+`mktg run direct-response-copy --with-context --json` returns a `brief` when this copy is for a `mktg grow` move. It settles what the rest of this file would ask, and it wins wherever the two disagree:
+
+- Write for `for`, say `say`, and claim only what `proof` supports. Keep every one of the `limits`.
+- Save in `folder`. Leave out frontmatter in anything the customer will see.
+- Use the owner's tone, even when that is plainer than this skill would choose. The score below is then a guide for you, not a bar to reach with pressure or urgency.
+- Start from `lessons`, what earlier moves taught.
+
 ## On Activation
 
 1. Read `brand/voice-profile.md` if it exists — match tone, vocabulary, rhythm
@@ -180,7 +189,7 @@ Below the CTA: **[Risk reversal] + [Social proof] + [Speed/ease]**
 
 ### Flow Techniques
 
-- **Bucket brigades**: "Here's the thing:" / "Turns out" / "The result?"
+- **Bucket brigades**: "Turns out" / "The result?" / "But there's a catch." Skip any phrase banned in `skills/cmo/references/ai-slop-patterns.md`: `mktg lint copy` flags the copy that uses one.
 - **Vary paragraph length**: Short. Then medium with more context. Then short again.
 - **Open loops**: Tease without revealing, close within 1-3 paragraphs
 - **Short first sentences**: "It's simple." Low friction to start.
@@ -200,7 +209,7 @@ Rate on 7 dimensions (1-10 each):
 | 1 | Clarity | Crystal clear in one read. Zero re-reading required. |
 | 2 | Specificity | Every claim has a specific number or example. |
 | 3 | Voice | Unmistakably human. Distinctive. |
-| 4 | Desire | Reader feels FOMO by paragraph 2. Visceral pull toward CTA. |
+| 4 | Desire | Reader pictures their own problem gone by paragraph 2. The pull comes from that, not from pressure. |
 | 5 | Proof | Specific testimonials, data, case studies. Nothing unsubstantiated. |
 | 6 | Urgency | Time-bound + consequence of inaction. Authentic, not manufactured. |
 | 7 | Flow | Impossible to stop reading. Slippery slide from headline to CTA. |
@@ -223,7 +232,7 @@ Rate on 7 dimensions (1-10 each):
 
 **Phrases**: "In today's fast-paced world..." / "It's important to note..." / "Whether you're a... or a..." / "Let's dive in"
 
-**Punctuation**: Too many em-dashes (limit 1-2 per piece). Long sentences with 4+ commas. Every paragraph same length.
+**Punctuation**: Em dashes (use none). Long sentences with 4+ commas. Every paragraph same length.
 
 **Voice**: Passive throughout. No "I" or "you." Hedging: "some may find," "can potentially." No contractions.
 
@@ -235,17 +244,35 @@ Real humans use contractions, write fragments sometimes, have opinions without h
 
 After generating copy, suggest 3-5 tests:
 
-1. **Headlines** (HIGH) — Direct Benefit vs Story vs Curiosity Gap. +15-50% CTR difference.
-2. **Opening line** (HIGH) — Story vs Direct challenge vs Specific result. +10-30% scroll depth.
-3. **CTA copy** (MEDIUM) — Benefit-oriented vs command. +5-20% CTR.
-4. **Proof structure** (MEDIUM) — Testimonial-first vs data-first. +5-15% conversion.
-5. **Length** (LOW) — Short vs long, depends on awareness level. +5-25% conversion.
+1. **Headlines** (HIGH) — Direct Benefit vs Story vs Curiosity Gap.
+2. **Opening line** (HIGH) — Story vs Direct challenge vs Specific result.
+3. **CTA copy** (MEDIUM) — Benefit-oriented vs command.
+4. **Proof structure** (MEDIUM) — Testimonial-first vs data-first.
+5. **Length** (LOW) — Short vs long, depends on awareness level.
+
+---
+
+## In person: a sheet and what to say
+
+For visits, stalls, talks and calls, make two short files.
+
+**The sheet** (one printed page, HTML that prints cleanly):
+1. The one thing it says, in the largest type.
+2. What they get, in three short lines or one picture of the real product.
+3. The price, and how to start: one address, one code or one phone number.
+4. The proof, if there is any. Nothing else.
+
+**What to say** (under a minute, spoken aloud):
+1. A question about their day that the product answers.
+2. One sentence on what it does, then show it.
+3. What to ask for: the smallest next step.
+4. What to write down afterwards: what they asked, and what made them say yes or no.
 
 ---
 
 ## File Output
 
-Write completed copy to `marketing/campaigns/{campaign-name}/`:
+Without a brief, write completed copy to `marketing/campaigns/{campaign-name}/`:
 
 ```
 marketing/campaigns/{name}/

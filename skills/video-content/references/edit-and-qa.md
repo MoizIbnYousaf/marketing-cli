@@ -38,8 +38,20 @@ mktg media readability <file> --mobile-width 390 --json
 mktg media check <file> --platform both --check-audio --json
 ```
 
-- Always encode H.264 High@4.1, `yuv420p`, even dimensions, `-movflags +faststart`, and verified `bt709` color tags (never stamp `bt709` blindly onto HDR sources; use `--tonemap`).
+- Use H.264 High with the level selected for the actual dimensions and frame rate, `yuv420p`, even dimensions, `-movflags +faststart`, and verified `bt709` color tags (never stamp `bt709` blindly onto HDR sources; use `--tonemap`).
 - Upload target cap: `<= 50 MiB` for X/LinkedIn/vertical presets (two-pass bitrate targeting if needed).
+
+## Effects without music
+
+Fit the sounds to the action. A mouse press, a key return and a window settling should have different weight. Leave quiet space between gestures. Supply a full-length effects track within 50 ms of the video and preview the mapping first.
+
+```bash
+mktg media encode source.mov social.mp4 --audio-file effects.wav --dry-run --json
+mktg media encode source.mov social.mp4 --audio-file effects.wav --json
+mktg media check social.mp4 --require-audio --json
+```
+
+Use a fresh output path. Replacement maps only the supplied audio. A finite measurement establishes that the track carries sound. Listen to check that it contains the intended effects and no other audio.
 
 ## 6. Honest Verification Reporting
 

@@ -303,13 +303,18 @@ describe("a malformed provider answer is a failure", () => {
     for (const body of ["null", "{}", "42", "[]"]) {
       const t = startTypefully(body, 200);
       try {
-        await writeFile(join(sb.project, "publish.json"), manifest([typefullyItem()]));
+        await writeFile(join(sb.project, "publish.json"), manifest([{...typefullyItem(),content:"Validation response "+body}]));
         const r = await runPublish(sb, ["--adapter", "typefully", "--confirm", "--json"], t.env);
         expect(r.exitCode).toBe(4);
         const data = r.json as { drafts: number; adapters: { results: { status: string; detail: string }[] }[] };
         expect(data.adapters[0]!.results[0]!.status).toBe("failed");
         expect(data.adapters[0]!.results[0]!.detail).toContain("without a draft id");
         expect(data.drafts).toBe(0);
+        // A missing receipt does not prove the original write failed. Do not create another draft on replay.
+        const retry = await runPublish(sb, ["--adapter", "typefully", "--confirm", "--json"], t.env);
+        expect(retry.exitCode).toBe(4);
+        expect(JSON.stringify(retry.json)).toContain("Unconfirmed");
+        expect(t.posts).toHaveLength(1);
       } finally {
         t.server.stop(true);
       }

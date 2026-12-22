@@ -108,7 +108,8 @@ export default async function globalSetup(): Promise<void> {
 
   const server: ChildProcess = spawn("bun", ["run", "server.ts"], {
     cwd: REPO_ROOT,
-    env: childEnv,
+    // `mktg init` and `mktg update` install skills into HOME; keep them out of the real one.
+    env: { ...childEnv, HOME: mkdtempSync(join(tmpdir(), "mktg-studio-e2e-home-")) },
     stdio: ["ignore", "pipe", "pipe"],
   });
 

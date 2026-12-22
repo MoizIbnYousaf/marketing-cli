@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import { ok, type CommandHandler, type CommandSchema } from "../types";
 import { invalidArgs } from "../core/errors";
+import { codexMarketingCache } from "../core/plugin-install";
 import { getBrandStatus } from "../core/brand";
 import { loadManifest, getInstallStatus, getSkillNames, readExternalSkills } from "../core/skills";
 import { loadAgentManifest, getAgentInstallStatus, getAgentNames } from "../core/agents";
@@ -160,6 +161,20 @@ const checkSkills = async (hostSelector: HostSelector): Promise<Check[]> => {
           status: missing > total / 2 ? "fail" : "warn",
           detail: `${target.host}: ${installed}/${total} installed. Missing: ${missingNames.slice(0, 5).join(", ")}${missingNames.length > 5 ? ` +${missingNames.length - 5} more` : ""}`,
           fix: resolved.hosts.length > 1 ? "mktg update --host all" : `mktg update --host ${target.host}`,
+        });
+      }
+    }
+
+    if (resolved.hosts.some(h => h.host === "codex")) {
+      const cache = await codexMarketingCache();
+      if (cache) {
+        const warn = cache.stale || cache.unreadable;
+        checks.push({
+          name: "marketing-cli-codex-cache", status: warn ? "warn" : "pass", severity: "info",
+          detail: "Local CLI " + cache.current + ". Cached Codex plugin versions: " + (cache.versions.join(", ") || "unreadable") +
+            (cache.unreadable ? ". Some manifests could not be read." : "") +
+            (cache.stale ? ". The cached plugin is older than the CLI." : ""),
+          ...(warn ? { fix: "Inspect codex plugin list --marketplace marketing-cli --json and check for a pinned marketplace revision before updating." } : {}),
         });
       }
     }

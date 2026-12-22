@@ -78,7 +78,7 @@ describe("Full pipeline: init → status → doctor → list → update", () => 
 
     // Project detected
     expect(result.data.project.name).toBeTruthy();
-    expect(result.data.project.goal).toBe("launch");
+    expect(result.data.project.goal).toBeNull();
   });
 
   test("Step 4: status reports ready after init", async () => {

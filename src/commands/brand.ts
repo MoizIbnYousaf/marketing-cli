@@ -1,8 +1,10 @@
 // mktg brand — Brand memory management
-import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, type CommandHandler, type CommandSchema, type BrandBundle, type GlobalFlags, type CommandResult } from "../types";
+import { parseCreativeKit } from "../core/creative-kit";
+import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, BRAND_REVIEW_DAYS, type CommandHandler, type CommandSchema, type BrandBundle, type GlobalFlags, type CommandResult } from "../types";
 import { isKeyOf } from "../core/routing";
 import { invalidArgs, ioError, notFound, parseJsonInput, rejectControlChars, sandboxPath, validateResourceId } from "../core/errors";
 import { getBrandStatus, exportBrand, importBrand, diffBrand, appendLearning, isTemplateContent, type LearningEntry } from "../core/brand";
+import { localDate } from "../core/local-date";
 import { resolveManifest } from "../core/skills";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -12,9 +14,9 @@ const SUBCOMMANDS = {
   "export": "Export brand memory as portable JSON bundle",
   "import": "Import brand memory from a JSON bundle",
   "update": "Write brand files from raw JSON payload via --input",
-  "freshness": "Check brand file freshness against skill review intervals",
+  "freshness": "Check each brand file's age against its review days (the numbers in brand/SCHEMA.md)",
   "diff": "Show brand file changes since the last brand diff, then record the current state as the new baseline (--dry-run compares without recording). The baseline is per project: any caller's diff resets it for everyone",
-  "append-learning": "Append a structured learning entry to brand/learnings.md",
+  "append-learning": "Append a learning to brand/learnings.md. Input: {action, result, learning, nextStep, date?}",
   "claims": "Extract Claims Blacklist from landscape.md as structured JSON",
   "evidence": "Audit epistemic evidence tags ([Documented], [Observed], [Inferred]) across brand/ files",
   "kit": "Parse creative-kit.md into structured brand tokens (colors, typography, visual)",
@@ -169,37 +171,15 @@ const handleFreshness = async (_args: readonly string[], flags: GlobalFlags): Pr
   const cwd = flags.cwd;
   const manifest = await resolveManifest(cwd);
 
-  // Compute per-file review intervals from manifest writers
-  const reviewIntervals = new Map<string, { interval: number; writers: string[] }>();
-  for (const file of BRAND_FILES) {
+  const files = (await getBrandStatus(cwd)).map(({ file, exists, ageDays, freshness }) => {
     const writers = Object.entries(manifest.skills)
       .filter(([_, entry]) => entry.writes.includes(file))
-      .map(([name, entry]) => ({ skill: name, reviewIntervalDays: entry.review_interval_days }));
-    const interval = writers.length > 0
-      ? Math.min(...writers.map(w => w.reviewIntervalDays))
-      : 30;
-    reviewIntervals.set(file, { interval, writers: writers.map(w => w.skill) });
-  }
-
-  // Get statuses with the most restrictive review interval per file
-  // getBrandStatus now handles template detection in core
-  const brandStatuses = await getBrandStatus(cwd);
-
-  // Re-assess freshness using per-file review intervals from manifest
-  const files = brandStatuses.map((status) => {
-    const { interval, writers } = reviewIntervals.get(status.file) ?? { interval: 30, writers: [] };
-
-    // Override freshness with manifest-aware interval (core uses default 30 days)
-    let freshness = status.freshness;
-    if (status.exists && freshness === "current" && status.ageDays !== null && status.ageDays > interval) {
-      freshness = "stale";
-    }
-
+      .map(([name]) => name);
     return {
-      file: status.file,
-      exists: status.exists,
-      ageDays: status.ageDays,
-      reviewIntervalDays: interval,
+      file,
+      exists,
+      ageDays,
+      reviewIntervalDays: BRAND_REVIEW_DAYS[file],
       freshness,
       writers,
       remediation: freshness !== "current" && writers.length > 0
@@ -281,7 +261,7 @@ const handleAppendLearning = async (_args: readonly string[], flags: GlobalFlags
   if (!raw) {
     return invalidArgs("Missing --input flag with JSON learning entry", [
       'Usage: mktg brand append-learning --input \'{"action":"...","result":"...","learning":"...","nextStep":"..."}\' --json',
-      "Date is auto-filled to today if missing",
+      "Date is auto-filled to today (local time) if missing",
     ]);
   }
 
@@ -293,7 +273,7 @@ const handleAppendLearning = async (_args: readonly string[], flags: GlobalFlags
   }
 
   const entry: LearningEntry = {
-    date: parsed.data.date || new Date().toISOString().split("T")[0]!,
+    date: parsed.data.date || localDate(),
     action: parsed.data.action,
     result: parsed.data.result,
     learning: parsed.data.learning,
@@ -375,7 +355,7 @@ const handleClaims = async (_args: readonly string[], flags: GlobalFlags): Promi
   // Assess freshness
   const fileStat = await bunFile.stat();
   const ageDays = Math.max(0, Math.floor((Date.now() - fileStat.mtimeMs) / (1000 * 60 * 60 * 24)));
-  const freshness = ageDays <= 14 ? "fresh" : "stale";
+  const freshness = ageDays <= BRAND_REVIEW_DAYS["landscape.md"]! ? "fresh" : "stale";
 
   return ok({ claims, source: "landscape.md", freshness, ageDays });
 };
@@ -534,85 +514,6 @@ const handleEvidence = async (args: readonly string[], flags: GlobalFlags): Prom
 
 // ─── Kit: parse creative-kit.md into structured brand tokens ───
 
-/** Extract a hex color from a markdown line like "- **Primary:** #6366F1 (indigo)" */
-const extractHex = (line: string): string | null => {
-  const match = line.match(/#([0-9a-fA-F]{6})\b/);
-  return match ? `#${match[1]}` : null;
-};
-
-/** Extract the text value after the bold label: "- **Primary:** value here" → "value here" */
-const extractValue = (line: string): string | null => {
-  const match = line.match(/\*\*[^*]+\*\*:?\s*(.+)/);
-  if (!match) return null;
-  const val = match[1]!.replace(/<!--.*?-->/g, "").trim();
-  return val.length > 0 ? val : null;
-};
-
-/** Extract a section by ## heading from markdown content */
-const extractSection = (content: string, heading: string): string => {
-  const regex = new RegExp(`## ${heading}\\n([\\s\\S]*?)(?=\\n## |$)`);
-  const match = content.match(regex);
-  return match?.[1]?.trim() ?? "";
-};
-
-type KitTokens = {
-  colors: { primary: string | null; secondary: string | null; accent: string | null; background: string | null };
-  typography: { headings: string | null; body: string | null; code: string | null };
-  visual: { mood: string | null; photography: string | null; icons: string | null };
-  visualBrandStyle: {
-    primaryAesthetic: string | null;
-    lighting: string | null;
-    backgrounds: string | null;
-    composition: string | null;
-    mood: string | null;
-    avoid: string | null;
-    referencePrompts: string | null;
-  };
-};
-
-const parseCreativeKit = (content: string): KitTokens => {
-  const colorsSection = extractSection(content, "Brand Colors");
-  const typographySection = extractSection(content, "Typography");
-  const visualSection = extractSection(content, "Visual Style");
-  const vbsSection = extractSection(content, "Visual Brand Style");
-
-  const colorsLines = colorsSection.split("\n");
-  const typographyLines = typographySection.split("\n");
-  const visualLines = visualSection.split("\n");
-  const vbsLines = vbsSection.split("\n");
-
-  const findLine = (lines: string[], key: string): string =>
-    lines.find(l => l.toLowerCase().includes(key.toLowerCase())) ?? "";
-
-  return {
-    colors: {
-      primary: extractHex(findLine(colorsLines, "primary")) ?? extractValue(findLine(colorsLines, "primary")),
-      secondary: extractHex(findLine(colorsLines, "secondary")) ?? extractValue(findLine(colorsLines, "secondary")),
-      accent: extractHex(findLine(colorsLines, "accent")) ?? extractValue(findLine(colorsLines, "accent")),
-      background: extractHex(findLine(colorsLines, "background")) ?? extractValue(findLine(colorsLines, "background")),
-    },
-    typography: {
-      headings: extractValue(findLine(typographyLines, "heading")),
-      body: extractValue(findLine(typographyLines, "body")),
-      code: extractValue(findLine(typographyLines, "code")),
-    },
-    visual: {
-      mood: extractValue(findLine(visualLines, "mood")),
-      photography: extractValue(findLine(visualLines, "photography")),
-      icons: extractValue(findLine(visualLines, "icon")),
-    },
-    visualBrandStyle: {
-      primaryAesthetic: extractValue(findLine(vbsLines, "primary aesthetic")),
-      lighting: extractValue(findLine(vbsLines, "lighting")),
-      backgrounds: extractValue(findLine(vbsLines, "background")),
-      composition: extractValue(findLine(vbsLines, "composition")),
-      mood: extractValue(findLine(vbsLines, "mood")),
-      avoid: extractValue(findLine(vbsLines, "avoid")),
-      referencePrompts: extractValue(findLine(vbsLines, "reference prompt")),
-    },
-  };
-};
-
 const KIT_SECTIONS = ["colors", "typography", "visual", "visualBrandStyle"] as const;
 type KitSection = (typeof KIT_SECTIONS)[number];
 
@@ -690,7 +591,7 @@ const handleKit = async (args: readonly string[], flags: GlobalFlags): Promise<C
   return ok({
     tokens,
     source: "creative-kit.md",
-    freshness: ageDays <= 90 ? "current" : "stale",
+    freshness: ageDays <= BRAND_REVIEW_DAYS["creative-kit.md"]! ? "current" : "stale",
     ageDays,
     completeness,
   });

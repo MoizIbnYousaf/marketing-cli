@@ -1,76 +1,47 @@
-# Social Campaign: Output Structure, Integrations & Reusable Blocks
+# Social campaign files
 
-## Output
+Keep a readable calendar, the working copy, approved assets and the provider readback together. The user’s existing project structure takes precedence. A practical default is `marketing/campaigns/<name>/`.
 
-```
-marketing/campaigns/{campaign-name}/
-  calendar.md              # Content calendar with themes + timing
-  posts/
-    post-01.md             # Each post with text, platform, schedule
-    post-02.md
-    ...
-  images/
-    post-03-comparison.png # Exported from Paper
-    post-06-flow.png
-    ...
-  campaign-log.md          # What was scheduled, draft IDs, media IDs
-```
+## Calendar
 
-### Post File Format
+Use one record per channel and draft. Give each row a unique ID and keep the provider ID separately when several rows share one external draft. Store the thread as an array. Set `scheduledAt` to null for an undated draft. An inert plan uses `planned` plus a timestamp. The timezone controls the reported calendar dates.
 
-Each `post-XX.md` file uses this structure:
-
-```yaml
----
-post_number: 1
-platform: x,linkedin
-type: single | thread | carousel
-scheduled_date: "2026-03-25T09:00:00Z"
-draft_id: ""          # Populated after Typefully draft creation
-media_id: ""          # Populated after media upload
-has_image: false
-status: draft | approved | scheduled | published
----
-```
-
-```
-[Post text goes here]
-
-[For threads, separate tweets with ---]
+```json
+{
+  "timezone": "America/Toronto",
+  "expected": {
+    "total": 2,
+    "messages": 3,
+    "channels": {"x": 1, "linkedin": 1},
+    "statuses": {"draft": 1, "scheduled": 1}
+  },
+  "posts": [
+    {
+      "id": "clip-x",
+      "channel": "x",
+      "account": "https://x.com/example",
+      "status": "scheduled",
+      "scheduledAt": "2027-01-04T15:00:00Z",
+      "copy": ["A new window opens to the right.", "Scroll back to find your editor where you left it."]
+    },
+    {
+      "id": "clip-linkedin",
+      "channel": "linkedin",
+      "account": "https://www.linkedin.com/in/example",
+      "targetAccount": "https://www.linkedin.com/company/example",
+      "status": "draft",
+      "copy": "When you open a third window, which of the first two should get smaller?"
+    }
+  ]
+}
 ```
 
-## Integration Requirements
+Run `mktg lint campaign marketing/campaigns/<name>/calendar.json --json`. The example intentionally warns about LinkedIn. Resolve the real company connection before scheduling. Optional `media` paths resolve from the CLI project root. A provider media ID belongs in the delivery log.
 
-| Integration | Required? | Check |
-|-------------|-----------|-------|
-| Typefully API key | Yes | `typefully.js config:show` |
-| Visual generation | Only if images needed | `image-gen` or `creative` |
-| Brand files | Recommended | `mktg status --json` |
+## Review record
 
-If Typefully is not configured, guide setup before Phase 5.
-If image generation is not configured, skip Phase 4 (text-only campaign).
+Record each private URL, status, account, date, time zone and attachment ID. Preserve the original version for a revision. Store the approved scope separately from the current provider state. Inspect actual provider responses after each change. For an uncertain send, check the provider before any retry.
 
-## Reusable Blocks
+## Approval decisions
 
-| Block | Standalone Use |
-|-------|---------------|
-| Phase 1 (Strategy) | Content calendar for any channel |
-| Phase 2 (Write) | Draft posts for manual publishing |
-| Phase 3 (Review) | Audit any written content for AI slop |
-| Phase 4 (Design) | Create visuals for any social content |
-| Phase 5 (Schedule) | Schedule any drafts via Typefully |
-
-## Human-in-the-Loop Gates
-
-```
-[Phase 1] → User approves content calendar
-[Phase 2] → User approves post drafts
-[Phase 3] → User approves after AI slop + voice audit
-[Phase 4] → User approves image plan, exports PNGs from Paper
-[Phase 5] → User verifies in Typefully UI
-```
-
-Each gate is an AskUserQuestion. The user can go back to any phase.
-
-## Output, Integrations & Reusable Blocks
-
+Use the brief to make routine writing and layout decisions. Ask for missing authorization before sending, changing an automatic schedule, switching destinations or incurring charges. Keep separate work moving while waiting. The person reviewing the draft should see the complete text, intended media and publication state together.

@@ -1,11 +1,13 @@
 ---
 name: lead-generation
-description: "Build enriched, scored ICP prospect lists and CSVs via Exa Agent for outbound research and company discovery. Answers: which companies match our ICP and who should outbound prioritize? Distinct from lead-magnet (gated content that captures inbound emails) and audience-research (persona docs)."
+description: "Build scored ICP prospect lists and CSVs for outbound: enriched at scale via Exa Agent, or a short hand-checked list from public pages and your own contacts without it. Answers: which companies match our ICP and who should outbound prioritize? Distinct from lead-magnet (gated content that captures inbound emails) and audience-research (persona docs)."
 allowed-tools:
   - Bash
   - Read
   - Write
   - Skill
+  - WebFetch
+  - WebSearch
 license: MIT
 metadata:
   version: "0.1.0"
@@ -18,7 +20,7 @@ metadata:
 ## On Activation
 
 1. Read `brand/audience.md`, `brand/positioning.md`, and `brand/competitors.md` if present to seed ICP + exclusions. All optional.
-2. Confirm Exa MCP with Agent tools (`agent_tools` / `agent_run`) or `EXA_API_KEY`. Without Agent access, stop and surface the MCP config from this skill.
+2. Confirm Exa MCP with Agent tools (`agent_tools` / `agent_run`) or `EXA_API_KEY`. Without Agent access, say so, show the MCP config from this skill, and offer the [manual list](#manual-list-without-exa-agent) below. Do not stop there.
 3. Confirm ICP with the user before large runs (default 200 leads is expensive).
 4. Write CSV under the project (e.g. `marketing/leads/` or cwd). Never write credentials into brand/.
 
@@ -39,18 +41,45 @@ For very large or continuously maintained lead lists with per-item verification,
 
 ## Prerequisites
 
-This skill requires the Exa MCP server with the Agent tools enabled (`agent_tools`): `agent_create_run`, `agent_wait_for_run`, `agent_get_run_output`, `agent_cancel_run`.
+Steps 1 to 5 need the Exa MCP server with the Agent tools enabled (`agent_tools`): `agent_create_run`, `agent_wait_for_run`, `agent_get_run_output`, `agent_cancel_run`.
 
 If the Agent tools are not available, tell the user:
 
-> You need the Exa MCP server installed with the Agent tools and your API key.
+> A large enriched list needs the Exa MCP server with the Agent tools and your API key.
 > Instructions: https://docs.exa.ai/reference/exa-mcp
+> Without it I can make a short list by hand, 10 to 25 companies, each with the page I read.
 
-Then stop.
+If they want the short list, follow the next section instead of steps 1 to 5.
+
+## Manual list without Exa Agent
+
+A short list you checked beats a long one you guessed. Every row comes from a page you opened or a person the owner knows.
+
+1. **Agree who to look for.** Write the ideal customer in one sentence (what they are, where, how big, what makes them need this now) and confirm it with the owner.
+2. **Ask for the owner's own contacts first.** Past customers, people who asked about it, suppliers, former colleagues. Someone who knows the owner is likelier to answer than a stranger.
+3. **Then open public pages that already list such companies:** a trade association's member page, an event's exhibitor list, a local business directory, a marketplace category, a competitor's published customer page. Web search is fine for finding these pages. A search result is not a source: open the page.
+4. **Open each company's own site** and confirm that it exists, still trades, and fits the sentence from step 1. Drop it when you cannot confirm.
+5. **Write 10 to 25 rows** to `{target_company}_leads_{YYYY-MM-DD}.csv` with these columns:
+
+| Column | What goes in it |
+|---|---|
+| `company_name`, `website` | As written on their own site |
+| `why_fit` | One line quoting or naming what you saw on the page |
+| `icp_fit_score` | 1 to 10, from what you saw, not from reputation |
+| `contact` | A public business email, phone or contact form shown on the page. Blank when there is none |
+| `source_url` | The exact page this row came from. For an owner's contact, the company's own page |
+| `how_known` | `public page`, or how the owner knows them ("bought in March") |
+| `checked_on` | The date you opened the page |
+
+**Never guess an email.** No `first.last@company.com` patterns, no address you did not read on a page or get from the owner. A wrong guess bounces, hurts the sending domain, and may reach the wrong person. Leave `contact` blank and link the contact form.
+
+Open only pages anyone can read. Do not sign in to scrape a list, and do not collect personal details beyond a business contact.
+
+Then tell the owner what this is: "{count} companies, checked by hand on {date}. Not enriched, not complete. {blank} have no public contact." If you could open no pages at all, hand over the empty table with the kinds of page to look at; do not fill it from memory.
 
 ## Tool Restriction
 
-Use the Exa Agent tools (`agent_create_run`, `agent_wait_for_run`, `agent_get_run_output`, `agent_cancel_run`), plus Write and Bash (for CSV output). Do NOT use generic web search for the lead list itself.
+This applies to the Exa path, steps 1 to 5. Use the Exa Agent tools (`agent_create_run`, `agent_wait_for_run`, `agent_get_run_output`, `agent_cancel_run`), plus Write and Bash (for CSV output). Do NOT mix in results from generic web search: they carry no grounding. The manual list above has its own rules.
 
 ## Workflow
 
@@ -217,7 +246,9 @@ Requires an Exa API key. Get yours at https://dashboard.exa.ai/api-keys
 
 | Anti-pattern | Why it fails | Instead |
 |---|---|---|
-| Using Claude native WebSearch instead of Exa | Misses niche competitors, companies, and cited sources Exa ranks highly. | Use this skill (or Exa MCP) for all open-ended web research. |
+| Using Claude native WebSearch when Exa is configured | Misses niche companies and cited sources Exa ranks highly. | Use the Exa path when it is available; use the manual list when it is not. |
+| Guessing an email from a name and a domain | It bounces, hurts the sending domain, or reaches the wrong person. | Copy only an address shown on a page, with its link; otherwise leave it blank. |
+| Filling rows from memory when no page can be opened | The companies may be closed, renamed or invented, and the owner cannot tell which. | Say that nothing could be opened and hand over the empty table. |
 | Calling Exa without `EXA_API_KEY` / MCP auth | Requests 401 and the agent invents results. | Set `EXA_API_KEY` (dashboard.exa.ai) or configure `.mcp.json`; surface the fix via `mktg doctor`. |
 | Dumping raw result JSON into the user chat | Burns context and hides the answer. | Synthesize; cite URLs from grounding / result lists. |
 

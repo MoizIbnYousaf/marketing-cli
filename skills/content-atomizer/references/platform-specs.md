@@ -39,7 +39,7 @@ The same insight needs different energy per platform:
 
 | Platform | Voice | Example (same insight) |
 |----------|-------|----------------------|
-| LinkedIn | Professional, thoughtful | "After 10 years in marketing, I've learned that simplicity beats complexity. Here's why:" |
+| LinkedIn | Professional, thoughtful | "After 10 years in marketing, I've learned that simplicity beats complexity. One launch taught me that:" |
 | Twitter | Punchy, direct | "Hot take: Simple marketing > 'sophisticated' marketing. Every time." |
 | Instagram | Visual, inspirational | [Image with text: "Simple > Sophisticated" + story in caption] |
 | TikTok | Casual, energetic | "Y'all I need to talk about why everyone's overcomplicating their marketing..." |

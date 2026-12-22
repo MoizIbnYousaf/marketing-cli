@@ -33,6 +33,10 @@ Get the page content. Try these in order:
 
 If the page is behind authentication, ask the user to paste the HTML or provide screenshots.
 
+**Look at it at phone width before you judge it.** When a browser is available, open the page at 390px wide and take a screenshot, then do the same at desktop width. At 390px, note what is visible before the first scroll, whether the headline, CTA and one proof point are in it, and anything cut off, overlapping or scrolling sideways. Score the hero on both widths; the lower one counts, because HTML alone does not show what a phone visitor sees.
+
+When no browser is available, say so at the top of the audit: "Not checked at phone width: no browser available. Layout points below come from the HTML only." Ask for a phone screenshot, and do not score the layout as if you had seen it.
+
 Extract and map:
 - Hero section (headline, subheadline, CTA)
 - Navigation and header
@@ -140,9 +144,11 @@ For each P0 and P1 issue, provide:
 **After:**
 > [Rewritten copy/structure]
 
-**Why this works:** [Psychology principle or data point backing the change]
+**Why this should help:** [The principle behind the change]
 
-**Expected impact:** [Estimated conversion lift range]
+**Evidence:** [What shows this is a problem on this page: the 390px screenshot, the user's analytics, a customer quote, a recording. Write "none yet" when there is none]
+
+**Measure:** [The one number to watch, its value today if known, and where to read it]
 ```
 
 ### Step 5: Provide Implementation Checklist
@@ -209,7 +215,8 @@ Everything visible without scrolling must include:
 - Don't provide vague advice ("improve the headline") — every recommendation must include specific rewrite copy
 - Don't audit content/blog pages as if they were landing pages — different goals, different criteria
 - Don't recommend tools or integrations the agent can't implement — stay within copy and structural changes
-- Don't ignore mobile — flag any element that would break on small screens
+- Don't estimate a lift ("+20% signups"): nobody has measured it on this page, so the number is invented and gets repeated as a promise. Give the evidence and what to measure instead
+- Don't judge from HTML or a desktop view alone: most of what breaks a page on a phone (order, cut-off text, a CTA below the fold) shows only at phone width
 
 ## Edge Cases
 
@@ -218,7 +225,7 @@ Everything visible without scrolling must include:
 - **No clear CTA:** Flag as P0. The page needs a CTA before anything else matters.
 - **Mobile-only page:** Prioritize tap target sizes, scroll depth, and thumb-zone placement in recommendations.
 
-See `references/cro-benchmarks.md` for industry conversion rates, element-specific impact data, and A/B test planning benchmarks. Use these to ground scores and expected impact estimates in real numbers.
+See `references/cro-benchmarks.md` for industry conversion rates, element-specific impact data, and A/B test planning benchmarks. Use these to rank what to fix first. They come from other sites, so never quote one as the lift this page will get.
 
 ## Recommendation Psychology
 
@@ -238,7 +245,8 @@ The audit produces:
 - [ ] Every P0/P1 issue has a specific before/after rewrite, not vague advice
 - [ ] Copy rewrites match brand voice (if voice-profile.md exists)
 - [ ] Recommendations are achievable without a full redesign
-- [ ] Mobile experience considered for all recommendations
+- [ ] Page viewed at 390px wide, or the audit says it was not and why
+- [ ] Every P0/P1 issue names its evidence and what to measure; no estimated lift anywhere
 - [ ] Prioritization reflects actual impact/effort, not just opinion
 - [ ] Social proof recommendations reference specific proof types available to the brand
 

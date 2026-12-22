@@ -2,12 +2,62 @@
 
 ## Unreleased
 
+### The growth loop
+
+- **`mktg grow` runs marketing from a goal to a measured result.** Bare, it says where things stand and the one next step. Each step (`goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop`) saves an answer and returns the step after it. Before this, nothing stored a goal, a live link or a result.
+- It keeps the owner's yes: the message is saved with the move, so everyone sees the same words, and it is agreed before anything is made, the exact files are approved before anything goes out, and work that changed after the yes goes back to the owner.
+- Finished work is held to the agreed proof. A customer count that is not in it is refused, in words or digits, in Markdown, HTML or SVG. Lines a rule cannot judge (superlatives, promises, quotes, numbers) are listed for the owner beside the proof and their limits.
+- The words and names the owner ruled out are refused in the message, in finished work and in `mktg lint copy`. `mktg grow avoid` adds one at any time.
+- Changing a goal that is still running takes the owner's yes and leaves a line on their page. A limit left out of the new goal stays.
+- `live` asks what was seen there, refuses a queue or a draft, and can be saved again to correct it.
+- Work is not finished until someone who did not write it has read it, and what they found is saved. An agent cannot give the owner's yes.
+- A result is judged by its share as well as its count: 41 sign-ups from 9,000 visits is no success when it was 21 from 1,900. "Clear" means the change is bigger than luck would make.
+- When the goal is far off its pace, the sums say where that pace leads.
+- News that comes early goes in with `mktg grow progress`. A move is judged on its date, or as soon as it reaches its number.
+- It works out the sums and marks counts that are too small to judge. An unknown number stays unknown.
+- It fits the owner: a move over their hours, or over what is left of this month's budget, is refused, a result due after the goal's date is refused, and once this week's hours are used the next step is to wait.
+- A misspelled field, a wrong type or a sample left unfilled is refused by name. A step out of turn names the command that comes next.
+- `marketing/GROWTH.md` is the page people read, brought up to date on every look. `marketing/growth.json` is the record.
+- `mktg plan`, `mktg status`, the home screen and the session hook lead with the same step.
+- `mktg route` understands how founders ask: "what should I do next", "where were we", "how do I get my first 100 customers".
+- `/cmo` is rewritten around the loop, with `rules/grow.md` for the judgment in each step. `mktg-setup` asks one message and saves a goal.
+- A skill loaded for a move with `mktg run <skill> --with-context` gets a `brief`: the agreed message, its proof, the owner's limits, and what earlier moves taught. The brief outranks the skill's own folder, tone and score.
+- `--input -` reads JSON from stdin, for text with apostrophes.
+
+### Changed
+
+- Once there is a goal, `mktg plan` and `mktg status` stop listing blank brand files and content to send. The current move decides both.
+- `mktg init` no longer assumes the goal is "launch". `project.goal` is `null` until someone gives one, and its first next step is the growth loop.
+- `direct-response-copy` covers a printed sheet and what to say in person. Its unsourced uplift percentages are gone.
+- `mktg plan` no longer lists every skill as something to run "for the first time". It lists runs that ended partial or failed as `finish-<skill>`.
+- `mktg plan complete` refuses a brand file that is still the blank template.
+- Refreshing an old brand file names the skill that owns it instead of `/cmo`.
+- The setup skill no longer asks about posture or Studio. Studio stays off until someone asks for it.
+- `mktg run <skill> --complete` leaves the skill text out of its answer. `--with-skill` puts it back.
+- Brand files have one table of review days, used by `SCHEMA.md`, every command and Studio.
+- `lead-generation` has a list you build by hand for when Exa Agent is not set up. It used to stop there.
+
+### Campaign, media and installation checks
+
+- Added `mktg lint campaign` to compare actual and expected row counts, account targets, scheduled days, individual thread lengths, duplicate copy, reused time slots and local files.
+- Updated the Typefully skill to preview edits and verify saved posts. It can keep media per thread part, append channel-specific copy, reject stale drafts and profile mismatches, clear scheduled dates or plan without publishing. Scheduled edits require explicit confirmation.
+- Fixed Node module loading for the bundled Typefully script and removed the API-key preview. The adapter validates local media, uploads only raw bytes and checks prior deliveries before uploading again.
+- Added effects-only replacement and mute options, an audible-track check and real two-pass encoding. Enforced HDR conversion before SDR tagging. Encodes preserve prior output files.
+- Improved brand kit parsing for labeled bullets, tables, standalone composition guidance and working web colors. Doctor reports when the local Codex plugin cache lags the CLI.
+
 ### Fixed
 
 - **Antigravity never loaded the synced plugin:** `mktg init` and `mktg update` filled `~/.gemini/config/plugins/marketing-cli/` without a `plugin.json`, so Antigravity ignored the folder. They now write it.
 - **Antigravity skipped the 4 research agents** because it rejects `model: opus`. All 7 agents now use `model: inherit`, the model of the session that starts them.
 - **No second copy of every skill in Antigravity:** when Codex is a target too, both share `~/.agents/skills`, which Antigravity also reads.
 - `backlink-prospector` uses whichever Exa search tool the host has.
+- **`mktg lint copy` let invented claims through.** "Trusted by 5,000 cafes, saving 30%" passed with the same warning as a price. A customer count or result with no source on its line is now an error, a plain price is not, and empty words such as "delve" get a warning. It reads HTML and SVG by what the reader sees.
+- **`mktg publish` shows what each item would send**, and refuses to send one whose content is only a file path.
+- `mktg init --from <url>` says in its JSON whether the page was read, why not, and what to read instead.
+- An input that is not valid JSON says what is wrong with it.
+- `mktg ship-check --dry-run` said "pass" for checks it had not run. It now says "not run".
+- Learnings are dated by the local calendar. An evening entry in Toronto used to get tomorrow's date.
+- Skills no longer hand over to skills that do not exist, and a test fails when one does. Skills that write a brand file treat a blank template as a first run.
 
 ## [0.9.0] - 2026-12-20
 

@@ -406,6 +406,7 @@ describe("Init non-TTY first-run DX", () => {
     expect(result.data.brand.created.length).toBeGreaterThan(0);
     expect(result.data.skills.installed.length).toBeGreaterThan(0);
     expect(result.data.project.name).toBeTruthy();
-    expect(result.data.project.goal).toBe("launch");
+    expect(result.data.project.goal).toBeNull();
+    expect(result.data.setup.nextSteps[0]).toContain("mktg grow --json");
   });
 });

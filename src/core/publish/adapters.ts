@@ -64,6 +64,16 @@ export const listNativeIntegrations = async (
   };
 };
 
+/** Sender, recipient and subject one email goes out with, defaults included. */
+export const resendEnvelope = (item: PublishItem) => {
+  const metadata = item.metadata ?? {};
+  return {
+    from: metadata.from ?? "noreply@example.com",
+    to: metadata.to ?? "",
+    subject: metadata.subject ?? "Published via mktg",
+  };
+};
+
 export const publishResend = async (
   items: PublishItem[],
   confirm: boolean,
@@ -88,14 +98,11 @@ export const publishResend = async (
       continue;
     }
     try {
-      const metadata = item.metadata ?? {};
       const resp = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          from: metadata.from ?? "noreply@example.com",
-          to: metadata.to ?? "",
-          subject: metadata.subject ?? "Published via mktg",
+          ...resendEnvelope(item),
           html: item.content,
         }),
         signal: AbortSignal.timeout(10000),
@@ -114,6 +121,13 @@ export const publishResend = async (
   return finalizeAdapterResult("resend", items, results);
 };
 
+/** File name under .mktg/published/, with separators and traversal removed so it cannot leave that folder. */
+export const publishedFilename = (item: PublishItem, index: number): string => {
+  const requested = item.metadata?.filename;
+  const raw = typeof requested === "string" ? requested : `item-${index}.txt`;
+  return raw.replace(/[/\\]/g, "_").replace(/\.\./g, "_");
+};
+
 export const publishFile = async (
   items: PublishItem[],
   confirm: boolean,
@@ -125,10 +139,7 @@ export const publishFile = async (
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
-    const metadataFilename = item.metadata?.filename;
-    const rawFilename = typeof metadataFilename === "string" ? metadataFilename : `item-${i}.txt`;
-    // Sanitize filename — strip path separators and traversal to prevent writes outside outDir
-    const filename = rawFilename.replace(/[/\\]/g, "_").replace(/\.\./g, "_");
+    const filename = publishedFilename(item, i);
     if (!confirm) {
       pushDryRunSkip(results, "file", i, `Would write: ${filename}`, ndjson);
       continue;

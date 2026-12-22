@@ -153,6 +153,6 @@ Priority order by typical impact on flow completion:
 When auditing a flow:
 - Compare current completion rates against the relevant flow type benchmarks
 - Identify where the flow falls below average — those are the optimization targets
-- Use the impact ranges to estimate expected lift from each recommendation
+- Use the impact ranges to rank fixes, never as the lift this flow will get; name what to measure instead
 - Reference the "why" behind each benchmark so the user understands the psychology, not just the number
 - Acknowledge that these are industry medians — specific results vary by product, audience, and traffic quality

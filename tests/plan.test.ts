@@ -143,7 +143,7 @@ describe("plan honesty gates", () => {
     await rm(tmp, { recursive: true, force: true });
   });
 
-  test("load-only content run still counts as never-completed for execute suggestions", async () => {
+  test("a skill that was only opened, or never used, is not a task", async () => {
     const tmp = await mkdtemp(join(tmpdir(), "mktg-plan-honest-"));
     await seedBrandTemplates(tmp);
     await seedRunLog(tmp, [
@@ -151,7 +151,7 @@ describe("plan honesty gates", () => {
     ]);
     const { stdout } = await run(["plan", "--json", "--cwd", tmp]);
     const parsed = JSON.parse(stdout);
-    expect(parsed.tasks.some((t: { id: string }) => t.id === "run-seo-content")).toBe(true);
+    expect(parsed.tasks.filter((t: { category: string }) => t.category === "execute")).toEqual([]);
     await rm(tmp, { recursive: true, force: true });
   });
 
@@ -332,14 +332,14 @@ describe("plan keeps the task after a partial or failed run", () => {
   };
 
   for (const result of ["partial", "failed"]) {
-    test(`--result ${result} is recorded and run-seo-content stays`, async () => {
+    test(`--result ${result} is recorded and the work stays open`, async () => {
       const { project, home } = await setup();
-      expect(await planIds(project, home)).toContain("run-seo-content");
+      expect(await planIds(project, home)).not.toContain("finish-seo-content");
       const done = await cli(["run", "seo-content", "--complete", "--result", result, "--json"], project, home);
       expect(done.exitCode).toBe(0);
       expect(JSON.parse(done.stdout).result).toBe(result);
       const ids = await planIds(project, home);
-      expect(ids).toContain("run-seo-content");
+      expect(ids).toContain("finish-seo-content");
       expect(ids).not.toContain("distribute-content");
       const log = (await Bun.file(join(project, ".mktg", "runs.jsonl")).text()).trim().split("\n").map((l) => JSON.parse(l));
       expect(log.at(-1)).toMatchObject({ skill: "seo-content", event: "completed", result });
@@ -348,13 +348,14 @@ describe("plan keeps the task after a partial or failed run", () => {
     }, 120000);
   }
 
-  test("--result success drops run-seo-content and unlocks distribute", async () => {
+  test("--result success closes the unfinished work and unlocks distribute", async () => {
     const { project, home } = await setup();
     await cli(["run", "seo-content", "--complete", "--result", "failed", "--json"], project, home);
+    expect(await planIds(project, home)).toContain("finish-seo-content");
     const done = await cli(["run", "seo-content", "--complete", "--result", "success", "--json"], project, home);
     expect(done.exitCode).toBe(0);
     const ids = await planIds(project, home);
-    expect(ids).not.toContain("run-seo-content");
+    expect(ids).not.toContain("finish-seo-content");
     expect(ids).toContain("distribute-content");
     await rm(project, { recursive: true, force: true });
     await rm(home, { recursive: true, force: true });

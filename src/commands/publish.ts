@@ -2,7 +2,7 @@
 // Takes a campaign directory with publish.json manifest, pushes to platforms.
 // --dry-run validates, --confirm executes. NDJSON streaming for progress.
 
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ok, err, type CommandHandler, type CommandResult, type CommandSchema } from "../types";
 import { rejectControlChars, validatePathInput, parseJsonInput, unsupportedFlag } from "../core/errors";
 import { isTTY, writeStdout, bold, dim, green, yellow, red } from "../core/output";
@@ -19,6 +19,7 @@ import {
 } from "../core/native-publish";
 import { type AdapterResult, type PublishCounts, type PublishItem, type PublishManifest } from "../core/publish/types";
 import { listNativeIntegrations } from "../core/publish/adapters";
+import { emailWarnings, pathProblem, previewItem, type PublishPreviewItem } from "../core/publish/preview";
 import {
   diagnosePostiz,
   listPostizIntegrations,
@@ -57,6 +58,8 @@ export const schema: CommandSchema = {
     writtenFiles: "number — items written by the file adapter (status written-file); also per adapter",
     failed: "number — items that failed. Any failed item, in a dry run (an item that could not be planned, e.g. a missing key) or a confirmed run, exits 4 with this full result as data",
     dryRun: "boolean — true if this was a validation-only run",
+    preview: "PublishPreviewItem[] (dry run only): what each item would send, listed even when its adapter has no key: {item, adapter, type, destination, recipient, subject, text, textLength, truncated}. text is shortened; textLength is the full length. recipient and subject are null unless the item is an email",
+    warnings: "string[]: read before --confirm. Names an item whose content is the path of an existing file, which --confirm refuses, and an email with no recipient, subject or sender, which it does not",
   },
   examples: [
     { args: "mktg publish campaigns/launch/", description: "Validate launch campaign (dry-run)" },
@@ -90,6 +93,8 @@ type PublishResult = PublishCounts & {
   readonly adapters: readonly AdapterResult[];
   readonly totalItems: number;
   readonly dryRun: boolean;
+  readonly preview?: readonly PublishPreviewItem[];
+  readonly warnings: readonly string[];
 };
 
 type AdapterListResult = { readonly adapters: readonly { readonly name: string; readonly envVar: string | null; readonly configured: boolean }[] };
@@ -269,7 +274,7 @@ export const handler: CommandHandler<
     manifest = parsed.data;
   } else {
     return err("NOT_FOUND", "No publish.json found", [
-      `Create ${manifestPath} with {name, items: [{type, adapter, content}]}`,
+      `Create ${manifestPath} with {name, items: [{type, adapter, content}]}. content is the text itself, not a file path`,
       "Or pass inline: mktg publish --input '{...}'",
     ], 1);
   }
@@ -298,6 +303,16 @@ export const handler: CommandHandler<
     grouped.set(adapter, existing);
   }
 
+  // Before the adapters run, so the file adapter's own output is never mistaken for a named file.
+  const planned = Array.from(grouped.values()).flatMap((items) => items.map((item, index) => ({ item, index })));
+  const paths = (await Promise.all(planned.map(({ item, index }) => pathProblem(flags.cwd, dirname(manifestPath), item, index))))
+    .filter((problem) => problem !== null);
+  if (paths.length > 0 && !isDryRun) {
+    return err("INVALID_ARGS", `Nothing was sent. ${paths.join(" ")}`, ["mktg publish --dry-run --json shows what each item would send"], 2);
+  }
+  const warnings = [...paths, ...planned.flatMap(({ item, index }) => emailWarnings(item, index))];
+  const preview = isDryRun ? await Promise.all(planned.map(({ item, index }) => previewItem(flags.cwd, item, index))) : null;
+
   // Run adapters
   const campaignName = manifest.name ?? "unnamed";
   const adapterResults: AdapterResult[] = [];
@@ -321,6 +336,8 @@ export const handler: CommandHandler<
     writtenFiles: sum("writtenFiles"),
     failed: sum("failed"),
     dryRun: isDryRun,
+    ...(preview ? { preview } : {}),
+    warnings,
   };
 
   // TTY display
@@ -337,6 +354,13 @@ export const handler: CommandHandler<
         writeStdout(`    ${red("!")} ${e}`);
       }
     }
+    for (const p of preview ?? []) {
+      writeStdout("");
+      writeStdout(`  ${bold(`${p.adapter} item ${p.item}`)} to ${p.destination ?? "(none)"}`);
+      if (p.subject !== null) writeStdout(`    Subject: ${p.subject}`);
+      writeStdout(`    ${p.text.replace(/\s+/g, " ")} ${dim(`(${p.textLength} characters)`)}`);
+    }
+    for (const w of warnings) writeStdout(`  ${yellow("!")} ${w}`);
     if (isDryRun) {
       writeStdout("");
       writeStdout(dim("  Add --confirm to execute publishing"));

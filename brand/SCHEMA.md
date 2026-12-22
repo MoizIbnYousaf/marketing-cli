@@ -36,16 +36,16 @@ last_updated: 2026-12-20
 | `positioning.md` | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values | 30 days | `positioning-angles` |
 | `audience.md` | Who the brand talks to | Archetypes, Primary Persona, Watering Holes | 30 days | `audience-research` |
 | `competitors.md` | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | `competitive-intel` |
-| `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist | 14 days (content-grounding) / 90 days (general) | `landscape-scan` |
+| `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist | 14 days | `landscape-scan` |
 | `keyword-plan.md` | What people search for | Primary, Secondary, Long-tail | 90 days | `keyword-research` |
-| `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days (note: `mktg brand kit` warns > 90d; `mktg index` defaults to 30d) | `brand-kit-playground`, `creative` |
+| `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days | `brand-kit-playground`, `creative` |
 | `stack.md` | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual (`mktg init` scaffolds template) |
 | `assets.md` | Created assets log | Append-only | never stale | `brand-kit-playground`, `frontend-slides`, `image-gen`, `seo-content`, `social-campaign`, `video-content` (plus manual/post-ship logging) |
 | `learnings.md` | What worked/didn't | Append-only | never stale | skills appending post-run learnings via `mktg brand append-learning` / `mktg run <skill> --learning` |
 
 > **Writer declarations are checked.** `skills-manifest.json` `reads`/`writes` (bare `x.md`) must match each `SKILL.md` frontmatter `reads:`/`writes:` (`brand/x.md`). Run `bun scripts/check-brand-io.ts` to verify; `tests/manifest-brand-io.test.ts` enforces it. `brand/visual-style.md` is not a brand file; visual style lives in `creative-kit.md` > `## Visual Brand Style`.
 
-> **Freshness calculation by command:** `mktg brand freshness` computes each file's interval as the minimum `review_interval_days` across its manifest writers (30d fallback if none). `mktg brand kit` flags `creative-kit.md` stale after 90 days. `mktg index` uses `14d` for `landscape.md`, `90d` for `keyword-plan.md`, and `30d` for other brand files.
+> **One set of numbers:** the Freshness column is `BRAND_REVIEW_DAYS` in `src/types.ts`. `mktg brand freshness`, `brand claims`, `brand kit`, `status`, `doctor` and `index` all use it, and `tests/brand-review-days.test.ts` fails when this table or Studio disagrees. A skill's `review_interval_days` in the manifest says how often to review the skill, not how old a brand file may be.
 
 > **Non-templated companion:** `brand/cmo-preferences.md` is written by `mktg-setup` (4-question wizard) and read by `/cmo` on every activation (90-day freshness, not in `BRAND_FILES`). When missing on fresh installs, `/cmo` routes to `mktg-setup`.
 

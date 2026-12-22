@@ -48,10 +48,6 @@ This skill operates in three modes. Select based on what the user needs:
 1. Read `brand/` directory: load `voice-profile.md`, `stack.md`, `audience.md`, `keyword-plan.md` if present.
 2. Show what loaded:
 
-## Backend Selection
-
-Prefer OpenSEO `run_site_audit` → `get_audit_status` → `get_audit_issues` / `get_audit_pages`, plus `inspect_urls`, Search Console, GA4, ranked-keyword, and SERP evidence when configured. Site audits are background jobs: poll the returned audit ID instead of starting duplicates. Local businesses may additionally use local SERP/profile/review/rank-grid tools with explicit location. Otherwise crawl/Exa with ranking impact `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
-
 ```
 Brand context loaded:
 ├── Voice Profile   ✓/✗
@@ -59,8 +55,13 @@ Brand context loaded:
 ├── Audience        ✓/✗
 └── Keyword Plan    ✓/✗
 ```
+
 3. Determine which mode applies based on user request. If ambiguous, confirm before proceeding.
 4. Ask only for information not already available from brand files.
+
+## Backend Selection
+
+Prefer OpenSEO `run_site_audit` → `get_audit_status` → `get_audit_issues` / `get_audit_pages`, plus `inspect_urls`, Search Console, GA4, ranked-keyword, and SERP evidence when configured. Site audits are background jobs: poll the returned audit ID instead of starting duplicates. Local businesses may additionally use local SERP/profile/review/rank-grid tools with explicit location. Otherwise crawl/Exa with ranking impact `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
 
 ---
 

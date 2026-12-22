@@ -29,7 +29,7 @@ Discovery answers inform where demand started; buying triggers inform messaging 
 
 ## Compare named answers with tracked sources
 
-Use one dated cohort of demo requests, deduplicated by your chosen unit (request or account). Show response coverage and the unknown bucket. For each source, compare tracked discovery/closing touches with normalized self-reported answers, then follow the cohort into qualified pipeline and closed revenue with **revops**.
+Use one dated cohort of demo requests, deduplicated by your chosen unit (request or account). Show response coverage and the unknown bucket. For each source, compare tracked discovery/closing touches with normalized self-reported answers, then follow the cohort into qualified pipeline and closed revenue with whoever runs the CRM.
 
 Do not compare a share of pipeline value with a share of survey respondents as if they have the same denominator. Report each denominator, the stage date or request date used, and the time window. Keep original wording available for checking your classifications.
 

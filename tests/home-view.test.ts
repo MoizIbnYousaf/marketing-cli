@@ -88,7 +88,7 @@ describe("help[] on CommandResult", () => {
       expect(exitCode).toBe(0);
       const parsed = JSON.parse(stdout);
       expect(Array.isArray(parsed.setup.nextSteps)).toBe(true);
-      expect(parsed.help[0]).toBe("mktg status --json");
+      expect(parsed.help[0]).toBe("mktg grow --json");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

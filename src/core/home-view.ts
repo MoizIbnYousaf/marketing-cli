@@ -14,6 +14,8 @@ export type HomeView = {
   readonly health: "ready" | "incomplete" | "needs-setup" | "unknown";
   readonly brand: { readonly populated: number; readonly total: number };
   readonly skills: { readonly installed: number; readonly total: number };
+  /** The one next step toward the goal; null before setup. */
+  readonly next: string | null;
   readonly help: readonly string[];
 };
 
@@ -33,10 +35,10 @@ const helpForHealth = (health: HomeView["health"]): readonly string[] => {
     ];
   }
   return [
+    "mktg grow --json",
     "mktg status --json",
     "mktg plan --json",
     "mktg run <skill> --json",
-    "mktg brand freshness --json",
     "mktg --help",
   ];
 };
@@ -46,6 +48,7 @@ type StatusShape = {
   readonly brandSummary: { readonly populated: number };
   readonly brand: Record<string, unknown>;
   readonly skills: { readonly installed: number; readonly total: number };
+  readonly growth: { readonly say: string };
 };
 
 export const buildHomeView = async (
@@ -76,6 +79,7 @@ export const buildHomeView = async (
       installed: status?.skills.installed ?? 0,
       total: status?.skills.total ?? 0,
     },
+    next: status && health !== "needs-setup" ? status.growth.say : null,
     help: helpForHealth(health),
   };
   return ok(view, formatHomeView(view));
@@ -94,6 +98,7 @@ export const formatHomeView = (v: HomeView): string => [
   `  ${dim("health")}  ${healthLabel(v.health)}`,
   `  ${dim("brand")}   ${v.brand.populated}/${v.brand.total} populated`,
   `  ${dim("skills")}  ${v.skills.installed}/${v.skills.total} installed`,
+  ...(v.next ? ["", `  ${v.next}`] : []),
   "",
   dim("Next:"),
   ...v.help.map((h) => `  ${h}`),

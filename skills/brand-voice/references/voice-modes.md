@@ -642,7 +642,7 @@ standard markdown.
   → /positioning-angles   Find your market angle (~10 min)
   → /direct-response-copy Write your first landing
                           page (~15 min)
-  → /start-here           See full project status
+  → /cmo                  See what to do next
 
   Or tell me what you're working on and
   I will route you.
@@ -1067,7 +1067,7 @@ This is the full decision tree for every /brand-voice invocation:
   │   └── Load audience.md (if exists)
   │
   ├── Check ./brand/voice-profile.md
-  │   ├── EXISTS → Update Mode
+  │   ├── FILLED IN → Update Mode
   │   │   ├── Show current profile summary
   │   │   ├── Ask what to change
   │   │   ├── Process changes
@@ -1075,7 +1075,7 @@ This is the full decision tree for every /brand-voice invocation:
   │   │   ├── Show diff, confirm overwrite
   │   │   └── Save updated profile
   │   │
-  │   └── DOES NOT EXIST → Mode Selection
+  │   └── MISSING OR BLANK → Mode Selection
   │       ├── User has content → Extract Mode
   │       │   ├── Analyze 3-5 content pieces
   │       │   ├── Extract across 6 dimensions
@@ -1106,7 +1106,7 @@ This is the full decision tree for every /brand-voice invocation:
   └── Present WHAT'S NEXT section
       ├── → /positioning-angles
       ├── → /direct-response-copy
-      └── → /start-here
+      └── → /cmo
 ```
 
 ---

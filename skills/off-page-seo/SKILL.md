@@ -50,10 +50,10 @@ Brand context loaded:
 
 | Skill | When | When NOT |
 |---|---|---|
-| `off-page-seo` (this) | Building a prioritized backlink target list + universal starter-stack checklist | Doing actual outreach (use `cold-email` for that) |
+| `off-page-seo` (this) | Building a prioritized backlink target list + universal starter-stack checklist | Doing actual outreach (use `direct-response-copy` for that) |
 | `seo-machine` | On-page programmatic sprint (alternatives, comparison, use-case pages) | Off-page work — this skill |
 | `seo-audit` | Diagnosing on-site technical issues | Building backlink target lists |
-| `cold-email` (in direct-response-copy) | Writing the outreach emails after target list exists | Generating the target list itself |
+| `direct-response-copy` | Writing the outreach emails after target list exists | Generating the target list itself |
 | `startup-launcher` | Launch-day platform submissions (Product Hunt, BetaList, etc.) | Ongoing backlink work post-launch |
 
 ## The Starter Stack (universal SaaS submission flow)

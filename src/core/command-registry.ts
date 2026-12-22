@@ -23,6 +23,7 @@ export const COMMANDS: Record<string, CommandLoader> = {
   route: () => import("../commands/route"),
   transcribe: () => import("../commands/transcribe"),
   context: () => import("../commands/context"),
+  grow: () => import("../commands/grow"),
   plan: () => import("../commands/plan"),
   publish: () => import("../commands/publish"),
   compete: () => import("../commands/compete"),

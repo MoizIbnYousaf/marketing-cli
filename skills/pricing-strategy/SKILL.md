@@ -353,7 +353,7 @@ Score each lever 1 to 10; fix the lowest lever first rather than rebuilding ever
 3. **Audit the 6 components** (core deliverable, honest bonuses, guarantee, real scarcity/urgency, name, price and payment structure).
 4. **Project lift honestly**: plan for 10 to 40% relative lift per single component change; multiply lifts rather than adding them, and validate with `ab-testing`.
 
-Deep-dive references (adapted from Corey Haines's MIT `offers` skill):
+Deep-dive references (adapted from the MIT-licensed offers material by Corey Haines):
 - [references/saas-offers.md](references/saas-offers.md): why acquisition discounting backfires (discount-askers churn roughly 2x higher) and four worked SaaS offer patterns.
 - [references/guarantee-design.md](references/guarantee-design.md): choosing conditional, unconditional, or outcome-linked guarantees without over-promising.
 - [references/scarcity-urgency.md](references/scarcity-urgency.md): building real capacity or cohort urgency without fake countdown timers.

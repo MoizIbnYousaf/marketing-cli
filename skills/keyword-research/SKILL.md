@@ -33,9 +33,9 @@ No expensive tools required. Systematic thinking plus web search.
 
 ## Iteration Detection
 
-Before starting, check whether `./brand/keyword-plan.md` already exists.
+Before starting, check whether `./brand/keyword-plan.md` has been filled in. `mktg init` writes `brand/keyword-plan.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment.
 
-### If keyword-plan.md EXISTS --> Refresh Mode
+### If keyword-plan.md IS FILLED IN --> Refresh Mode
 
 Do not start from scratch. Instead:
 
@@ -63,7 +63,7 @@ Do not start from scratch. Instead:
 
 5. Only overwrite after explicit confirmation.
 
-### If keyword-plan.md DOES NOT EXIST --> Full Research Mode
+### If keyword-plan.md IS MISSING OR BLANK --> Full Research Mode
 
 Proceed to the full process below.
 

@@ -11,6 +11,7 @@
 //                                                   inspect data.warnings[])
 //   block 🔴 one or more blocking checks failed   → exit 4 (execution failed;
 //                                                   inspect data.blockers[])
+//   not-run ⚪ --dry-run: nothing was checked      → exit 0
 //
 // Warnings are a finding, not an error, so they share exit 0 with pass —
 // agents branch on data.verdict. Blockers return the FULL report on stdout
@@ -45,7 +46,7 @@ import { isTTY, writeStderr, bold, dim, green, yellow, red } from "../core/outpu
 // Types
 // ------------------------------------------------------------------
 
-export type CheckVerdict = "pass" | "warn" | "fail" | "skipped";
+export type CheckVerdict = "pass" | "warn" | "fail" | "skipped" | "not-run";
 
 export type CheckCategory = "repo" | "tests" | "tools" | "versions" | "runtime";
 
@@ -63,14 +64,14 @@ export interface ShipCheck {
   readonly skipReason?: string;
 }
 
-export type ShipVerdict = "pass" | "warn" | "block";
-export type ShipVerdictIcon = "🟢" | "🟡" | "🔴";
+export type ShipVerdict = "pass" | "warn" | "block" | "not-run";
+export type ShipVerdictIcon = "🟢" | "🟡" | "🔴" | "⚪";
 
-export const VERDICT_ICON: Record<ShipVerdict, ShipVerdictIcon> = { pass: "🟢", warn: "🟡", block: "🔴" };
+export const VERDICT_ICON: Record<ShipVerdict, ShipVerdictIcon> = { pass: "🟢", warn: "🟡", block: "🔴", "not-run": "⚪" };
 
 export interface ShipCheckReport {
   readonly verdict: ShipVerdict;
-  /** Human glyph for `verdict` — 🟢 pass · 🟡 warn · 🔴 block. */
+  /** Human glyph for `verdict` — 🟢 pass · 🟡 warn · 🔴 block · ⚪ not run. */
   readonly icon: ShipVerdictIcon;
   readonly timestamp: string;
   readonly mktgmonoRoot: string;
@@ -85,6 +86,8 @@ export interface ShipCheckReport {
     readonly warned: number;
     readonly failed: number;
     readonly skipped: number;
+    /** Listed by --dry-run and not checked. */
+    readonly notRun: number;
   };
   readonly commits: {
     readonly marketingCli: string | null;
@@ -132,10 +135,10 @@ const CHECKS: readonly CheckDefinition[] = [
 export const schema: CommandSchema = {
   name: "ship-check",
   description:
-    "Aggregated go/no-go verdict for shipping. Runs every check (git, tests, tools, versions, runtime), aggregates into 🟢/🟡/🔴, and writes a durable summary to ~/.mktg/ship-check/.",
+    "Aggregated go/no-go verdict for releasing marketing-cli itself (its own repository and Studio, not your project). Runs every check (git, tests, tools, versions, runtime), aggregates into 🟢/🟡/🔴, and writes a durable summary to ~/.mktg/ship-check/.",
   flags: [
     { name: "--dry-run", type: "boolean", required: false, default: false,
-      description: "List every check that would run without executing. Zero side effects." },
+      description: "List every check without running any. Each one, and the verdict, is 'not-run'. Zero side effects." },
     { name: "--verbose", type: "boolean", required: false, default: false,
       description: "Include full evidence (command output, file contents) in each check. Warning: inflates response size." },
     { name: "--skip", type: "string", required: false,
@@ -144,16 +147,16 @@ export const schema: CommandSchema = {
       description: "'true' (default) spawns mktg verify fresh. 'false' reads the most recent ~/.mktg/verify/<ts>.json summary — faster, but stale." },
   ],
   output: {
-    verdict: "'pass' | 'warn' | 'block' — pass: all green (exit 0); warn: non-blocking warnings, shipping allowed (exit 0); block: blockers present (exit 4)",
-    icon: "'🟢' | '🟡' | '🔴' — glyph for verdict (pass/warn/block)",
+    verdict: "'pass' | 'warn' | 'block' | 'not-run' — not-run: --dry-run, nothing was checked (exit 0); pass: all green (exit 0); warn: non-blocking warnings, shipping allowed (exit 0); block: blockers present (exit 4)",
+    icon: "'🟢' | '🟡' | '🔴' | '⚪' — glyph for verdict (pass/warn/block/not-run)",
     timestamp: "string — ISO 8601 when the check completed",
     mktgmonoRoot: "string — absolute path to the monorepo root",
     checks: "ShipCheck[] — one entry per check with name, category, verdict, detail, evidence, blocking, durationMs",
-    "checks.*.verdict": "'pass' | 'warn' | 'fail' | 'skipped'",
+    "checks.*.verdict": "'pass' | 'warn' | 'fail' | 'skipped' | 'not-run'",
     "checks.*.category": "'repo' | 'tests' | 'tools' | 'versions' | 'runtime'",
     blockers: "string[] — detail lines from every blocking fail check",
     warnings: "string[] — detail lines from every non-blocking fail or warn check",
-    summary: "{ total, passed, warned, failed, skipped } — aggregate counts",
+    summary: "{ total, passed, warned, failed, skipped, notRun } — aggregate counts",
     commits: "{ marketingCli, mktgStudio } — HEAD SHA from each repo (null if git unavailable)",
     durationMs: "number — wall-clock time for the full run",
     summaryPath: "string — absolute path to the written summary JSON",
@@ -483,7 +486,7 @@ const printTty = (report: ShipCheckReport): void => {
   writeStderr("");
   const s = report.summary;
   writeStderr(
-    `  ${green(`${s.passed} pass`)} · ${yellow(`${s.warned} warn`)} · ${red(`${s.failed} fail`)} · ${dim(`${s.skipped} skipped`)}`,
+    `  ${green(`${s.passed} pass`)} · ${yellow(`${s.warned} warn`)} · ${red(`${s.failed} fail`)} · ${dim(`${s.skipped} skipped`)}${s.notRun > 0 ? ` · ${s.notRun} not run` : ""}`,
   );
   writeStderr(`  ${dim("summary:")} ${report.summaryPath}`);
   if (report.blockers.length > 0) {
@@ -527,22 +530,22 @@ export const handler: CommandHandler<ShipCheckReport> = async (args, flags) => {
     const checks: ShipCheck[] = CHECKS.map((d) => ({
       name: d.name,
       category: d.category,
-      verdict: shouldSkip(d.name) ? "skipped" : "pass", // pass = "would run"; schema doc clarifies
-      detail: shouldSkip(d.name) ? "skipped via --skip" : d.description,
+      verdict: shouldSkip(d.name) ? "skipped" : "not-run",
+      detail: shouldSkip(d.name) ? "skipped via --skip" : `not run: would check that ${d.description}`,
       blocking: d.blocking,
       durationMs: 0,
       ...(shouldSkip(d.name) ? { skipReason: "explicitly skipped via --skip" } : {}),
     }));
     const [mktgCliSha, studioSha] = await Promise.all([readHeadSha(cliRoot), readHeadSha(studioRoot)]);
     const report: ShipCheckReport = {
-      verdict: "pass",
-      icon: VERDICT_ICON.pass,
+      verdict: "not-run",
+      icon: VERDICT_ICON["not-run"],
       timestamp,
       mktgmonoRoot,
       checks,
       blockers: [],
       warnings: [],
-      summary: { total: checks.length, passed: checks.filter((c) => c.verdict === "pass").length, warned: 0, failed: 0, skipped: checks.filter((c) => c.verdict === "skipped").length },
+      summary: { total: checks.length, passed: 0, warned: 0, failed: 0, skipped: checks.filter((c) => c.verdict === "skipped").length, notRun: checks.filter((c) => c.verdict === "not-run").length },
       commits: { marketingCli: mktgCliSha, mktgStudio: studioSha },
       durationMs: Math.round(performance.now() - started),
       summaryPath: "(dry-run — no file written)",
@@ -627,6 +630,7 @@ export const handler: CommandHandler<ShipCheckReport> = async (args, flags) => {
       warned: checks.filter((c) => c.verdict === "warn").length,
       failed: checks.filter((c) => c.verdict === "fail").length,
       skipped: checks.filter((c) => c.verdict === "skipped").length,
+      notRun: 0,
     },
     commits: { marketingCli: mktgCliSha, mktgStudio: studioSha },
     durationMs: Math.round(performance.now() - started),

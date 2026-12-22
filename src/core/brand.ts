@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import {
   BRAND_FILES,
   BRAND_APPEND_FILES,
+  BRAND_REVIEW_DAYS,
   type BrandFile,
   type BrandBundle,
   type BrandFileStatus,
@@ -367,22 +368,27 @@ export const isTemplateContent = (file: BrandFile, content: string): boolean => 
   return LEGACY_TEMPLATE_HASHES[file]?.includes(digest) ?? false;
 };
 
+const reviewDays = (file: BrandFile): string => {
+  const days = BRAND_REVIEW_DAYS[file];
+  return days === null ? "never stale" : `${days} days`;
+};
+
 const SCHEMA_MD_CONTENT = `# Brand Memory Schema
 
 ## Files
 
 | File | Purpose | Required sections | Freshness | Writers |
 |------|---------|-------------------|-----------|---------|
-| voice-profile.md | How the brand sounds | Personality, Vocabulary, Sentence patterns | 30 days | brand-voice |
-| positioning.md | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values | 30 days | positioning-angles |
-| audience.md | Who the brand talks to | Archetypes, Primary Persona, Watering Holes | 30 days | audience-research |
-| competitors.md | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | competitive-intel |
-| landscape.md | Market snapshot | Claims, Players, Trends, Claims Blacklist | 14 days (claims) / 90 days (general) | landscape-scan |
-| keyword-plan.md | What people search for | Primary, Secondary, Long-tail | 90 days | keyword-research |
-| creative-kit.md | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days (mktg brand kit warns > 90d) | brand-kit-playground, creative |
-| stack.md | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual |
-| assets.md | Created assets log | Append-only | never stale | all skills |
-| learnings.md | What worked/didn't | Append-only | never stale | all skills |
+| voice-profile.md | How the brand sounds | Personality, Vocabulary, Sentence patterns | ${reviewDays("voice-profile.md")} | brand-voice |
+| positioning.md | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values | ${reviewDays("positioning.md")} | positioning-angles |
+| audience.md | Who the brand talks to | Archetypes, Primary Persona, Watering Holes | ${reviewDays("audience.md")} | audience-research |
+| competitors.md | Who the brand competes with | Direct, Indirect, Positioning gaps | ${reviewDays("competitors.md")} | competitive-intel |
+| landscape.md | Market snapshot | Claims, Players, Trends, Claims Blacklist | ${reviewDays("landscape.md")} | landscape-scan |
+| keyword-plan.md | What people search for | Primary, Secondary, Long-tail | ${reviewDays("keyword-plan.md")} | keyword-research |
+| creative-kit.md | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | ${reviewDays("creative-kit.md")} | brand-kit-playground, creative |
+| stack.md | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | ${reviewDays("stack.md")} | manual |
+| assets.md | Created assets log | Append-only | ${reviewDays("assets.md")} | all skills |
+| learnings.md | What worked/didn't | Append-only | ${reviewDays("learnings.md")} | all skills |
 
 ## Section Highlights
 
@@ -462,10 +468,9 @@ export const assessFreshness = (
   return "stale";
 };
 
-// Get status of all brand files in a project
+// Get status of all brand files in a project, each against its own review days
 export const getBrandStatus = async (
   projectRoot: string,
-  reviewIntervalDays: number = 30,
 ): Promise<BrandFileStatus[]> => {
   const brandDir = join(projectRoot, "brand");
   const statuses: BrandFileStatus[] = [];
@@ -495,7 +500,7 @@ export const getBrandStatus = async (
     } else if (isTemplateContent(file, content)) {
       freshness = "template";
     } else {
-      freshness = assessFreshness(fileStat.mtimeMs, reviewIntervalDays);
+      freshness = assessFreshness(fileStat.mtimeMs, BRAND_REVIEW_DAYS[file] ?? Infinity);
     }
 
     statuses.push({ file, exists: true, freshness, ageDays });

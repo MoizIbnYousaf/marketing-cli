@@ -21,7 +21,7 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--json` / `--pretty` | Compact JSON contract (errors are always JSON) / 2-space indent for humans |
 | `--format toon` | ~40% smaller TOON encoding for large successful list reads |
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
-| `--input <json>` | Raw JSON payload for mutating commands |
+| `--input <json>` | Raw JSON payload for mutating commands. `--input -` reads stdin |
 | `--dry-run` / `--confirm` (cmd) | Preview without side effects / authorize destructive or external writes |
 | `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
 | `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
@@ -38,6 +38,14 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | 4 | Execution failed (`publish` partial/failed, `ship-check` block, `TIMEOUT`, `FFMPEG_ERROR`) | Read stdout JSON payload (`adapters[].results[]`, `blockers[]`) |
 | 5 | Network error | Retry once or check connectivity |
 | 6 | Not implemented | Check `mktg schema <cmd> --json` |
+
+## Start Here: the Growth Loop
+```bash
+mktg grow --json                             # where things stand + the one next step
+mktg grow <step> --input '{...}' --json      # save the step's answer, get the step after it
+mktg grow <step> --input - --json < in.json  # same, from stdin (text with apostrophes)
+```
+`next.who` is `owner` when a person has to answer: show them what the step lists and stop. Data lives in `marketing/growth.json`; people read `marketing/GROWTH.md`. Never edit either by hand.
 
 ## Common Agent Workflows
 
@@ -60,7 +68,7 @@ mktg run <skill> --strict --json                        # exit 3 if prereqs miss
 mktg run <skill> --complete --writes <paths> --result success --json
 mktg brand append-learning --input '{"action":"...","result":"...","learning":"...","nextStep":"..."}'
 ```
-Only `completed` events with `--result success` advance `mktg plan` and publish readiness.
+Only `completed` events with `--result success` count as finished work in `mktg plan` and publish readiness.
 
 ### Brand Memory, References & Evidence Rigor
 ```bash
@@ -74,6 +82,7 @@ mktg brand refs verify --strict --json
 mktg brand research init <slug> --question "..." --depth full --json
 mktg brand research check <slug> --strict --json
 mktg brand research blind-review-packet <slug> --json   # strips conclusion for unbiased review
+mktg lint campaign marketing/calendar.json --json        # local report with profile and date checks
 mktg lint copy <file...> --json                         # structural anti-slop & blacklist lint
 ```
 
@@ -96,6 +105,8 @@ mktg media loudnorm <in> <out> --target-lufs -14 --true-peak -1.0 --dry-run --js
 mktg media sample <file> --count 12 --cuts --mobile-width 390 --json
 mktg media readability <file> --mobile-width 390 --json
 mktg media check <file> --platform both --check-audio --json
+mktg media encode clip.mov demo.mp4 --audio-file effects.wav --dry-run --json
+mktg media check demo.mp4 --require-audio --json
 ```
 
 ### Visual Ad Packs
@@ -108,6 +119,9 @@ mktg ad pack <campaign> --json
 ```
 
 ### Publishing & Status Truth
+
+Use the [calendar and media guide](docs/campaign-review.md) for existing posts. Confirm the provider draft ID, exact profile and current state before a write. A planned Typefully draft stays inert even when it has a date. Scheduled edits affect delivery.
+
 ```bash
 mktg publish --list-adapters --json
 mktg publish --adapter postiz --diagnose --json
@@ -136,4 +150,4 @@ mktg tool --list --json                     # list 12 standalone MIT CLIs in too
 
 ## Brand Files (Contract in `brand/SCHEMA.md`)
 
-All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d claims / 90d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).
+All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).

@@ -1,6 +1,6 @@
 # Quality Gate: Pre-Ship Pipeline & AI Slop Audit
 
-Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
+Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
 
 ## 4 Structural Anti-Slop Dimensions
 
@@ -12,7 +12,7 @@ Fix the production gap, not just synonyms:
 
 ## How to Audit (Gate 2)
 
-1. Run `mktg lint copy <file...>` (em dashes, unresolved markers, Claims Blacklist, unattributed metrics, duplicates, meta-commentary).
+1. Run `mktg lint copy <file...>` (em dashes, unresolved markers, Claims Blacklist, customer counts and results with no source, unattributed metrics, empty words, duplicates, meta-commentary).
 2. Read [references/ai-slop-patterns.md](../references/ai-slop-patterns.md) and scan the full draft in sequence.
 3. Check structural patterns (triple anaphora, "It's not X, it's Y", dramatic reveals), filler openers, vocabulary tells, and batch-level uniformity.
 4. Compare against `brand/voice-profile.md` and rewrite failing lines in place.
@@ -33,7 +33,7 @@ The checks in this file decide gates 1 and 2; an installed external skill is adv
 Answer yes or no for the full asset:
 1. **Hook:** Headline and first 3 sentences earn attention without throat-clearing?
 2. **Thesis:** One arguable claim within the first 150 words?
-3. **Promise:** At least 3 of: transformation, urgency, credibility, specificity, emotional pull?
+3. **Promise:** At least 3 of: transformation, urgency, credibility, specificity, emotional pull? Never at the cost of the owner's limits or tone.
 4. **Stakes:** Clear by paragraph 4 why it matters now or what ignoring it costs?
 
 Any "no" fails Gate 1 with one concrete rework note per failed item.

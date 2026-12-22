@@ -33,9 +33,9 @@ No SaaS tools needed. Systematic web research.
 
 ## Iteration Detection
 
-Before starting, check whether `./brand/competitors.md` already exists.
+Before starting, check whether `./brand/competitors.md` has been filled in. `mktg init` writes `brand/competitors.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment.
 
-### If competitors.md EXISTS --> Update Mode
+### If competitors.md IS FILLED IN --> Update Mode
 
 Do not start from scratch. Instead:
 
@@ -70,7 +70,7 @@ Do not start from scratch. Instead:
 
 4. Before overwriting, show what changed and ask for confirmation.
 
-### If competitors.md DOES NOT EXIST --> Full Research Mode
+### If competitors.md IS MISSING OR BLANK --> Full Research Mode
 
 Proceed to the full process below.
 

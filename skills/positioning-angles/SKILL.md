@@ -26,7 +26,7 @@ This skill finds those angles.
 
 On invocation, check for `./brand/` and load available context:
 
-1. **Check for `./brand/positioning.md`** -- if it exists, this is an update session:
+1. **Check `./brand/positioning.md`.** `mktg init` writes `brand/positioning.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment. If it is missing or blank, run the full process below. If it is filled in, this is an update session:
    - Read the existing positioning file
    - Display the current primary angle and any saved alternatives
    - Ask: "You already have positioning on file. Do you want to refine it with fresh data, or start from scratch?"
@@ -148,7 +148,7 @@ Before delivering angles, verify each one:
 
 ## Iteration and update mode
 
-This section adds detail to the iteration path described in "Brand memory integration" step 1. When `./brand/positioning.md` already exists, display current primary angle and offer: "Refine this, or start fresh?"
+This section adds detail to the iteration path described in "Brand memory integration" step 1. When `./brand/positioning.md` is already filled in, display current primary angle and offer: "Refine this, or start fresh?"
 
 **Refine mode:** Load existing angles, run fresh competitive web search, compare new landscape to saved landscape, identify shifts (new competitors, new saturated claims, new white space), and suggest specific adjustments. Present 1-3 refined variations alongside the original. Let the user choose to keep, tweak, or replace.
 

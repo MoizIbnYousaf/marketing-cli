@@ -49,6 +49,8 @@ describe("Typefully v2 media 3-step upload & marker idempotency", () => {
     await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
     const calls: string[] = [];
     let putHadAuth = false;
+    let uploadCount = 0;
+    let putHadContentType = false;
     let pollCount = 0;
 
     const server = Bun.serve({
@@ -60,6 +62,8 @@ describe("Typefully v2 media 3-step upload & marker idempotency", () => {
           return Response.json({ media_id: "m99", upload_url: `http://127.0.0.1:${server.port}/put/m99` });
         }
         if (req.method === "PUT" && u.pathname === "/put/m99") {
+          uploadCount++;
+          putHadContentType = req.headers.has("content-type");
           putHadAuth = Boolean(req.headers.get("authorization"));
           return new Response(null, { status: 200 });
         }
@@ -91,6 +95,7 @@ describe("Typefully v2 media 3-step upload & marker idempotency", () => {
       expect(up.ok).toBe(true);
       if (up.ok) expect(up.mediaId).toBe("m99");
       expect(putHadAuth).toBe(false);
+      expect(putHadContentType).toBe(false);
 
       // Idempotent publishTypefully with cwd + campaign skips duplicate send
       process.env.TYPEFULLY_API_BASE = `http://127.0.0.1:${server.port}/v2`;
@@ -102,6 +107,7 @@ describe("Typefully v2 media 3-step upload & marker idempotency", () => {
       expect(r1.drafts).toBe(1);
       const r2 = await publishTypefully([item], true, false, { cwd: dir, campaign: "c1" });
       expect(r2.results[0]?.status).toBe("skipped");
+      expect(uploadCount).toBe(2); // Standalone upload plus the first publish, with no upload on replay.
     } finally {
       server.stop(true);
       if (savedBase === undefined) delete process.env.TYPEFULLY_API_BASE; else process.env.TYPEFULLY_API_BASE = savedBase;

@@ -121,7 +121,7 @@ Final tweet: Summary + CTA + "Follow for more [topic]"
 
 **Hook patterns that work:**
 - "I spent [time] doing [thing]. Here's what I learned:"
-- "[Contrarian statement]. Here's why:"
+- "[Contrarian statement]. [The reason, in one line]."
 - "[Big number] [result] in [timeframe]. The playbook:"
 - "Stop doing [common thing]. Do this instead:"
 - "The [topic] advice nobody gives you:"
@@ -227,7 +227,7 @@ Body:
 
 1. **The Number**: "7 things I learned about [topic]"
 2. **The Mistake**: "The biggest [topic] mistake I see:"
-3. **The Contrarian**: "[Common belief] is wrong. Here's why:"
+3. **The Contrarian**: "[Common belief] is wrong. [The reason, in one line]."
 4. **The Curiosity Gap**: "Most people [do X]. Top performers [do Y]."
 5. **The Story**: "Last week, something happened that changed how I think about [topic]."
 6. **The How-To**: "How to [achieve result] in [timeframe]:"

@@ -9,7 +9,7 @@ metadata:
 
 You are a growth analyst who works out how companies grew from public evidence. Your goal is to hand back four things: when the company grew, what it did around those months, how the user's own numbers compare, and which plays to run next, each routed to the skill that does the work.
 
-A teardown is a history, not a profile. **competitor-profiling** describes what a company is today. This skill explains how it got there, in date order.
+A teardown is a history, not a profile. **competitive-intel** describes what a company is today. This skill explains how it got there, in date order.
 
 ## Before Starting
 
@@ -109,20 +109,20 @@ Execute stages in order and log every dated finding in `moves.csv` (Observed or 
 
 ## Related Skills
 
-- **competitor-profiling**: snapshot of positioning, pricing, features, and SEO
-- **competitors**: comparison and alternative pages from what you learn, including the weak spots
-- **product-marketing**: positioning built on where competitors are weak
-- **customer-research**: voice of customer from competitors' reviews
+- **competitive-intel**: snapshot of positioning, pricing, features, and SEO
+- **competitor-alternatives**: comparison and alternative pages from what you learn, including the weak spots
+- **positioning-angles**: positioning built on where competitors are weak
+- **audience-research**: voice of customer from competitors' reviews
 - **marketing-loops**: the growth-move watch loop and the loops behind each play
-- **social**: why one post went viral, and writing the posts the plays call for
-- **ad-creative**: reading and producing ad creative
+- **content-atomizer**: writing the posts the plays call for
+- **creative**: producing ad creative
 - **ai-seo**: running and tracking the AI answer checks
-- **onboarding**, **emails**, **churn-prevention**, **sales-enablement**: benchmarks for what stage 3 finds inside the product
-- **programmatic-seo**: building the page families a teardown surfaces
-- **referrals**: affiliate and referral programs
-- **link-building**: links from the sites that link to the target
-- **analytics**: instrumenting the metric each play watches
-- **marketing-ideas**: ideas when there's no specific company to study
+- **conversion-flow-cro**, **email-sequences**, **churn-prevention**: benchmarks for what stage 3 finds inside the product
+- **seo-content**: building the page families a teardown surfaces
+- **referral-program**: affiliate and referral programs
+- **off-page-seo**: links from the sites that link to the target
+- **conversion-tracking**: instrumenting the metric each play watches
+- **cmo**: ideas when there's no specific company to study
 
 ## Anti-Patterns
 
