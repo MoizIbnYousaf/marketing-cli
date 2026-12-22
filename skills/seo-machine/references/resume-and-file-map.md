@@ -71,7 +71,7 @@ Open a PR only if the user has expressed they want that cadence. Otherwise let t
 |---|---|
 | `references/methodology.md` | Why-this-works theory + lessons from real phases |
 | `references/exa-recipes.md` | 7 Exa-native research recipes (replaces the old Ahrefs cookbook). Ahrefs appendix at the bottom for paid-precision escalation. |
-| `references/api-stack-recipes.md` | Cross-API compound recipes — pain-point mining, OSS competitor teardown, outreach prospect discovery, newcomer surveillance. Uses Exa + Firecrawl + gh + mktg-x + DeepWiki + last30days. |
+| `references/api-stack-recipes.md` | Cross-API compound recipes — pain-point mining, OSS competitor teardown, outreach prospect discovery, newcomer surveillance. Uses Exa + Firecrawl + gh + DeepWiki + last30days. |
 | `references/manual-research.md` | L0 fallback when no MCP available |
 | `references/patterns/alternatives.md` | Pattern A spec, data shape, quality bar, example |
 | `references/patterns/use-case.md` | Pattern B+C spec |

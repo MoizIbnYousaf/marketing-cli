@@ -12,7 +12,6 @@ import { fromReport, populateFromScrape, readSite, refusedReason, type FromRepor
 import { isTTY, writeStderr, green, bold, dim, yellow } from "../core/output";
 import { handler as doctorHandler } from "./doctor";
 import { toolInstallHint } from "../core/tool-registry";
-import { GITHUB_REPO_BLOB_MAIN } from "../constants";
 
 export const schema: CommandSchema = {
   name: "init",
@@ -367,8 +366,6 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
       RESEND_WEBHOOK_SECRET: "https://resend.com/webhooks",
       GEMINI_API_KEY: "https://aistudio.google.com/apikey",
       FIRECRAWL_API_KEY: "https://firecrawl.dev",
-      MKTG_X_AUTH_TOKEN: `${GITHUB_REPO_BLOB_MAIN}/skills/mktg-x/SKILL.md`,
-      MKTG_X_CT0: `${GITHUB_REPO_BLOB_MAIN}/skills/mktg-x/SKILL.md`,
     };
 
     const configuredIntegrations = integrationChecks

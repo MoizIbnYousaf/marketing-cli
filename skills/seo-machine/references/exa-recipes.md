@@ -1,6 +1,6 @@
 # Exa-Native Research Cookbook
 
-The 7 recipes below replace the Ahrefs-only flow with mktg's native research stack: **Exa MCP** (primary) + **Firecrawl** (SERP scraping) + **gh CLI** (OSS competitor signal) + **last30days** (Reddit/X/HN aggregation) + **mktg-x** (auth-walled Twitter) + **company-research** and **exa-search** skills.
+The 7 recipes below replace the Ahrefs-only flow with mktg's native research stack: **Exa MCP** (primary) + **Firecrawl** (SERP scraping) + **gh CLI** (OSS competitor signal) + **last30days** (Reddit/X/HN aggregation) + a signed-in browser (X threads) + **company-research** and **exa-search** skills.
 
 The trade vs Ahrefs: less numeric precision on volume/KD/TP, but live data, broader signal surface, no paid subscription gate, and recipes that compound multiple APIs in ways a single tool can't.
 
@@ -230,7 +230,7 @@ Replaces Ahrefs `site-explorer-organic-keywords` cross-referenced with the user'
 
 Single APIs are useful; chained APIs are differentiating. The big ones:
 
-- **Pain-point cluster discovery**: `/last30days` + Exa `deep_search_exa` + mktg-x targeted reading → produces the real complaints the audience has today (drives use-case page angles and playbook hooks)
+- **Pain-point cluster discovery**: `/last30days` + Exa `deep_search_exa` + reading a few X threads in a signed-in browser → produces the real complaints the audience has today (drives use-case page angles and playbook hooks)
 - **OSS competitor teardown**: `gh repo view` + `gh api repos/<r>/contents` + DeepWiki `read_wiki_contents` + Exa company research → full competitor profile in one fan-out
 - **Outreach prospect list**: Recipe F output + `mcp__exa__people_search_exa` per domain → finds the actual person to pitch (byline author, marketing lead, etc.) for the listicle outreach phase
 - **Newcomer surveillance**: `mcp__exa-websets__create_webset` with "new <category> tools 2026" criteria → ongoing competitive radar; ingest into `brand/competitors.md` updates

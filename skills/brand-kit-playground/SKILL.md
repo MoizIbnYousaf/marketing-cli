@@ -30,14 +30,14 @@ allowed-tools:
 
 Your brand lives in markdown files. This skill renders it as a living, interactive HTML page the user opens in their browser — palette swatches, type specimens, logo lockups, and a real social card preview that updates as they tweak tokens. When they're happy, they copy the structured JSON and you write it back to `brand/creative-kit.md`.
 
-This is the visual approval step in the /cmo flow. `/visual-style` writes the brand identity. This skill shows it.
+This is the visual approval step in the /cmo flow. `/creative` writes the brand identity to `brand/creative-kit.md`. This skill shows it.
 
 ---
 
 ## On Activation
 
 1. Read `brand/creative-kit.md` — extract the Colors, Typography, and Visual Brand Style sections.
-   - If the file is template/empty: **warn** the user. "Your creative kit is empty — the playground will use placeholder values. Run `/visual-style` first for a real preview, or continue and I'll use defaults you can tweak."
+   - If the file is template/empty: **warn** the user. "Your creative kit is empty — the playground will use placeholder values. Run `/creative` first for a real preview, or continue and I'll use defaults you can tweak."
    - If it has real content: proceed. Parse colors (hex values), fonts (family names), border radius, shadows, gradients.
 2. Read `brand/voice-profile.md` — extract tone adjectives, vocabulary preferences, headline style.
 3. Read `brand/positioning.md` — extract the primary positioning angle for the social card headline.
@@ -105,7 +105,7 @@ This skill slots into the /cmo foundation-building workflow:
 /cmo activation
   -> mktg init (if needed)
   -> 3 research agents in parallel (brand, audience, competitors)
-  -> /visual-style (writes creative-kit.md)
+  -> /creative (writes creative-kit.md)
   -> /brand-kit-playground (renders creative-kit.md as interactive HTML)
      -> User tweaks in browser
      -> User copies tokens
@@ -133,7 +133,7 @@ The playground is the **approval gate** between brand definition and brand execu
 
 | Anti-pattern | Instead | Why |
 |-------------|---------|-----|
-| Generating a Next.js app with npm install | Single HTML file, zero dependencies | The playground must be instant. `npm install` is a 30-second wall that kills the flow. `/app-store-screenshots` scaffolds Next.js because it needs html-to-image for PNG export. This skill only needs browser rendering. |
+| Generating a Next.js app with npm install | Single HTML file, zero dependencies | The playground must be instant. `npm install` is a 30-second wall that kills the flow. This skill only needs browser rendering. |
 | Using a framework (React, Vue, etc.) | Vanilla JS with a state object | Frameworks add bundle size, build complexity, and failure modes. The /playground plugin proves vanilla JS works for interactive previews. |
 | Making the HTML generic/template-looking | The playground LOOKS like the brand | If the brand is dark and moody, the playground chrome should be dark. If the brand is warm and organic, the playground should feel warm. The playground's own aesthetic is derived from the brand tokens — it's not neutral gray chrome. |
 | Hardcoding Google Fonts URLs | Construct URLs from the font names in creative-kit.md | The user's brand may use any font. Read the font name, build the URL. If the font isn't on Google Fonts, fall back to the closest system font. |

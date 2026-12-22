@@ -377,7 +377,7 @@ const SCHEMA_MD_CONTENT = `# Brand Memory Schema
 | competitors.md | Who the brand competes with | Direct, Indirect, Positioning gaps | ${reviewDays("competitors.md")} | competitive-intel |
 | landscape.md | Market snapshot | Claims, Players, Trends | ${reviewDays("landscape.md")} | landscape-scan |
 | keyword-plan.md | What people search for | Primary, Secondary, Long-tail | ${reviewDays("keyword-plan.md")} | keyword-research |
-| creative-kit.md | Visual identity | Colors, Typography, Style anchors | ${reviewDays("creative-kit.md")} | visual-style |
+| creative-kit.md | Visual identity | Colors, Typography, Style anchors | ${reviewDays("creative-kit.md")} | brand-kit-playground, creative |
 | stack.md | Marketing tools in use | Current tools, Integrations | ${reviewDays("stack.md")} | manual |
 | assets.md | Created assets log | Append-only | ${reviewDays("assets.md")} | all skills |
 | learnings.md | What worked/didn't | Append-only | ${reviewDays("learnings.md")} | all skills |

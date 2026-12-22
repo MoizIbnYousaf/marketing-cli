@@ -145,8 +145,10 @@ Skill: last30days
 Args: "{research query from Phase 2}"
 ```
 
-The /last30days skill searches across Reddit, X/Twitter, YouTube, Hacker News,
-and web sources for the last 30 days of activity.
+`last30days` is a separate, optional skill: marketing-cli does not ship it
+(`mktg skill add last30days` links one you already have). It searches Reddit,
+X/Twitter, YouTube, Hacker News, and the web for the last 30 days of activity.
+If it is not installed, use the fallback below; do not stop.
 
 **Fallback if /last30days is unavailable:**
 1. Run the research query through `exa-search` / the Exa MCP.

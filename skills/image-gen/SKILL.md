@@ -31,7 +31,7 @@ allowed-tools:
 
 Describe what you need. Get an image that looks like your brand made it.
 
-This skill reads your visual brand identity from `brand/creative-kit.md`, crafts a narrative prompt that bakes in your style constraints, and generates the image via Gemini API. No brand style defined yet? It still works — just at a lower enhancement level. Run `/visual-style` first for the best results.
+This skill reads your visual brand identity from `brand/creative-kit.md`, crafts a narrative prompt that bakes in your style constraints, and generates the image via Gemini API. No brand style defined yet? It still works — just at a lower enhancement level. Run `/creative` or `/brand-kit-playground` first for the best results.
 
 ---
 
@@ -263,7 +263,6 @@ If `brand/landscape.md` exists, check the Claims Blacklist before generating:
 
 ## Related Skills
 
-- **/visual-style** — builds the Visual Brand Style section this skill reads
+- **/brand-kit-playground**: sets the colors, type and Visual Brand Style in `brand/creative-kit.md` that this skill reads
 - **/creative** — produces multi-mode creative briefs (not pixels). Route here for ad concepts and video scripts
 - **/creative** — creative concepts, visual direction, and HTML review sheets for social graphics and ads
-- **/app-store-screenshots** — specialized screenshot generator for App Store listings

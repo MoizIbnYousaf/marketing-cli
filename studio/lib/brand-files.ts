@@ -42,7 +42,7 @@ export const BRAND_FILE_SPECS: readonly BrandFileSpec[] = [
   { name: "competitors.md",   skill: "competitive-intel",   freshnessDays: 30,  purpose: "Who the brand competes with" },
   { name: "landscape.md",     skill: "landscape-scan",      freshnessDays: 14,  purpose: "Market snapshot" },
   { name: "keyword-plan.md",  skill: "keyword-research",    freshnessDays: 90,  purpose: "What people search for" },
-  { name: "creative-kit.md",  skill: "visual-style",        freshnessDays: 180, purpose: "Visual identity" },
+  { name: "creative-kit.md",  skill: "creative",            freshnessDays: 180, purpose: "Visual identity" },
   { name: "stack.md",         skill: null,                  freshnessDays: 180, purpose: "Marketing tools in use" },
   { name: "assets.md",        skill: null,                  freshnessDays: null, purpose: "Created assets log (append-only)" },
   { name: "learnings.md",     skill: null,                  freshnessDays: null, purpose: "What worked/didn't (append-only)" },

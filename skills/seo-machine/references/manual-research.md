@@ -22,7 +22,7 @@ Parse the pasted CSV/text into the same `.seo/keyword-research.json` schema you'
 If the user has nothing:
 
 1. **Identify competitors** — ask the user, or pull from their pricing page / about page.
-2. **Web search for each competitor** — use the `firecrawl-search` or built-in WebSearch to query `"<competitor name> alternatives"` and `"<competitor name> vs"`. Look at:
+2. **Web search for each competitor** — use Firecrawl search or the web search your agent has to query `"<competitor name> alternatives"` and `"<competitor name> vs"`. Look at:
    - Autocomplete suggestions on Google (use a `google.com/search?q=` URL via firecrawl-scrape)
    - "People also ask" boxes
    - Related searches at the bottom of the SERP

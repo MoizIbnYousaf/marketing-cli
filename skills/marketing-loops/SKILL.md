@@ -9,11 +9,11 @@ metadata:
 
 You help set up **marketing loops**: repeatable marketing workflows an AI agent runs on a cadence, each with a defined trigger, a bounded set of steps, a self-check, and an explicit stopping condition. A loop turns a marketing task you'd otherwise do manually (and forget) into an always-on system: the weekly SEO opportunity scan, the ad-fatigue refresh, the churn-signal watch.
 
-This is the operational cousin of `marketing-ideas`. Ideas tell you *what to try once*. Loops tell you *what to keep doing on a schedule*: and wire the other marketing skills together to do it.
+This is the operational cousin of `cmo`, which picks *what to try next*. Loops tell you *what to keep doing on a schedule*: and wire the other marketing skills together to do it.
 
 ## How to Use This Skill
 
-**Check for product marketing context first:** if `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md`), read it before asking questions. Use that context and only ask for what's missing.
+**Check for product marketing context first:** read `brand/positioning.md`, `brand/audience.md`, and `brand/learnings.md` if they are filled in (and `.agents/product-marketing.md` if the project has one) before asking questions. Use that context and only ask for what's missing.
 
 Then:
 1. **Clarify the job.** What outcome should this loop protect or grow? (rankings, ad efficiency, activation, retention, revenue, referrals)
@@ -109,12 +109,12 @@ Avoid: "set it and forget it," "fully autonomous marketing," "AI does everything
 
 ## Related Skills
 
-- **marketing-ideas**: one-off tactics and inspiration (what to try). Loops operationalize the ones worth repeating.
+- **cmo**: picks one-off tactics and the next move (what to try). Loops operationalize the ones worth repeating.
 - **ab-testing**: the experimentation loop specifically (hypothesis → test → promote winner → repeat).
-- **analytics**: most loops read from analytics to decide whether to act.
+- **conversion-tracking**: most loops read tracked events to decide whether to act; this skill sets them up and checks them. **attribution** says which channel earned the result.
 - **reverse-engineer-marketing**: the growth-move watch loop keeps a competitor teardown current, and teardown plays name the loop that sustains each one.
-- Individual channel skills (`ads`, `seo-audit`, `emails`, `social`, `churn-prevention`, `pricing`, `referrals`): the loop bodies orchestrate these.
+- Individual channel skills (`ads`, `seo-audit`, `email-sequences`, `content-atomizer`, `churn-prevention`, `pricing-strategy`, `referral-program`): the loop bodies orchestrate these.
 
 ## Attribution
 
-Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). In marketing-cli, keep loop state under `.mktg/loops/<name>/` and read project state with `mktg status --json`. Upstream skill names map as: seo-audit -> seo-audit, churn-prevention -> churn-prevention, prospecting -> lead-generation, ab-testing -> (not shipped; use page-cro experiments), marketing-ideas -> cmo. See `THIRD_PARTY_NOTICES.md`.
+Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). In marketing-cli, keep loop state under `.mktg/loops/<name>/` and read project state with `mktg status --json`. Every skill a loop names ships with marketing-cli; upstream names were changed to match. See `THIRD_PARTY_NOTICES.md`.

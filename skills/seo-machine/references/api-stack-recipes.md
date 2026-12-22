@@ -1,6 +1,6 @@
 # Cross-API Compound Recipes
 
-Single APIs answer single questions. Compound recipes — chaining two or three APIs in one move — answer the questions Ahrefs alone can't. The four recipes here are mktg-native and depend only on tools already in our stack: **Exa MCP**, **last30days** skill, **firecrawl**, **gh CLI**, **mktg-x**, **DeepWiki**, **company-research** skill, **exa-search** (people category), **Exa Websets MCP**.
+Single APIs answer single questions. Compound recipes — chaining two or three APIs in one move — answer the questions Ahrefs alone can't. The four recipes here are mktg-native and depend only on tools already in our stack: **Exa MCP**, **last30days** skill (optional, not shipped with marketing-cli; without it, run the same queries through Exa), **firecrawl**, **gh CLI**, **DeepWiki**, **company-research** skill, **exa-search** (people category), **Exa Websets MCP**.
 
 Each recipe in this file is a sequence — run the steps in order, accumulate outputs, hand the consolidated result to the parent skill.
 
@@ -10,7 +10,7 @@ Each recipe in this file is a sequence — run the steps in order, accumulate ou
 
 Finds the *real* complaints the audience has today, not yesterday's keyword data. Drives `/for/` use-case page angles and `/playbooks/` opening hooks. Replaces stale Ahrefs "questions" data.
 
-**APIs chained:** `/last30days` + Exa `deep_search_exa` + `mktg-x` (optional, when X login cookie is configured) + Exa `web_search_advanced_exa`
+**APIs chained:** `/last30days` + Exa `deep_search_exa` + a signed-in browser for X (optional) + Exa `web_search_advanced_exa`
 
 ```
 Step 1 — Aggregate recent organic signal
@@ -35,9 +35,9 @@ Step 3 — Validate via Exa deep search
   → Confirms cluster is real (not a single noisy post)
   → Surfaces authoritative articles already covering the pain
 
-Step 4 — Optional X deep-dive (if MKTG_X_AUTH_TOKEN configured)
-  For the top 2-3 clusters, invoke /mktg-x to read a representative thread:
-    /mktg-x https://twitter.com/<user>/status/<id>
+Step 4 — Optional X deep-dive (if you can open X in a signed-in browser)
+  For the top 2-3 clusters, open and read a representative thread:
+    https://x.com/<user>/status/<id>
   → Lived-experience quotes for the page's pain section
   → Three-beat vignette material (scenario / surprise / lesson)
 
@@ -106,7 +106,7 @@ Step 5 — Consolidate into competitor profile
 
 Turn a backlink target list into an actual person to pitch. Required for Phase 15 (listicle outreach) in the seo-machine roadmap.
 
-**APIs chained:** off-page-seo Recipe F output + Exa `people_search_exa` + Exa `web_search_advanced_exa` + `mktg-x` (optional)
+**APIs chained:** off-page-seo Recipe F output + Exa `people_search_exa` + Exa `web_search_advanced_exa` + a signed-in browser for X (optional)
 
 ```
 Step 1 — Start from .seo/backlink-targets.json
@@ -129,8 +129,8 @@ Step 3 — Enrich with an exa-search people query
     → LinkedIn role, recent talks, social handles, areas of focus
 
 Step 4 — Pre-pitch context (optional X dive)
-  If mktg-x configured AND person has an active X handle:
-    /mktg-x https://twitter.com/<handle>
+  If you can open X in a signed-in browser AND the person has an active handle:
+    https://x.com/<handle>
   → Last 10 tweets → reveals their current focus / recent rants → angle for personalized pitch
 
 Step 5 — Output enriched prospects
