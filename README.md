@@ -201,6 +201,8 @@ Re-copies bundled skills and agents to all 8 host targets in `src/core/hosts.ts`
 mktg studio
 ```
 
+The first start of each version downloads the dashboard's packages from npm (about 500 MB, a minute or two). They are left out of `npm i -g marketing-cli` so that the CLI itself stays small.
+
 Starts the Bun API server on `http://127.0.0.1:3001` and the Next.js dashboard on `http://127.0.0.1:3000`, creates or loads `~/.mktg/.runtime/studio-token`, waits for health checks, and opens `/dashboard` in your browser. Use `mktg studio --dry-run --json --intent cmo` to preview without starting processes, or `--no-open` to skip opening a browser.
 
 #### Skills-Only Install (No CLI or Studio)

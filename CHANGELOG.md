@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- **Studio could not start when marketing-cli was installed from npm.** The packages it runs on were never installed. The first `mktg studio` of each version now downloads them (about 500 MB), and says why if it cannot. GitHub now installs the real package and starts Studio on every pull request.
 - **Antigravity never loaded the synced plugin:** `mktg init` and `mktg update` filled `~/.gemini/config/plugins/marketing-cli/` without a `plugin.json`, so Antigravity ignored the folder. They now write it.
 - **Antigravity skipped the 4 research agents** because it rejects `model: opus`. All 7 agents now use `model: inherit`, the model of the session that starts them.
 - **No second copy of every skill in Antigravity:** when Codex is a target too, both share `~/.agents/skills`, which Antigravity also reads.

@@ -55,3 +55,26 @@ jobs:
       - name: Studio em-dash lint
         working-directory: studio
         run: bun run lint:em-dash
+
+  installed-studio:
+    name: Studio from the npm package
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: bun install
+
+      # The other job runs in the checkout, where Studio's packages are already
+      # there. This one installs marketing-cli the way a user does.
+      - name: Install the package and start Studio
+        run: |
+          bun run build
+          node scripts/check-installed-studio.mjs

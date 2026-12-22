@@ -103,6 +103,16 @@ node -v                               # should be >= v20
 nvm install 20 && nvm use 20
 ```
 
+### 1.7 Studio stops with `Startup timeout`, or `Cannot find package 'zod'`
+**Symptom:** `mktg studio` prints `Script not found "next"` or `Cannot find package 'zod'`, then a startup timeout.
+**Cause:** `marketing-cli` 0.9.0 and earlier did not install the packages Studio runs on. From 0.10.0 the first start downloads them.
+**Fix:**
+```sh
+npm i -g marketing-cli@latest
+mktg studio                           # first start of a version takes a minute or two
+```
+If the download itself fails, Studio prints the reason and the command to run by hand.
+
 ---
 
 ## 2. First-run problems

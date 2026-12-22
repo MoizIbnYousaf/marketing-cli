@@ -28,7 +28,7 @@ Because the studio is not an LLM wrapper. `/cmo` is a modular orchestrator (`ski
 For the full experience, yes. You can open the dashboard and use every read-only surface without it (browse signals, view/edit brand files, inspect the publish queue). But every "do something smart" action (generate content, refresh trends, rewrite voice) runs `/cmo` under the hood.
 
 ### Does it work offline?
-Partially. The dashboard, SQLite, brand file editing, and reading existing signals work offline. `/cmo` requires network. Any skill that calls Exa, OpenSEO, Postiz, Typefully, Resend, or Gemini requires network.
+Partially, after the first start of each version, which downloads the dashboard's packages. The dashboard, SQLite, brand file editing, and reading existing signals work offline. `/cmo` requires network. Any skill that calls Exa, OpenSEO, Postiz, Typefully, Resend, or Gemini requires network.
 
 ---
 
