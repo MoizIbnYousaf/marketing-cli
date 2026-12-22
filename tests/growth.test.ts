@@ -276,7 +276,7 @@ describe("the arithmetic", () => {
 
   test("unknown stays unknown", async () => {
     await upTo("move");
-    expect(sumsOf(stored(), TODAY).join(" ")).toContain("Not known yet: new cafes.");
+    expect(sumsOf(stored(), TODAY).join(" ")).toContain("Not counted in those 30 days: new cafes.");
   });
 
   test("20 events or more make a result clear; an unknown count never does", async () => {

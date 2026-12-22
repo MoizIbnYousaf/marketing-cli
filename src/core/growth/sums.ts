@@ -2,7 +2,7 @@
 // the counts say and marks the ones too small to judge. It never compares with
 // an outside benchmark, because we have no source for one.
 
-import type { Growth, Reading } from "./types";
+import type { Growth, Reading, Stage } from "./types";
 import { daysBetween, plainDate } from "./dates";
 import { wordFor } from "./stages";
 
@@ -56,16 +56,20 @@ const step = (from: number | null, to: number | null, fromWord: string, toWord: 
   return `${line}: about ${round((to / from) * 100)} in 100.`;
 };
 
+/** The owner's word for a stage. "Paying cafes" in a 30-day count means new ones, never all of them. */
+export const countWord = (stage: Stage, { goal, business }: Growth): string => {
+  const word = wordFor(stage, business);
+  return stage === "buy" && word === goal?.metric ? `new ${word}` : word;
+};
+
 /** Plain sentences an agent can say to the owner as they are. */
 export const sumsOf = (growth: Growth, today: string): readonly string[] => {
   const reading = latestReading(growth);
   const pace = paceOf(growth, today);
-  const { goal, business } = growth;
+  const { goal } = growth;
   const lines: string[] = [];
   if (reading) {
-    const reach = wordFor("reach", business);
-    const act = wordFor("act", business);
-    const buy = wordFor("buy", business);
+    const [reach, act, buy] = (["reach", "act", "buy"] as const).map((stage) => countWord(stage, growth)) as [string, string, string];
     const first = step(reading.reach, reading.act, reach, act);
     const second = step(reading.act, reading.buy, act, buy);
     if (first) lines.push(`In ${reading.days} days, ${first}`);
@@ -73,8 +77,8 @@ export const sumsOf = (growth: Growth, today: string): readonly string[] => {
     if (reading.left !== null) lines.push(`${reading.left} ${reading.left === 1 ? "customer" : "customers"} left in ${reading.days} days.`);
     const unknown = (["reach", "act", "buy", "left"] as const).filter((key) => reading[key] === null);
     if (unknown.length > 0) {
-      const names = unknown.map((key) => (key === "left" ? "customers who left" : wordFor(key, business)));
-      lines.push(`Not known yet: ${names.join(", ")}.`);
+      const names = unknown.map((key) => (key === "left" ? "customers who left" : countWord(key, growth)));
+      lines.push(`Not counted in those ${reading.days} days: ${names.join(", ")}.`);
     }
   }
   if (goal && pace && !pace.reached && pace.neededPerWeek !== null) {

@@ -6,7 +6,7 @@ import { plainDate } from "./dates";
 import { liveMoves, openMove } from "./moves";
 import { nextStep } from "./next";
 import { STAGE_GUIDE } from "./stages";
-import { paceOf, sumsOf } from "./sums";
+import { countWord, paceOf, sumsOf } from "./sums";
 
 const BAR_CELLS = 20;
 
@@ -79,9 +79,10 @@ export const renderPage = (growth: Growth, today: string): string => {
     lines.push("");
   }
   if (growth.readings.length > 0) {
-    lines.push("## Numbers", "", "| Date | Days | Goal | Found us | First step | Paid | Left | Source |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
+    const head = [goal?.metric ?? "Goal", ...(["reach", "act", "buy"] as const).map((stage) => countWord(stage, growth))].map((w) => cell(w[0]!.toUpperCase() + w.slice(1))).join(" | ");
+    lines.push("## Numbers", "", `| Date | ${head} | Left | Over | Source |`, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
     for (const r of [...growth.readings].reverse().slice(0, 12)) {
-      lines.push(`| ${r.on} | ${r.days} | ${cell(r.now)} | ${cell(r.reach)} | ${cell(r.act)} | ${cell(r.buy)} | ${cell(r.left)} | ${cell(r.source)} |`);
+      lines.push(`| ${plainDate(r.on, today)} | ${cell(r.now)} | ${cell(r.reach)} | ${cell(r.act)} | ${cell(r.buy)} | ${cell(r.left)} | ${r.days} days | ${cell(r.source)} |`);
     }
     lines.push("");
   }
