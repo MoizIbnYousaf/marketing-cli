@@ -129,7 +129,8 @@ For every step in the flow, output:
 1. [Specific change + reasoning]
 2. [Specific change + reasoning]
 
-**Expected Impact:** [Drop-off reduction estimate]
+**Evidence:** [What shows people leave at this step, or "none yet"]
+**Measure:** [The step's completion rate today if known, and where to read it after the change]
 ```
 
 ### Step 5: A/B Test Suggestions
@@ -183,7 +184,7 @@ For each high-impact change, define a test:
 2. After first value moment → ask name + role (contextualized: 'Help us personalize your experience')
 3. After 3 sessions → ask company + team size (gated behind upgrade)
 
-**Expected impact:** 40-60% improvement in signup completion rate. Progressive disclosure works because each ask feels justified by the value already delivered.
+**Measure:** signups completed out of signups started, before and after. Progressive disclosure should help because each ask feels justified by the value already delivered; the size of the change is unknown until it is measured.
 
 ## Copy Templates Per Step
 

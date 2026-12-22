@@ -180,7 +180,7 @@ Below the CTA: **[Risk reversal] + [Social proof] + [Speed/ease]**
 
 ### Flow Techniques
 
-- **Bucket brigades**: "Here's the thing:" / "Turns out" / "The result?"
+- **Bucket brigades**: "Turns out" / "The result?" / "But there's a catch." Skip any phrase banned in `skills/cmo/references/ai-slop-patterns.md`: `mktg lint copy` flags the copy that uses one.
 - **Vary paragraph length**: Short. Then medium with more context. Then short again.
 - **Open loops**: Tease without revealing, close within 1-3 paragraphs
 - **Short first sentences**: "It's simple." Low friction to start.

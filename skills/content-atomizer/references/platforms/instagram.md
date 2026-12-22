@@ -72,6 +72,6 @@ Point three: [brief]"
 ## Story Sequence Template
 
 **Story 1:** Poll or question sticker — "Quick question..." [Poll: Option A / Option B]
-**Story 2:** "Here's why I ask..." [Brief context]
+**Story 2:** "I ask because..." [Brief context]
 **Stories 3-5:** One point per story with text animation or stickers
 **Story 6:** CTA — "Want the full breakdown?" [Link sticker] OR "DM me [word] for [resource]"

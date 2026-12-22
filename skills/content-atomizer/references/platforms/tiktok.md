@@ -26,8 +26,7 @@
 "[Visual hook + verbal hook simultaneously]"
 
 [BODY - 3-25 seconds]
-"Here's the thing:
-[Point 1 - delivered fast]
+"[Point 1 - delivered fast]
 [Point 2 - keep momentum]
 [Point 3 - the payoff]"
 

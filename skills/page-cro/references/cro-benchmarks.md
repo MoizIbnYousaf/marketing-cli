@@ -133,8 +133,8 @@ Priority order by typical impact:
 
 ## Using These Benchmarks
 
-These numbers provide context for audit scores and expected impact estimates. When recommending changes:
+These numbers help rank what to fix first. They were measured on other sites, not on the page you are auditing. When recommending changes:
 - Reference the benchmark to justify priority ("Your CR of 1.2% is below the 3.0% industry median")
-- Use impact ranges from this file for "Expected impact" in recommendations
+- Never turn an impact range from this file into a lift promised for this page; name the evidence and what to measure instead
 - Cite the reasoning behind the data, not just the number — this helps the user understand why the change matters
 - Acknowledge that benchmarks are directional — specific results depend on traffic source, offer, and audience

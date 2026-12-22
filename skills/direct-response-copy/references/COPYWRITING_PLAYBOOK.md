@@ -200,8 +200,8 @@ And so on.
 ### Seeds of curiosity
 End paragraphs with hooks:
 - "But there's more."
-- "Let me explain."
-- "Here's why this matters."
+- "It gets better."
+- "One detail changes the math."
 - "And that's not all."
 
 These pull readers into the next section.
@@ -496,7 +496,7 @@ Challenge conventional wisdom:
 > "Everything You Know About [Topic] Is Wrong"
 
 **The formula:**
-> "[Common belief] Is Wrong. Here's Why."
+> "[Common belief] Is Wrong. [The Reason]."
 > "Stop [Common advice]"
 > "Why [Contrarian position]"
 
@@ -771,7 +771,7 @@ Sugarman's approach: first sentence should be stupidly easy to read:
 
 > "This works."
 
-> "Let me explain."
+> "I was wrong."
 
 **Why it works:**
 - No friction to start reading
@@ -885,7 +885,7 @@ Now they're reading for the one pattern.
 
 ### 3. The "But First" Delay
 
-> "The answer might surprise you. But first, let me explain why this matters."
+> "The answer might surprise you. But first, look at what it costs you today."
 
 You've promised an answer. They'll stick around for it.
 
@@ -912,12 +912,12 @@ End paragraphs with hooks that pull into the next section:
 **Transition phrases:**
 - "But that's not even the best part."
 - "Here's where it gets interesting."
-- "Let me explain why."
+- "The reason is simple."
 - "And that's when everything changed."
 - "But there's a problem."
 - "What happened next surprised even me."
 - "Which brings me to the real secret."
-- "Now here's the thing..."
+- "Then the bill arrived."
 - "But wait. There's more to this story."
 
 **The placement:** Use at the end of paragraphs, especially when transitioning between ideas or before you reveal something important.
@@ -1112,9 +1112,6 @@ A chain of short phrases that smooth transitions between paragraphs:
 - Turns out
 - Of course
 - In fact
-- Here's why
-- Here's the thing
-- Think about it
 - Bottom line
 - The result?
 - What does this mean?
@@ -1129,9 +1126,9 @@ Without bucket brigade:
 With bucket brigade:
 > "Most landing pages fail because they focus on features, not benefits.
 >
-> Here's the thing: Benefits are what the customer actually cares about."
+> But benefits are what the customer actually cares about."
 
-The "Here's the thing" smooths the entry into the second paragraph. The reader doesn't pause between ideas.
+The "But" smooths the entry into the second paragraph. The reader doesn't pause between ideas.
 
 ---
 
@@ -1151,9 +1148,8 @@ The reader HAS to continue to find out the second principle.
 
 **Seed phrases:**
 - "But there's more."
-- "Let me explain."
 - "And that's not all."
-- "Here's why that matters."
+- "It gets better."
 - "Which brings me to..."
 - "Now comes the interesting part."
 - "But that's not even the best part."
@@ -1272,7 +1268,6 @@ Easy. You're already reading. Now you'll read the next sentence.
 - "Here's the problem."
 - "It's simple."
 - "This works."
-- "Let me explain."
 - "Consider this."
 - "I was wrong."
 
