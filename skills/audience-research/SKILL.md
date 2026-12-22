@@ -31,7 +31,7 @@ No SaaS tools needed. Systematic research plus web search.
 
 ## Iteration Detection
 
-Before starting, check whether `./brand/audience.md` has been filled in. `mktg init` writes `brand/audience.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a `<!-- -->` hint.
+Before starting, check whether `./brand/audience.md` has been filled in. `mktg init` writes `brand/audience.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment.
 
 ### If audience.md IS FILLED IN --> Update Mode
 

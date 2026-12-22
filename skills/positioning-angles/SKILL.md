@@ -26,7 +26,7 @@ This skill finds those angles.
 
 On invocation, check for `./brand/` and load available context:
 
-1. **Check `./brand/positioning.md`.** `mktg init` writes `brand/positioning.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a `<!-- -->` hint. If it is missing or blank, run the full process below. If it is filled in, this is an update session:
+1. **Check `./brand/positioning.md`.** `mktg init` writes `brand/positioning.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment. If it is missing or blank, run the full process below. If it is filled in, this is an update session:
    - Read the existing positioning file
    - Display the current primary angle and any saved alternatives
    - Ask: "You already have positioning on file. Do you want to refine it with fresh data, or start from scratch?"
