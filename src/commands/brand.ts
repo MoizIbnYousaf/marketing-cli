@@ -4,6 +4,7 @@ import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, type CommandHandler, type Com
 import { isKeyOf } from "../core/routing";
 import { invalidArgs, ioError, notFound, parseJsonInput, rejectControlChars, sandboxPath, validateResourceId } from "../core/errors";
 import { getBrandStatus, exportBrand, importBrand, diffBrand, appendLearning, isTemplateContent, type LearningEntry } from "../core/brand";
+import { localDate } from "../core/local-date";
 import { resolveManifest } from "../core/skills";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -282,7 +283,7 @@ const handleAppendLearning = async (_args: readonly string[], flags: GlobalFlags
   if (!raw) {
     return invalidArgs("Missing --input flag with JSON learning entry", [
       'Usage: mktg brand append-learning --input \'{"action":"...","result":"...","learning":"...","nextStep":"..."}\' --json',
-      "Date is auto-filled to today if missing",
+      "Date is auto-filled to today (local time) if missing",
     ]);
   }
 
@@ -294,7 +295,7 @@ const handleAppendLearning = async (_args: readonly string[], flags: GlobalFlags
   }
 
   const entry: LearningEntry = {
-    date: parsed.data.date || new Date().toISOString().split("T")[0]!,
+    date: parsed.data.date || localDate(),
     action: parsed.data.action,
     result: parsed.data.result,
     learning: parsed.data.learning,
