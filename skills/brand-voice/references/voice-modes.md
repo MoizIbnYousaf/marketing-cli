@@ -1067,7 +1067,7 @@ This is the full decision tree for every /brand-voice invocation:
   │   └── Load audience.md (if exists)
   │
   ├── Check ./brand/voice-profile.md
-  │   ├── EXISTS → Update Mode
+  │   ├── FILLED IN → Update Mode
   │   │   ├── Show current profile summary
   │   │   ├── Ask what to change
   │   │   ├── Process changes
@@ -1075,7 +1075,7 @@ This is the full decision tree for every /brand-voice invocation:
   │   │   ├── Show diff, confirm overwrite
   │   │   └── Save updated profile
   │   │
-  │   └── DOES NOT EXIST → Mode Selection
+  │   └── MISSING OR BLANK → Mode Selection
   │       ├── User has content → Extract Mode
   │       │   ├── Analyze 3-5 content pieces
   │       │   ├── Extract across 6 dimensions

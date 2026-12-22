@@ -41,9 +41,9 @@ For output quality checks, see /cmo [rules/quality-gate.md](../cmo/rules/quality
    - **positioning.md** — If available, use market angles to inform voice differentiation. A brand positioned as "the anti-course course" needs a different voice than one positioned as "enterprise-grade."
    - **audience.md** — If available, tailor vocabulary and tone to the target reader. Technical builders get different language than busy executives.
    - If neither exists, proceed with defaults. Ask the user about their market and audience during the question sequence.
-2. Check if `./brand/voice-profile.md` already exists:
-   - **Exists** → Update mode: show current profile summary, ask what to change.
-   - **Does not exist** → Proceed to Mode Selection below.
+2. Check whether `./brand/voice-profile.md` has been filled in. `mktg init` writes `brand/voice-profile.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a `<!-- -->` hint.
+   - **Filled in** → Update mode: show current profile summary, ask what to change.
+   - **Missing or blank** → Proceed to Mode Selection below.
 3. Assess the user's request to determine which mode to use (Extract, Build, or Auto-Scrape).
 
 ## Three Modes

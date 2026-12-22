@@ -36,9 +36,9 @@ No SaaS tools needed. Live web research + user validation.
 
 ## Iteration Detection
 
-Before starting, check whether `./brand/landscape.md` already exists.
+Before starting, check whether `./brand/landscape.md` has been filled in. `mktg init` writes `brand/landscape.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a `<!-- -->` hint.
 
-### If landscape.md EXISTS --> Refresh Mode
+### If landscape.md IS FILLED IN --> Refresh Mode
 
 Do not start from scratch. Instead:
 
@@ -72,7 +72,7 @@ Do not start from scratch. Instead:
 
 4. Before overwriting, show a diff of what changed and ask for confirmation.
 
-### If landscape.md DOES NOT EXIST --> Full Scan Mode
+### If landscape.md IS MISSING OR BLANK --> Full Scan Mode
 
 Proceed to the full process below.
 
