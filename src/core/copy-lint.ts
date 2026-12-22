@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { emptyWords, hasNumericClaim, hasProofClaim } from "./claim-lint";
+import { readableText } from "./readable-text";
 
 export type LintIssue = {
   readonly file: string;
@@ -66,7 +67,7 @@ export function lintText(
   opts: { strict?: boolean; status?: string | undefined } = {},
 ): LintIssue[] {
   const issues: LintIssue[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = readableText(file, text).split(/\r?\n/);
   const docStatus =
     opts.status ??
     text.match(/^status:\s*["']?([a-z-]+)["']?/im)?.[1]?.toLowerCase() ??

@@ -22,6 +22,10 @@ describe("unsupported claims", () => {
     "Customers cut food waste 18%.",
     "We offer 42% faster growth.",
     "| Pro | Used by 2,400 teams |",
+    "Trusted by five thousand cafes.",
+    "Thousands of cafes trust us.",
+    "40 Toronto cafes pay for it today.",
+    "Used by 5,000 owners.",
   ])("error: %s", (line) => {
     expect(rules(line)).toEqual([CLAIM]);
   });
@@ -47,6 +51,9 @@ describe("unsupported claims", () => {
     "It takes 5 minutes to set up.",
     "I built it for a year and got 0 users.",
     "Your 8 team members will lose access.",
+    "Two ways to use it at home.",
+    "Pick five words your customers use.",
+    "This flag is used by 3 commands.",
   ])("not a claim: %s", (line) => {
     expect(rules(line)).toEqual([]);
   });
@@ -56,6 +63,22 @@ describe("unsupported claims", () => {
     expect(rules("Goal: increase trials by 20% before March.")).toEqual(["unattributed-numeric-claims:warn"]);
     expect(rules("The market is worth $4 billion.")).toEqual(["unattributed-numeric-claims:warn"]);
     expect(rules("We made $40,000 in revenue.")).toEqual(["unattributed-numeric-claims:warn"]);
+  });
+});
+
+describe("inside HTML and SVG", () => {
+  const inPage = (file: string, text: string) => lintText(file, text, []).map((i) => `${i.line} ${i.rule}`);
+
+  test("a claim is found through the tags, on its own line", () => {
+    expect(inPage("home.html", "<h1>Hello</h1>\n<p>Trusted by <b>5,000</b> cafes</p>")).toEqual(["2 unsupported-claim"]);
+    expect(inPage("card.svg", "<svg>\n<text>Trusted by 5,000 cafes</text>\n</svg>")).toEqual(["2 unsupported-claim"]);
+    expect(inPage("home.html", "<img alt=\"Loved by 900 teams\">")).toEqual(["1 unsupported-claim"]);
+    expect(inPage("home.html", "<p>Coffee &mdash; made well</p>")).toEqual(["1 em-dash"]);
+  });
+
+  test("styles, scripts and sizes are not copy, and a linked source still counts", () => {
+    expect(inPage("home.html", "<style>\n.a{width:100%}\n</style><script>const x = '3x faster'</script>\n<p style=\"width:80%\">Hi</p>")).toEqual([]);
+    expect(inPage("home.html", "<p>Trusted by 5,000 cafes (<a href=\"https://example.com/list\">list</a>)</p>")).toEqual([]);
   });
 });
 
@@ -90,6 +113,8 @@ describe("empty words", () => {
     "Shoot it in landscape and in portrait.",
     "Most people say they will think about it.",
     "The landscape around Banff is worth the drive.",
+    "Unlock the door before the first class.",
+    "The bank looks at your leverage ratio.",
   ])("ordinary use is fine: %s", (line) => {
     expect(rules(line)).toEqual([]);
   });

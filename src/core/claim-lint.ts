@@ -1,6 +1,8 @@
 // mktg: line checks for claims that need proof and for words that say nothing.
 // Used by copy-lint.ts. Pure functions, no I/O.
 
+import { withDigits } from "./number-words";
+
 const NUM = String.raw`\d[\d,.]*\s*(?:k|m|thousand|million|billion|hundred)?\b\+?`;
 const ABOUT = String.raw`(?:over|more than|nearly|almost|about|around|some)\s+`;
 const MANY = String.raw`(?:tens of |hundreds of )?(?:hundreds|thousands|millions)\b`;
@@ -10,6 +12,16 @@ const PEOPLE =
 /** "Trusted by 5,000 cafes", "loved by thousands of founders". */
 const ENDORSED_RE = new RegExp(
   String.raw`\b(?:trusted|loved|chosen|recommended|preferred)\s+by\s+(?:${ABOUT})?(?:${NUM}|${MANY})`,
+  "i",
+);
+/** "Used by 5,000 owners". Named buyers only: "used by 3 commands" is about software. */
+const USED_BY_RE = new RegExp(
+  String.raw`\b(?:used|picked|adopted|backed)\s+by\s+(?:${ABOUT})?(?:${NUM}|${MANY})\s+(?:of\s+)?(?:[a-z-]+\s+)?(?:${PEOPLE}|owners|people|shops|stores|restaurants|cafes|studios|schools|freelancers|startups|readers|families)\b`,
+  "i",
+);
+/** "40 Toronto cafes pay for it", "thousands of cafes trust us". Group 1 is what comes before the number. */
+const BUYERS_ACT_RE = new RegExp(
+  String.raw`^(.*?)(?<![\d$.,-])(?!0\b)(?:${NUM}|${MANY}(?:\s+of)?)\s+(?:(?!(?:who|that|to|can|could|will|may|might|should|must)\b)[\w-]+\s+){1,4}?(?:trust|use|love|choose|chose|pay for|rely on|depend on|run on|switched to)\s+(?:us|it|this|our)\b`,
   "i",
 );
 /** "340 teams", "12,000+ happy customers". Group 1 is what comes before the number. */
@@ -38,11 +50,19 @@ const isHeadcount = (line: string): boolean => {
   return match !== null && !NOT_A_HEADCOUNT_BEFORE.test(match[1]!) && !NOT_A_HEADCOUNT_AFTER.test(match[2]!);
 };
 
+/** Words this small are often not counts: "one of them", "two ways". */
+const SMALLEST_COUNT_IN_WORDS = 10;
+
+/** True when the line says how many customers there are. */
+export const countsCustomers = (raw: string): boolean => {
+  const line = withDigits(raw, SMALLEST_COUNT_IN_WORDS);
+  const act = BUYERS_ACT_RE.exec(line);
+  return ENDORSED_RE.test(line) || USED_BY_RE.test(line) || isHeadcount(line) || (act !== null && !NOT_A_HEADCOUNT_BEFORE.test(act[1]!));
+};
+
 /** True when the line states a customer count or a result as fact. The caller checks for a source. */
 export const hasProofClaim = (line: string): boolean =>
-  ENDORSED_RE.test(line) ||
-  isHeadcount(line) ||
-  (!DISCOUNT_RE.test(line) && !TARGET_RE.test(line) && RESULT_RES.some((re) => re.test(line)));
+  countsCustomers(line) || (!DISCOUNT_RE.test(line) && !TARGET_RE.test(line) && RESULT_RES.some((re) => re.test(line)));
 
 /** A sum presented as an outcome. A plain price ("$9 a month") is not one. */
 const MONEY_CLAIM_RE =
@@ -69,6 +89,14 @@ const EMPTY_WORDS_RE = new RegExp(
     "tapestry",
     "nuanced",
     "multifaceted",
+    "leverag(?:e|es|ed|ing)(?! ratio)",
+    "streamlin(?:e|es|ed|ing)",
+    "supercharg(?:e|es|ed|ing)",
+    "unleash(?:es|ed|ing)?",
+    "game[- ]chang(?:er|ers|ing)",
+    "cutting[- ]edge",
+    // Not "unlock the door" or a phone.
+    "unlock(?:s|ed|ing)? (?:\\w+ ){0,2}(?:growth|insights?|potential|value|power|success|revenue|opportunit\\w+)",
     // Not brand/landscape.md or its "Market Landscape" title, a page in landscape, or a real landscape.
     "(?:competitive|digital|marketing|business|industry|content|media|tech|technology|ai|modern|current|changing|evolving|today['\u2019]s) landscape(?![-./\\w])",
   ]
