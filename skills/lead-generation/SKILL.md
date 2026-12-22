@@ -258,4 +258,4 @@ Ported from [exa-labs/agent-skills](https://github.com/exa-labs/agent-skills) - 
 
 Upstream commit: 390ffee2d7e1d0dce2ed8efe4994c2b3c1c0173b
 
-Drift detection: if the upstream skill changes, re-run `mktg-steal https://github.com/exa-labs/agent-skills` to evaluate the diff.
+When the upstream skill changes, compare it with https://github.com/exa-labs/agent-skills by hand.

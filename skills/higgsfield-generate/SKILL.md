@@ -251,7 +251,7 @@ Ported from [higgsfield-ai/skills](https://github.com/higgsfield-ai/skills) — 
 Upstream version: 0.3.0
 Upstream commit: 1dcfe2687c3a9092232bac55c2b6b9ae3fc717d7
 
-Drift detection: if the upstream skill changes, re-run `mktg-steal https://github.com/higgsfield-ai/skills` to evaluate the diff.
+When the upstream skill changes, compare it with https://github.com/higgsfield-ai/skills by hand.
 
 ## Soul Character References
 

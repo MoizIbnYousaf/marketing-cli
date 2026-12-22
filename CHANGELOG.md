@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The skills for working on marketing-cli itself are now in this repository, in `.claude/skills/`: changing a command, a marketing skill or Studio, choosing checks, driving the real app in a throwaway home, removing dead code and cutting a release. They do not ship in the npm package.
+- `lead-generation` and `higgsfield-generate` no longer point at a private maintainer tool.
+
 ## [0.10.0] - 2026-12-21
 
 ### If a script of yours calls mktg

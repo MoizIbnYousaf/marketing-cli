@@ -15,7 +15,6 @@
 | `MoizIbnYousaf/marketing-cli` | Canonical CLI, skills, personas, manifests, bundled Studio | Make product, skill, agent, catalog, and Studio changes here. |
 | `MoizIbnYousaf/mktg-site` | Public marketing website | Downstream mirror of `skills-manifest.json`; never edit mirror timestamps here. |
 | `MoizIbnYousaf/Ai-Agent-Skills` | Optional skill registry | Points at live sources in this repo; runtime opt-in via `MKTG_USE_AI_AGENT_SKILLS=1`. |
-| `MoizIbnYousaf/mktg-studio` | Legacy standalone Studio checkout | Compatibility fallback only; current Studio lives in `studio/`. |
 
 External upstreams (runtime boundaries, not vendored source):
 - `gitroomhq/postiz-app`: AGPL-3.0, raw HTTP `fetch` adapter only. Never link `@postiz/*`.
@@ -25,6 +24,21 @@ External upstreams (runtime boundaries, not vendored source):
 - `remotion-dev/remotion`: programmatic video runtime referenced by `remotion-video`.
 
 Resolve sibling repos in order: explicit env overrides (`MKTG_CLI_PATH`, `MKTG_SITE_PATH`, `AI_AGENT_SKILLS_PATH`), conventional sibling directory, then `../repos/`.
+
+## Working on this repository
+
+`.claude/skills/` holds the step-by-step skills for maintainers. Claude Code finds them by itself; in another host, read the file. They do not ship in the package.
+
+| Task | Skill |
+|---|---|
+| Add or change a command | `.claude/skills/mktg-command-change/SKILL.md` |
+| Add, change or retire a marketing skill or agent | `.claude/skills/mktg-skill-change/SKILL.md` |
+| Change Studio | `.claude/skills/mktg-studio-change/SKILL.md` |
+| Choose the checks for a change | `.claude/skills/mktg-checks/SKILL.md` |
+| Prove a change in the running app | `.claude/skills/verify-mktg/SKILL.md` |
+| Remove dead code | `.claude/skills/mktg-cleanup/SKILL.md` |
+| Check catalog pins and quoted vendor facts | `.claude/skills/mktg-upstream-sync/SKILL.md` |
+| Cut a release | `.claude/skills/mktg-release/SKILL.md` |
 
 ## Universal Multi-Host Distribution (v0.9.0)
 
