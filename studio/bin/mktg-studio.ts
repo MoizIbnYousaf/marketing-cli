@@ -22,6 +22,7 @@ import { randomBytes } from "node:crypto";
 import { childProcessEnv, nextProcessEnv } from "../lib/child-env.ts";
 import { loadEnvLocal } from "../lib/mktg.ts";
 import { isEnvLocalKeyAllowed } from "../../src/core/env-local.ts";
+import { installPackages, missingPackages } from "../lib/studio-packages.ts";
 import { studioVersion } from "../lib/studio-version.ts";
 
 const __file = fileURLToPath(import.meta.url);
@@ -246,45 +247,26 @@ await ensurePortFree(Number(STUDIO_PORT), "server");
 await ensurePortFree(Number(DASHBOARD_PORT), "dashboard");
 
 // ---------------------------------------------------------------------------
-// First-launch banner -- set expectations during cold boot.
-//
-// The dashboard's first launch is slow because Next.js compiles on demand
-// (and historically because pnpm fetched studio devDeps the first time the
-// tarball was extracted). Print a friendly banner on the slow paths so the
-// user understands why the prompt is hanging.
-//
-// Banner is written to STDERR so --json-style output paths stay clean.
+// First launch: add the packages Studio runs on. An npm install of
+// marketing-cli does not bring them, and without them neither process starts.
+// Messages go to STDERR so --json-style output paths stay clean.
 // ---------------------------------------------------------------------------
 
-function studioNodeModulesExists(): boolean {
-  return existsSync(resolve(REPO_ROOT, "node_modules"));
-}
-
-function typescriptResolvableFromRoot(): boolean {
-  // marketing-cli root is one directory up from studio/. typescript ships
-  // as a top-level dependency of marketing-cli, so it lives in the root
-  // node_modules even before studio/node_modules is created. Probing here
-  // tells us whether Next.js will need to auto-spawn pnpm to install TS
-  // (it won't, if this returns true).
-  return existsSync(resolve(REPO_ROOT, "..", "node_modules", "typescript", "package.json"));
-}
-
-function printFirstLaunchBanner(): void {
-  if (studioNodeModulesExists()) return; // warm path -- silent
-  if (typescriptResolvableFromRoot()) {
-    process.stderr.write(
-      "mktg studio · starting dashboard (first launch, ~15s)\n" +
-        "This only happens once. Subsequent launches are instant.\n",
+if (missingPackages(REPO_ROOT).length > 0) {
+  process.stderr.write(
+    "mktg studio · first launch · downloading the dashboard's packages (about 500 MB, a minute or two)\n" +
+      "This happens once for each version of marketing-cli.\n",
+  );
+  const installed = await installPackages(REPO_ROOT);
+  if (!installed.ok) {
+    console.error(
+      `\n✗ Studio's packages could not be installed.\n${installed.why}\n\n` +
+        `  Fix:   check your internet connection, then run: cd "${REPO_ROOT}" && bun install --production\n` +
+        `  If it says permission denied, marketing-cli was installed by another user, such as with sudo.\n`,
     );
-  } else {
-    process.stderr.write(
-      "mktg studio · first launch · setting up the dashboard (~30s)\n" +
-        "This only happens once. Subsequent launches are instant.\n",
-    );
+    process.exit(1);
   }
 }
-
-printFirstLaunchBanner();
 
 // ---------------------------------------------------------------------------
 // Spawn both processes

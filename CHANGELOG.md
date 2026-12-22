@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## [0.10.0] - 2026-12-21
+
+### If a script of yours calls mktg
+
+- `mktg init --json` returns `project.goal: null` until someone gives a goal. It used to say `"launch"`.
+- `mktg lint copy` now fails on a customer count or a result with no source, so a check that passed before can fail.
+- `mktg publish --confirm` refuses an item whose content is only a file path.
+- `mktg run <skill> --complete` leaves the skill text out of its answer. Add `--with-skill` to get it.
+- `mktg plan` no longer returns "run for the first time" tasks, and lists fewer once there is a goal.
 
 ### The growth loop
 
@@ -47,6 +55,7 @@
 
 ### Fixed
 
+- **Studio could not start when marketing-cli was installed from npm.** The packages it runs on were never installed. The first `mktg studio` of each version now downloads them (about 500 MB), and says why if it cannot. GitHub now installs the real package and starts Studio on every pull request.
 - **Antigravity never loaded the synced plugin:** `mktg init` and `mktg update` filled `~/.gemini/config/plugins/marketing-cli/` without a `plugin.json`, so Antigravity ignored the folder. They now write it.
 - **Antigravity skipped the 4 research agents** because it rejects `model: opus`. All 7 agents now use `model: inherit`, the model of the session that starts them.
 - **No second copy of every skill in Antigravity:** when Codex is a target too, both share `~/.agents/skills`, which Antigravity also reads.

@@ -1,6 +1,6 @@
 # Support Runbook
 
-For every known user-facing problem, one page with **Symptom -> Cause -> Fix**. Commands below target `marketing-cli` `v0.9.0` (bundled Studio) on macOS/Linux with Bun 1.x and Node 20+. If a command fails, file it as a bug against this document first.
+For every known user-facing problem, one page with **Symptom -> Cause -> Fix**. Commands below target `marketing-cli` `v0.10.0` (bundled Studio) on macOS/Linux with Bun 1.x and Node 20+. If a command fails, file it as a bug against this document first.
 
 This runbook is the first stop for triage. If a problem isn't here, it goes in `docs/FAQ.md` once resolved, or opens an issue at github.com/MoizIbnYousaf/marketing-cli.
 
@@ -102,6 +102,16 @@ node -v                               # should be >= v20
 # if not, install via nvm or the official installer
 nvm install 20 && nvm use 20
 ```
+
+### 1.7 Studio stops with `Startup timeout`, or `Cannot find package 'zod'`
+**Symptom:** `mktg studio` prints `Script not found "next"` or `Cannot find package 'zod'`, then a startup timeout.
+**Cause:** `marketing-cli` 0.9.0 and earlier did not install the packages Studio runs on. From 0.10.0 the first start downloads them.
+**Fix:**
+```sh
+npm i -g marketing-cli@latest
+mktg studio                           # first start of a version takes a minute or two
+```
+If the download itself fails, Studio prints the reason and the command to run by hand.
 
 ---
 
@@ -474,7 +484,7 @@ mktg doctor --json | python3 -c "import json,sys; d=json.load(sys.stdin); [print
 First-line triage for the studio server.
 ```sh
 curl -s http://localhost:3001/api/health
-# ok: { "ok": true, "version": "0.9.0", "ts": "...", "subscribers": N }
+# ok: { "ok": true, "version": "0.10.0", "ts": "...", "subscribers": N }
 # N should be 1+ when a dashboard is open
 ```
 
