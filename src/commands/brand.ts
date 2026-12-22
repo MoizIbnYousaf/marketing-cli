@@ -1,6 +1,6 @@
 // mktg brand — Brand memory management
 import { parseCreativeKit } from "../core/creative-kit";
-import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, type CommandHandler, type CommandSchema, type BrandBundle, type GlobalFlags, type CommandResult } from "../types";
+import { err, ok, BRAND_FILES, BRAND_APPEND_FILES, BRAND_REVIEW_DAYS, type CommandHandler, type CommandSchema, type BrandBundle, type GlobalFlags, type CommandResult } from "../types";
 import { isKeyOf } from "../core/routing";
 import { invalidArgs, ioError, notFound, parseJsonInput, rejectControlChars, sandboxPath, validateResourceId } from "../core/errors";
 import { getBrandStatus, exportBrand, importBrand, diffBrand, appendLearning, isTemplateContent, type LearningEntry } from "../core/brand";
@@ -14,7 +14,7 @@ const SUBCOMMANDS = {
   "export": "Export brand memory as portable JSON bundle",
   "import": "Import brand memory from a JSON bundle",
   "update": "Write brand files from raw JSON payload via --input",
-  "freshness": "Check brand file freshness against skill review intervals",
+  "freshness": "Check each brand file's age against its review days (the numbers in brand/SCHEMA.md)",
   "diff": "Show brand file changes since the last brand diff, then record the current state as the new baseline (--dry-run compares without recording). The baseline is per project: any caller's diff resets it for everyone",
   "append-learning": "Append a structured learning entry to brand/learnings.md",
   "claims": "Extract Claims Blacklist from landscape.md as structured JSON",
@@ -171,37 +171,15 @@ const handleFreshness = async (_args: readonly string[], flags: GlobalFlags): Pr
   const cwd = flags.cwd;
   const manifest = await resolveManifest(cwd);
 
-  // Compute per-file review intervals from manifest writers
-  const reviewIntervals = new Map<string, { interval: number; writers: string[] }>();
-  for (const file of BRAND_FILES) {
+  const files = (await getBrandStatus(cwd)).map(({ file, exists, ageDays, freshness }) => {
     const writers = Object.entries(manifest.skills)
       .filter(([_, entry]) => entry.writes.includes(file))
-      .map(([name, entry]) => ({ skill: name, reviewIntervalDays: entry.review_interval_days }));
-    const interval = writers.length > 0
-      ? Math.min(...writers.map(w => w.reviewIntervalDays))
-      : 30;
-    reviewIntervals.set(file, { interval, writers: writers.map(w => w.skill) });
-  }
-
-  // Get statuses with the most restrictive review interval per file
-  // getBrandStatus now handles template detection in core
-  const brandStatuses = await getBrandStatus(cwd);
-
-  // Re-assess freshness using per-file review intervals from manifest
-  const files = brandStatuses.map((status) => {
-    const { interval, writers } = reviewIntervals.get(status.file) ?? { interval: 30, writers: [] };
-
-    // Override freshness with manifest-aware interval (core uses default 30 days)
-    let freshness = status.freshness;
-    if (status.exists && freshness === "current" && status.ageDays !== null && status.ageDays > interval) {
-      freshness = "stale";
-    }
-
+      .map(([name]) => name);
     return {
-      file: status.file,
-      exists: status.exists,
-      ageDays: status.ageDays,
-      reviewIntervalDays: interval,
+      file,
+      exists,
+      ageDays,
+      reviewIntervalDays: BRAND_REVIEW_DAYS[file],
       freshness,
       writers,
       remediation: freshness !== "current" && writers.length > 0
@@ -377,7 +355,7 @@ const handleClaims = async (_args: readonly string[], flags: GlobalFlags): Promi
   // Assess freshness
   const fileStat = await bunFile.stat();
   const ageDays = Math.max(0, Math.floor((Date.now() - fileStat.mtimeMs) / (1000 * 60 * 60 * 24)));
-  const freshness = ageDays <= 14 ? "fresh" : "stale";
+  const freshness = ageDays <= BRAND_REVIEW_DAYS["landscape.md"]! ? "fresh" : "stale";
 
   return ok({ claims, source: "landscape.md", freshness, ageDays });
 };
@@ -613,7 +591,7 @@ const handleKit = async (args: readonly string[], flags: GlobalFlags): Promise<C
   return ok({
     tokens,
     source: "creative-kit.md",
-    freshness: ageDays <= 90 ? "current" : "stale",
+    freshness: ageDays <= BRAND_REVIEW_DAYS["creative-kit.md"]! ? "current" : "stale",
     ageDays,
     completeness,
   });

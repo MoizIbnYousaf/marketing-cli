@@ -5,7 +5,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { join } from "node:path";
 import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { BRAND_FILES } from "../src/types";
+import { BRAND_FILES, BRAND_REVIEW_DAYS } from "../src/types";
 import {
   scaffoldBrand,
   assessFreshness,
@@ -277,7 +277,7 @@ describe("brand freshness command", () => {
     const voicePath = join(tempDir, "brand", "voice-profile.md");
     // Write non-template content
     await Bun.write(voicePath, "# Real Voice\n\nDirect and confident.");
-    // Make it old (180 days — well exceeds the 90-day review interval for voice-profile.md)
+    // Make it old (180 days, well past the 30 review days of voice-profile.md)
     const oldDate = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000);
     await utimes(voicePath, oldDate, oldDate);
     const { stdout, exitCode } = await run(["brand", "freshness", "--json", "--cwd", tempDir]);
@@ -285,7 +285,7 @@ describe("brand freshness command", () => {
     expect(exitCode).toBe(0);
     const voiceFile = parsed.files.find((f: { file: string }) => f.file === "voice-profile.md");
     expect(voiceFile.freshness).toBe("stale");
-    expect(voiceFile.reviewIntervalDays).toBe(90);
+    expect(voiceFile.reviewIntervalDays).toBe(BRAND_REVIEW_DAYS["voice-profile.md"]);
   });
 
   test("writers field maps skills to brand files", async () => {

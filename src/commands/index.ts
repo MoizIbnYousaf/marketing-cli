@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BRAND_FILES, err, ok, type CommandHandler, type CommandResult, type CommandSchema, type GlobalFlags } from "../types";
+import { BRAND_FILES, BRAND_REVIEW_DAYS, err, ok, type CommandHandler, type CommandResult, type CommandSchema, type GlobalFlags } from "../types";
 import { invalidArgs } from "../core/errors";
 import { isTemplateContent } from "../core/brand";
 import { resolveManifest } from "../core/skills";
@@ -85,7 +85,7 @@ async function compileIndex(cwd: string): Promise<CompiledIndex> {
     const st = await stat(full);
     const ageDays = Math.floor((now - st.mtimeMs) / 86_400_000);
     const isTpl = isTemplateContent(name, text);
-    const maxAge = name === "landscape.md" ? 14 : name === "keyword-plan.md" ? 90 : 30;
+    const maxAge = BRAND_REVIEW_DAYS[name] ?? Infinity;
     const freshness: IndexItem["freshness"] = isTpl ? "template" : ageDays > maxAge ? "stale" : "fresh";
     if (freshness === "stale") staleBrandFiles++;
     const documented = (text.match(/\[Documented\]/gi) ?? []).length;

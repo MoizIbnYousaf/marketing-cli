@@ -122,6 +122,26 @@ export const BRAND_APPEND_FILES: readonly BrandFile[] = [
   "learnings.md",
 ] as const;
 
+/**
+ * Days after its last edit at which a brand file is stale; null = never.
+ * The one source for these numbers: SCHEMA.md, `mktg brand freshness`, status,
+ * doctor and the index derive from it, and tests/brand-review-days.test.ts
+ * holds Studio's tables to it. A skill's review_interval_days in the manifest
+ * is a different thing: how often to review the skill itself.
+ */
+export const BRAND_REVIEW_DAYS: Readonly<Record<BrandFile, number | null>> = {
+  "voice-profile.md": 30,
+  "positioning.md": 30,
+  "audience.md": 30,
+  "competitors.md": 30,
+  "landscape.md": 14,
+  "keyword-plan.md": 90,
+  "creative-kit.md": 180,
+  "stack.md": 180,
+  "assets.md": null,
+  "learnings.md": null,
+};
+
 // Brand bundle for export/import portability
 export type BrandBundle = {
   readonly version: 1;
