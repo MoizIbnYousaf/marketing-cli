@@ -4,7 +4,7 @@
 //   Next.js dashboard ← SSE → Bun server → mktg CLI / /cmo / SQLite
 //
 // Port: STUDIO_PORT env var (default 3001)
-// CORS: localhost:3000 (Next.js dev server)
+// CORS: the dashboard's own origins (lib/change-guard.ts)
 //
 // Agent DX contract (21/21):
 //   - Every route returns typed JSON or SSE
@@ -42,6 +42,7 @@ import {
   studioSessionCookie,
   authIsDisabled,
 } from "./lib/auth.ts";
+import { changeRefusal, dashboardOrigins } from "./lib/change-guard.ts";
 import { basename, join } from "node:path";
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import {
@@ -178,13 +179,9 @@ if (authIsDisabled()) {
   );
 }
 
-// Origins allowed to make cross-origin requests (CORS + EventSource): the
-// dev dashboard on :3000. Add new entries here when integrating a fresh
-// frontend host.
-const ALLOWED_ORIGINS = new Set([
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-]);
+// Origins allowed to make cross-origin requests (CORS + EventSource) and to
+// change anything: the dashboard, wherever it was started.
+const ALLOWED_ORIGINS = dashboardOrigins();
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -817,6 +814,11 @@ const server = Bun.serve({
         auth.fix,
         corsHeaders,
       );
+    }
+
+    const refusal = changeRefusal(req, ALLOWED_ORIGINS);
+    if (refusal) {
+      return errResponse(refusal.code, refusal.message, refusal.status, refusal.fix, corsHeaders);
     }
 
     // Rate limit mutations (Agent DX axis 5).

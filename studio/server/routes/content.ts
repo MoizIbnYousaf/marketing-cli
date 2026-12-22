@@ -16,8 +16,10 @@ import {
   buildContentManifest,
   classifyContentAssetKind,
   contentMimeType,
+  isPathRefusal,
   loadContentMeta,
   readContentFile,
+  resolveEditableFile,
   writeContentFile,
   writeContentMeta,
   type ContentAssetMeta,
@@ -252,7 +254,7 @@ export async function tryContentRoutes(
       if (message.includes("does not exist")) {
         return h.errResponse("NOT_FOUND", message, 404, undefined, corsHeaders);
       }
-      if (message.includes("absolute paths") || message.includes("project root")) {
+      if (isPathRefusal(message)) {
         return h.errResponse("PATH_TRAVERSAL", message, 400, undefined, corsHeaders);
       }
       return h.errResponse("BAD_INPUT", message, 400, undefined, corsHeaders);
@@ -264,11 +266,12 @@ export async function tryContentRoutes(
     if (!body.ok) return body.res;
     const ctrl = rejectControlChars(body.data.path, "path");
     if (!ctrl.ok) return h.err(ctrl.message, 400, corsHeaders);
-    if (h.isDryRun(url)) {
-      return h.json({ ok: true, dryRun: true, data: { path: body.data.path } }, 200, corsHeaders);
-    }
 
     try {
+      if (h.isDryRun(url)) {
+        const { rel } = resolveEditableFile(body.data.path, cwd);
+        return h.json({ ok: true, dryRun: true, data: { path: rel } }, 200, corsHeaders);
+      }
       const result = writeContentFile(
         body.data.path,
         body.data.content,
@@ -340,7 +343,7 @@ export async function tryContentRoutes(
       return h.json({ ok: true, data: result }, 200, corsHeaders);
     } catch (error) {
       const message = error instanceof Error ? error.message : "failed to write file";
-      if (message.includes("absolute paths") || message.includes("project root")) {
+      if (isPathRefusal(message)) {
         return h.errResponse("PATH_TRAVERSAL", message, 400, undefined, corsHeaders);
       }
       return h.errResponse("BAD_INPUT", message, 400, undefined, corsHeaders);

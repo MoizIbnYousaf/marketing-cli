@@ -5,11 +5,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import { parseAssetsMarkdown } from "./brand-assets.ts";
 import { openProjectFile, resolveProjectPath, resolveProjectRoot } from "./project-root.ts";
 
@@ -273,7 +274,41 @@ function resolveInsideRoot(path: string, root: string): { ok: true; abs: string;
   if (isAbsolute(path)) return { ok: false, message: "absolute paths are not allowed" };
   const resolved = resolveProjectPath(path, root);
   if (!resolved.ok) return { ok: false, message: resolved.message };
-  return { ok: true, abs: resolved.abs, rel: normalizeRelPath(resolved.rel) };
+  const rel = normalizeRelPath(resolved.rel);
+  // "Inside the project root" is not enough: the root also holds .env.local,
+  // .mktg/ (publish account keys), .claude/ (what an agent may run), .git and
+  // the SQLite database. Check where the path really leads too, because a
+  // symlink inside the project can point into one of them.
+  if (isPrivatePath(rel) || isPrivatePath(realRelPath(resolved.abs, root))) {
+    return { ok: false, message: `${rel} is not a servable content path (${PRIVATE_PATH})` };
+  }
+  return { ok: true, abs: resolved.abs, rel };
+}
+
+const PRIVATE_PATH = "hidden files and directories are excluded";
+
+function isPrivatePath(rel: string): boolean {
+  return rel.split(/[\\/]/).some((segment) => segment.startsWith(".") || segment.toLowerCase() === "node_modules");
+}
+
+/** Project-relative location after following symlinks. A path not yet written uses its nearest existing parent. */
+function realRelPath(abs: string, root: string): string {
+  let existing = abs;
+  while (!existsSync(existing)) existing = dirname(existing);
+  return relative(realpathSync(root), realpathSync(existing));
+}
+
+/** Resolve a file the text editor may open or save, or throw with the reason. */
+export function resolveEditableFile(path: string, rootArg?: string): { abs: string; rel: string } {
+  const resolved = resolveInsideRoot(path, safeRoot(rootArg));
+  if (!resolved.ok) throw new Error(resolved.message);
+  if (!isTextContentPath(resolved.rel)) throw new Error("Only markdown and text-like project files can be opened or saved");
+  return resolved;
+}
+
+/** Whether an error message says the path itself was refused, not its content. */
+export function isPathRefusal(message: string): boolean {
+  return message.includes("absolute paths") || message.includes("project root") || message.includes(PRIVATE_PATH);
 }
 
 function fileHash(abs: string, size: number): string | undefined {
@@ -490,9 +525,7 @@ export function buildContentManifest(rootArg?: string): ContentManifest {
 
 export function readContentFile(path: string, rootArg?: string): ContentFileRead {
   const root = safeRoot(rootArg);
-  const resolved = resolveInsideRoot(path, root);
-  if (!resolved.ok) throw new Error(resolved.message);
-  if (!isTextContentPath(resolved.rel)) throw new Error("Only markdown and text-like project files can be read");
+  const resolved = resolveEditableFile(path, root);
   // Read through the descriptor that was verified, not the path again.
   const opened = openProjectFile(resolved.abs, root);
   if (!opened.ok) throw new Error(opened.missing ? `${resolved.rel} does not exist` : opened.message);
@@ -518,9 +551,7 @@ export function writeContentFile(
   rootArg?: string,
 ): ContentFileWriteResult {
   const root = safeRoot(rootArg);
-  const resolved = resolveInsideRoot(path, root);
-  if (!resolved.ok) throw new Error(resolved.message);
-  if (!isTextContentPath(resolved.rel)) throw new Error("Only markdown and text-like project files can be written");
+  const resolved = resolveEditableFile(path, root);
   if (content.length > MAX_TEXT_BYTES) throw new Error(`${resolved.rel} exceeds the Studio edit limit`);
 
   // The previous content (its length is returned as deltaChars) is read
@@ -560,13 +591,7 @@ export function assertProjectMediaPath(path: string, rootArg?: string): { ok: tr
   const root = safeRoot(rootArg);
   const resolved = resolveInsideRoot(path, root);
   if (!resolved.ok) return resolved;
-  // "Inside the project root" is not enough for a file-serving route: the root
-  // also holds .env.local, .mktg/ (publish account keys), .git and the SQLite
-  // database. Only serve content types the library lists, and never anything
-  // under a dot-directory or a dotfile.
-  if (resolved.rel.split(/[\\/]/).some((segment) => segment.startsWith("."))) {
-    return { ok: false, message: `${resolved.rel} is not a servable content path (hidden files and directories are excluded)` };
-  }
+  // Only serve content types the library lists.
   if (!isManifestCandidate(resolved.rel)) {
     return { ok: false, message: `${resolved.rel} is not a servable content type` };
   }
