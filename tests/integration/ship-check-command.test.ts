@@ -76,8 +76,11 @@ describe("mktg ship-check --dry-run", () => {
     expect(res.data.mode).toBe("dry-run");
     expect(res.data.checks.length).toBe(8);
     expect(res.data.summaryPath).toBe("(dry-run — no file written)");
-    expect(res.data.verdict).toBe("pass");
-    expect(res.data.icon).toBe("🟢");
+    // Nothing ran, so nothing passed.
+    expect(res.data.verdict).toBe("not-run");
+    expect(res.data.icon).toBe("⚪");
+    expect(res.data.checks.every((c) => c.verdict === "not-run" && c.detail.startsWith("not run: "))).toBe(true);
+    expect(res.data.summary).toMatchObject({ total: 8, passed: 0, notRun: 8, skipped: 0 });
     // Commits populated from git even in dry-run
     expect(res.data.commits.marketingCli).toBeTruthy();
     expect(res.data.commits.mktgStudio).toBe(res.data.commits.marketingCli);
@@ -95,6 +98,12 @@ describe("mktg ship-check --dry-run", () => {
       expect.arrayContaining(["studio-health", "version-tag-consistency"]),
     );
     expect(res.data.summary.skipped).toBe(2);
+    expect(res.data.summary.notRun).toBe(6);
+  });
+
+  test("the schema names the not-run verdict", () => {
+    expect(shipCheckSchema.output.verdict).toContain("'not-run'");
+    expect(shipCheckSchema.output["checks.*.verdict"]).toContain("'not-run'");
   });
 });
 
