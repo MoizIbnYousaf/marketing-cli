@@ -2,6 +2,7 @@
 // reading what it did. Pure, like next.ts.
 
 import { daysBetween, plainDate } from "./dates";
+import { canReadCopy } from "../readable-text";
 import { commandFor } from "./inputs";
 import type { NextStep } from "./step";
 import type { Move } from "./types";
@@ -33,6 +34,8 @@ const agreeStep = (move: Move, limits: string | null): NextStep => ({
   command: commandFor("agree", move.id),
 });
 
+const unread = (move: Move): string => move.files.filter((file) => !canReadCopy(file)).join(", ");
+
 const approveStep = (move: Move, limits: string | null): NextStep => ({
   step: "approve",
   who: "owner",
@@ -43,6 +46,7 @@ const approveStep = (move: Move, limits: string | null): NextStep => ({
   do: [
     "Show the owner the exact final text and pictures, in full, and where they will go. Then wait.",
     ...(move.claims.length > 0 ? ["Put the claims beside the proof and say which ones it does not cover. The copy check cannot tell whether they are true."] : []),
+    ...(unread(move) ? [`No copy check has read ${unread(move)}. Read the words in it against the proof yourself.`] : []),
     ...(limits ? ["Read every line against the owner's limits. Tell them it holds, or fix it first."] : []),
     "Save the yes only when they give it. If they want changes, edit the files and save made again. If they want it to say something else, save agree again.",
   ],

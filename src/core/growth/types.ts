@@ -59,13 +59,15 @@ export type MoveState = typeof MOVE_STATES[number];
 export type Result = {
   readonly on: string;
   readonly got: number | null;
-  /** How many events the result rests on. Small counts are never a rule. */
+  /** How many tries it rests on: visits, calls, people reached. */
   readonly count: number;
   readonly source: string;
   readonly verdict: "worked" | "fell short" | "not known";
   readonly strength: "clear" | "early sign";
   readonly learned: string;
   readonly then: "keep" | "change" | "stop";
+  /** Why it was judged before its date, when it was. */
+  readonly endedEarly: string | null;
 };
 
 export type Move = {

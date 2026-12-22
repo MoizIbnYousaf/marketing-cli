@@ -78,7 +78,7 @@ Go back to where the fault is. Polishing the last step hides it.
 ## Reading a result
 
 - Count the same thing, from the same source, over the same number of days.
-- `mktg grow` calls a result clear at 20 tries or more, and an early sign below that. An early sign is worth following once more. It is not worth a rule.
+- `mktg grow` calls a result clear when it rests on 20 tries or more and the change is bigger than luck would make. Anything else is an early sign. An early sign is worth following once more. It is not worth a rule.
 - When a move worked, do it again before inventing a new one, until it stops working.
 - Write the lesson as an instruction: "Let people try the clay before you mention the price." "Engagement was lower than expected" teaches nobody anything.
 - When something else changed the same week, say so in the lesson.

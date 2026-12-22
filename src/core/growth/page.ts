@@ -94,7 +94,7 @@ export const renderPage = (growth: Growth, today: string): string => {
     for (const m of [...done].reverse()) {
       const { result } = m;
       lines.push(result
-        ? `| ${cell(m.name)} | ${result.verdict}: ${cell(result.got)}, aimed for ${m.expect.to} | ${result.strength}, from ${result.count} | ${cell(result.learned)} |`
+        ? `| ${cell(m.name)} | ${result.verdict}: ${cell(result.got)}, aimed for ${m.expect.to}${result.endedEarly ? `. Ended early: ${cell(result.endedEarly)}` : ""} | ${result.strength}, from ${result.count} | ${cell(result.learned)} |`
         : `| ${cell(m.name)} | dropped | | ${cell(m.droppedBecause)} |`);
     }
     lines.push("");

@@ -16,7 +16,7 @@ import type { NextStep } from "../src/core/growth/step";
 import { renderPage } from "../src/core/growth/page";
 import { STAGE_GUIDE } from "../src/core/growth/stages";
 import { briefForSkill } from "../src/core/growth/summary";
-import { latestReading, sumsOf } from "../src/core/growth/sums";
+import { latestReading, strengthOf, sumsOf } from "../src/core/growth/sums";
 import { renderTerminal } from "../src/core/growth/terminal";
 import { EMPTY_GROWTH, STAGES, type Growth } from "../src/core/growth/types";
 import { localDate } from "../src/core/local-date";
@@ -168,6 +168,9 @@ describe("the owner's yes", () => {
     const page = "marketing/visit-six-cafes/sheet.html";
     put(page, "<p>Trusted by <b>5,000</b> cafes</p>");
     expect(await refusal(["made"], made([page]))).toContain("not in the agreed proof");
+    const code = "src/app/page.tsx";
+    put(code, 'export default () => (\n  <p className="mt-4">\n    Trusted by <b>5,000</b> cafes\n  </p>\n);\n');
+    expect(await refusal(["made"], made([code]))).toContain("not in the agreed proof");
     put(FILE, "Fourteen Toronto cafes pay for it today, at $9 a month.\n");
     expect((await save(["made"], made())).next.step).toBe("approve");
   });
@@ -182,6 +185,16 @@ describe("the owner's yes", () => {
     const { next, saved } = await save(["made"], made());
     expect(next).toMatchObject({ claims: ["Save money every week.", "The best invoice tool in Toronto."], proof: MESSAGE.proof, limits: "never promise savings" });
     expect(saved).toContain("2 lines make claims the owner should judge");
+  });
+
+  test("a page of code is read for its words, and a picture is left to a person", async () => {
+    await upTo("made");
+    const code = "src/app/page.tsx";
+    put(code, 'const rows = 12; // 5,000 teams use it\nexport default () => (\n  <h1 onClick={() => go(3)}>\n    The fastest way to file an invoice\n  </h1>\n);\n');
+    put("marketing/visit-six-cafes/sheet.png", "not really a picture");
+    const { next } = await save(["made"], made([code, "marketing/visit-six-cafes/sheet.png"]));
+    expect(next.claims).toEqual(["The fastest way to file an invoice"]);
+    expect(next.do.join(" ")).toContain("No copy check has read marketing/visit-six-cafes/sheet.png");
   });
 
   test("the copy is checked again when they say yes", async () => {
@@ -395,7 +408,15 @@ describe("the arithmetic", () => {
     expect(sumsOf(stored(), TODAY).join(" ")).toContain("Not counted in those 30 days: new cafes.");
   });
 
-  test("20 events or more make a result clear; an unknown count never does", async () => {
+  test("many visits do not make three sign-ups clear, and a wide miss from many is", () => {
+    expect(strengthOf(0, 3, 3, 1850)).toBe("early sign");
+    expect(strengthOf(25, 28, 28, 400)).toBe("early sign");
+    expect(strengthOf(21, 40, 41, 1850)).toBe("clear");
+    expect(strengthOf(0, 10, 0, 200)).toBe("clear");
+    expect(strengthOf(0, 10, 10, 10)).toBe("early sign");
+  });
+
+  test("20 tries or more can make a result clear; an unknown count never does", async () => {
     await upTo("measure");
     const before = stored();
     await save(["measure"], { got: 25, count: 25, source: "Stripe", learned: "Do it again", then: "keep" });

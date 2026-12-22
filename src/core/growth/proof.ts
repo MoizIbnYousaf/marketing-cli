@@ -4,11 +4,10 @@
 import { countsCustomers, hasProofClaim } from "../claim-lint";
 import { lintText, loadClaimsBlacklist } from "../copy-lint";
 import { numbersIn } from "../number-words";
-import { readableText } from "../readable-text";
+import { canReadCopy, isCodePage, readableText } from "../readable-text";
 import { validateCompletionWrites } from "../run-flags";
 import type { Outcome } from "./types";
 
-const TEXT_FILE_RE = /\.(?:md|mdx|txt|html?|svg|xhtml)$/i;
 const MAX_PROBLEMS = 8;
 const MAX_CLAIMS = 12;
 const MAX_LINE = 160;
@@ -17,6 +16,9 @@ const MAX_LINE = 160;
 const NOT_A_COUNT_RE = /[$€£]\s?\d[\d,.]*|\b\d+(?:\.\d+)?[- ](?:days?|weeks?|months?|years?|hours?|minutes?|seconds?)\b/gi;
 /** Lines a reader could ask "is that true?" about: numbers, superlatives, promises, quoted people. */
 const CLAIM_RE = /\d|\b(?:best|fastest|cheapest|easiest|leading|number one|the only|guarantee\w*|promis\w+|sav(?:e|es|ing)|never|always)\b|["\u201c][^"\u201d]{15,}["\u201d]/i;
+
+/** A line of program, not of copy: numbers in it are not claims. */
+const CODE_LINE_RE = /[{};=]|^(?:import|export|const|let|return|function|type)\b/;
 
 const isAgreed = (line: string, proof: string): boolean => {
   const proven = new Set(numbersIn(proof));
@@ -31,7 +33,7 @@ export const checkFinished = async (cwd: string, files: readonly string[], proof
   const banned = await loadClaimsBlacklist(cwd);
   const problems: string[] = [];
   const claims: string[] = [];
-  for (const file of files.filter((f) => TEXT_FILE_RE.test(f))) {
+  for (const file of files.filter(canReadCopy)) {
     const text = await Bun.file(`${cwd}/${file}`).text();
     for (const issue of lintText(file, text, banned, { strict: true })) {
       if (issue.severity === "error" && issue.rule !== "unsupported-claim") problems.push(`${file}:${issue.line} ${issue.message}`);
@@ -42,7 +44,7 @@ export const checkFinished = async (cwd: string, files: readonly string[], proof
       const unproven = countsCustomers(line) || (hasProofClaim(line) && !/https?:\/\//.test(line));
       if (unproven && !isAgreed(line, proof)) {
         problems.push(`${file}:${i + 1} "${line.slice(0, MAX_LINE)}" is not in the agreed proof ("${proof}"). Take it out, or agree the message again with its proof`);
-      } else if (CLAIM_RE.test(line)) {
+      } else if (CLAIM_RE.test(line) && !(isCodePage(file) && CODE_LINE_RE.test(line))) {
         claims.push(line.slice(0, MAX_LINE));
       }
     }

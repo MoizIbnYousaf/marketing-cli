@@ -1,7 +1,11 @@
-// mktg: the words a reader sees in an HTML or SVG file, line for line, so a
-// check on the copy is not fooled by the tags around it. No I/O.
+// mktg: the words a reader sees in a page, line for line, so a check on the
+// copy is not fooled by the tags or code around it. No I/O.
 
+const PLAIN_FILE_RE = /\.(?:md|mdx|txt)$/i;
 const MARKUP_FILE_RE = /\.(?:html?|svg|xhtml)$/i;
+/** Pages written as code. Their comments never reach the reader. */
+const CODE_PAGE_RE = /\.(?:tsx|jsx|vue|svelte|astro)$/i;
+const COMMENT_RE = /\/\*[\s\S]*?\*\/|(?<![:"'\w])\/\/[^\n]*/g;
 const UNSEEN_RE = /<(script|style)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi;
 const TAG_RE = /<[^>]*>/g;
 /** Read out or shown somewhere, or the link that gives a claim its source. */
@@ -10,10 +14,15 @@ const ENTITIES: Readonly<Record<string, string>> = { "&nbsp;": " ", "&amp;": "&"
 
 const lineBreaks = (text: string): string => text.replace(/[^\n]/g, "");
 
+export const isCodePage = (file: string): boolean => CODE_PAGE_RE.test(file);
+
+/** False for pictures, PDFs and anything else whose words only a person can read. */
+export const canReadCopy = (file: string): boolean => [PLAIN_FILE_RE, MARKUP_FILE_RE, CODE_PAGE_RE].some((re) => re.test(file));
+
 export const readableText = (file: string, text: string): string => {
-  if (!MARKUP_FILE_RE.test(file)) return text;
-  return text
-    .replace(UNSEEN_RE, lineBreaks)
+  const isCode = isCodePage(file);
+  if (!isCode && !MARKUP_FILE_RE.test(file)) return text;
+  return (isCode ? text.replace(COMMENT_RE, lineBreaks) : text.replace(UNSEEN_RE, lineBreaks))
     .replace(TAG_RE, (tag) => ` ${Array.from(tag.matchAll(SPOKEN_ATTRIBUTE_RE), (m) => (m[1] ?? m[2] ?? "").replace(/\n/g, " ")).join(" ")} ${lineBreaks(tag)}`)
     .replace(/&(?:nbsp|amp|quot|rsquo|mdash|#39|#8212);/g, (entity) => ENTITIES[entity]!)
     .replace(/[^\S\n]+/g, " ");

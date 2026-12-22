@@ -6,7 +6,7 @@ import type { Growth, Reading, Stage } from "./types";
 import { daysBetween, plainDate } from "./dates";
 import { wordFor } from "./stages";
 
-/** Below this many events, a rate can swing on one or two people. */
+/** Below this many, a rate can swing on one or two people. */
 export const ENOUGH_TO_JUDGE = 20;
 
 /** Readings taken for the current goal, oldest first. */
@@ -29,6 +29,13 @@ const round = (n: number): number => Math.round(n * 10) / 10;
 
 export const isReached = (start: number, target: number, now: number): boolean =>
   target >= start ? now >= target : now <= target;
+
+/** Counts swing by about their square root on luck alone, so a real change is at least twice that. */
+const isBeyondLuck = (a: number, b: number): boolean => Math.abs(a - b) >= 2 * Math.sqrt(a + b);
+
+/** A result is clear when enough people had the chance, and the gap is wider than luck makes. */
+export const strengthOf = (from: number, to: number, got: number | null, count: number): "clear" | "early sign" =>
+  got !== null && count >= ENOUGH_TO_JUDGE && isBeyondLuck(got, isReached(from, to, got) ? from : to) ? "clear" : "early sign";
 
 export const paceOf = (growth: Growth, today: string): Pace | null => {
   const { goal } = growth;

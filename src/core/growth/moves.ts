@@ -4,7 +4,7 @@
 import type { Growth, Move, MoveState, Outcome, Result } from "./types";
 import { daysBetween } from "./dates";
 import { readFields } from "./fields";
-import { ENOUGH_TO_JUDGE, isReached } from "./sums";
+import { isReached, strengthOf } from "./sums";
 
 const OPEN: readonly MoveState[] = ["chosen", "agreed", "made", "approved"];
 
@@ -214,13 +214,13 @@ export const measureMove = (growth: Growth, move: Move, raw: unknown, today: str
     count,
     source: f.text("source", "where the number comes from"),
     verdict: got === null ? "not known" : isReached(move.expect.from, move.expect.to, got) ? "worked" : "fell short",
-    strength: got !== null && count >= ENOUGH_TO_JUDGE ? "clear" : "early sign",
+    strength: strengthOf(move.expect.from, move.expect.to, got, count),
     learned: f.text("learned", "one instruction the next piece of work can follow"),
     then: f.choice("then", ["keep", "change", "stop"]),
+    endedEarly: f.optionalText("endEarly"),
   };
-  const endEarly = f.optionalText("endEarly");
   if (f.problems.length > 0) return fail(f.problems.join("; "));
-  if (result.verdict !== "worked" && daysBetween(today, move.expect.by) > 0 && !endEarly) {
+  if (result.verdict !== "worked" && daysBetween(today, move.expect.by) > 0 && !result.endedEarly) {
     return fail(`the result is due ${move.expect.by}, so it is too early to say it fell short. Save the news with mktg grow progress ${move.id}, or add "endEarly" with the reason when it really is over (${move.stopIf})`);
   }
   // A result can move the bottleneck, so the focus is always chosen again.
