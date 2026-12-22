@@ -155,6 +155,25 @@ export const compileBrandContext = async (
   };
 };
 
+export type ActivationContext = Pick<CompiledContext, "files" | "tokenEstimate" | "budgetDropped" | "templatesSkipped"> & {
+  readonly layer: string;
+};
+
+/** The brand files one skill works from. Blank ones are named in templatesSkipped, never dropped in silence. */
+export const contextForSkill = async (
+  cwd: string,
+  entry: { readonly layer: string; readonly reads: readonly string[] },
+  budget?: number,
+): Promise<ActivationContext> => {
+  const { files, layer } = filesForSkillActivation(entry);
+  const { summary: _summary, ...compiled } = await compileBrandContext(cwd, {
+    ...(files ? { files } : {}),
+    ...(budget !== undefined ? { budget } : {}),
+    excludeTemplates: true,
+  });
+  return { layer, ...compiled };
+};
+
 /**
  * Select context files for a skill's activation envelope:
  * declared manifest reads win; orchestrators and unknown layers get the

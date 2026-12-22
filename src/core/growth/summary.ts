@@ -46,3 +46,26 @@ export const rememberSaidGoal = async (cwd: string, said: string): Promise<void>
   if (!loaded.ok || loaded.value.goal) return;
   await saveGrowth(cwd, { ...loaded.value, saidGoal: said.trim().slice(0, 300) }, localDate());
 };
+
+/** What a skill needs to know to do its part of the current move. */
+export type MoveBrief = {
+  readonly move: string;
+  readonly goal: string;
+  readonly for: string;
+  readonly say: string;
+  /** The finished work may claim only what this supports. */
+  readonly proof: string;
+  readonly limits: string | null;
+  readonly folder: string;
+};
+
+/** The agreed message, when `skill` is the one chosen for the move being made. */
+export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBrief | null> => {
+  const loaded = await loadGrowth(cwd);
+  if (!loaded.ok) return null;
+  const { goal, business, moves } = loaded.value;
+  const move = moves.find((m) => m.skill === skill && (m.state === "agreed" || m.state === "made"));
+  if (!goal || !move?.message) return null;
+  const { for: audience, say, proof } = move.message;
+  return { move: move.name, goal: goal.outcome, for: audience, say, proof, limits: business?.limits ?? null, folder: `marketing/${move.id}/` };
+};

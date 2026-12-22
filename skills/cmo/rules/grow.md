@@ -44,7 +44,7 @@ If they change a line, change it and show all three again. With no proof yet, wr
 
 ## Handing work to a skill
 
-Load it with `mktg run <skill> --with-context --json` and give it these, in this order. A skill that gets them has no reason to ask the owner again.
+Load it with `mktg run <skill> --with-context --json`. For the move's own skill, `brief` carries the first three of these. A skill that has them has no reason to ask the owner again, even when its own steps say to.
 
 - The move: its name, and the folder `marketing/<move-id>/` for every file.
 - The agreed message, word for word, and its proof.

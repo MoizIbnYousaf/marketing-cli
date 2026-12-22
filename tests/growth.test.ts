@@ -14,6 +14,7 @@ import { GROW_ACTIONS, INPUTS } from "../src/core/growth/inputs";
 import { nextStep, type NextStep } from "../src/core/growth/next";
 import { renderPage } from "../src/core/growth/page";
 import { STAGE_GUIDE } from "../src/core/growth/stages";
+import { briefForSkill } from "../src/core/growth/summary";
 import { latestReading, sumsOf } from "../src/core/growth/sums";
 import { renderTerminal } from "../src/core/growth/terminal";
 import { EMPTY_GROWTH, STAGES, type Growth } from "../src/core/growth/types";
@@ -110,7 +111,8 @@ describe("the loop", () => {
       .replace(/,"on":"<YYYY-MM-DD[^"]*"/g, "").replace(/,"by":"<new date[^"]*"/g, "")
       .replace(/"skill":"[^"]*",/g, "").replace(/<(\d+)(?: or null)?>/g, "$1")
       .replace(/<number or null>/g, "3").replace(/:<how many[^>]*>/g, ":25")
-      .replace(/<(\w+)(?:\|\w+)+>/g, "$1").replace("<marketing/move-name/file.md>", FILE);
+      .replace(/<(\w+)(?:\|\w+)+>/g, "$1").replace("<marketing/move-name/file.md>", FILE)
+      .replace(/<([^<>]+)>/g, "$1");
     put(FILE, "A plain sentence.\n");
     for (const action of GROW_ACTIONS) {
       const result = await run([action], filled(action));
@@ -145,6 +147,12 @@ describe("going back", () => {
 });
 
 describe("what it refuses", () => {
+  test("the template's own example words as an answer", async () => {
+    expect(await refusal(["goal"], { ...GOAL, metric: "<paying cafes>" })).toContain("metric still says <paying cafes>");
+    expect(await refusal(["goal"], { ...GOAL, outcome: "30 paying cafes by <date>" })).toContain("<date>");
+    await save(["goal"], { ...GOAL, customers: "14, listed at <https://example.com/cafes>" });
+  });
+
   test("skipping a step, and one move on top of another", async () => {
     expect(await refusal(["move"], MOVE)).toContain("first");
     await upTo("agree");
@@ -340,6 +348,14 @@ describe("every way in gives the same next step", () => {
     ]) expect(`${ask}: ${routePrompt(ask, manifest).nextCommand}`).toBe(`${ask}: mktg grow --json`);
     expect(routePrompt("write a landing page to get more customers", manifest).skill).toBe("direct-response-copy");
     expect(routePrompt("grow my newsletter", manifest).skill).toBe("newsletter");
+  });
+
+  test("a skill loaded for the move gets the agreed message; any other skill does not", async () => {
+    await upTo("made", { ...MOVE, skill: "direct-response-copy" } as typeof MOVE);
+    expect(await briefForSkill(cwd, "direct-response-copy")).toEqual({
+      move: "Visit six cafes", goal: GOAL.outcome, for: MESSAGE.for, say: MESSAGE.say, proof: MESSAGE.proof, limits: null, folder: "marketing/visit-six-cafes/",
+    });
+    expect(await briefForSkill(cwd, "seo-content")).toBeNull();
   });
 
   test("every skill it suggests ships with the package", async () => {

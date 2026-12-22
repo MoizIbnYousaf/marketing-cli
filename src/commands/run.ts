@@ -8,20 +8,13 @@ import { invalidArgs, notFound, DOCS, parseJsonInput, rejectControlChars, valida
 import { resolveManifest, getSkill, getSkillsInstallDir, suggestSkillNames } from "../core/skills";
 import { checkPrerequisites } from "../core/skill-lifecycle";
 import { logRun, getLastRun, getRunHistory, isCompletedRecord } from "../core/run-log";
-import { compileBrandContext, filesForSkillActivation, type ContextFileEntry } from "../core/context-compiler";
+import { contextForSkill, type ActivationContext } from "../core/context-compiler";
 import { parseRunFlags, validateCompletionWrites, isRunOutcome, RUN_OUTCOME_VALUES, type RunOutcome } from "../core/run-flags";
 import { appendLearning, type LearningEntry } from "../core/brand";
 import { flagValue } from "../core/args";
+import { briefForSkill, type MoveBrief } from "../core/growth/summary";
 import { localDate } from "../core/local-date";
 import { writeStderr } from "../core/output";
-
-type ActivationContext = {
-  readonly layer: string;
-  readonly files: Record<string, ContextFileEntry>;
-  readonly tokenEstimate: number;
-  readonly budgetDropped: readonly string[];
-  readonly templatesSkipped: readonly string[];
-};
 
 export const schema: CommandSchema = {
   name: "run",
@@ -46,6 +39,7 @@ export const schema: CommandSchema = {
     event: "'loaded' | 'completed' — what was logged: load events never imply work",
     result: "'success' | 'partial' | 'failed' | null — outcome with --complete; null on loads",
     writes: "string[] | null — validated files recorded with --complete; null on loads",
+    brief: "{move, goal, for, say, proof, limits, folder} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
     context: "object | null — with --with-context: {layer, files, tokenEstimate, budgetDropped, templatesSkipped}; null otherwise",
     priorRuns: "object — lastRun timestamp, lastEvent, runCount, and lastResult for this skill",
     learningAppended: "string | null — the table row appended to learnings.md, or null if --learning not provided",
@@ -76,6 +70,7 @@ type RunResult = {
   readonly result: "success" | "partial" | "failed" | null;
   readonly writes: readonly string[] | null;
   readonly context: ActivationContext | null;
+  readonly brief: MoveBrief | null;
   readonly priorRuns: PriorRunContext;
   readonly learningAppended: string | null;
 };
@@ -199,31 +194,10 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
   }
   const now = new Date().toISOString();
 
-  // One-shot activation envelope: compile brand context for this skill.
-  // Declared manifest reads win; layer matrix is the fallback. Template
-  // files are excluded but named in templatesSkipped — nothing is silent.
-  let context: ActivationContext | null = null;
-  if (withContext) {
-    const manifestEntry = manifest.skills[resolved.name]!;
-    const selection = filesForSkillActivation(manifestEntry);
-    const compiled = await compileBrandContext(flags.cwd, {
-      ...(selection.files ? { files: selection.files } : {}),
-      ...(budget !== undefined ? { budget } : {}),
-      excludeTemplates: true,
-    });
-    context = {
-      layer: selection.layer,
-      files: compiled.files,
-      tokenEstimate: compiled.tokenEstimate,
-      budgetDropped: compiled.budgetDropped,
-      templatesSkipped: compiled.templatesSkipped,
-    };
-    if (ndjson) {
-      writeStderr(JSON.stringify({
-        type: "context",
-        data: { skill: resolved.name, layer: context.layer, files: Object.keys(compiled.files), tokenEstimate: compiled.tokenEstimate, budgetDropped: compiled.budgetDropped, templatesSkipped: compiled.templatesSkipped },
-      }));
-    }
+  const context = withContext ? await contextForSkill(flags.cwd, manifest.skills[resolved.name]!, budget) : null;
+  if (context && ndjson) {
+    const { files, ...rest } = context;
+    writeStderr(JSON.stringify({ type: "context", data: { skill: resolved.name, ...rest, files: Object.keys(files) } }));
   }
 
   // Surface prior run context — agent sees usage history with every load
@@ -287,6 +261,7 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
     result: outcome,
     writes: wantComplete ? validatedWrites : null,
     context,
+    brief: withContext ? await briefForSkill(flags.cwd, resolved.name) : null,
     priorRuns,
     learningAppended,
   };

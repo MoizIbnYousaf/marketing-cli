@@ -5,6 +5,8 @@ import { rejectControlChars } from "../errors";
 import { isDate } from "./dates";
 
 const MAX_TEXT = 600;
+/** "<paying cafes>" is a slot in the template from inputs.ts, not an answer. A link in angle brackets is. */
+const UNFILLED_RE = /<(?!https?:)[a-z0-9][^<>]*>/i;
 
 export type Fields = {
   readonly text: (key: string, hint: string) => string;
@@ -35,6 +37,8 @@ export const readFields = (raw: unknown, prefix = "", problems: string[] = []): 
       problems.push(`${at(key)} is ${text.length} characters; keep it under ${MAX_TEXT}`);
       return text;
     }
+    const slot = UNFILLED_RE.exec(text);
+    if (slot) problems.push(`${at(key)} still says ${slot[0]}, which is the example; write the real answer`);
     const check = rejectControlChars(text, at(key));
     if (!check.ok) problems.push(check.message);
     return text;
