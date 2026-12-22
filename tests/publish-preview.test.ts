@@ -1,5 +1,6 @@
-// A dry run shows what would go out; a path in `content` is called out.
+// A dry run shows what would go out; a path in `content` never does.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { makeSandbox, runPublish, type Sandbox } from "./integration/publish-cli-harness";
@@ -81,12 +82,11 @@ describe("a path in content", () => {
     },
   );
 
-  test("warns on a confirmed run too", async () => {
-    const { data } = await publish([{ type: "file", adapter: "file", content: "email.md" }], ["--confirm"]);
-    expect(data.dryRun).toBe(false);
-    expect(data.adapters[0]!.results[0]!.status).toBe("written-file");
-    expect(data.preview).toBeUndefined();
-    expect(data.warnings[0]).toContain("existing file");
+  test("stops a confirmed run before any item goes out", async () => {
+    const { exitCode, data } = await publish([{ type: "file", adapter: "file", content: "A real sentence." }, { type: "file", adapter: "file", content: "email.md" }], ["--confirm"]);
+    expect(exitCode).toBe(2);
+    expect((data as unknown as { error: { message: string } }).error.message).toStartWith("Nothing was sent. Item 1 (file)");
+    expect(existsSync(join(sb.project, ".mktg", "published"))).toBe(false);
   });
 
   test("ordinary text, a missing file, a folder and a path outside the project do not warn", async () => {

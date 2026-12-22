@@ -75,21 +75,21 @@ const fileNamedBy = async (content: string, cwd: string, campaignDir: string): P
   return null;
 };
 
-/** Problems worth reading before (or after) a run. They never block it. */
-export const itemWarnings = async (
-  cwd: string,
-  campaignDir: string,
+/** Set when the item would send a file's path in place of its text. A confirmed run refuses it. */
+export const pathProblem = async (cwd: string, campaignDir: string, item: PublishItem, index: number): Promise<string | null> => {
+  const path = await fileNamedBy(textOf(item), cwd, campaignDir);
+  return path === null
+    ? null
+    : `Item ${index} (${item.adapter}): content is the path of an existing file (${path}), not text. The path itself would go out. Put the file's text in content.`;
+};
+
+/** Gaps in an email worth reading before a run. They never block it. */
+export const emailWarnings = (
   item: PublishItem,
   index: number,
-): Promise<readonly string[]> => {
+): readonly string[] => {
   const label = `Item ${index} (${item.adapter})`;
   const warnings: string[] = [];
-  const path = await fileNamedBy(textOf(item), cwd, campaignDir);
-  if (path !== null) {
-    warnings.push(
-      `${label}: content is the path of an existing file (${path}), not text. The path itself is what goes out. Put the file's text in content.`,
-    );
-  }
   if (item.adapter === "resend") {
     const metadata = item.metadata ?? {};
     const { from, subject } = resendEnvelope(item);

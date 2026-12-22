@@ -16,7 +16,7 @@
 | `voice-profile.md` | `brand-voice` | 30d | **HIGH:** copy, SEO, emails, social, ads, scripts (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `social-campaign`, `creative`, `startup-launcher`). Offer rewrite plan first. |
 | `audience.md` | `audience-research` | 30d | **HIGH:** targeting, segments, `positioning-angles`, `pricing-strategy`, `free-tool-strategy`, `conversion-flow-cro`, all copy/email skills. |
 | `positioning.md` | `positioning-angles` | 30d | **HIGH:** `direct-response-copy`, `page-cro`, `launch-strategy`, `startup-launcher`, `competitor-alternatives`, `seo-machine`, `off-page-seo`, `creative`. |
-| `landscape.md` | `landscape-scan` | 14d (claims) / 90d | **HIGH (Claims Blacklist hard gate):** re-check all content/launch/comparison/ad claims. |
+| `landscape.md` | `landscape-scan` | 14d | **HIGH (Claims Blacklist hard gate):** re-check all content/launch/comparison/ad claims. |
 | `competitors.md` | `competitive-intel` | 30d | **MEDIUM:** `competitor-alternatives`, `positioning-angles`, `seo-machine`, `off-page-seo`, `mktg compete scan`. |
 | `keyword-plan.md` | `keyword-research` | 90d | **MEDIUM:** `seo-content`, `ai-seo`, `competitor-alternatives`, `seo-audit`, `seo-machine`, `free-tool-strategy`. |
 | `creative-kit.md` | `creative` | 180d | **MEDIUM:** `image-gen`, `higgsfield-generate`, `brand-kit-playground`, `video-content`, `remotion-video`, `frontend-slides`, `ads`. Read via `mktg brand kit --json`. |

@@ -60,7 +60,7 @@ Commands:
   compete    Competitor change monitor — detect changes, route to skills
   studio     Launch the mktg-studio dashboard (Bun API + Next.js UI)
   verify     Orchestrated test-suite runner across the marketing-cli ecosystem (dry-run planning + live execution)
-  ship-check Aggregated go/no-go 🟢/🟡/🔴 verdict across all ecosystem surfaces (wraps verify + git + typecheck + doctor)
+  ship-check For releasing marketing-cli itself: go/no-go 🟢/🟡/🔴 verdict (wraps verify + git + typecheck + doctor)
   cmo        Invoke /cmo via headless runner (--runner claude|codex|agy|auto) — returns structured CmoResponse
 
 Flags:

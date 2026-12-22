@@ -361,7 +361,7 @@ All 10 canonical brand files live in `brand/` at the project root and follow [`b
 | `positioning.md` | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values (cost-enforced) | 30 days | `positioning-angles` |
 | `audience.md` | Who the brand talks to | Archetypes (6 fields each), Primary Persona, Watering Holes | 30 days | `audience-research` |
 | `competitors.md` | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | `competitive-intel` |
-| `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist (hard gate) | 14d (content) / 90d (general) | `landscape-scan` |
+| `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist (hard gate) | 14d | `landscape-scan` |
 | `keyword-plan.md` | What people search for | Primary, Secondary, Long-tail | 90 days | `keyword-research` |
 | `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days | `brand-kit-playground`, `creative` |
 | `stack.md` | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual (`mktg init` scaffolds template) |
@@ -722,7 +722,7 @@ Source of truth: [`src/core/command-registry.ts`](src/core/command-registry.ts).
 | `mktg schema` | - | Introspect CLI commands, flags, and output JSON shapes (`--full`) |
 | `mktg skill` | `info`, `validate`, `graph`, `check`, `register`, `evaluate`, `unregister`, `add`, `history`, `log` | Skill lifecycle management (inspect, validate, register, evaluate, track) |
 | `mktg brand` | `export`, `import`, `update`, `freshness`, `diff`, `append-learning`, `claims`, `evidence`, `kit`, `delete`, `reset`, `refs`, `research` | Brand memory, tokens, claims, epistemic audits, reference cards, and 4-table research packs |
-| `mktg run` | - | Load a skill (`--with-context`, `--strict`) or record outcome (`--complete --result success\|partial\|failed`) |
+| `mktg run` | - | Load a skill (`--with-context`, `--strict`) or record outcome (`--complete --result success\|partial\|failed`, without the skill text unless `--with-skill`) |
 | `mktg route` | - | Deterministic manifest-trigger and playbook routing without an LLM |
 | `mktg transcribe` | - | Audio/video to transcript via `whisper.cpp` and `yt-dlp` (refuses overwrite without `--confirm`) |
 | `mktg context` | - | Compile token-budgeted brand context JSON artifact |
@@ -736,7 +736,7 @@ Source of truth: [`src/core/command-registry.ts`](src/core/command-registry.ts).
 | `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` | Video delivery hygiene via `ffprobe`/`ffmpeg` |
 | `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Versioned HTML email templates and static/visual/copy QA |
 | `mktg verify` | - | Orchestrated test-suite runner across ecosystem suites (`--fail-fast`, `--parallel`, `--capture`) |
-| `mktg ship-check` | - | Aggregated go/no-go verdict (`pass`/`warn` = exit `0`, `block` = exit `4`) |
+| `mktg ship-check` | - | For releasing marketing-cli itself: go/no-go verdict (`pass`/`warn` = exit `0`, `block` = exit `4`) |
 | `mktg cmo` | - | Headless `/cmo` runner (`--runner claude\|codex\|agy\|auto`, `--dry-run`, `--timeout`) |
 | `mktg release` | - | Clean tree check, tests, semver bump, CHANGELOG, commit, tag, optional npm publish (`--confirm`, `--skip-publish`) |
 | `mktg index` | `build`, `query`, `status` | Build and query `.mktg/index.json` |

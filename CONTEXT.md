@@ -150,4 +150,4 @@ mktg tool --list --json                     # list 12 standalone MIT CLIs in too
 
 ## Brand Files (Contract in `brand/SCHEMA.md`)
 
-All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d claims / 90d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).
+All in project-root `brand/`: `voice-profile.md` (30d), `positioning.md` (30d), `audience.md` (30d), `competitors.md` (30d), `landscape.md` (14d), `keyword-plan.md` (90d), `creative-kit.md` (180d), `stack.md` (180d), `assets.md` (append-only), `learnings.md` (append-only). Non-templated companion: `cmo-preferences.md` (90d).

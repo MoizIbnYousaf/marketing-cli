@@ -19,7 +19,7 @@ import {
 } from "../core/native-publish";
 import { type AdapterResult, type PublishCounts, type PublishItem, type PublishManifest } from "../core/publish/types";
 import { listNativeIntegrations } from "../core/publish/adapters";
-import { itemWarnings, previewItem, type PublishPreviewItem } from "../core/publish/preview";
+import { emailWarnings, pathProblem, previewItem, type PublishPreviewItem } from "../core/publish/preview";
 import {
   diagnosePostiz,
   listPostizIntegrations,
@@ -59,7 +59,7 @@ export const schema: CommandSchema = {
     failed: "number — items that failed. Any failed item, in a dry run (an item that could not be planned, e.g. a missing key) or a confirmed run, exits 4 with this full result as data",
     dryRun: "boolean — true if this was a validation-only run",
     preview: "PublishPreviewItem[] (dry run only): what each item would send, listed even when its adapter has no key: {item, adapter, type, destination, recipient, subject, text, textLength, truncated}. text is shortened; textLength is the full length. recipient and subject are null unless the item is an email",
-    warnings: "string[]: read before --confirm. Names an item whose content is the path of an existing file (the path goes out, not the file's text) and an email with no recipient, subject or sender. Never blocks the run",
+    warnings: "string[]: read before --confirm. Names an item whose content is the path of an existing file, which --confirm refuses, and an email with no recipient, subject or sender, which it does not",
   },
   examples: [
     { args: "mktg publish campaigns/launch/", description: "Validate launch campaign (dry-run)" },
@@ -305,7 +305,12 @@ export const handler: CommandHandler<
 
   // Before the adapters run, so the file adapter's own output is never mistaken for a named file.
   const planned = Array.from(grouped.values()).flatMap((items) => items.map((item, index) => ({ item, index })));
-  const warnings = (await Promise.all(planned.map(({ item, index }) => itemWarnings(flags.cwd, dirname(manifestPath), item, index)))).flat();
+  const paths = (await Promise.all(planned.map(({ item, index }) => pathProblem(flags.cwd, dirname(manifestPath), item, index))))
+    .filter((problem) => problem !== null);
+  if (paths.length > 0 && !isDryRun) {
+    return err("INVALID_ARGS", `Nothing was sent. ${paths.join(" ")}`, ["mktg publish --dry-run --json shows what each item would send"], 2);
+  }
+  const warnings = [...paths, ...planned.flatMap(({ item, index }) => emailWarnings(item, index))];
   const preview = isDryRun ? await Promise.all(planned.map(({ item, index }) => previewItem(flags.cwd, item, index))) : null;
 
   // Run adapters
