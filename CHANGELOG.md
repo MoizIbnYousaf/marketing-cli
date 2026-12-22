@@ -12,6 +12,7 @@
 - `mktg plan`, `mktg status`, the home screen and the session hook lead with the same step.
 - `mktg route` understands how founders ask: "what should I do next", "where were we", "how do I get my first 100 customers".
 - `/cmo` is rewritten around the loop, with `rules/grow.md` for the judgment in each step. `mktg-setup` asks one message and saves a goal.
+- A skill loaded for a move with `mktg run <skill> --with-context` gets a `brief`: the agreed message, its proof, the owner's limits, and what earlier moves taught.
 - `--input -` reads JSON from stdin, for text with apostrophes.
 
 ### Changed
@@ -20,6 +21,9 @@
 - `mktg plan complete` refuses a brand file that is still the blank template.
 - Refreshing an old brand file names the skill that owns it instead of `/cmo`.
 - The setup skill no longer asks about posture or Studio. Studio stays off until someone asks for it.
+- `mktg run <skill> --complete` leaves the skill text out of its answer. `--with-skill` puts it back.
+- Brand files have one table of review days, used by `SCHEMA.md`, every command and Studio.
+- `lead-generation` has a list you build by hand for when Exa Agent is not set up. It used to stop there.
 
 ### Campaign, media and installation checks
 
@@ -35,6 +39,12 @@
 - **Antigravity skipped the 4 research agents** because it rejects `model: opus`. All 7 agents now use `model: inherit`, the model of the session that starts them.
 - **No second copy of every skill in Antigravity:** when Codex is a target too, both share `~/.agents/skills`, which Antigravity also reads.
 - `backlink-prospector` uses whichever Exa search tool the host has.
+- **`mktg lint copy` let invented claims through.** "Trusted by 5,000 cafes, saving 30%" passed with the same warning as a price. A customer count or result with no source on its line is now an error, a plain price is not, and empty words such as "delve" get a warning.
+- **`mktg publish` shows what each item would send**, and warns when the content is only a file path.
+- `mktg init --from <url>` says in its JSON whether the page was read, why not, and what to read instead.
+- `mktg ship-check --dry-run` said "pass" for checks it had not run. It now says "not run".
+- Learnings are dated by the local calendar. An evening entry in Toronto used to get tomorrow's date.
+- Skills no longer hand over to skills that do not exist, and a test fails when one does. Skills that write a brand file treat a blank template as a first run.
 
 ## [0.9.0] - 2026-12-20
 
