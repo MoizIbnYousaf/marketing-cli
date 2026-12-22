@@ -38,7 +38,7 @@ People searching "[Competitor] alternatives" or "[Product] vs [Competitor]" have
 
 ## Backend Selection
 
-Prefer OpenSEO `find_serp_competitors` / `get_serp_results` and `openseo-competitor-analysis` findings when configured; otherwise Exa SERP scrape with overlap `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
+Prefer OpenSEO `find_serp_competitors` / `get_serp_results` (via `openseo`) when configured; otherwise Exa SERP scrape with overlap `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
 
 ```
 Brand context loaded:

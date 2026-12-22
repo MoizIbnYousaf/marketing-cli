@@ -16,13 +16,14 @@ In scope:
 
 Out of scope:
 
-- Vulnerabilities in `marketing-cli` (the CLI) — report against [`MoizIbnYousaf/marketing-cli`](https://github.com/MoizIbnYousaf/marketing-cli/security)
-- Vulnerabilities in Postiz — report upstream at [`gitroomhq/postiz-app`](https://github.com/gitroomhq/postiz-app)
+- Vulnerabilities in Postiz: report upstream at [`gitroomhq/postiz-app`](https://github.com/gitroomhq/postiz-app)
 - Self-XSS that requires the user to paste malicious content
+
+Studio ships inside the `marketing-cli` monorepo (`studio/`). For CLI-wide security policy and disclosure history, also see [`../SECURITY.md`](../SECURITY.md).
 
 ## Reporting a vulnerability
 
-Email **moizibnyousaf@gmail.com** with the subject line `[mktg-studio security]`. Or, once the repository is public, file a [GitHub Security Advisory](https://github.com/MoizIbnYousaf/marketing-cli/security/advisories/new).
+Email **moizibnyousaf@gmail.com** with the subject line `[mktg-studio security]`, or file a [GitHub Security Advisory](https://github.com/MoizIbnYousaf/marketing-cli/security/advisories/new).
 
 Please do not open a public issue.
 
@@ -37,9 +38,9 @@ Responsible disclosure: please give us 90 days from initial report before public
 The studio assumes:
 
 - The local user is trusted (they run the studio on their own machine).
-- The local network may be hostile (so the API binds to `localhost` only and is not exposed externally by default).
-- Inputs from `/cmo` over HTTP are NOT trusted — every endpoint validates path inputs, JSON shapes, and applies `?dryRun=true` / `?confirm=true` safety rails on mutations.
-- Inputs from the browser UI are NOT trusted — the same validators apply server-side.
+- The local network may be hostile (so the API binds to `127.0.0.1` only and is not exposed externally by default).
+- Inputs from `/cmo` over HTTP are NOT trusted: every endpoint validates path inputs, JSON shapes, and applies `?dryRun=true` / `?confirm=true` safety rails on mutations.
+- Inputs from the browser UI are NOT trusted: the same validators apply server-side.
 - WebMCP tools inherit the authenticated browser session, so authentication is
   never treated as consent. Tools are same-origin only; persistent local
   mutations require a visible human confirmation dialog. Credential writes,

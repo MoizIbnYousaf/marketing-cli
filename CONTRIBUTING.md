@@ -13,12 +13,13 @@ bun install
 Verify everything works:
 
 ```bash
-bun test              # full suite, real file I/O, no mocks
-bun x tsc --noEmit    # Zero type errors
+bun run build                 # Build dist/cli.js before tests (required by bundle-integrity tests)
+bun test                      # Full suite, real file I/O, no mocks
+bun x tsc --noEmit            # Zero type errors
 bun run dev -- doctor --json  # All health checks green
 ```
 
-All three must pass before you write any code. If `doctor` reports a missing dependency, that's fine; those are optional chained-in tools (ffmpeg, firecrawl, etc.), not required for development.
+All four must pass before you write any code. If `doctor` reports a missing dependency, that's fine; those are optional chained-in tools (ffmpeg, playwright-cli, gh, etc.), not required for development.
 
 ## Development
 
@@ -126,7 +127,7 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
 
 1. `bun install`: install workspace dependencies
 2. `bun run build`: build `dist/cli.js` before tests so bundle-integrity tests can verify it (CI also shims `mktg` on `PATH` for Studio server tests)
-3. `bun test`: full CLI test suite
+3. `bun test` and `node --test tests/assets/creative-review-images.test.node.cjs`: full CLI test suite + template image-sanitization security test
 4. `bun x tsc --noEmit`: CLI type check
 5. Skill & manifest hygiene checks:
    - `node scripts/check-versions.mjs`
@@ -146,7 +147,7 @@ All must pass. There is no way to skip them.
 Before opening a pull request, verify:
 
 - [ ] `bun run build` succeeds
-- [ ] `bun test` passes locally
+- [ ] `bun test` and `node --test tests/assets/creative-review-images.test.node.cjs` pass locally
 - [ ] `bun x tsc --noEmit` reports zero errors
 - [ ] Hygiene checks pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs`)
 - [ ] `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run --cwd studio lint:em-dash` pass if Studio files changed

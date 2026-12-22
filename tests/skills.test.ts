@@ -199,7 +199,7 @@ describe("Skill install copies references", () => {
 });
 
 describe("updateSkills diffs references/", () => {
-  // These tests use a real skill with references (slideshow-script)
+  // These tests use a real skill with references (video-content)
   const skillName = "video-content";
 
   test("detects changed reference file", async () => {

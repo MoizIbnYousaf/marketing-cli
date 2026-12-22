@@ -77,7 +77,7 @@ export interface CmoResponse {
 export const schema: CommandSchema = {
   name: "cmo",
   description:
-    "Invoke the /cmo skill via a headless Claude Code subprocess. Returns a structured CmoResponse for agent consumption. `mktg cmo <prompt>` spawns, `mktg cmo <prompt> --dry-run` previews the argv without LLM cost.",
+    "Invoke the /cmo skill via a headless agent CLI subprocess (--runner claude | codex | agy | auto). Returns a structured CmoResponse for agent consumption. `mktg cmo <prompt>` spawns, `mktg cmo <prompt> --dry-run` previews the argv without LLM cost.",
   flags: [
     {
       name: "--runner",
@@ -92,7 +92,7 @@ export const schema: CommandSchema = {
       required: false,
       default: false,
       description:
-        "Preview the claude CLI argv that would be spawned. Zero LLM cost, zero side effects. Safe for tests + schema discovery.",
+        "Preview the runner CLI argv that would be spawned. Zero LLM cost, zero side effects. Safe for tests + schema discovery.",
     },
     {
       name: "--timeout",
@@ -107,7 +107,7 @@ export const schema: CommandSchema = {
       type: "string",
       required: false,
       description:
-        "Override claude model (e.g. 'sonnet', 'opus'). Passed through verbatim.",
+        "Override runner model (e.g. 'sonnet', 'opus'). Passed through verbatim.",
     },
     {
       name: "--allowed-tools",
@@ -115,7 +115,7 @@ export const schema: CommandSchema = {
       required: false,
       default: DEFAULT_ALLOWED_TOOLS,
       description:
-        "Tool allowlist forwarded to claude --allowedTools. Default matches /cmo's SKILL.md frontmatter (`Bash(mktg *)`).",
+        "Tool allowlist forwarded to the runner (e.g. claude --allowedTools). Default matches /cmo's SKILL.md frontmatter (`Bash(mktg *)`).",
     },
   ],
   positional: {
@@ -125,11 +125,11 @@ export const schema: CommandSchema = {
     required: true,
   },
   output: {
-    prompt: "string — the prompt that was sent to /cmo (with '/cmo ' prefix if auto-added)",
-    response: "string — /cmo's textual response; empty in dry-run mode",
-    sessionId: "string? — claude session id when emitted",
-    durationMs: "number — wall-clock time of the spawn (0 in dry-run)",
-    exitCode: "number — claude CLI exit code (0 in dry-run)",
+    prompt: "string - the prompt that was sent to /cmo (with '/cmo ' prefix if auto-added)",
+    response: "string - /cmo's textual response; empty in dry-run mode",
+    sessionId: "string? - runner session id when emitted",
+    durationMs: "number - wall-clock time of the spawn (0 in dry-run)",
+    exitCode: "number - runner CLI exit code (0 in dry-run)",
     mode: "'dry-run' | 'execute'",
     routing:
       "{ skillSuggested?, confidence?, evidence? }? — heuristic parse of routing cues from the response",

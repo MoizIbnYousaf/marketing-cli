@@ -19,34 +19,24 @@ Pulse is the default landing surface.
 Former Audience and Opportunities surfaces now live here. Do not add them back
 as primary tabs unless they become independently useful again.
 
-## Content
+## Signals (includes Trend radar & legacy `content` alias)
 
-Content is the standalone creative library. It shows the images, assets, and
-draft campaigns /cmo has produced so the user can inspect the work before it
-moves into Publish.
-
-| Element | mktg source |
-|---|---|
-| Asset inventory | `brand/assets.md` normalized by Studio |
-| Generated images | Asset paths referenced by `brand/assets.md` and native publish drafts |
-| Draft campaigns | `mktg publish --native-list-posts --json` |
-| Provider context | Native draft provider identifiers from the publish backend |
-
-Route to Content with:
-
-```json
-{"tab":"signals"}   // "content" is a legacy alias, normalised to signals
-```
-
-## Signals
-
-Signals is the "what matters" surface. Besides the signal feed it hosts the
-minimal competitor war-room.
+Signals is the "what matters" surface. It hosts the signal feed, Trend radar over `brand/landscape.md` + `brand/competitors.md`, and the minimal competitor war-room. Generated visual assets also appear in Brand's `assets.md` board, while draft campaigns appear in Publish (`mktg publish --native-list-posts --json`).
 
 | Element | mktg source |
 |---|---|
 | Signal feed | `GET /api/signals` (SQLite `signals`) |
+| Trend radar / hot context | `GET /api/trends/hot-context`, `GET /api/trends/feed` (`brand/landscape.md` + `brand/competitors.md`) |
 | War-room list (name, url, last change) | `GET /api/compete` (`mktg compete list --json`), refresh via `GET /api/compete/scan` (`mktg compete scan --json`) |
+| Content / asset manifest | `GET /api/cmo/content/manifest`, `brand/assets.md` |
+
+Route to Signals with:
+
+```json
+{"tab":"signals"}
+```
+
+Legacy tab aliases (`"content"`, `"trends"`, `"audience"`, `"opportunities"`) are normalized server-side (`"content"` and `"trends"` -> `"signals"`; `"audience"` and `"opportunities"` -> `"pulse"`).
 
 ## Publish
 

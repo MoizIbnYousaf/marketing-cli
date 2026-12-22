@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, statSync, readFileSync, writeFileSync, renameSync, readdirSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLI_BRAND_TEMPLATE_SHA256 } from "./brand-template-hashes.ts";
+import { CLI_BRAND_TEMPLATE_SHA256, CLI_LEGACY_BRAND_TEMPLATE_SHA256 } from "./brand-template-hashes.ts";
 import { resolveProjectRoot } from "./project-root.ts";
 
 // ─── Canonical brand files ──────────────────────────────────────────────────
@@ -44,7 +44,7 @@ export const BRAND_FILE_SPECS: readonly BrandFileSpec[] = [
   { name: "competitors.md",   skill: "competitive-intel",   freshnessDays: 30,  purpose: "Who the brand competes with" },
   { name: "landscape.md",     skill: "landscape-scan",      freshnessDays: 14,  purpose: "Market snapshot" },
   { name: "keyword-plan.md",  skill: "keyword-research",    freshnessDays: 30,  purpose: "What people search for" },
-  { name: "creative-kit.md",  skill: "visual-style",        freshnessDays: 60, purpose: "Visual identity" },
+  { name: "creative-kit.md",  skill: "creative",            freshnessDays: 60, purpose: "Visual identity" },
   { name: "stack.md",         skill: null,                  freshnessDays: 30, purpose: "Marketing tools in use" },
   { name: "assets.md",        skill: null,                  freshnessDays: null, purpose: "Created assets log (append-only)" },
   { name: "learnings.md",     skill: null,                  freshnessDays: null, purpose: "What worked/didn't (append-only)" },
@@ -131,11 +131,13 @@ export function resolveBrandTemplateRoot(projectRoot: string = process.cwd()): s
   return null;
 }
 
-/** True iff content is byte-identical to the CLI seed template for `file`. */
+/** True iff content is byte-identical to a current or legacy CLI seed template for `file`. */
 export function looksLikeTemplate(file: string, content: string): boolean {
   const expected = CLI_BRAND_TEMPLATE_SHA256[file];
-  if (!expected) return false;
-  return createHash("sha256").update(content).digest("hex") === expected;
+  const legacy = CLI_LEGACY_BRAND_TEMPLATE_SHA256[file];
+  if (!expected && !legacy?.length) return false;
+  const digest = createHash("sha256").update(content).digest("hex");
+  return digest === expected || Boolean(legacy?.includes(digest));
 }
 
 // ─── Freshness derivation ───────────────────────────────────────────────────

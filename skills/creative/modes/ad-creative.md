@@ -35,6 +35,6 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 ## Policy & Craft Guardrails
 
 - **No misleading UI:** Do not draw fake play buttons, fake OS notifications, or fabricated software screens.
-- **No prohibited claims:** Verify against `brand/claims.md` / `mktg brand claims` and avoid guaranteed earnings, medical/cure promises, or unverified superlatives.
+- **No prohibited claims:** Verify against `brand/landscape.md` (`## Claims Blacklist`) / `mktg brand claims` and avoid guaranteed earnings, medical/cure promises, or unverified superlatives.
 - **Manual review checklist:** For photography check anatomy, hands, reflections, contact shadows, and skin texture. For graphics check hierarchy, font crispness at mobile scale, logo clear space, and WCAG contrast.
 - **Handoff:** Review generated variants side by side using `../assets/creative-review-template.html`, then ship approved bundles into `ads` for campaign launch.

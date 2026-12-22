@@ -149,16 +149,15 @@ describe("CMO orchestrator chain visibility", () => {
     expect(cmo.depends_on).toHaveLength(0);
   });
 
-  test("orchestrator skills (social-campaign) are in execution layer", async () => {
+  test("orchestrator skills (social-campaign, seo-machine) are in execution graph", async () => {
     const manifest = await loadManifest();
     const graph = buildGraph(manifest);
 
-    // tiktok-slideshow chains slideshow-script → paper-marketing → video-content
-    // It should be visible in the graph
-    const tiktok = graph.nodes.find(n => n.name === "tiktok-slideshow");
-
     const socialCampaign = graph.nodes.find(n => n.name === "social-campaign");
     expect(socialCampaign).toBeDefined();
+
+    const seoMachine = graph.nodes.find(n => n.name === "seo-machine");
+    expect(seoMachine).toBeDefined();
   });
 
   test("skills with dependencies have edges to their deps", async () => {
@@ -182,8 +181,9 @@ describe("CMO orchestrator chain visibility", () => {
     const graph = buildGraph(manifest);
     const nodeNames = new Set(graph.nodes.map(n => n.name));
 
-    // tiktok-slideshow chains: slideshow-script, paper-marketing, video-content
+    // video-content + core research/strategy chain targets
     expect(nodeNames.has("video-content")).toBe(true);
+    expect(nodeNames.has("competitive-intel")).toBe(true);
 
     // cmo references: keyword-research, launch-strategy
     expect(nodeNames.has("keyword-research")).toBe(true);

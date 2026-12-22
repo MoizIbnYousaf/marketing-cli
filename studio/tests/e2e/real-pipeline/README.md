@@ -7,7 +7,7 @@ This harness is the **proof-of-correctness layer** for the mktg-studio launch. T
 ## Why it lives at `tests/e2e/real-pipeline/`
 
 - `tests/e2e/` already exists for Playwright browser journeys (`user-journey.e2e.ts`). This harness is distinct — it exercises the backend pipeline without a browser, so the pattern is "e2e of the pipeline", not "e2e of the UI".
-- Keeping it isolated from `tests/integration/` lets `bun test` skip it by default — these tests need real API keys and take real time, so they don't run in the tight feedback loop.
+- Keeping it isolated from `tests/integration/` lets `bun run test` (the scoped unit/server/integration/dx suite in `studio/package.json`) skip it by default: these tests need real API keys and take real time, so they don't run in the tight feedback loop. (Never run bare `bun test` inside `studio/`.)
 
 ## Directory layout
 

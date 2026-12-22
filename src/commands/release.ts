@@ -334,12 +334,12 @@ export const handler: CommandHandler<ReleaseResult> = async (args, flags) => {
     });
   }
 
-  // Apply: bump package.json, sync the 4 plugin manifests, write CHANGELOG
-  // entry, commit, tag. Manifest sync must run in the same commit as the
-  // package.json bump because tests/agent-packaging.test.ts asserts every
-  // manifest version equals pkg.version. Skipping it (the pre-0.5.6 path)
-  // shipped a release commit that failed its own test suite — see
-  // commit 61cf9b2 for the hand-fix that proves the gap.
+  // Apply: bump package.json, sync all 11 versioned plugin manifests, write
+  // CHANGELOG entry, commit, tag. Manifest sync must run in the same commit as
+  // the package.json bump because tests/agent-packaging.test.ts and
+  // scripts/derive-counts.cjs --check assert every manifest version equals
+  // pkg.version. Skipping it (the pre-0.5.6 path) shipped a release commit
+  // that failed its own test suite - see commit 61cf9b2.
   pkg.version = versionNew;
   await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
   try {

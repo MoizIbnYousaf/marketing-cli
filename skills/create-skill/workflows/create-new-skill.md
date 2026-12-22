@@ -48,24 +48,26 @@ Guidelines:
 
 Determine which `brand/` files the skill interacts with:
 
-**Available brand files:**
+**Available brand files (10 canonical files):**
 | File | Contains |
 |------|----------|
-| `voice-profile.md` | Brand voice, tone, personality |
-| `audience.md` | Buyer personas, segments |
-| `positioning.md` | Market angles, differentiators |
-| `competitors.md` | Competitive landscape |
-| `keyword-plan.md` | SEO keywords, content briefs |
-| `creative-kit.md` | Visual brand assets |
+| `voice-profile.md` | Brand voice, tone, personality (never `voice.md`) |
+| `audience.md` | Buyer personas, segments, archetypes |
+| `positioning.md` | Market angles, differentiators, anti-positioning |
+| `competitors.md` | Direct/indirect competitors, battlecards |
+| `landscape.md` | Ecosystem snapshot, trends, Claims Blacklist (14d freshness) |
+| `keyword-plan.md` | SEO keywords, clusters, content briefs |
+| `creative-kit.md` | Visual identity, palette, typography (never `visual-style.md`) |
 | `stack.md` | Marketing tool stack |
-| `assets.md` | Registry of created marketing assets |
-| `learnings.md` | What worked, what didn't |
+| `assets.md` | Registry of created marketing assets (append-only) |
+| `learnings.md` | What worked, what didn't (append-only) |
 
 Rules:
-- Only list files the skill actually uses — don't list all 9
-- `reads` = files loaded for context (never required, always enhance)
-- `writes` = files the skill creates or appends to
-- Most skills read `voice-profile.md` — it's the baseline brand context
+- Only list files the skill actually uses; don't list all 10.
+- In `SKILL.md` frontmatter, `reads:` and `writes:` use `brand/<file>.md`; in `skills-manifest.json`, use bare `<file>.md`. Both must match (`bun scripts/check-brand-io.ts`).
+- `reads` = files loaded for context (never required, always enhance).
+- `writes` = files the skill creates or appends to.
+- Most skills read `voice-profile.md` as baseline brand context.
 
 ---
 
@@ -73,19 +75,24 @@ Rules:
 
 1. Copy the template from `skills/create-skill/templates/marketing-skill.md`
 2. Create the directory: `skills/<name>/SKILL.md`
-3. Fill in all frontmatter fields:
+3. Fill in top-level frontmatter fields (keep `name` and `description` at top level; include `reads`/`writes` matching `skills-manifest.json`; only include `allowed-tools` when restricting or declaring specific tools):
    ```yaml
    ---
    name: <name>
-   description: |
-     <What it does. When to use it. Trigger phrases.>
-   allowed-tools: []
+   description: "<What it does. Answers: <judgement question>? For <adjacent need>, see <neighbor-skill>.>"
+   reads:
+     - brand/voice-profile.md
+   writes: []
    ---
    ```
+   - `description` MUST be `<= 500` chars (aggregate budget across all skills is `<= 24,000` chars).
+   - Keep `SKILL.md` as a thin execution spine (`<= 8,000 B` target, hard cap `<= 36 KB`); offload deep tables and specs to `references/`.
+   - Use cross-harness wording (never hardcode host-specific argument/skill-directory variables or host-specific paths; say "ask through the host's blocking question tool").
+   - Use zero em dashes (U+2014).
 4. Write the skill body following the standard structure:
-   - Title: `# /<name> — <Short Description>`
+   - Title: `# /<name>: <Short Description>`
    - Opening paragraph (2-3 sentences)
-   - Brand memory reference link
+   - Brand memory reference link (`../cmo/rules/brand-memory.md`)
    - On Activation (load brand context, show status, gate check)
    - Phase 0: Gate Check (is this the right skill?)
    - Phases 1-N: Core workflow (3-5 phases)
@@ -93,9 +100,9 @@ Rules:
    - Anti-Patterns table
    - YAGNI Principles list
 5. Optionally create subdirectories:
-   - `templates/` — Reusable output templates
-   - `workflows/` — Step-by-step procedures
-   - `references/` — Supporting knowledge and examples
+   - `templates/`: Reusable output templates
+   - `workflows/`: Step-by-step procedures
+   - `references/`: Supporting knowledge and examples (bare relative links inside the skill)
 
 ---
 
@@ -122,37 +129,42 @@ Field reference:
 - `category`: Functional grouping (see the categories in the manifest)
 - `layer`: Where it sits in the marketing stack
 - `tier`: Priority level for installation
-- `reads`/`writes`: Brand file interactions (must match SKILL.md)
+- `reads`/`writes`: Brand file interactions (bare `<file>.md`; must match `brand/<file>.md` in `SKILL.md`)
 - `depends_on`: Skills that should run before this one
-- `triggers`: Must match the triggers in SKILL.md frontmatter
-- `review_interval_days`: How often to refresh (30/60/90)
+- `triggers`: Natural-language routing phrases
+- `review_interval_days`: How often to refresh (14/30/60/90)
 
 ---
 
 ## Step 6: Validate
 
-Run validation if the CLI is available:
+Run the CLI validator and CI hygiene guards:
 
 ```bash
 mktg skill validate <name>
+bun scripts/check-brand-io.ts
+node scripts/check-versions.mjs
+node scripts/check-em-dash.mjs
+node scripts/derive-counts.cjs --check
+mktg update
 ```
 
 This checks:
-- Frontmatter structure is correct
-- Name matches directory name
-- Required fields are present
+- Frontmatter structure is valid (`name` matches directory, `description <= 500` chars)
+- `reads:`/`writes:` match between `SKILL.md` (`brand/x.md`) and `skills-manifest.json` (`x.md`)
+- Zero em dashes (U+2014) and file size within cap (`<= 36 KB`)
 - Triggers don't conflict with existing skills
-- Referenced brand files are valid
+- Manifest counts and host sync stay in lockstep
 
 ---
 
 ## Step 7: Test
 
 1. Invoke the skill: `/<name>`
-2. Verify On Activation loads brand context correctly
+2. Verify On Activation loads brand context progressively (works at L0 without `brand/` files)
 3. Walk through each phase with a test scenario
-4. Confirm output files are written to the correct locations
-5. Check that chain offers point to valid skills
+4. Confirm output files stay inside standard directories (`brand/`, `marketing/`, `.mktg/`)
+5. Check that chain offers point to valid shipped skills
 
 ---
 
@@ -160,13 +172,15 @@ This checks:
 
 - [ ] Name is kebab-case and unique
 - [ ] Directory created at `skills/<name>/`
-- [ ] SKILL.md has valid frontmatter (name, description, allowed-tools)
-- [ ] Description includes trigger phrases for routing
-- [ ] On Activation loads brand context progressively
+- [ ] `SKILL.md` has valid frontmatter (`name`, `description <= 500` chars, `reads`/`writes` using `brand/x.md`)
+- [ ] `SKILL.md` is a thin spine (`<= 8,000 B` target, hard cap `<= 36 KB`) with depth offloaded to `references/`
+- [ ] Cross-harness wording (no host-specific paths or variables) and zero em dashes (U+2014)
+- [ ] Description includes judgement-question + neighboring-skill boundary
+- [ ] On Activation loads brand context progressively (L0-L4)
 - [ ] Gate check routes to correct skill if mismatch
 - [ ] 3-5 phases cover the full workflow
 - [ ] Worked example demonstrates the skill concretely
 - [ ] Anti-patterns table included
 - [ ] YAGNI principles listed
-- [ ] Entry added to `skills-manifest.json`
-- [ ] Validation passes (`mktg skill validate`)
+- [ ] Entry added to `skills-manifest.json` (bare `x.md` matching `SKILL.md`)
+- [ ] Validation and CI guards pass (`mktg skill validate`, `check-brand-io.ts`, `check-versions.mjs`, `check-em-dash.mjs`, `derive-counts.cjs --check`)

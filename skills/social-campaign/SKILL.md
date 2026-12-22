@@ -154,7 +154,7 @@ Audit every post for these AI tells. **Read each post manually, in sequence, loo
 - Is the emotional range flat? Mix insight, humor, urgency, curiosity.
 - Could you shuffle the posts and not notice? Each needs a distinct angle.
 
-If /cmo is installed, also reference `~/.claude/skills/cmo/references/ai-slop-patterns.md` for the full pattern library.
+If `/cmo` is installed, also reference the `cmo` skill's `references/ai-slop-patterns.md` for the full pattern library.
 
 #### 3b: Voice Calibration Check
 

@@ -2,9 +2,9 @@
 
 Skill files that teach an AI agent how to run a full marketing operating system.
 
-`npm install -g marketing-cli` installs the CLI. A global install also copies
-these skills to `~/.claude/skills/`. `mktg init` or `mktg update` refreshes them
-from the package at any time.
+`npm install -g marketing-cli` installs the CLI and syncs skills across detected
+agent hosts (or all supported hosts via `mktg update --host all`). `mktg init` or
+`mktg update` refreshes them from the package at any time.
 
 ## How agents should use this
 

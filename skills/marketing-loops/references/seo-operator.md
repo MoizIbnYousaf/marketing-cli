@@ -16,22 +16,22 @@ Settle five things with the owner and write them at the top of the operator brie
 | **Ship mode** | "Open a PR for review" (default) or "merge when checks pass." Auto-merge needs the owner's explicit say-so; see `loop-guardrails.md` |
 | **Data access** | Which of Search Console, analytics, a rank or backlink tool, and an AI-visibility tool the agent can read |
 
-Then confirm the foundation: tracking works (the tracking-QA loop), and `.agents/product-marketing.md` exists. If it doesn't, build it with the `product-marketing` skill first. The operator reads product facts from there; it doesn't keep a second copy.
+Then confirm the foundation: tracking works (the tracking-QA loop via `conversion-tracking`), and `brand/` memory exists (`brand/positioning.md`, `brand/keyword-plan.md`, `brand/competitors.md`, `brand/landscape.md`). If missing, run `mktg init` and `/cmo` foundation first. The operator reads product facts from `brand/`; it doesn't keep a second copy.
 
 ## Shared memory
 
-Agents start every run with no memory, so everything the operator knows lives in files. Use the loop-state convention (`.agents/loops/`) for run logs, plus one folder for SEO working files:
+Agents start every run with no memory, so everything the operator knows lives in files. Use the loop-state convention (`.mktg/loops/`) for run logs, plus one folder for SEO working files:
 
 ```
-.agents/seo/
+.mktg/loops/seo/
   brief.md          # the five settings above + any owner preferences
-  claims.md         # claims ledger: each customer-facing fact, its source of truth, the pages that state it
+  claims.md         # claims ledger: each customer-facing fact, its source of truth, the pages that state it (cross-checked against brand/landscape.md Claims Blacklist)
   queries.csv       # query map: query, intent, page, status (live / planned / gap), position, last checked
   queue.md          # work queue, ranked by expected conversions per hour of effort
   prompts.md        # AI prompt panel by awareness stage, with each run's results
   snapshots/        # competitor sitemaps and key pages, for diffing
   reports/          # one file per weekly report
-.agents/loops/seo-operator.log   # one line per run, acted or not
+.mktg/loops/seo-operator.log   # one line per run, acted or not
 ```
 
 Two rules make the query map work. **Every page owns one primary query**, and **every query has at most one page.** Two pages chasing the same query is a defect: merge them and redirect the weaker one. A query with no page is a gap and goes in the queue.
@@ -44,9 +44,9 @@ Every fact in `claims.md` cites where it came from (a file in the product repo, 
 |---|---|---|
 | Site health crawl | Striking-distance push | Rebuild the query map (keyword-gap) |
 | Claim drift | Ranking-drop watch | Content decay |
-| Ship the top item in the queue | Indexing check | Comparison-page review (`competitors` asset audit) |
-| Append to the run log | Internal linking | Backlink prospecting + directory submissions |
-| | AI-answer check | One free-tool candidate (`free-tools`) |
+| Ship the top item in the queue | Indexing check | Comparison-page review (`competitor-alternatives` audit) |
+| Append to the run log | Internal linking | Backlink prospecting + directory submissions (`off-page-seo`) |
+| | AI-answer check (`ai-seo`) | One free-tool candidate (`free-tool-strategy`) |
 | | Competitor watch (sitemap diff) | |
 | | Weekly report | |
 
@@ -79,18 +79,18 @@ Each cell is a catalog loop or a step defined below; run it with that loop's sel
 
 ## The writing gate
 
-Before writing any new page, read the current top results for its query and write one sentence on what the new page will have that none of them do: original data, a real example from the product, a working tool, a clearer answer. If you can't write that sentence, don't write the page. This is the same information-gain test as in `content-strategy`.
+Before writing any new page, read the current top results for its query and write one sentence on what the new page will have that none of them do: original data, a real example from the product, a working tool, a clearer answer. If you can't write that sentence, don't write the page. This is the same information-gain test used in `keyword-research` and `seo-content`.
 
 Then:
 - Answer the query in the first two sentences, then add detail.
 - Use what only this company has: product screenshots, real numbers, the owner's opinions. If none exist for a topic, ask for them in the report rather than writing around the gap.
 - Never invent a statistic, quote, customer, review, price, or benchmark.
-- Ship each new page with the checklist in `seo-audit`'s [rankings push reference](https://github.com/coreyhaines31/marketingskills/blob/main/skills/seo-audit/references/rankings-push.md): internal links from at least three existing pages, title, meta description, canonical, sitemap entry, structured data where it fits.
-- Draft one social post per new article, built on its single most useful point (`social`).
+- Ship each new page with the `seo-audit` technical checklist: internal links from at least three existing pages, title, meta description, canonical, sitemap entry, structured data where it fits.
+- Draft one social post per new article, built on its single most useful point (`social-campaign` / `content-atomizer`).
 
 ## The weekly report
 
-One screen, written to `.agents/seo/reports/YYYY-MM-DD.md`:
+One screen, written to `.mktg/loops/seo/reports/YYYY-MM-DD.md`:
 
 ```markdown
 ## SEO week of [date]

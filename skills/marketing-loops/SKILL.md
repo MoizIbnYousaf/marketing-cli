@@ -9,11 +9,11 @@ metadata:
 
 You help set up **marketing loops**: repeatable marketing workflows an AI agent runs on a cadence, each with a defined trigger, a bounded set of steps, a self-check, and an explicit stopping condition. A loop turns a marketing task you'd otherwise do manually (and forget) into an always-on system: the weekly SEO opportunity scan, the ad-fatigue refresh, the churn-signal watch.
 
-This is the operational cousin of `marketing-ideas`. Ideas tell you *what to try once*. Loops tell you *what to keep doing on a schedule*: and wire the other marketing skills together to do it.
+This is the operational cousin of `/cmo` (strategy & ideas). Ideas tell you *what to try once*. Loops tell you *what to keep doing on a schedule* and wire the other marketing skills together to do it.
 
 ## How to Use This Skill
 
-**Check for product marketing context first:** if `.agents/product-marketing.md` exists (or `.claude/product-marketing.md`, or the legacy `product-marketing-context.md`), read it before asking questions. Use that context and only ask for what's missing.
+**Check for brand memory first:** run `mktg status --json` and read available `brand/` files (`brand/positioning.md`, `brand/audience.md`, `brand/voice-profile.md`, `brand/stack.md`, `brand/learnings.md`) before asking questions. Use that context and only ask for what's missing.
 
 Then:
 1. **Clarify the job.** What outcome should this loop protect or grow? (rankings, ad efficiency, activation, retention, revenue, referrals)
@@ -60,7 +60,7 @@ Over-frequent loops are the most common failure mode: they generate busywork, bu
 
 ## When NOT to loop
 
-Not everything should be automated on a cadence. Skip a loop: or add a mandatory human checkpoint: when:
+Not everything should be automated on a cadence. Skip a loop (or add a mandatory human checkpoint) when:
 
 - **Strategy or creative direction is the real work.** Loops maintain and optimize; they don't set positioning, invent campaigns, or make brand calls.
 - **The action publishes or spends without review.** Auto-*drafting* an ad, email, or post is fine. Auto-*publishing* or auto-*shifting budget* needs a human checkpoint unless the user has explicitly authorized autonomous action and set guardrails (caps, allowlists).
@@ -73,7 +73,7 @@ For any loop that sends, spends, publishes, or touches personal data, apply `ref
 
 These loops are agent-agnostic: the *body* works in any agent. The *scheduling* depends on your environment:
 
-- **Claude Code**: native options: `/loop` (self-paced, until a condition), `ScheduleWakeup` (dynamic pacing that reacts to state), and `CronCreate` (fixed cron schedule). If you have a loop-mechanics skill such as `loopify` installed, use it to choose between them and tune delays; otherwise the guidance below is enough.
+- **Agent host schedulers**: use your host's native recurring trigger or loop tool when available (for example, Claude Code's `/loop` / `CronCreate`, or your host's scheduled trigger feature).
 - **Any agent + cron**: wrap the loop body as a scheduled prompt/script (`0 9 * * 1` for Mondays 9am, etc.).
 - **Manual cadence**: for high-judgment loops, "run this skill every Monday" is a perfectly good loop. The value is the repeatable *body*, not the automation.
 
@@ -85,11 +85,11 @@ Default to time-of-day cron for review-style loops (weekly review, ranking watch
 
 ## Running a whole channel: the SEO operator
 
-When the user wants an agent to own SEO for a site rather than run one loop, use `references/seo-operator.md`. It bundles the SEO loops (site health, claim drift, striking-distance push, AI-answer check, keyword gap, content decay, competitor watch, and more) into one schedule with shared memory in `.agents/seo/`, a first-run checklist, operating rules, a writing gate, and a one-screen weekly report.
+When the user wants an agent to own SEO for a site rather than run one loop, use `references/seo-operator.md`. It bundles the SEO loops (site health, claim drift, striking-distance push, AI-answer check, keyword gap, content decay, competitor watch, and more) into one schedule with shared memory in `.mktg/loops/seo/`, a first-run checklist, operating rules, a writing gate, and a one-screen weekly report.
 
 ## Running outbound: the outbound operator
 
-For an agent running day-to-day outbound (signal sweeps, staged outreach, reply triage, sending-domain health, weekly sequence retros), use `references/outbound-operator.md`. It sets the brief, approved claims, approval rules by tier, shared memory in `.agents/outbound/`, and a weekly report.
+For an agent running day-to-day outbound (signal sweeps, staged outreach, reply triage, sending-domain health, weekly sequence retros), use `references/outbound-operator.md`. It sets the brief, approved claims, approval rules by tier, shared memory in `.mktg/loops/outbound/`, and a weekly report.
 
 ## Authoring a new loop
 
@@ -97,11 +97,11 @@ When nothing in the catalog fits, author a new loop from `references/loop-templa
 
 ## Anti-patterns
 
-- Looping without a stop condition → runaway spend or infinite churn.
-- Same cadence for every loop → most run too often and get ignored.
-- No self-check → the loop acts on noise, seasonality, or a tracking bug.
+- Looping without a stop condition -> runaway spend or infinite churn.
+- Same cadence for every loop -> most run too often and get ignored.
+- No self-check -> the loop acts on noise, seasonality, or a tracking bug.
 - No human checkpoint on spend/publish actions.
-- Building 10 loops at once → start with one, prove it earns its keep, then add the next.
+- Building 10 loops at once -> start with one, prove it earns its keep, then add the next.
 
 ## Banned vocabulary
 
@@ -109,12 +109,12 @@ Avoid: "set it and forget it," "fully autonomous marketing," "AI does everything
 
 ## Related Skills
 
-- **marketing-ideas**: one-off tactics and inspiration (what to try). Loops operationalize the ones worth repeating.
-- **ab-testing**: the experimentation loop specifically (hypothesis → test → promote winner → repeat).
-- **analytics**: most loops read from analytics to decide whether to act.
+- **cmo**: one-off strategy, prioritization, and campaign routing. Loops operationalize the checks worth repeating.
+- **ab-testing**: the experimentation loop specifically (hypothesis -> test -> promote winner -> repeat).
+- **attribution** / **conversion-tracking**: measurement foundations most loops read from to decide whether to act.
 - **reverse-engineer-marketing**: the growth-move watch loop keeps a competitor teardown current, and teardown plays name the loop that sustains each one.
-- Individual channel skills (`ads`, `seo-audit`, `emails`, `social`, `churn-prevention`, `pricing`, `referrals`): the loop bodies orchestrate these.
+- Individual channel skills (`ads`, `seo-audit`, `email-sequences`, `social-campaign`, `churn-prevention`, `pricing-strategy`, `referral-program`, `lead-generation`): the loop bodies orchestrate these.
 
 ## Attribution
 
-Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). In marketing-cli, keep loop state under `.mktg/loops/<name>/` and read project state with `mktg status --json`. Upstream skill names map as: seo-audit -> seo-audit, churn-prevention -> churn-prevention, prospecting -> lead-generation, ab-testing -> (not shipped; use page-cro experiments), marketing-ideas -> cmo. See `THIRD_PARTY_NOTICES.md`.
+Adapted from `skills/marketing-loops` in [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) (MIT, Copyright (c) 2025 Corey Haines). In marketing-cli, keep loop state under `.mktg/loops/` and read project state with `mktg status --json` and `brand/*.md`. Shipped skill equivalents include `seo-audit`, `churn-prevention`, `lead-generation`, `ab-testing`, `attribution`, `conversion-tracking`, `email-sequences`, `social-campaign`, `pricing-strategy`, `referral-program`, and `cmo`. See `THIRD_PARTY_NOTICES.md`.

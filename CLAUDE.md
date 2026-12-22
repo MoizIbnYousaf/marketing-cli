@@ -117,7 +117,7 @@ All validators return `{ ok, message }` and never throw. Error messages explain 
 | Context Window Discipline | `--fields` dot-notation on all commands. 10KB response size warning. | `context-window-discipline.test.ts` |
 | Input Hardening | All 6 validators on all inputs (`tests/integration/input-hardening.test.ts`). | `input-hardening.test.ts` |
 | Safety Rails | `--dry-run` on ALL mutating commands. `--confirm` on destructive ops. | `safety-rails.test.ts` |
-| Agent Knowledge Packaging | AGENTS.md, brand/SCHEMA.md, all skills versioned, OpenClaw frontmatter. | Manual review |
+| Agent Knowledge Packaging | AGENTS.md, brand/SCHEMA.md, all skills versioned, 11 versioned host manifests in lockstep. | `agent-packaging.test.ts`, `bundle-integrity.test.ts` |
 
 ## CLI Command Standards
 
@@ -226,7 +226,7 @@ is documented for /cmo in `skills/cmo/rules/publish-index.md`.
 
 **Adding a catalog:** see `AGENTS.md` §Drop-in Catalog Contract. Catalogs extend mktg's `publish` adapters (social, email), `research_adapters` + `mcp` blocks (openseo: SEO data plane, `OPENSEO_MCP_URL` override), scheduling (future), and skills catalog without CLI code changes; they drop in via `catalogs-manifest.json`.
 
-**Distinct from Ecosystem.** The `Ecosystem` table below lists **local CLIs** mktg shells out to (ffmpeg, firecrawl, gh). Catalogs are **remote services** with REST APIs. Different trust model, different install story, different version pinning.
+**Distinct from Ecosystem.** The `Ecosystem` table below lists **local CLIs** mktg shells out to (ffmpeg, playwright-cli, gh). Catalogs are **remote services** with REST APIs. Different trust model, different install story, different version pinning.
 
 ## Ecosystem
 

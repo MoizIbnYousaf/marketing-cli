@@ -644,7 +644,7 @@ const handleKit = async (args: readonly string[], flags: GlobalFlags): Promise<C
       source: "creative-kit.md",
       freshness: "template" as const,
       completeness: 0,
-      message: "creative-kit.md is still a template. Run /visual-style to populate it.",
+      message: "creative-kit.md is still a template. Run /creative or /brand-kit-playground to populate it.",
     });
   }
 

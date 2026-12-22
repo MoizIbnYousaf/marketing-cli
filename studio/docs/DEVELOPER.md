@@ -175,11 +175,14 @@ brand/                     marketing memory (10 files — see brand/SCHEMA.md at
 ## Testing
 
 ```bash
-bun test                    # unit + server + integration + DX audit (≈5s)
+bun run test                # unit + server + integration + dx + agent-dx (from studio/; or `bun run --cwd studio test` from repo root)
 bun test tests/unit         # fast, no server boot
 bun test tests/integration  # spawns the server per file
-bun x tsc --noEmit          # type safety
+bun run typecheck           # tsc --noEmit
+bun run lint:em-dash        # zero U+2014 in shipped UI/lib/bin
 ```
+
+Never run bare `bun test` inside `studio/`: it sweeps Lighthouse performance fixtures and E2E suites. Always use `bun run test` (or `bun run --cwd studio test` from repo root).
 
 Each test file that needs the server uses `tests/integration/helpers.ts` or
 its own `beforeAll(spawn(...))`, with the scratch port hard-coded per file so

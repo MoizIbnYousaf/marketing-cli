@@ -10,6 +10,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { MANIFEST_SPECS, readManifestVersions } from "../../../src/core/release-manifests";
 
 const PROJECT_ROOT = import.meta.dir.replace(/\/tests\/e2e\/release$/, "");
 
@@ -38,16 +39,34 @@ const sh = (cmd: string, args: readonly string[], cwd: string): { ok: boolean; s
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
 
-// Seed a real git repo with a real package.json + the 4 real plugin manifests.
-// The shapes mirror production exactly (.codex-plugin has the nested
-// `interface` object; .claude-plugin/marketplace.json has plugins[].version).
+// Seed a real git repo with a real package.json + all 11 versioned plugin manifests.
+// The shapes mirror production (.codex-plugin has the nested `interface` object;
+// .claude-plugin/marketplace.json and .omp-plugin/marketplace.json have plugins[].version).
 const seedRepo = async (cwd: string, version = "1.0.0", commits: string[] = ["feat: ok"]): Promise<void> => {
   await writeFile(
     join(cwd, "package.json"),
     JSON.stringify({ name: "e2e-release-test", version, description: "test pkg" }, null, 2) + "\n",
   );
-  await mkdir(join(cwd, ".claude-plugin"), { recursive: true });
-  await mkdir(join(cwd, ".codex-plugin"), { recursive: true });
+  for (const dir of [
+    ".antigravity-plugin",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".cursor-plugin",
+    ".omp-plugin",
+    ".kimi-plugin",
+    ".grok-plugin",
+    ".devin-plugin",
+  ]) {
+    await mkdir(join(cwd, dir), { recursive: true });
+  }
+  await writeFile(
+    join(cwd, "plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "root plugin" }, null, 2) + "\n",
+  );
+  await writeFile(
+    join(cwd, ".antigravity-plugin/plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "antigravity plugin" }, null, 2) + "\n",
+  );
   await writeFile(
     join(cwd, ".claude-plugin/plugin.json"),
     JSON.stringify({ name: "e2e-release-test", version, description: "claude plugin" }, null, 2) + "\n",
@@ -79,6 +98,33 @@ const seedRepo = async (cwd: string, version = "1.0.0", commits: string[] = ["fe
     ) + "\n",
   );
   await writeFile(
+    join(cwd, ".cursor-plugin/plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "cursor plugin" }, null, 2) + "\n",
+  );
+  await writeFile(
+    join(cwd, ".omp-plugin/marketplace.json"),
+    JSON.stringify(
+      {
+        name: "e2e-release-test",
+        plugins: [{ name: "e2e-release-test", version, description: "omp plugin", source: "./" }],
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  await writeFile(
+    join(cwd, ".kimi-plugin/plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "kimi plugin" }, null, 2) + "\n",
+  );
+  await writeFile(
+    join(cwd, ".grok-plugin/plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "grok plugin" }, null, 2) + "\n",
+  );
+  await writeFile(
+    join(cwd, ".devin-plugin/plugin.json"),
+    JSON.stringify({ name: "e2e-release-test", version, description: "devin plugin" }, null, 2) + "\n",
+  );
+  await writeFile(
     join(cwd, "gemini-extension.json"),
     JSON.stringify({ name: "e2e-release-test", version, description: "gemini extension" }, null, 2) + "\n",
   );
@@ -107,26 +153,17 @@ const readVersions = async (cwd: string): Promise<{
   marketplace: string;
   codex: string;
   gemini: string;
+  manifests: ReadonlyMap<string, string>;
 }> => {
   const pkg = JSON.parse(await readFile(join(cwd, "package.json"), "utf-8")) as { version: string };
-  const claudePlugin = JSON.parse(
-    await readFile(join(cwd, ".claude-plugin/plugin.json"), "utf-8"),
-  ) as { version: string };
-  const marketplace = JSON.parse(
-    await readFile(join(cwd, ".claude-plugin/marketplace.json"), "utf-8"),
-  ) as { plugins: Array<{ version: string }> };
-  const codex = JSON.parse(
-    await readFile(join(cwd, ".codex-plugin/plugin.json"), "utf-8"),
-  ) as { version: string };
-  const gemini = JSON.parse(
-    await readFile(join(cwd, "gemini-extension.json"), "utf-8"),
-  ) as { version: string };
+  const manifests = await readManifestVersions(cwd);
   return {
     pkg: pkg.version,
-    claudePlugin: claudePlugin.version,
-    marketplace: marketplace.plugins[0]!.version,
-    codex: codex.version,
-    gemini: gemini.version,
+    claudePlugin: manifests.get(".claude-plugin/plugin.json")!,
+    marketplace: manifests.get(".claude-plugin/marketplace.json")!,
+    codex: manifests.get(".codex-plugin/plugin.json")!,
+    gemini: manifests.get("gemini-extension.json")!,
+    manifests,
   };
 };
 
@@ -141,11 +178,11 @@ afterEach(async () => {
 });
 
 // ===========================================================================
-// Happy-path bump types — patch / minor / major all sync 5 files together
+// Happy-path bump types - patch / minor / major all sync 12 files together
 // ===========================================================================
 
-describe("e2e: real release pipeline syncs all 5 files in one commit", () => {
-  test("patch bump — all 5 files at v1.0.0 → v1.0.1", async () => {
+describe("e2e: real release pipeline syncs package.json and all 11 manifests in one commit", () => {
+  test("patch bump - all 12 files at v1.0.0 -> v1.0.1", async () => {
     await seedRepo(scratch, "1.0.0", ["feat: thing"]);
     const result = await runCli(["release", "patch", "--skip-publish", "--json"], scratch);
     expect(result.exitCode).toBe(0);
@@ -155,20 +192,16 @@ describe("e2e: real release pipeline syncs all 5 files in one commit", () => {
 
     const versions = await readVersions(scratch);
     expect(versions.pkg).toBe("1.0.1");
-    expect(versions.claudePlugin).toBe("1.0.1");
-    expect(versions.marketplace).toBe("1.0.1");
-    expect(versions.codex).toBe("1.0.1");
-    expect(versions.gemini).toBe("1.0.1");
+    for (const spec of MANIFEST_SPECS) {
+      expect(versions.manifests.get(spec.relativePath), spec.relativePath).toBe("1.0.1");
+    }
 
-    // Single commit must carry every modified file. The pre-0.5.6 bug shipped
-    // a commit that only touched package.json and required a hand-fix
-    // follow-up (commit 61cf9b2). This assertion is the regression guard.
+    // Single commit must carry every modified file.
     const lastCommit = sh("git", ["show", "--name-only", "--pretty=", "HEAD"], scratch).stdout;
     expect(lastCommit).toContain("package.json");
-    expect(lastCommit).toContain(".claude-plugin/plugin.json");
-    expect(lastCommit).toContain(".claude-plugin/marketplace.json");
-    expect(lastCommit).toContain(".codex-plugin/plugin.json");
-    expect(lastCommit).toContain("gemini-extension.json");
+    for (const spec of MANIFEST_SPECS) {
+      expect(lastCommit).toContain(spec.relativePath);
+    }
 
     // Tag exists in git
     const tags = sh("git", ["tag", "--list"], scratch).stdout;

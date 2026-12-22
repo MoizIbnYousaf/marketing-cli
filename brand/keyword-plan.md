@@ -14,6 +14,6 @@
 ## Content pillars
 1. Install / first 30 minutes
 2. Brand memory compounding
-3. `/cmo` orchestration stories
-4. Exa + AXI tool routing
+3. `/cmo` orchestration across multi-host agents
+4. OpenSEO, Exa, Postiz, and `mktg tool` workflows
 5. Launch playbooks (Show HN, directories)

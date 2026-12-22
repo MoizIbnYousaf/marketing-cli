@@ -60,7 +60,7 @@ describe("brand/visual-style.md is not a brand file", () => {
     expect(offenders).toEqual([]);
   });
 
-  test("higgsfield skills read creative-kit.md (written by visual-style)", () => {
+  test("higgsfield-generate reads creative-kit.md (written by creative)", () => {
     for (const s of ["higgsfield-generate"]) {
       expect(manifest.skills[s]?.reads).toContain("creative-kit.md");
     }

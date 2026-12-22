@@ -18,7 +18,7 @@ export type IntegrationConfig = {
 export const INTEGRATION_CONFIG: Record<string, IntegrationConfig> = {
   typefully: {
     envVar: "TYPEFULLY_API_KEY",
-    docsUrl: "https://typefully.com/settings/api",
+    docsUrl: "https://typefully.com/settings/integrations",
   },
   resend: {
     envVar: "RESEND_API_KEY",

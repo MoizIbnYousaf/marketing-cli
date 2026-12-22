@@ -259,7 +259,7 @@ Priority: Fill Brand Colors first, then Typography, then Visual Style.
 ## Visual Brand Style
 
 <!-- AGENT INSTRUCTIONS:
-Run /visual-style to build this section. Three modes: Extract (from URL), Build (interview), Reference (mood board).
+Run /creative or /brand-kit-playground to build this section (extract from URL, interview, or mood board).
 This section powers image generation via /image-gen. Without it, images are generic but functional.
 Priority: Fill Primary Aesthetic first, then Lighting + Mood, then Reference Prompts.
 -->
@@ -351,12 +351,20 @@ const getTemplateHashes = (): Record<BrandFile, string> => {
   return hashes;
 };
 
+// Legacy SHA-256 digests from prior template versions so existing projects
+// scaffolded before template wording updates are still detected as templates.
+const LEGACY_TEMPLATE_HASHES: Partial<Record<BrandFile, readonly string[]>> = {
+  "creative-kit.md": ["9789b087342bcc4974d8956687e76ec555a9e48533b3bd8382fc217a3753701f"],
+};
+
 // Check if file content matches the template (hasn't been customized)
 export const isTemplateContent = (file: BrandFile, content: string): boolean => {
   const hashes = getTemplateHashes();
   const hasher = new Bun.CryptoHasher("sha256");
   hasher.update(content);
-  return hasher.digest("hex") === hashes[file];
+  const digest = hasher.digest("hex");
+  if (digest === hashes[file]) return true;
+  return LEGACY_TEMPLATE_HASHES[file]?.includes(digest) ?? false;
 };
 
 const SCHEMA_MD_CONTENT = `# Brand Memory Schema
@@ -366,15 +374,22 @@ const SCHEMA_MD_CONTENT = `# Brand Memory Schema
 | File | Purpose | Required sections | Freshness | Writers |
 |------|---------|-------------------|-----------|---------|
 | voice-profile.md | How the brand sounds | Personality, Vocabulary, Sentence patterns | 30 days | brand-voice |
-| positioning.md | Why the brand is different | Angle, Proof points, Differentiation | 30 days | positioning-angles |
-| audience.md | Who the brand talks to | Personas, Pain points, Watering holes | 30 days | audience-research |
+| positioning.md | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values | 30 days | positioning-angles |
+| audience.md | Who the brand talks to | Archetypes, Primary Persona, Watering Holes | 30 days | audience-research |
 | competitors.md | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | competitive-intel |
-| landscape.md | Market snapshot | Claims, Players, Trends | 90 days | landscape-scan |
+| landscape.md | Market snapshot | Claims, Players, Trends, Claims Blacklist | 14 days (claims) / 90 days (general) | landscape-scan |
 | keyword-plan.md | What people search for | Primary, Secondary, Long-tail | 90 days | keyword-research |
-| creative-kit.md | Visual identity | Colors, Typography, Style anchors | 180 days | visual-style |
-| stack.md | Marketing tools in use | Current tools, Integrations | 180 days | manual |
+| creative-kit.md | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days (mktg brand kit warns > 90d) | brand-kit-playground, creative |
+| stack.md | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual |
 | assets.md | Created assets log | Append-only | never stale | all skills |
 | learnings.md | What worked/didn't | Append-only | never stale | all skills |
+
+## Section Highlights
+
+- **positioning.md**: Include \`## Anti-Positioning\` (3-7 statements of who/what the brand is not), \`## Concrete Differentiators\` (3-5 falsifiable claims), and cost-enforced \`## Brand Values\` (behavior, trade-off cost, evidence).
+- **landscape.md**: Include \`## Claims Blacklist\` (false, stale, or unverifiable claims + what to say instead); enforced as a hard gate before content generation.
+- **audience.md**: Include \`## Archetypes\` H3 cards (\`one_liner\`, \`demographic\`, \`top_pain\`, \`top_desire\`, \`watering_hole\`, \`language_quote\`).
+- **creative-kit.md**: Visual style lives under \`## Visual Brand Style\` (never create \`brand/visual-style.md\`).
 
 ## Progressive Enhancement
 
@@ -383,8 +398,8 @@ const SCHEMA_MD_CONTENT = `# Brand Memory Schema
 | L0 | No brand files | Skills work with zero context. Generic output. |
 | L1 | voice-profile.md | Personality-aligned output |
 | L2 | + positioning + audience | Targeted, differentiated output |
-| L3 | + competitors + landscape | Competitively aware output |
-| L4 | All 10 files populated | Full CMO-grade output |
+| L3 | + competitors + fresh landscape | Competitively aware, blacklist-gated output |
+| L4 | All 10 files populated and fresh | Full CMO-grade output |
 `;
 
 // Scaffold brand/ directory — creates files that don't exist

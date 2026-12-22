@@ -1,10 +1,10 @@
 # /cmo → Studio HTTP API
 
-The studio runs a local Bun server on `http://localhost:3001` (configurable via `STUDIO_PORT`). `/cmo` (running in the user's Claude Code session) drives the dashboard by hitting these endpoints. The dashboard subscribes to `/api/events` (SSE) and re-renders as events stream in.
+The studio runs a local Bun server on `http://localhost:3001` (configurable via `STUDIO_PORT`). `/cmo` (running in the user's agent host session) drives the dashboard by hitting these endpoints. The dashboard subscribes to `/api/events` (SSE) and re-renders as events stream in.
 
-This file is the contract. Every endpoint is JSON-in / JSON-out. Every mutating endpoint accepts `?dryRun=true`. Every input is validated and hardened — control characters, traversal-style paths, oversized bodies, and unsafe JSON keys are rejected at the boundary.
+**Live contract:** `GET /api/schema` (backed by `ROUTE_SCHEMA` in `studio/server.ts`) is the authoritative machine-readable route contract; this document covers the core `/cmo` endpoints and indexes all additional live routes in Section 11. Every endpoint is JSON-in / JSON-out. Every mutating endpoint accepts `?dryRun=true`. Every input is validated and hardened: control characters, traversal-style paths, oversized bodies, and unsafe JSON keys are rejected at the boundary.
 
-> **Discovery:** `GET /api/schema` returns a machine-readable list of every route, its method, params, and body shape. Use it when writing new tooling instead of hard-coding paths.
+> **Discovery:** `GET /api/schema` returns the live list of all routes, methods, params, and body shapes (`GET /api/schema?route=/api/...` for one route). Use it instead of hard-coding paths.
 
 ---
 
@@ -700,22 +700,84 @@ A typical /cmo turn that runs a skill and updates the dashboard:
 4. POST /api/activity/log     {"kind":"skill-run","skill":"landscape-scan","summary":"Done — 18 sources, 5 new claims","filesChanged":["brand/landscape.md"]}
 5. POST /api/opportunities/push {"skill":"competitor-alternatives","reason":"You now have a fresh landscape — write 3 'X vs Y' pages","priority":75}
 6. POST /api/navigate         {"tab":"signals"}
-7. POST /api/toast            {"level":"success","message":"Launch creative is ready in Content"}
+7. POST /api/toast            {"level":"success","message":"Launch creative is ready in Signals"}
 ```
 
 Each call is fire-and-forget. The dashboard sees them in real time.
 
 ---
 
-## Section 10 — Input hardening (the agent is not a trusted operator)
+## Section 10: Input hardening (the agent is not a trusted operator)
 
 Every endpoint runs inputs through `lib/validators.ts`:
 
-- **`rejectControlChars`** — rejects `\x00-\x08`, `\x0B`, `\x0C`, `\x0E-\x1F`, `\x7F`, `\x80-\x9F` in any user-provided string field
-- **`validateResourceId`** — skill / adapter / catalog names must match `[a-z0-9][a-z0-9._-]*`, ≤128 chars
-- **`sandboxPath`** — `file` fields under `/api/brand/note` resolve relative to project root and reject traversal + symlinks
-- **`detectDoubleEncoding`** — paths/IDs reject double-percent-encoded payloads
-- **`parseJsonInput`** — JSON bodies capped at 64 KB, prototype-pollution keys (`__proto__`, `constructor`) rejected
-- **`?dryRun=true`** — supported on every mutating endpoint; returns `{ok:true, dryRun:true}` without writing
+- **`rejectControlChars`**: rejects `\x00-\x08`, `\x0B`, `\x0C`, `\x0E-\x1F`, `\x7F`, `\x80-\x9F` in any user-provided string field
+- **`validateResourceId`**: skill / adapter / catalog names must match `[a-z0-9][a-z0-9._-]*`, <=128 chars
+- **`sandboxPath`**: `file` fields under `/api/brand/note` resolve relative to project root and reject traversal + symlinks
+- **`detectDoubleEncoding`**: paths/IDs reject double-percent-encoded payloads
+- **`parseJsonInput`**: JSON bodies capped at 64 KB, prototype-pollution keys (`__proto__`, `constructor`) rejected
+- **`?dryRun=true`**: supported on every mutating endpoint; returns `{ok:true, dryRun:true}` without writing
 
 If you hit `400 Bad Request`, the body explains exactly which field tripped which rule.
+
+---
+
+## Section 11: Additional Live `ROUTE_SCHEMA` Endpoints
+
+In addition to the core endpoints detailed above, `studio/server.ts` registers the following 31 live endpoints (query `GET /api/schema?route=<path>` for full params, request bodies, and error codes):
+
+### Project, Init & Skills
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/project/current` | Active local marketing project identity, launch context, and health |
+| `POST` | `/api/init` | Initialize mktg project (`mktg init`) |
+| `GET` | `/api/skills/:name` | Single skill detail |
+
+### Pulse Snapshot & Cards
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/pulse/snapshot` | Coalesced Pulse snapshot: funnel + brand health + actions + activity + media + publish |
+| `GET` | `/api/pulse/what-changed` | Recent brand file changes |
+| `GET` | `/api/pulse/spike-stack` | Spike signal stack |
+| `GET` | `/api/pulse/fresh-intel` | Fresh intelligence from signals |
+| `GET` | `/api/pulse/social-highlights` | Social performance highlights |
+| `GET` | `/api/pulse/archetype-cards` | Audience archetype cards |
+| `GET` | `/api/pulse/live-proof` | Live social proof feed |
+
+### Trends & Signals Actions
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/trends/hot-context` | Hot market context (`brand/landscape.md` + `brand/competitors.md`) |
+| `GET` | `/api/trends/feed` | Trends feed |
+| `GET` | `/api/signals/:id` | Get signal by id |
+| `GET` | `/api/signals/baseline` | Metric baselines |
+| `POST` | `/api/signals/dismiss` | Dismiss a signal |
+| `POST` | `/api/signals/approve` | Approve a signal |
+| `POST` | `/api/signals/flag` | Flag a signal with reason |
+
+### Assets & CMO Content Workspace
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/assets/file` | Serve a project-local asset file for studio previews |
+| `GET` | `/api/cmo/content/manifest` | Rebuildable local content manifest from markdown, media files, and `.cmo/content.meta.json` |
+| `GET` | `/api/cmo/content/file` | Read a project-local markdown/text artifact for source editing |
+| `PUT` | `/api/cmo/content/file` | Write a project-local markdown/text artifact with optional mtime conflict detection |
+| `GET` | `/api/cmo/content/media` | Serve project-local media with HTTP Range support for video preview/seek |
+| `GET` | `/api/cmo/content/events/stream` | SSE stream for `content-file-changed` manifest invalidation |
+| `PATCH` | `/api/cmo/content/meta` | Patch `.cmo/content.meta.json` asset/group metadata |
+| `POST` | `/api/cmo/content/reindex` | Rebuild and return the content manifest |
+
+### Publish, Catalogs & SEO
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/publish/postiz/diagnostics` | Postiz self-host/hosted connection diagnostics |
+| `GET` | `/api/publish/native/account` | Local `mktg-native` workspace account and API key summary |
+| `POST` | `/api/publish/native/providers` | Create or update a local `mktg-native` provider |
+| `GET` | `/api/catalog/info/:name` | Catalog detail by name |
+| `GET` | `/api/catalog/status` | Catalog health status |
+| `GET` | `/api/seo/status` | OpenSEO readiness snapshot: catalog config, project binding, `.seo` inventory, keyword-plan state, named readiness, app URL |

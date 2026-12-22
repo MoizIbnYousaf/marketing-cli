@@ -45,7 +45,7 @@ Route by layer; run `mktg route "<ask>" --json` for deterministic fallback or `m
 | Content | `direct-response-copy`, `seo-content`, `lead-magnet`, `newsletter`, `email-sequences`, `content-atomizer` |
 | SEO | `seo-audit`, `ai-seo`, `seo-machine`, `off-page-seo`, `openseo`, `competitor-alternatives` |
 | Creative | `creative`, `brand-kit-playground`, `image-gen`, `higgsfield-generate`, `video-content`, `remotion-video`, `text-to-speech`, `frontend-slides` |
-| Growth & Conversion | `page-cro`, `conversion-flow-cro`, `conversion-tracking`, `churn-prevention`, `referral-program`, `free-tool-strategy`, `reverse-engineer-marketing` |
+| Growth & Conversion | `page-cro`, `conversion-flow-cro`, `conversion-tracking`, `churn-prevention`, `referral-program`, `free-tool-strategy`, `reverse-engineer-marketing`, `lead-generation` |
 | Paid & Distribution | `ads`, `social-campaign`, `startup-launcher`, `postiz`, `typefully`, `send-email` |
 
 Quick command hooks: `mktg context --json`, `mktg doctor --fix`, `mktg compete scan --json`, `mktg publish --json`, `mktg seo status --json`, `mktg studio --dry-run --json`, `mktg lint copy`, `mktg schema --json`.

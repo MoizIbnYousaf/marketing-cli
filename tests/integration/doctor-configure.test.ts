@@ -49,7 +49,7 @@ describe("--configure <integration>", () => {
     expect(data.integration).toBe("typefully");
     expect(data.envVar).toBe("TYPEFULLY_API_KEY");
     expect(typeof data.configured).toBe("boolean");
-    expect(data.docsUrl).toBe("https://typefully.com/settings/api");
+    expect(data.docsUrl).toBe("https://typefully.com/settings/integrations");
     expect(data.exportCommand).toBe("export TYPEFULLY_API_KEY=<your-api-key>");
   });
 

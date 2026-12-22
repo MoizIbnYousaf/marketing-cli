@@ -1,6 +1,6 @@
 // Routing regression: natural sentences must reach the skill /cmo's SKILL.md
 // documents. Guards trigger-coverage scoring (skill-router.ts) and the
-// manifest trigger fixes (firecrawl vs exa-search, Product Hunt, landing page).
+// manifest trigger fixes (Product Hunt, landing page, SEO, and competitive research).
 
 import { describe, test, expect } from "bun:test";
 import { readFileSync } from "node:fs";

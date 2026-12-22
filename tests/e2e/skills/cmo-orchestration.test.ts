@@ -116,15 +116,15 @@ describe("E2E: routing table in cmo/SKILL.md routes the three input shapes corre
     expect(cmo).toMatch(/\|\s*`copywriting`\s*\|\s*`direct-response-copy`\s*\|/);
   });
 
-  test("Higgsfield trio is fully wired post-Wave-A: routing table + Marketing Studio + Soul + product photoshoot disambiguation", async () => {
+  test("higgsfield-generate is wired post-Wave-A in routing table and disambiguation", async () => {
     const cmo = await Bun.file(cmoPath).text();
-    // Wave A reconciled the inline-vs-route guardrail; Higgsfield trio appears
-    // in routing table (line ~158-160) and disambiguation (line ~234-238).
+    // Wave A reconciled the inline-vs-route guardrail; higgsfield-generate
+    // appears in the routing table and disambiguation.
     expect(cmo).toContain("`higgsfield-generate`");
     // consolidated into higgsfield-generate in v0.8.0
   });
 
-  test("Exa quintet is fully wired: routing table + disambiguation", async () => {
+  test("Exa-backed research skills are wired: routing table + disambiguation", async () => {
     const cmo = await Bun.file(cmoPath).text();
     for (const skill of [
       "competitive-intel",
@@ -132,7 +132,7 @@ describe("E2E: routing table in cmo/SKILL.md routes the three input shapes corre
     ]) {
       expect(cmo).toContain("`" + skill + "`");
     }
-    // Disambiguation: open-ended search routes to exa-search, not firecrawl.
+    // Disambiguation: open-ended web/company search routes to competitive-intel; leads to lead-generation.
     expect(cmo).toMatch(/"search the web for X"[\s\S]*?`competitive-intel`/);
     expect(cmo).toMatch(/"generate leads"[\s\S]*?`lead-generation`/);
     expect(cmo).toMatch(/"research this company"[\s\S]*?`competitive-intel`/);

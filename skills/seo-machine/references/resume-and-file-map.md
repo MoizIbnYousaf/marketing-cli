@@ -70,8 +70,8 @@ Open a PR only if the user has expressed they want that cadence. Otherwise let t
 | File | Purpose |
 |---|---|
 | `references/methodology.md` | Why-this-works theory + lessons from real phases |
-| `references/exa-recipes.md` | 7 Exa-native research recipes (replaces the old Ahrefs cookbook). Ahrefs appendix at the bottom for paid-precision escalation. |
-| `references/api-stack-recipes.md` | Cross-API compound recipes — pain-point mining, OSS competitor teardown, outreach prospect discovery, newcomer surveillance. Uses Exa + Firecrawl + gh + mktg-x + DeepWiki + last30days. |
+| `references/exa-recipes.md` | 7 Exa-native research recipes (qualitative fallback alongside OpenSEO). Optional Ahrefs appendix at the bottom. |
+| `references/api-stack-recipes.md` | Cross-API compound recipes: pain-point mining, OSS competitor teardown, outreach prospect discovery, newcomer surveillance. Uses OpenSEO + Exa + gh + DeepWiki. |
 | `references/manual-research.md` | L0 fallback when no MCP available |
 | `references/patterns/alternatives.md` | Pattern A spec, data shape, quality bar, example |
 | `references/patterns/use-case.md` | Pattern B+C spec |
@@ -83,10 +83,10 @@ Open a PR only if the user has expressed they want that cadence. Otherwise let t
 | `references/stacks/astro.md` | Astro content-collection adapter |
 | `references/stacks/markdown-fallback.md` | Universal markdown output format |
 | `references/technical-audit.md` | Phase 0 recipes (sitemap, robots, meta, schema) |
-| `references/striking-distance.md` | GSC pos 5–20 audit + boost recipe |
-| `references/off-page.md` | Backlink checklist + Ahrefs referring-domains research |
+| `references/striking-distance.md` | GSC pos 5-20 audit + boost recipe |
+| `references/off-page.md` | Backlink checklist + OpenSEO/Exa referring-domains research |
 | `references/quality-bars.md` | Verification spec per pattern |
-| `scripts/word_count.py` | Strip markup → word count |
+| `scripts/word_count.py` | Strip markup -> word count |
 | `scripts/link_audit.py` | Verify internal-link minimums per page |
 | `scripts/tech_audit.py` | Sitemap.xml + robots.txt + meta-tag scanner |
 | `assets/roadmap-template.md` | `docs/seo-machine.md` skeleton |
@@ -97,15 +97,15 @@ Open a PR only if the user has expressed they want that cadence. Otherwise let t
 
 ## Outputs
 
-The skill writes to **project paths**, not `brand/`. This is why `writes:` in `skills-manifest.json` is `[]` — the manifest declares only `brand/*.md` writes, and seo-machine's outputs live in the user's repo, not in brand memory.
+The skill writes to **project paths**, not `brand/`. This is why `writes:` in `skills-manifest.json` is `[]`: the manifest declares only `brand/*.md` writes, and seo-machine's outputs live in the user's repo, not in brand memory.
 
 | Output | Mode | Purpose |
 |---|---|---|
-| `docs/seo-machine.md` | Initialize (write), Resume (update phase row) | Persistent sprint roadmap — Phase Status Tracker + Reference Data + Keyword Research Appendix. Single source of truth across sessions. |
+| `docs/seo-machine.md` | Initialize (write), Resume (update phase row) | Persistent sprint roadmap: Phase Status Tracker + Reference Data + Keyword Research Appendix. Single source of truth across sessions. |
 | `.seo/brand.md` | Initialize | Product context derived from repo + user answers (one-liner, persona, competitors, voice tags, anti-positioning). |
 | `.seo/link-inventory.md` | Initialize (create), Resume (append per phase) | Every internal-link target the skill can use. Each phase appends new pages. |
-| `.seo/keyword-research.json` | Initialize | Cached raw output from Ahrefs / Exa / manual research. Read by every phase, refreshed every 30 days. |
+| `.seo/keyword-research.json` | Initialize | Cached raw output from OpenSEO / Exa / manual research. Read by every phase, refreshed every 30 days. |
 | `.seo/config.json` | Initialize | Stack info, research backend choice, project IDs. Persists machine-readable state. |
 | Phase-specific page files | Resume (per phase) | Stack-native page files (e.g. `app/controllers/marketing_controller.rb` + `app/frontend/pages/Alternatives/Show.tsx` for Rails+Inertia; `app/[pattern]/[slug]/page.tsx` for Next.js App Router; etc.). Paths follow `references/stacks/<framework>.md`. |
 
-This follows the **Long-Arc Sprint Persistence Pattern** documented in `AGENTS.md` — `docs/seo-machine.md` is the canonical doc that survives session interruption.
+This follows the **Long-Arc Sprint Persistence Pattern** documented in `AGENTS.md`: `docs/seo-machine.md` is the canonical doc that survives session interruption.

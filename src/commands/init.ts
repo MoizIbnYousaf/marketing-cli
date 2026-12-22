@@ -12,7 +12,6 @@ import { validatePublicUrl, fetchWithSizeCap } from "../core/url-validation";
 import { isTTY, writeStderr, green, bold, dim, yellow } from "../core/output";
 import { handler as doctorHandler } from "./doctor";
 import { toolInstallHint } from "../core/tool-registry";
-import { GITHUB_REPO_BLOB_MAIN } from "../constants";
 import { mkdir } from "node:fs/promises";
 
 export const schema: CommandSchema = {
@@ -442,13 +441,15 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     const brandChecks = checks.filter((c: any) => c.name.startsWith("brand-"));
 
     const INTEGRATION_DOCS: Record<string, string> = {
-      TYPEFULLY_API_KEY: "https://typefully.com/settings/api",
+      TYPEFULLY_API_KEY: "https://typefully.com/settings/integrations",
       RESEND_API_KEY: "https://resend.com/api-keys",
-      RESEND_WEBHOOK_SECRET: "https://resend.com/webhooks",
       GEMINI_API_KEY: "https://aistudio.google.com/apikey",
-      FIRECRAWL_API_KEY: "https://firecrawl.dev",
-      MKTG_X_AUTH_TOKEN: `${GITHUB_REPO_BLOB_MAIN}/skills/mktg-x/SKILL.md`,
-      MKTG_X_CT0: `${GITHUB_REPO_BLOB_MAIN}/skills/mktg-x/SKILL.md`,
+      EXA_API_KEY: "https://dashboard.exa.ai/api-keys",
+      POSTIZ_API_KEY: "https://docs.postiz.com/public-api",
+      POSTIZ_API_BASE: "https://docs.postiz.com/public-api",
+      OPENSEO_API_KEY: "https://app.openseo.so",
+      OPENSEO_MCP_URL: "https://app.openseo.so/mcp",
+      ELEVENLABS_API_KEY: "https://elevenlabs.io/app/settings/api-keys",
     };
 
     const configuredIntegrations = integrationChecks

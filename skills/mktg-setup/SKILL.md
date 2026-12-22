@@ -193,7 +193,7 @@ test -d brand || mkdir -p brand
 
 **SEO backend handoff (before spawning agents):** run `mktg seo status --json --fields readiness,catalog.endpointError,project`. OpenSEO is the default SEO data plane (measured KD, volume, SERP, backlinks, GSC).
 
-- Any `*_ready` state → tell the user: "OpenSEO is configured. After foundation, I'll verify it with the free `whoami` tool and link a project (`mktg seo link-project`) so keyword research can use measured metrics." After the foundation chain, if `.seo/openseo.json` is still missing, recommend `/openseo-project-setup` as the first SEO move.
+- Any `*_ready` state -> tell the user: "OpenSEO is configured. After foundation, I'll verify it with the free `whoami` tool and link a project (`mktg seo link-project`) so keyword research can use measured metrics." After the foundation chain, if `.seo/openseo.json` is still missing, recommend `/openseo` (or `mktg seo link-project`) as the first SEO move.
 - `not_configured` → one line only, no blocking: "OpenSEO isn't set up — keyword metrics will be `unknown` until it is. Setup takes a minute: openseo.so → connect the hosted MCP with OAuth, or set OPENSEO_API_KEY for headless use." Never install anything or ask for keys inside the wizard.
 
 Tell the user clearly what's happening next. Tailor the closing line to their Studio choice:
