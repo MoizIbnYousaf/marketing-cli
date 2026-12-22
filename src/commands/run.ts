@@ -30,6 +30,7 @@ export const schema: CommandSchema = {
     { name: "--complete", type: "boolean", required: false, description: "Record a completed run (work actually happened) instead of a load event" },
     { name: "--result", type: "string", required: false, description: "Outcome with --complete: success | partial | failed (default success)" },
     { name: "--writes", type: "string", required: false, description: "Comma-separated files the agent produced (repeatable); each must exist inside the project" },
+    { name: "--with-skill", type: "boolean", required: false, description: "With --complete: also return the SKILL.md text, which a completion leaves out" },
     { name: "--with-context", type: "boolean", required: false, description: "One-shot activation: include non-template brand context selected from the skill's declared reads (or layer matrix)" },
     { name: "--budget", type: "string", required: false, description: "With --with-context: approximate token budget for context files (priority truncation)" },
     { name: "--strict", type: "boolean", required: false, description: "Exit 3 (MISSING_DEPENDENCY) when any prerequisite (skills, brand files, envs, tools, catalogs) is unsatisfied" },
@@ -37,7 +38,7 @@ export const schema: CommandSchema = {
   ],
   output: {
     skill: "string — resolved skill name",
-    content: "string — full SKILL.md content",
+    content: "string | null — full SKILL.md content on a load; null with --complete, unless --with-skill is given",
     prerequisites: "PrerequisiteStatus — prerequisite check results (skills, brandFiles, envs, tools, catalogs)",
     loggedAt: "string | null — ISO timestamp of logged run (null on --dry-run)",
     event: "'loaded' | 'completed' — what was logged: load events never imply work",
@@ -66,7 +67,7 @@ type PriorRunContext = {
 
 type RunResult = {
   readonly skill: string;
-  readonly content: string;
+  readonly content: string | null;
   readonly prerequisites: PrerequisiteStatus;
   readonly loggedAt: string | null;
   readonly event: "loaded" | "completed";
@@ -284,7 +285,8 @@ export const handler: CommandHandler<RunResult> = async (args, flags) => {
 
   const result: RunResult = {
     skill: resolved.name,
-    content,
+    // The agent has just done the work: sending 10 to 16 KB again tells it nothing.
+    content: wantComplete && !args.includes("--with-skill") ? null : content,
     prerequisites,
     loggedAt: flags.dryRun ? null : now,
     event,

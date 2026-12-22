@@ -107,6 +107,23 @@ describe("mktg run", () => {
     expect(record.writes).toEqual(["marketing/content/x.md"]);
   });
 
+  test("--complete leaves the skill text out; --with-skill asks for it", async () => {
+    const load = JSON.parse((await run(["run", "brand-voice", "--json", "--cwd", tmpDir])).stdout);
+    expect(load.content.length).toBeGreaterThan(1000);
+
+    const done = await run(["run", "brand-voice", "--complete", "--json", "--cwd", tmpDir]);
+    expect(done.exitCode).toBe(0);
+    expect(JSON.parse(done.stdout).content).toBeNull();
+    expect(done.stdout.length).toBeLessThan(2000);
+
+    const asked = await run(["run", "brand-voice", "--complete", "--with-skill", "--json", "--cwd", tmpDir]);
+    expect(JSON.parse(asked.stdout).content).toBe(load.content);
+
+    const schema = JSON.parse((await run(["schema", "run", "--json"])).stdout);
+    expect(schema.output.content).toContain("null with --complete");
+    expect(schema.flags.map((f: { name: string }) => f.name)).toContain("--with-skill");
+  });
+
   test("--complete with a missing write path exits 2 with fix guidance (no silent success)", async () => {
     const { stdout, exitCode } = await run([
       "run", "brand-voice", "--complete", "--writes", "marketing/content/ghost.md", "--json", "--cwd", tmpDir,
