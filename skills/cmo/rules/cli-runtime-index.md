@@ -40,7 +40,6 @@ mktg schema --json --fields commands.name,commands.flags,commands.subcommands
 | `transcribe` | Audio/video -> transcript (`yt-dlp` + `ffmpeg` + `whisper-cli`). |
 | `tool` | Inspect/run integrated helper tools (`mktg tool --list`). |
 | `studio` | Launch/preview local Studio dashboard (`--dry-run --intent cmo`). |
-| `dashboard` | JSON command-center contracts (`snapshot`, `plan`, `outputs`, `publish`, `system`, `compete`). |
 | `verify` / `ship-check` | Verification suites and release go/no-go verdict (`block` = exit 4). |
 | `cmo` / `update` / `release` / `setup` | Headless `/cmo`, package/skill refresh (`--check`, `--upgrade`), release, SessionStart hook. |
 

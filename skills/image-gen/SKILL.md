@@ -25,13 +25,13 @@ allowed-tools:
   - Bash(python3 *)
 ---
 
-# /image-gen — On-Brand Image Generation
+# /image-gen: On-Brand Image Generation
 
 > **Real-UI Rule:** Never generate fake product UI screenshots with image-gen models. Capture real product screenshots or build deterministic code-rendered UI mockups instead. Preserve exact logos and real UI pixels.
 
 Describe what you need. Get an image that looks like your brand made it.
 
-This skill reads your visual brand identity from `brand/creative-kit.md`, crafts a narrative prompt that bakes in your style constraints, and generates the image via Gemini API. No brand style defined yet? It still works — just at a lower enhancement level. Run `/visual-style` first for the best results.
+This skill reads your visual brand identity from `brand/creative-kit.md`, crafts a narrative prompt that bakes in your style constraints, and generates the image via Gemini API. No brand style defined yet? It still works, just at a lower enhancement level. Run `/creative` first for the best results.
 
 ---
 
@@ -263,7 +263,6 @@ If `brand/landscape.md` exists, check the Claims Blacklist before generating:
 
 ## Related Skills
 
-- **/visual-style** — builds the Visual Brand Style section this skill reads
-- **/creative** — produces multi-mode creative briefs (not pixels). Route here for ad concepts and video scripts
-- **/creative** — creative concepts, visual direction, and HTML review sheets for social graphics and ads
-- **/app-store-screenshots** — specialized screenshot generator for App Store listings
+- **/creative**: defines the Visual Brand Style in `brand/creative-kit.md`, plus multi-mode creative briefs, ad concepts, and HTML review sheets
+- **/brand-kit-playground**: renders `brand/creative-kit.md` as an interactive HTML brand workbench
+- **/higgsfield-generate**: multi-mode AI image/video generation and Marketing Studio ads via Higgsfield

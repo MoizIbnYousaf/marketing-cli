@@ -15,6 +15,6 @@
 - Avoid: synergy, leverage, disrupt, 10x your, unlock growth, revolutionary
 
 ## Example lines
-- "Install one CLI. Your agent gets 64 skills, 6 research agents, and brand memory that compounds."
+- "Install one CLI. Your agent gets 51 skills, 7 research and review agents, and brand memory that compounds."
 - "CLI for the agent. Studio for the human."
-- "Skills work at zero context. Brand memory makes them sharper — never a gate."
+- "Skills work at zero context. Brand memory makes them sharper, never a gate."

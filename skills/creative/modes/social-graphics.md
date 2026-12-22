@@ -33,4 +33,4 @@ Design platform-native static graphics, quote cards, announcements, and carousel
 - [ ] Legible when zoomed down to phone width (~390px).
 - [ ] Brand colors, real fonts, and exact logo clear space from `brand/creative-kit.md`.
 - [ ] Zero clipped descenders, broken glyphs, or AI-garbled text.
-- [ ] Claims checked against `brand/claims.md` / `mktg brand claims`.
+- [ ] Claims checked against `brand/landscape.md` (`## Claims Blacklist`) / `mktg brand claims`.

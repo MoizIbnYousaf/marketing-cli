@@ -110,7 +110,7 @@ export const BRAND_FILE_SPEC: Record<
     label: "Creative kit",
     description: "Visual identity -- colors, typography, style anchors.",
     freshnessDays: 60,
-    writer: "visual-style",
+    writer: "creative",
     order: 7,
   },
   "stack.md": {

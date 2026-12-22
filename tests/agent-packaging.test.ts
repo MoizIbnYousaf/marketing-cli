@@ -14,26 +14,33 @@ const readJson = async <T>(path: string): Promise<T> =>
 
 describe("agent packaging surfaces", () => {
   test("ships plugin metadata and agent docs in npm package files", () => {
+    expect(pkg.files).toContain("plugin.json");
+    expect(pkg.files).toContain(".antigravity-plugin");
     expect(pkg.files).toContain(".claude-plugin");
     expect(pkg.files).toContain(".codex-plugin");
+    expect(pkg.files).toContain(".cursor-plugin");
+    expect(pkg.files).toContain(".omp-plugin");
+    expect(pkg.files).toContain(".kimi-plugin");
+    expect(pkg.files).toContain(".grok-plugin");
+    expect(pkg.files).toContain(".devin-plugin");
     expect(pkg.files).toContain("gemini-extension.json");
     expect(pkg.files).toContain("skills");
     expect(pkg.files).toContain("agents");
   });
 
   test("plugin metadata files exist", () => {
-    expect(existsSync(join(root, ".claude-plugin", "plugin.json"))).toBe(true);
-    expect(existsSync(join(root, ".claude-plugin", "marketplace.json"))).toBe(true);
-    expect(existsSync(join(root, ".codex-plugin", "plugin.json"))).toBe(true);
-    expect(existsSync(join(root, "gemini-extension.json"))).toBe(true);
+    for (const spec of MANIFEST_SPECS) {
+      expect(existsSync(join(root, spec.relativePath)), spec.relativePath).toBe(true);
+    }
     expect(existsSync(join(root, "skills", "README.md"))).toBe(true);
     expect(existsSync(join(root, "agents", "README.md"))).toBe(true);
   });
 
   test("agent plugin versions match package version", async () => {
-    // Reads through the same shared registry that `mktg release` writes
-    // through, so adding a fifth plugin host (e.g., a future Cursor manifest)
-    // is one MANIFEST_SPECS append, not a divergent edit in two surfaces.
+    // Reads through the same shared registry (11 versioned host manifests)
+    // that `mktg release` writes through, matching scripts/derive-counts.cjs,
+    // so adding a new host manifest is a single MANIFEST_SPECS append.
+    expect(MANIFEST_SPECS.length).toBe(11);
     const versions = await readManifestVersions(root);
     for (const spec of MANIFEST_SPECS) {
       const v = versions.get(spec.relativePath);

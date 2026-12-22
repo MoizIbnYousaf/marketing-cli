@@ -77,7 +77,7 @@ export function SeoReadinessCard() {
         </div>
       ) : (
         <p className="text-[11px] text-muted-foreground">
-          No project linked yet. Run <code className="text-foreground">/openseo-project-setup</code> or{" "}
+          No project linked yet. Run <code className="text-foreground">/openseo</code> or{" "}
           <code className="text-foreground">mktg seo link-project</code>
           {data.catalog.missingEnvs.length > 0 ? ` · missing ${data.catalog.missingEnvs.join(", ")}` : ""}
         </p>

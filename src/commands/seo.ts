@@ -246,7 +246,7 @@ const linkSchema: CommandSchema = {
 
 const syncSchema: CommandSchema = {
   name: "sync-keywords",
-  description: "Merge .seo/keywords-sync.json (produced by openseo-keyword-research from OpenSEO saved keywords) into brand/keyword-plan.md as an atomic 'OpenSEO Sync' section. --dry-run previews; --confirm writes",
+  description: "Merge .seo/keywords-sync.json (produced by /openseo or /keyword-research from OpenSEO saved keywords) into brand/keyword-plan.md as an atomic 'OpenSEO Sync' section. --dry-run previews; --confirm writes",
   flags: [
     { name: "--confirm", type: "boolean", required: false, description: "Required to write into brand/keyword-plan.md" },
   ],
@@ -453,7 +453,7 @@ const handleSyncKeywords = async (flags: { cwd: string; dryRun: boolean; confirm
   const file = Bun.file(syncPath(flags.cwd));
   if (!(await file.exists())) {
     return notFound(".seo/keywords-sync.json", [
-      "Run /openseo-keyword-research to produce a sync payload from OpenSEO saved keywords",
+      "Run /openseo or /keyword-research to produce a sync payload from OpenSEO saved keywords",
       'Or create the file manually: {"version":1,"syncedAt":"<iso>","keywords":[{"keyword":"..."}]}',
     ]);
   }
@@ -476,8 +476,8 @@ const handleSyncKeywords = async (flags: { cwd: string; dryRun: boolean; confirm
   }
   const existing = await planFile.text();
   if (isTemplateContent("keyword-plan.md", existing)) {
-    return invalidArgs("brand/keyword-plan.md is still template content — refusing to merge into a template", [
-      "Run /keyword-research or /openseo-keyword-research to populate the plan first",
+    return invalidArgs("brand/keyword-plan.md is still template content - refusing to merge into a template", [
+      "Run /keyword-research or /openseo to populate the plan first",
     ]);
   }
 

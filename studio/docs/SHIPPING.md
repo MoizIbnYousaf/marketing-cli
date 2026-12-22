@@ -23,11 +23,13 @@ bun --cwd studio run start:studio:open     # same, plus open the dashboard
 
 ## What the launcher does, in order
 
-1. **Parses flags.** `--help` prints usage; `--open` opens the dashboard URL
-   in the default browser after boot. `MKTG_STUDIO_OPEN=true` is the env-var
-   equivalent.
+1. **Parses flags.** `--help` prints usage; `--version` prints `mktg-studio <version>`.
+   The launcher **auto-opens the dashboard URL in your default browser by default**
+   after boot. Pass `--no-open` (or set `MKTG_STUDIO_OPEN=false`) to suppress
+   auto-open in headless/CI sessions; `--open` overrides `MKTG_STUDIO_OPEN=false`.
+   Also supports `--intent cmo`, `--session <id>`, and `--browser <name>` (`MKTG_STUDIO_BROWSER` / `BROWSER`).
 2. **Loads `.env.local`.** Plain `KEY=VALUE` (single- and double-quoted values
-   supported, `#` comments skipped). Shell env always wins — the file only
+   supported, `#` comments skipped). Shell env always wins; the file only
    fills in what the shell didn't set. The project's file goes through the
    CLI's key rule (`src/core/env-local.ts`): process-control keys and Studio's
    own control keys (`MKTG_STUDIO_AUTH`, `MKTG_STUDIO_TOKEN*`,
@@ -52,11 +54,11 @@ bun --cwd studio run start:studio:open     # same, plus open the dashboard
 
 Highest first:
 
-1. Actual process env (e.g. `STUDIO_PORT=4000 bun run start:studio`)
-2. `.env.local` in the repo root
+1. Actual process env (e.g. `STUDIO_PORT=4000 bun run --cwd studio start:studio`)
+2. `.env.local` in the repo root (filtered by `src/core/env-local.ts`)
 3. Hardcoded defaults baked into `bin/mktg-studio.ts`
 
-There is no `.env` fallback — we deliberately keep `.env.local` as the only
+There is no `.env` fallback; we deliberately keep `.env.local` as the only
 file the launcher reads, to match Next.js' own precedence.
 
 ## Port conflict handling
@@ -75,7 +77,7 @@ DASHBOARD_PORT=4000
 
 ## Daemonizing (v2 territory)
 
-Today `mktg-studio` is a foreground process — start it in a terminal and
+Today `mktg-studio` is a foreground process: start it in a terminal and
 leave the terminal open. For a v2 `--detach` flag we'd:
 
 - `Bun.spawn` the launcher itself with `stdio: "ignore"` and `detached: true`
@@ -83,7 +85,7 @@ leave the terminal open. For a v2 `--detach` flag we'd:
 - Add `mktg-studio stop` that reads the pid file and sends SIGINT
 - Redirect output to `~/.mktg-studio/logs/mktg-studio.log`
 
-Not built yet — `tmux new -s mktg-studio 'bun run start:studio'` is the
+Not built yet; `tmux new -s mktg-studio 'bun run --cwd studio start:studio --no-open'` is the
 current workaround.
 
 ## Log format
@@ -91,19 +93,19 @@ current workaround.
 - Dashboard output is Next.js' default (pretty printed).
 - Server output is whatever `server.ts` emits today (plain prints) +
   structured JSON lines from `lib/logger.ts::logAccess`, written to stderr.
-  The shape is `{ts, method, path, status, ms, ip?, ua?}` — one line
+  The shape is `{ts, method, path, status, ms, ip?, ua?}`: one line
   per request, JSON-parseable with `jq`.
 
-Tail the launcher with `bun run start:studio | jq -R 'fromjson? // .'` to
+Tail the launcher with `bun run --cwd studio start:studio | jq -R 'fromjson? // .'` to
 pretty-print JSON lines alongside regular prints.
 
 ## Health check endpoints
 
-- `GET http://localhost:3001/api/health` — cheap liveness probe. `{"ok": true, ...}`.
-- `GET http://localhost:3001/api/schema` — the full route list.
-- `GET http://localhost:3001/api/help` — the agent cheat-sheet.
+- `GET http://localhost:3001/api/health`: cheap liveness probe. `{"ok": true, ...}`.
+- `GET http://localhost:3001/api/schema`: the full route list.
+- `GET http://localhost:3001/api/help`: the agent cheat-sheet.
 
-A reverse proxy or init system probe can use `/api/health` as readiness — it
+A reverse proxy or init system probe can use `/api/health` as readiness; it
 touches only the globalEmitter, not SQLite or the postiz API.
 
 ## Graceful shutdown
@@ -115,10 +117,10 @@ touches only the globalEmitter, not SQLite or the postiz API.
 
 ## Upstream dependencies
 
-- **mktg CLI** — `npm i -g marketing-cli`. The studio shells out for `mktg
+- **mktg CLI**: `npm i -g marketing-cli`. The studio shells out for `mktg
   publish`, `mktg status`, `mktg schema`, etc. Not required to boot but
   required for most mutations to actually do anything.
-- **Postiz** — `api.postiz.com` or self-hosted. AGPL firewall: we talk to
+- **Postiz**: `api.postiz.com` or self-hosted. AGPL firewall: we talk to
   it via HTTP only, never import `@postiz/*`.
-- **Claude Code** — `/cmo` lives here. The studio never calls the Anthropic
+- **Agent host (`/cmo`)**: Claude Code, Codex, Cursor, Antigravity, etc. The studio never calls the Anthropic
   API directly; it waits for `/cmo` to call back via `/api/activity/log` etc.

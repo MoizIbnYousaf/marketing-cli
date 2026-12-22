@@ -325,7 +325,7 @@ try {
   const optionalDeps = [
     {
       pkg: "@higgsfield/cli",
-      purpose: "AI image + video generation (powers higgsfield-generate / soul-id skills)",
+      purpose: "AI image + video generation (powers the higgsfield-generate skill)",
     },
   ];
 

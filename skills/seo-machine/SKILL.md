@@ -65,7 +65,7 @@ Striking-distance boosts (pages already ranking pos 5–20 in GSC) jump the queu
 
 ## Backend Selection
 
-Validate KD/competition with OpenSEO `get_keyword_metrics` / `get_serp_results` before generating pages; consume `openseo-keyword-clustering` outputs when present. Qualitative research uses Exa-stack (or manual) per the shared ordered resolver — record `research_backend` in `.seo/config.json`. Full contract: `skills/openseo/references/backend-contract.md`.
+Validate KD/competition with OpenSEO `get_keyword_metrics` / `get_serp_results` before generating pages; consume `openseo` / `brand/keyword-plan.md` cluster outputs when present. Qualitative research uses Exa-stack (or manual) per the shared ordered resolver; record `research_backend` in `.seo/config.json`. Full contract: `skills/openseo/references/backend-contract.md`.
 
 ```
 Brand context loaded:
@@ -125,8 +125,8 @@ Follow `references/exa-recipes.md` — 7 Exa-native recipes that replace the Ahr
 |---|---|---|
 | A. Domain baseline | DR estimate from indexed-page count + brand mentions + GitHub stars (OSS) | Exa `company_research_exa` + `web_search_advanced_exa` + `gh` |
 | B. Competitor reverse-lookup | What competitors rank for | Exa `web_search_advanced_exa` `site:<competitor>` + AI summary |
-| C. Use-case sweep | `/for/` and `/playbooks/` topic discovery | Exa `deep_search_exa` + Firecrawl autocomplete + `/last30days` |
-| D. Comparison volume | Validate demand for `/compare/[a]-vs-[b]` before writing | Exa `web_search_advanced_exa` + Firecrawl SERP scrape |
+| C. Use-case sweep | `/for/` and `/playbooks/` topic discovery | Exa `deep_search_exa` + OpenSEO / web search + 30-day community Exa pass |
+| D. Comparison volume | Validate demand for `/compare/[a]-vs-[b]` before writing | OpenSEO `get_keyword_metrics` / Exa `web_search_advanced_exa` + web search |
 | E. SERP saturation | Replaces Ahrefs KD with SERP-composition-derived signal | Exa search + per-result `company_research_exa` |
 | F. Backlink prospecting | Referring-domain proxy via Exa | Exa search + DR proxy (see `off-page-seo` skill) |
 | G. Content gap | Their indexed keywords − ours, ranked by DR-cap fit | Recipes B + own-site Exa lookup |

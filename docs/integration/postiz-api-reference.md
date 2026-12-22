@@ -1,24 +1,23 @@
-# Postiz API Reference — Raw-Fetch Adapter Spec
+# Postiz API Reference - Raw-Fetch Adapter Spec
 
-**Phase:** A (design artifact)
+**Status:** Implemented in `src/core/publish/postiz/`
 **Owner:** API reviewer
-**For:** the Phase B implementer of `src/commands/publish.ts::publishPostiz`
-**Plan:** internal implementation plan (v2 — revision history at top of file)
-**See also:** `docs/integration/phase0-API reviewer-api-redteam.md` (Phase 0 red-team, findings cited throughout)
-**Upstream pin:** postiz-app `v2.21.6` (released 2026-04-12)
-**Audience:** zero ambiguity. Every TypeScript block is copy-ready. Phase B does not re-derive.
+**Implementation:** `src/core/publish/postiz/` (`adapter.ts`, `client.ts`, `media.ts`, `markers.ts`, `admin.ts`, `types.ts`), dispatched from `src/commands/publish.ts`
+**Plan:** internal implementation plan (v2 - revision history at top of file)
+**Upstream pin:** postiz-app `v2.26.4` (matches `catalogs-manifest.json`)
+**Audience:** zero ambiguity. Every TypeScript block is copy-ready.
 
 ---
 
 ## 0. Scope
 
-This document specifies **exactly** what the `publishPostiz` adapter must
-do at the HTTP layer — no more, no less. It does **not** cover the mktg
-side of things (`item.metadata` shape, CLI flags, dashboards, skill
-triggers) — those live in `src/commands/publish.ts` (postiz adapter).
+This document specifies **exactly** what the Postiz adapter (`src/core/publish/postiz/`) must
+do at the HTTP layer - no more, no less. It does **not** cover the mktg
+CLI dispatch layer (`item.metadata` parsing, CLI flags, skill
+triggers) - those live in `src/commands/publish.ts` and `src/core/publish/types.ts`.
 
-v1 is **draft-only** for post state. Media attachments are supported through
-Postiz's public upload endpoints and then attached to the draft body.
+v1 is **draft-only** for post state (`status: "draft-external"`). Media attachments are supported through
+Postiz's public upload endpoints (`src/core/publish/postiz/media.ts`) and attached to the draft body.
 `type: 'schedule'` and `type: 'now'` are explicitly out of scope and are
 captured in §9 for v2.
 
@@ -29,11 +28,8 @@ adding it to `package.json` in any capacity is a hard prohibition (§8).
 
 ## 1. Endpoints We Use
 
-The adapter calls **two endpoints in v1** and has pre-designed stubs for
-**two more** that become live in v2. Every claim below cites postiz-app
-`main` via `raw.githubusercontent.com` with file:line — verified on
-2026-04-15 during Phase 0 (§3.1 of the red-team) and still valid at
-`v2.21.6`.
+The adapter calls **two required endpoints** (`/integrations`, `/posts`), **two optional media upload endpoints** (`/upload`, `/upload-from-url`, implemented in `src/core/publish/postiz/media.ts`), and has a pre-designed stub for `/find-slot/:id` (v2). Every claim below cites postiz-app
+`main` via `raw.githubusercontent.com` with file:line, aligned with the pinned `v2.26.4` catalog release.
 
 ### 1.1 `GET /public/v1/integrations` — v1, REQUIRED
 
@@ -125,7 +121,7 @@ type, needed when `type: 'schedule'` lands in v2.
 
 ### 1.5 Endpoints we do NOT call
 
-Every other `/public/v1/*` route (`/upload-from-url`, `/posts/:id`,
+Every other `/public/v1/*` route (`/posts/:id`,
 `/is-connected`, `/social/:integration`, `/notifications`, `/generate-video`,
 `/video/function`, `/integrations/:id` DELETE, `/integration-settings/:id`,
 `/posts/:id/missing`, `/posts/:id/status` PUT, `/posts/:id/release-id` PUT,
@@ -137,8 +133,9 @@ this document. §9 lists which ones v2 might touch.
 
 ## 2. Raw-Fetch Helper (`postizFetch`)
 
-Zero dependencies. Native `fetch` only. Drop this directly into
-`src/commands/publish.ts` alongside `publishPostiz`. Target: ~60 LOC
+Zero dependencies. Native `fetch` only. Implemented in
+`src/core/publish/postiz/client.ts` and called by `src/core/publish/postiz/adapter.ts`
+and `src/core/publish/postiz/media.ts`. Target: ~60 LOC
 including typed errors. Uses the project's existing exit-code conventions
 (`ExitCode = 3` for dependency/auth/network, see `src/types.ts:14-21`).
 
@@ -377,19 +374,17 @@ const publishPostiz = async (inp: PublishPostizInput): Promise<AdapterResult> =>
       continue;
     }
 
-    // Success — record in the sent-marker on disk now (atomic), then emit ndjson.
+    // Success - record in the sent-marker on disk now (atomic), then emit ndjson.
     marker = { ...marker, sent: { ...marker.sent, [key]: { postedAt: new Date().toISOString(), providers: providers.slice() } } };
     await persistSentMarker(markerPath, marker);  // a failure is noted in the item's detail; the pending entry stays
-    if (inp.ndjson) writeStderr(JSON.stringify({ type: "postiz-published", data: { item: i, providers } }));
-    results.push({ item: i, status: "published", detail: `draft → ${providers.join(", ")}` });
-    published++;
+    if (inp.ndjson) writeStdout(JSON.stringify({ adapter: "postiz", item: i, status: "draft-external", providers }));
+    results.push({ item: i, status: "draft-external", detail: `draft on postiz -> ${providers.join(", ")}` });
   }
 
   return {
     adapter: "postiz",
     items: inp.items.length,
-    published,
-    failed,
+    ...tallyResults(results),
     errors: results.filter((r) => r.status === "failed").map((r) => r.detail),
     results,
   };
@@ -407,7 +402,7 @@ writes that inline.
 
 The mktg-facing `item.metadata` shape is intentionally narrower than
 postiz's DTO. The adapter builds the full DTO from mktg inputs plus fixed
-defaults (`type: "draft"`, `shortLink: false`, empty `tags`, empty `image`).
+defaults (`type: "draft"`, `shortLink: false`, empty `tags`, and uploaded `image` records when media is attached).
 
 ### 4.1 Input (mktg side)
 
@@ -429,21 +424,22 @@ type PublishItemMetadataForPostiz = {
 const buildCreatePostDraft = (
   content: string,
   resolved: ReadonlyArray<{ provider: string; id: string }>,
+  images: ReadonlyArray<{ id: string; path: string }> = [],
 ): CreatePostDto => ({
-  type: "draft",                            // v1 — skips AllProvidersSettings via ValidateIf
-  shortLink: false,                         // required by DTO — always false in v1 (no link-shortener integration)
-  date: new Date().toISOString(),           // required — ISO 8601, immediate
+  type: "draft",                            // v1 - skips AllProvidersSettings via ValidateIf
+  shortLink: false,                         // required by DTO - always false in v1 (no link-shortener integration)
+  date: new Date().toISOString(),           // required - ISO 8601, immediate
   tags: [],                                 // required array; empty is valid
   posts: resolved.map(({ id }) => ({
     integration: { id },
     value: [
       {
         content,                            // ValidContent validator runs; see §4.3
-        image: [],                          // v1 = no attachments; v2 adds upload flow
-        // id, delay — omitted (both optional per PostContent)
+        image: images.map((img) => ({ id: img.id, path: img.path })), // populated via src/core/publish/postiz/media.ts when attachments are supplied
+        // id, delay - omitted (both optional per PostContent)
       },
     ],
-    // group, settings, type — all omitted for draft
+    // group, settings, type - all omitted for draft
   })),
 });
 
@@ -484,8 +480,8 @@ maps it to the `mapPostizError` path in §6.
 
 | Field | Why omitted in v1 |
 |---|---|
-| `posts[i].settings` | `ValidateIf(type !== 'draft')` at `create.post.dto.ts:60` — not required for drafts. Avoids the per-provider discriminated-union minefield. |
-| `posts[i].value[j].image` (populated) | Requires `POST /public/v1/upload` round-trip first. v2. |
+| `posts[i].settings` | `ValidateIf(type !== 'draft')` at `create.post.dto.ts:60` - not required for drafts. Avoids the per-provider discriminated-union minefield. |
+| `posts[i].value[j].image` (unattached) | Emitted as `[]` when no media is attached; populated via `src/core/publish/postiz/media.ts` (`POST /public/v1/upload` or `/upload-from-url`) when media is supplied. |
 | `posts[i].value[j].id`, `delay` | Both optional; not relevant for draft creation. |
 | `posts[i].group`, `posts[i].type` | Optional; draft doesn't need grouping. |
 | Top-level `order`, `inter` | Both optional and scheduling-related. |

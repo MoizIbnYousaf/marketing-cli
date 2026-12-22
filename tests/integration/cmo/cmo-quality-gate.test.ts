@@ -72,17 +72,29 @@ describe("gates 3 and 4 can be decided as written", () => {
   });
 });
 
-describe("Studio skill tables list only manifest skills", () => {
+describe("Studio docs and CMO routing table reference only manifest skills", () => {
   for (const doc of ["studio/AGENTS.md", "studio/CLAUDE.md"]) {
-    test(doc, () => {
+    test(`${doc} delegates to canonical root docs and has zero unmanifested skill rows`, () => {
       const text = read(doc);
-      const start = text.indexOf("skills-manifest.json\n");
-      const end = text.indexOf("## 7 Sub-Agents");
-      expect(start).toBeGreaterThan(0);
-      expect(end).toBeGreaterThan(start);
-      const names = [...text.slice(start, end).matchAll(/^\| `([a-z][a-z0-9-]+)` \|/gm)].map((m) => m[1]!);
-      expect(names.length).toBeGreaterThan(0);
+      expect(text).toContain("../AGENTS.md");
+      expect(text).toContain("../CLAUDE.md");
+      const names = [...text.matchAll(/^\| `([a-z][a-z0-9-]+)` \|/gm)].map((m) => m[1]!);
       expect(names.filter((n) => !skills.includes(n))).toEqual([]);
     });
   }
+
+  test("studio/CLAUDE.md references canonical skills-manifest.json", () => {
+    expect(read("studio/CLAUDE.md")).toContain("../skills-manifest.json");
+  });
+
+  test("skills/cmo/SKILL.md routing table lists only manifest skills", () => {
+    const cmo = read("skills/cmo/SKILL.md");
+    const tableBlock = cmo.slice(
+      cmo.indexOf("## Skill Routing Table"),
+      cmo.indexOf("## Disambiguation"),
+    );
+    const names = [...tableBlock.matchAll(/`([a-z][a-z0-9-]+)`/g)].map((m) => m[1]!);
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.filter((n) => !skills.includes(n))).toEqual([]);
+  });
 });

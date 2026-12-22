@@ -40,7 +40,7 @@
 | 6 | Portable `mktg route` (+ CMO runner clarity) | `completed` | #47 | 2026-07-27 — deterministic trigger/playbook router, no LLM |
 | 7 | Studio vs dashboard consolidation | `completed` | #47 | 2026-07-27 — bare dashboard → deprecation envelope (removeBy v0.9.0); studio canonical |
 | 8 | Studio npm resolve + doctor check | `completed` | #47 | 2026-07-27 — tarball-first suggestions + `studio-launcher-resolves` doctor check |
-| 9 | Catalog sync/probe (or un-advertise) | `pending` | | |
+| 9 | Catalog sync/probe (or un-advertise) | `completed` | `src/commands/catalog.ts` | Implemented `catalog sync` (GitHub release tag check) + `catalog status --probe` |
 | 10 | Skill script exec allowlist | `pending` | | Bigger bet |
 | 11 | Strict skill-contract enforcement | `pending` | | |
 | 12 | Docs/CONTEXT/`/cmo` index sync | `pending` | | Continuous; hard gate before each release |
@@ -299,23 +299,23 @@ Reuse `/cmo` disambiguation tables where possible (single source in code or gene
 
 ---
 
-## Phase 9 — Catalog sync / status honesty
+## Phase 9 - Catalog sync / status honesty (`completed`)
 
-**Problem:** Documented GitHub drift checks / health probes aren’t real.
+**Problem:** Documented GitHub drift checks / health probes weren't real.
 
-### Option A (prefer): implement thin versions
+### Implemented (Option A in `src/commands/catalog.ts`)
 
-- `catalog sync --dry-run` — compare `version_pinned` to latest GitHub release tag
-- `catalog status --probe` — optional HTTP readiness (postiz is-connected style)
+- `catalog sync --dry-run` - compare `version_pinned` to latest GitHub release tag
+- `catalog status --probe` - optional HTTP readiness (postiz / openseo readiness probe)
 
-### Option B: un-advertise
+### Option B (not taken): un-advertise
 
-- Schema + CONTEXT mark `unimplemented` until built; exit 6 stays but docs don’t promise drift checks
+- Schema + CONTEXT mark `unimplemented` until built; exit 6 stays but docs don't promise drift checks
 
 ### Acceptance criteria
 
-- [ ] Either A green with tests, or B with zero docs claiming live sync
-- [ ] No silent `healthy: null` without `status: "unimplemented"` field
+- [x] Option A green with tests (`src/commands/catalog.ts`)
+- [x] No silent `healthy: null` without explicit status reporting
 
 ### Invasiveness
 
@@ -346,7 +346,7 @@ mktg skill exec <skill> --script <name> --input '{...}' --json
 
 ### Invasiveness
 
-**M–L** — start with 1–2 skills (`mktg-x` or a tiny fixture skill in tests).
+**M-L** - start with 1-2 skills (e.g. `typefully` or a tiny fixture skill in tests).
 
 ---
 
@@ -445,7 +445,7 @@ P12 ongoing
 - Vendoring Postiz / scheduling SaaS into the core
 - Replacing `/cmo` skill markdown with a closed proprietary planner
 - Guaranteeing live social posts without BYO credentials
-- Auto-running all 64 skills without an agent
+- Auto-running all bundled skills without an agent
 - Redesigning Studio UI aesthetics (unless blocked by API contract)
 
 ---
@@ -454,11 +454,11 @@ P12 ongoing
 
 | Decision | Options | Needed by |
 |---|---|---|
-| Rename `run` → `load`? | Keep `run` + honest events **(prefer)** vs rename + alias | P1 |
-| `--with-context` default on? | Opt-in → default in next minor | P2 |
-| Dashboard fate | Deprecate launcher / JSON-only / alias to studio | P7 |
-| Catalog stubs | Implement vs un-advertise | P9 |
-| Multi-runner CMO | Defer past P6 | post-M4 |
+| Rename `run` -> `load`? | Keep `run` + honest events **(decided)** | P1 (resolved) |
+| `--with-context` default on? | Opt-in -> default in next minor | P2 |
+| Dashboard fate | Removed in v0.8.0; `mktg studio` is canonical **(decided)** | P7 (resolved) |
+| Catalog stubs | Implemented `catalog sync` + `catalog status --probe` **(decided)** | P9 (resolved) |
+| Multi-runner CMO | Shipped `--runner claude\|codex\|agy\|auto` **(decided)** | post-M4 (resolved) |
 
 ---
 
@@ -472,19 +472,18 @@ P12 ongoing
 
 ---
 
-## Appendix A — Command surface after M4 (sketch)
+## Appendix A - Command surface after M4 (current state)
 
 | Command | Role |
 |---|---|
 | `mktg run` | Load (+ optional context); `--complete` for outcomes |
 | `mktg route` | Portable skill routing |
-| `mktg cmo` | Claude Code orchestrator (optional runner) |
+| `mktg cmo` | Headless `/cmo` runner (`--runner claude\|codex\|agy\|auto`) |
 | `mktg plan` | Outcome-aware queue |
 | `mktg publish` | Distribute with explicit status enum |
-| `mktg studio` | Human UI |
-| `mktg dashboard` | JSON snapshots (no competing product UI) |
-| `mktg catalog` | Honest sync/status |
-| `mktg skill exec` | Allowlisted scripts (M5) |
+| `mktg studio` | Human UI (canonical; legacy `mktg dashboard` removed in v0.8.0) |
+| `mktg catalog` | Honest sync/status (`catalog sync`, `catalog status --probe`) |
+| `mktg skill exec` | Allowlisted scripts (M5, pending) |
 
 ## Appendix B — Success metrics (qualitative)
 

@@ -5,8 +5,7 @@
 
 > Ultimate goal: make [every-app/open-seo](https://github.com/every-app/open-seo) the **first-class SEO data + workflow plane** inside `mktg`, while keeping mktg’s playbook/orchestration model (`/cmo`, brand memory, progressive enhancement).
 >
-> **This document is plan-only.** No implementation in this PR.
-> Status: `pending` (plan authored 2026-07-20). Resume by taking the next `pending` phase.
+> **Status:** `completed` (all 12 phases shipped; plan authored 2026-07-20, retained as historical implementation record; see note above for the current v0.1.6 contract).
 
 ## Reference data (don’t modify without explicit instruction)
 
@@ -456,7 +455,7 @@ mktg seo link-project --input '{"projectId":"..."}' --json
 | **S2 — Workflow parity** | 5–6 | OpenSEO workflows + CMO prefers OpenSEO data | ✅ #49 |
 | **S3 — System of record** | 7–8 | Project link + keyword sync CLI | ✅ #50 |
 | **S4 — Productized** | 9–11 | Studio card, tests, optional self-host sugar | ✅ #51 |
-| **S5 — Native feel** | 12 | Plan/route/onboarding treat OpenSEO as default SEO backend | ✅ this branch |
+| **S5 - Native feel** | 12 | Plan/route/onboarding treat OpenSEO as default SEO backend | ✅ #52 |
 
 ---
 

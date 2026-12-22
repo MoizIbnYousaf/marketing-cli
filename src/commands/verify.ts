@@ -210,7 +210,7 @@ const SUITES: readonly SuiteDefinition[] = [
 export const schema: CommandSchema = {
   name: "verify",
   description:
-    "Orchestrated test-suite runner across the mktgmono ecosystem. Spawns each test suite via Bun.spawn, aggregates results, supports --fail-fast, --parallel, and --capture.",
+    "Orchestrated test-suite runner across the marketing-cli ecosystem. Spawns each test suite via Bun.spawn, aggregates results, supports --fail-fast, --parallel, and --capture.",
   flags: [
     {
       name: "--suite",

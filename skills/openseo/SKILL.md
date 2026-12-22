@@ -27,7 +27,7 @@ allowed-tools:
   - Bash(mktg run *)
 ---
 
-# OpenSEO — Measured SEO Data Plane
+# OpenSEO: Measured SEO Data Plane
 
 OpenSEO supplies evidence; mktg skills supply methodology. Communicate only through OpenSEO's MCP-over-HTTP endpoint. There is no general OpenSEO REST research API, and mktg never calls DataForSEO directly.
 
@@ -39,7 +39,7 @@ OpenSEO supplies evidence; mktg skills supply methodology. Communicate only thro
    - `hosted_api_key_ready`: headless hosted MCP can use `OPENSEO_API_KEY`.
    - `selfhost_ready`: bound/connected non-hosted MCP endpoint; local Docker HTTP is allowed only on loopback.
    - `not_configured`: continue through Exa/crawl/manual evidence and label KD, volume, CPC, authority, and rank `unknown`.
-3. Read `.seo/openseo.json`. If absent and project-scoped tools are needed, use `openseo-project-setup`.
+3. Read `.seo/openseo.json`. If absent and project-scoped tools are needed, link a project with `mktg seo link-project` (or create/bind one through OpenSEO MCP in this skill).
 4. Read `get_project_context` before rebuying research. Use its research log to identify still-fresh evidence.
 5. Select only the tools needed from the [v0.1.6 tool map](references/tools-v0.1.6.md).
 
@@ -54,9 +54,9 @@ OpenSEO supplies evidence; mktg skills supply methodology. Communicate only thro
 
 | Need | OpenSEO evidence | mktg owner |
 |---|---|---|
-| Keyword demand/opportunity | keyword research, metrics, ranked terms, GSC | `openseo-keyword-research` |
-| Page mapping/cannibalization | query+page GSC, SERPs, ranked URLs | `openseo-keyword-clustering` |
-| Market/competitor | SERP competitors, domain/ranked terms, backlink profiles | competitive OpenSEO skills |
+| Keyword demand/opportunity | keyword research, metrics, ranked terms, GSC | `keyword-research` |
+| Page mapping/cannibalization | query+page GSC, SERPs, ranked URLs | `keyword-research`, `seo-machine` |
+| Market/competitor | SERP competitors, domain/ranked terms, backlink profiles | `competitive-intel`, `competitor-alternatives`, `off-page-seo` |
 | Technical/indexing | site audit, URL inspection, GSC | `seo-audit` |
 | Local visibility | business, local SERP, reviews, categories, rank grid | `seo-audit` with local mode/brief |
 | Organic outcomes | GA4 landing/page/event/acquisition/opportunity tools | `seo-audit`, `seo-content`, `seo-machine` |
@@ -78,7 +78,7 @@ Separate **spend** from **mutation**:
 | Evidence | Local contract |
 |---|---|
 | project/domain/MCP URL | `.seo/openseo.json` |
-| keyword transfer | `.seo/keywords-sync.json` → `mktg seo sync-keywords --confirm` |
+| keyword transfer | `.seo/keywords-sync.json` -> `mktg seo sync-keywords --confirm` |
 | rank observations | `.seo/rank-snapshots/<date>.json` |
 | backlinks | `.seo/backlinks/<date>.json` with target scope, pagination, and provider limits |
 | GSC / GA4 exports | `.seo/gsc/`, `.seo/ga4/` when a file snapshot is needed |
@@ -88,12 +88,12 @@ OpenSEO remains the measurement backend; `brand/` and the active playbook tracke
 
 ## Anti-Patterns
 
-- **Inventing REST endpoints** — upstream automation is MCP-over-HTTP; guessed REST paths fail and misstate the security boundary.
-- **Treating `configured: false` as proof OAuth is disconnected** — catalog readiness is headless env readiness; `mktg seo status` owns the richer truth.
-- **Calling DataForSEO directly** — this bypasses OpenSEO's project, usage, and cost controls.
-- **Calling free account mutations “paid research”** — spend and shared-state risk need different approvals.
-- **Saving only backlink totals** — scope (`exact`, `subfolder`, `domain`, `subdomains`), pagination, and provider limitations determine what totals mean.
-- **Claiming OpenSEO MCP measures AI answers** — v0.1.6 has no AI Visibility MCP tools. Use `ai-seo` direct observations and OpenSEO supporting evidence.
+- **Inventing REST endpoints:** upstream automation is MCP-over-HTTP; guessed REST paths fail and misstate the security boundary.
+- **Treating `configured: false` as proof OAuth is disconnected:** catalog readiness is headless env readiness; `mktg seo status` owns the richer truth.
+- **Calling DataForSEO directly:** this bypasses OpenSEO's project, usage, and cost controls.
+- **Calling free account mutations "paid research":** spend and shared-state risk need different approvals.
+- **Saving only backlink totals:** scope (`exact`, `subfolder`, `domain`, `subdomains`), pagination, and provider limitations determine what totals mean.
+- **Claiming OpenSEO MCP measures AI answers:** v0.1.6 has no AI Visibility MCP tools. Use `ai-seo` direct observations and OpenSEO supporting evidence.
 
 ## Progressive Enhancement
 

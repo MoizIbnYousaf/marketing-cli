@@ -8,7 +8,7 @@
 // - SKILL.md content has the required structural elements per CLAUDE.md
 //   (frontmatter with name+description, Anti-Patterns or equivalent section)
 //
-// Tier 2 skills (image-gen, higgsfield-trio, postiz, send-email, resend-inbound, exa quintet) need
+// Tier 2 skills (image-gen, higgsfield-generate, postiz, send-email, lead-generation) need
 // external APIs, so only their SKILL.md structure is validated here.
 // We still validate their SKILL.md structure here because `mktg run --dry-run` is
 // API-free (it loads + validates the markdown, doesn't invoke the LLM body).

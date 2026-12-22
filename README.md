@@ -639,10 +639,11 @@ Copy [`.env.example`](.env.example) to `.env.local` for project-local keys.
 | `OPENSEO_API_KEY` | `openseo` catalog / `mktg seo` | OpenSEO account |
 | `OPENSEO_MCP_URL` | Override OpenSEO MCP endpoint | `https://app.openseo.so/mcp` |
 | `OPENSEO_MCP_CONFIGURED` | Signal OpenSEO MCP configuration state to `src/` checks | unset |
-| `EXA_API_KEY` | Exa research skills (also surfaced in Studio settings env status) | `https://dashboard.exa.ai/api-keys` |
+| `EXA_API_KEY` | Exa research skills (`lead-generation`, `competitive-intel` MCP) | `https://dashboard.exa.ai/api-keys` |
+| `ELEVENLABS_API_KEY` | `text-to-speech` skill (voiceovers and audio generation) | `https://elevenlabs.io/app/settings/api-keys` |
 | `FIRECRAWL_API_KEY` | Surfaced in Studio `POST /api/settings/env` / status allowlist | Firecrawl dashboard |
 
-`mktg tool` CLIs additionally read their own provider variables listed in [Standalone Zero-Dep CLIs](#standalone-zero-dep-clis-mktg-tool). Note that `.env.example` also documents `RESEND_WEBHOOK_SECRET` and `TYPEFULLY_MEDIA_POLL_INTERVAL_MS` for skill scripts rather than core `src/`.
+`mktg tool` CLIs additionally read their own provider variables listed in [Standalone Zero-Dep CLIs](#standalone-zero-dep-clis-mktg-tool). Note that `.env.example` also documents `TYPEFULLY_MEDIA_POLL_INTERVAL_MS` for skill scripts rather than core `src/`.
 
 ### Studio Runtime, Auth, and Test Variables (`studio/`)
 

@@ -160,19 +160,23 @@ describe("e2e: derive-counts repairs real surface drift", () => {
 // ===========================================================================
 
 describe("e2e: category sub-counts are NOT touched", () => {
-  test("studio/CLAUDE.md '### Foundation (11 skills)' survives a derive-counts run", () => {
-    const before = readFileSync(join(PROJECT_ROOT, "studio/CLAUDE.md"), "utf-8");
-    expect(before).toContain("Foundation (11 skills)");
+  test("studio/CLAUDE.md parenthesized sub-counts survive a derive-counts run", () => {
+    const synthetic = [
+      "### Foundation (11 skills)",
+      "### Distribution (10 skills)",
+      "### Creative (11 skills)",
+      "### Copy-Content (3 skills)",
+      "### Growth (4 skills)",
+      "### Conversion (2 skills)",
+    ];
+    captureAndMutate("studio/CLAUDE.md", (orig) => `${orig}\n${synthetic.join("\n")}\n`);
 
     runScript();
 
     const after = readFileSync(join(PROJECT_ROOT, "studio/CLAUDE.md"), "utf-8");
-    expect(after).toContain("Foundation (11 skills)");
-    expect(after).toContain("Distribution (10 skills)");
-    expect(after).toContain("Creative (11 skills)");
-    expect(after).toContain("Copy-Content (3 skills)");
-    expect(after).toContain("Growth (4 skills)");
-    expect(after).toContain("Conversion (2 skills)");
+    for (const heading of synthetic) {
+      expect(after).toContain(heading);
+    }
   });
 
   test("script does not over-match 'skills-manifest.json' as a count claim", () => {

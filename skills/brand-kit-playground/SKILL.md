@@ -26,22 +26,22 @@ allowed-tools:
   - Bash(open *)
 ---
 
-# /brand-kit-playground — Visual Brand Workbench
+# /brand-kit-playground: Visual Brand Workbench
 
-Your brand lives in markdown files. This skill renders it as a living, interactive HTML page the user opens in their browser — palette swatches, type specimens, logo lockups, and a real social card preview that updates as they tweak tokens. When they're happy, they copy the structured JSON and you write it back to `brand/creative-kit.md`.
+Your brand lives in markdown files. This skill renders it as a living, interactive HTML page the user opens in their browser: palette swatches, type specimens, logo lockups, and a real social card preview that updates as they tweak tokens. When they're happy, they copy the structured JSON and you write it back to `brand/creative-kit.md`.
 
-This is the visual approval step in the /cmo flow. `/visual-style` writes the brand identity. This skill shows it.
+This is the visual approval step in the `/cmo` flow. `/creative` writes the brand identity (`brand/creative-kit.md`). This skill shows it.
 
 ---
 
 ## On Activation
 
-1. Read `brand/creative-kit.md` — extract the Colors, Typography, and Visual Brand Style sections.
-   - If the file is template/empty: **warn** the user. "Your creative kit is empty — the playground will use placeholder values. Run `/visual-style` first for a real preview, or continue and I'll use defaults you can tweak."
+1. Read `brand/creative-kit.md` and extract the Colors, Typography, and Visual Brand Style sections.
+   - If the file is template/empty: **warn** the user. "Your creative kit is empty, so the playground will use placeholder values. Run `/creative` first for a real preview, or continue and I'll use defaults you can tweak."
    - If it has real content: proceed. Parse colors (hex values), fonts (family names), border radius, shadows, gradients.
-2. Read `brand/voice-profile.md` — extract tone adjectives, vocabulary preferences, headline style.
-3. Read `brand/positioning.md` — extract the primary positioning angle for the social card headline.
-4. Read `brand/audience.md` if it exists — extract audience description for the voice snapshot panel.
+2. Read `brand/voice-profile.md` and extract tone adjectives, vocabulary preferences, headline style.
+3. Read `brand/positioning.md` and extract the primary positioning angle for the social card headline.
+4. Read `brand/audience.md` if it exists and extract audience description for the voice snapshot panel.
 5. If no brand files exist at all: proceed with sensible defaults. The playground works at L0. Show placeholder brand with a note: "These are defaults. Fill in your brand files and re-run for a real preview."
 
 ---
@@ -69,11 +69,11 @@ Use the template structure from [references/html-architecture.md](references/htm
 
 - All CSS as `<style>` in `<head>`. Brand tokens as CSS custom properties on `:root`.
 - All JS as `<script>` before `</body>`. Single `state` object, single `updateAll()` function.
-- Google Fonts loaded via `<link rel="stylesheet">` — this is the ONE external dependency.
+- Google Fonts loaded via `<link rel="stylesheet">` (this is the ONE external dependency).
 - Dark/light toggle switches `:root` variables. Both themes use the brand palette.
 - Social card renderer uses absolute positioning within a fixed-aspect-ratio container.
 - Multi-preview strip uses CSS `transform: scale()` to show all sizes simultaneously.
-- Color pickers use native `<input type="color">` — no library needed.
+- Color pickers use native `<input type="color">` (no library needed).
 - Token output updates on every state change via `JSON.stringify(state.tokens, null, 2)`.
 - Copy button uses `navigator.clipboard.writeText()`.
 
@@ -83,7 +83,7 @@ Use the template structure from [references/html-architecture.md](references/htm
 open brand-playground.html
 ```
 
-Tell the user: "Your brand playground is open in the browser. Play with the controls — every change updates the preview instantly. When you're happy with how it looks, click 'Copy Tokens' and paste the JSON here. I'll update your brand files."
+Tell the user: "Your brand playground is open in the browser. Play with the controls; every change updates the preview instantly. When you're happy with how it looks, click 'Copy Tokens' and paste the JSON here. I'll update your brand files."
 
 ### Step 4: Process Feedback
 
@@ -93,7 +93,7 @@ When the user pastes the token JSON back:
 2. Diff against current `brand/creative-kit.md` values.
 3. Show the diff: "You changed primary from #6366F1 to #4F46E5 and increased border radius to 12px. Want me to update creative-kit.md?"
 4. On confirmation, write the changes to the appropriate sections of `creative-kit.md`.
-5. Log the update to `brand/assets.md`: "Brand playground session — updated colors and visual style."
+5. Log the update to `brand/assets.md`: "Brand playground session: updated colors and visual style."
 
 ---
 
@@ -105,7 +105,7 @@ This skill slots into the /cmo foundation-building workflow:
 /cmo activation
   -> mktg init (if needed)
   -> 3 research agents in parallel (brand, audience, competitors)
-  -> /visual-style (writes creative-kit.md)
+  -> /creative (writes creative-kit.md)
   -> /brand-kit-playground (renders creative-kit.md as interactive HTML)
      -> User tweaks in browser
      -> User copies tokens
@@ -133,11 +133,11 @@ The playground is the **approval gate** between brand definition and brand execu
 
 | Anti-pattern | Instead | Why |
 |-------------|---------|-----|
-| Generating a Next.js app with npm install | Single HTML file, zero dependencies | The playground must be instant. `npm install` is a 30-second wall that kills the flow. `/app-store-screenshots` scaffolds Next.js because it needs html-to-image for PNG export. This skill only needs browser rendering. |
-| Using a framework (React, Vue, etc.) | Vanilla JS with a state object | Frameworks add bundle size, build complexity, and failure modes. The /playground plugin proves vanilla JS works for interactive previews. |
-| Making the HTML generic/template-looking | The playground LOOKS like the brand | If the brand is dark and moody, the playground chrome should be dark. If the brand is warm and organic, the playground should feel warm. The playground's own aesthetic is derived from the brand tokens — it's not neutral gray chrome. |
+| Generating a Next.js app with npm install | Single HTML file, zero dependencies | The playground must be instant. `npm install` is a 30-second wall that kills the flow. This skill only needs zero-build browser rendering. |
+| Using a framework (React, Vue, etc.) | Vanilla JS with a state object | Frameworks add bundle size, build complexity, and failure modes. Vanilla JS is enough for interactive brand previews. |
+| Making the HTML generic/template-looking | The playground LOOKS like the brand | If the brand is dark and moody, the playground chrome should be dark. If the brand is warm and organic, the playground should feel warm. The playground's own aesthetic is derived from the brand tokens, not neutral gray chrome. |
 | Hardcoding Google Fonts URLs | Construct URLs from the font names in creative-kit.md | The user's brand may use any font. Read the font name, build the URL. If the font isn't on Google Fonts, fall back to the closest system font. |
-| Skipping the multi-preview strip | Always show at least 3 aspect ratios | The whole point of the social card tab is to see how the brand renders at real platform dimensions. One size isn't enough — the user needs to see Twitter vs Instagram vs Story to catch layout problems. |
+| Skipping the multi-preview strip | Always show at least 3 aspect ratios | The whole point of the social card tab is to see how the brand renders at real platform dimensions. One size isn't enough; the user needs to see Twitter vs Instagram vs Story to catch layout problems. |
 | Outputting raw CSS instead of JSON tokens | Structured JSON with semantic names | The agent needs to parse the output and write it to creative-kit.md. CSS variables are for the browser. JSON tokens are for the agent loop. |
 | Asking the user to manually edit creative-kit.md after the playground | Read the pasted JSON and write the changes yourself | The playground exists to make brand editing visual. Making the user edit markdown afterward defeats the purpose. |
 
@@ -151,7 +151,7 @@ The playground includes a governance strip below the preview:
 [checkmark] Contrast: AA   [checkmark] Heading readable   [warning] Accent on bg: 2.8:1 (needs 3:1)
 ```
 
-Implementation: after each state change, run WCAG contrast ratio checks on all text-background combinations. Use the relative luminance formula inline — no library needed. Flag failures as warnings with the specific ratio.
+Implementation: after each state change, run WCAG contrast ratio checks on all text-background combinations. Use the relative luminance formula inline (no library needed). Flag failures as warnings with the specific ratio.
 
 ---
 
@@ -160,7 +160,7 @@ Implementation: after each state change, run WCAG contrast ratio checks on all t
 | File | Path | Description |
 |------|------|-------------|
 | Playground HTML | `brand-playground.html` (project root) | The interactive playground |
-| Asset log entry | `brand/assets.md` | "Brand playground generated — [date]" |
+| Asset log entry | `brand/assets.md` | "Brand playground generated ([date])" |
 
 The HTML file is gitignored by convention (it's a generated artifact). The user can regenerate it anytime by re-running the skill.
 

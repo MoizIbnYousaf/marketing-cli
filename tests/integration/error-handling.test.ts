@@ -204,7 +204,7 @@ describe("Actionable suggestions", () => {
   test("missingInput includes a concrete example", () => {
     const result = missingInput('{"business":"My SaaS","url":"https://example.com"}');
     if (!result.ok) {
-      expect(result.error.suggestions[0]).toContain("mktg init --json");
+      expect(result.error.suggestions[0]).toContain("mktg init --input");
       expect(result.error.suggestions[0]).toContain("business");
     }
   });

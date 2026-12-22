@@ -161,7 +161,7 @@ export const buildTasks = async (
           id: "seo-link-project", order: tasks.length, category: "setup",
           action: "Link an OpenSEO project to this repo",
           command: "mktg seo link-project --input '{\"projectId\":\"<id>\",\"domain\":\"<domain>\"}' --json",
-          reason: "OpenSEO is configured but no project is bound — linking unlocks keyword/rank sync (check with `mktg seo status --json`; /openseo-project-setup finds the id)",
+          reason: "OpenSEO is configured but no project is bound - linking unlocks keyword/rank sync (check with `mktg seo status --json`; /openseo finds the id)",
           blocked: false,
         });
       } else if (!openseoStatus.configured && keywordPlanPopulated) {

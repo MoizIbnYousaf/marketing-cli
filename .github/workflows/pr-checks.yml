@@ -30,7 +30,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run tests
-        run: bun test
+        run: |
+          bun test
+          node --test tests/assets/creative-review-images.test.node.cjs
 
       - name: Type check
         run: bun x tsc --noEmit

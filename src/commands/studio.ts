@@ -52,7 +52,7 @@ const LOCAL_STUDIO_LAUNCHER = join("bin", "mktg-studio.ts");
 const INSTALL_SUGGESTIONS: readonly string[] = [
   "Reinstall marketing-cli (studio ships inside its tarball): npm i -g marketing-cli",
   "Run from a marketing-cli source checkout: the studio/ subfolder is the default launcher",
-  "Or use a sibling checkout: ~/projects/mktgmono/mktg-studio",
+  "Or use a sibling checkout: ../mktg-studio",
   "Or set MKTG_STUDIO_BIN=/absolute/path/to/mktg-studio/bin/mktg-studio.ts",
   "Or link a local checkout from its repo root: bun link && bun link mktg-studio",
   "Verify installation: which mktg-studio",

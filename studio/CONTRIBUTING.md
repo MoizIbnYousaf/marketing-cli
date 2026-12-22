@@ -30,10 +30,10 @@ bun --cwd studio run start:studio                        # API :3001 + dashboard
 
 ## Style + standards
 
-- No em-dashes anywhere -- the linter rejects them (`bun run lint:em-dash`).
+- No em-dashes anywhere -- the linter rejects them (`bun run --cwd studio lint:em-dash`).
 - Real file I/O in tests; no mocks.
 - Every HTTP route must follow the 21/21 Agent DX contract, validated by `tests/agent-dx.test.ts`.
-- Run `bun test` before any commit.
+- Run `bun run --cwd studio test` (or `bun run test` inside `studio/`) and `bun run --cwd studio typecheck` before any commit. Never run bare `bun test` inside `studio/`, which sweeps Lighthouse performance fixtures.
 
 ## Reporting security issues
 

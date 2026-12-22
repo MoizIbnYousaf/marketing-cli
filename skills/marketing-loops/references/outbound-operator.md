@@ -10,27 +10,27 @@ Settle these with the owner and write them into the operator brief:
 
 | Setting | What to capture |
 |---------|-----------------|
-| **ICP and tiers** | From `.agents/product-marketing.md`, plus the tier rules (see the prospecting skill's signal plays reference) |
-| **Plays** | Which plays run, with their triggers and offers (see the cold-email skill's outbound plays reference) |
-| **Approved claims** | The value propositions, proof points, and case studies the agent may use, nothing else |
+| **ICP and tiers** | From `brand/audience.md` and `brand/positioning.md`, plus tier rules (`lead-generation`) |
+| **Plays** | Which plays run, with their triggers and offers (`direct-response-copy --mode cold-email`, `email-sequences`) |
+| **Approved claims** | The value propositions, proof points, and case studies the agent may use, nothing else (checked against `brand/landscape.md` Claims Blacklist) |
 | **Volume caps** | Daily new contacts, sends per mailbox, LinkedIn actions per account |
 | **Approval rules** | What the agent sends alone and what waits for a human (defaults below) |
-| **Countries** | Where cold email is allowed (exclude Germany; check UK sole traders; see the prospecting compliance reference) |
+| **Countries** | Where cold email is allowed (exclude Germany; check UK sole traders; apply `lead-generation` compliance checks) |
 | **Tools and access** | Data provider, verifier, sending tool, LinkedIn approach, CRM, calendar |
 
-Confirm the foundation first: sending domains authenticated and warmed (cold-email deliverability reference), a verifier connected, a suppression list that every sending tool checks, and CRM stages for outbound (revops lifecycle reference).
+Confirm the foundation first: sending domains authenticated and warmed (`send-email` / `email-sequences`), a verifier connected, a suppression list that every sending tool checks, and CRM stages for outbound.
 
 ## Shared memory
 
 ```
-.agents/outbound/
+.mktg/loops/outbound/
   brief.md          # the settings above
   claims.md         # approved value props, proof, case studies (with sources)
   plays.md          # each play: trigger, tier, sequence, offer, success metric
   suppression.csv   # email, LinkedIn URL, phone, reason, date (or the CRM's suppression list)
   accounts/         # one brief per Tier 1 account
   retros/           # weekly sequence retros
-.agents/loops/outbound-operator.log
+.mktg/loops/outbound-operator.log
 ```
 
 If the CRM already holds suppression and stages, use it as the source of truth and keep only the brief, claims, plays, and retros here.
@@ -56,7 +56,7 @@ Monthly, once about 30 positive replies have built up: the reply-fed expansion l
 | Suppress, pause for out-of-office, set not-now reminders | Agent alone |
 | Responses to positive, objection, information, and referral replies | Agent drafts, human sends, until accuracy is proven over 100+ replies |
 | New sequences, new claims, new segments | Human approves |
-| LinkedIn actions | Per the owner's automation decision (see the cold-email LinkedIn reference) |
+| LinkedIn actions | Per the owner's automation policy (draft for manual review via `social-campaign`) |
 | Anything involving pricing, discounts, or legal terms | Human only |
 
 ## Operating rules

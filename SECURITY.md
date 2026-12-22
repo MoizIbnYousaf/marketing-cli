@@ -68,7 +68,7 @@ Structured exit codes (0–6) with typed error envelopes on every command. See [
 
 ## Scope
 
-This policy covers the `mktg` CLI package (`marketing-cli` on npm). Chained-in tools (firecrawl, ffmpeg, playwright, whisper, etc.) have their own security policies; report vulnerabilities in those tools to their respective maintainers.
+This policy covers the `mktg` CLI package (`marketing-cli` on npm). Chained-in tools (ffmpeg, playwright-cli, whisper-cpp, yt-dlp, etc.) have their own security policies; report vulnerabilities in those tools to their respective maintainers.
 
 ## Disclosure history
 

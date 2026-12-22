@@ -1,10 +1,10 @@
 # GTM recipes
 
-Importable Google Tag Manager containers that produce one import-ready file per tool and destination, no manual tag building (26 detectors x 6 destinations).
+Importable Google Tag Manager containers that produce one import-ready file per tool and destination, no manual tag building (11 detectors x 6 destinations).
 
 ## The 2 layers
 
-**`detect/` (26 recipes, ready to import as-is).** Each contains a listener tag that detects one tool's conversion moment (form submitted, meeting booked) and pushes a canonical dataLayer event, plus a custom event trigger on that event and dataLayer variables for the form or booking ID. The event names are listed in `../snippets/README.md` and in `event-map.json`.
+**`detect/` (11 recipes, ready to import as-is).** Each contains a listener tag that detects one tool's conversion moment (form submitted, meeting booked) and pushes a canonical dataLayer event, plus a custom event trigger on that event and dataLayer variables for the form or booking ID. The event names are listed in `../snippets/README.md` and in `event-map.json`.
 
 **`send/` (6 templates, need values filled in before import).** Each contains the tag that actually records the conversion, wired to a placeholder trigger:
 
@@ -16,7 +16,7 @@ Importable Google Tag Manager containers that produce one import-ready file per 
 `../../scripts/build_recipe.py` merges a detect recipe and a send template into ONE importable file with the user's IDs injected:
 
 ```bash
-python3 ../../scripts/build_recipe.py --tool gravity-forms --send google-ads \
+python3 ../../scripts/build_recipe.py --tool hubspot-forms --send google-ads \
     --conversion-id 123456789 --conversion-label AbCdEfGhIj -o import-me.json
 ```
 

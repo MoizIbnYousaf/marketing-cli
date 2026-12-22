@@ -54,8 +54,8 @@ export const unsupportedFlag = (
 export const missingInput = (example: string): CommandResult<never> =>
   err(
     "MISSING_INPUT",
-    "Non-interactive mode requires --json input",
-    [`Example: mktg init --json '${example}'`],
+    "Non-interactive mode requires --input '<json>'",
+    [`Example: mktg init --input '${example}' --json`],
     2,
   );
 

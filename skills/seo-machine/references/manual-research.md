@@ -22,18 +22,18 @@ Parse the pasted CSV/text into the same `.seo/keyword-research.json` schema you'
 If the user has nothing:
 
 1. **Identify competitors** — ask the user, or pull from their pricing page / about page.
-2. **Web search for each competitor** — use the `firecrawl-search` or built-in WebSearch to query `"<competitor name> alternatives"` and `"<competitor name> vs"`. Look at:
-   - Autocomplete suggestions on Google (use a `google.com/search?q=` URL via firecrawl-scrape)
+2. **Web search for each competitor**: use built-in web search to query `"<competitor name> alternatives"` and `"<competitor name> vs"`. Look at:
+   - Autocomplete suggestions on Google
    - "People also ask" boxes
    - Related searches at the bottom of the SERP
-3. **Scrape top-3 ranking competitor-alternative pages** — these are your benchmark. Capture their H1/H2/comparison structure. Lets you understand the intent and quality bar.
-4. **Estimate volume crudely.** Use Google Trends (web search) for relative interest. A comparison keyword with steady Google Trends interest score 10+ is probably worth ≥30 monthly searches.
+3. **Inspect top-3 ranking competitor-alternative pages**: these are your benchmark. Capture their H1/H2/comparison structure to understand intent and quality bar.
+4. **Estimate volume crudely.** Use Google Trends (web search) for relative interest, and mark numeric volume `unknown` unless confirmed via OpenSEO or a keyword tool.
 
 Document estimated volumes as **ranges** (e.g. "100-500 monthly") and **mark as estimated** in `keyword-research.json` (`"source": "estimated"`). The user can refine later.
 
 ### 3. Manual question-driven discovery
 
-Failing all the above, run a structured interview using `AskUserQuestion`:
+Failing all the above, ask through the host's blocking question tool:
 
 - "Who are your 3-5 most-known direct competitors?"
 - "What problems do customers tell you they're trying to solve when they sign up?"
@@ -41,33 +41,33 @@ Failing all the above, run a structured interview using `AskUserQuestion`:
 - "What does your ideal customer's job title look like? Industry?"
 
 From those answers, generate hypothesis keywords:
-- Competitor names → `/alternatives/[competitor]` candidates
-- Stated problems → `/for/[use-case]` candidates
-- Industries / personas → `/for/[audience]` candidates
+- Competitor names -> `/alternatives/[competitor]` candidates
+- Stated problems -> `/for/[use-case]` candidates
+- Industries / personas -> `/for/[audience]` candidates
 
-Mark all as unvalidated and **encourage the user to validate volumes via free tools** before deep work:
+Mark all as unvalidated and **encourage the user to validate volumes via OpenSEO (`openseo`) or free tools** before deep work:
 - Google Keyword Planner (free with any Google Ads account)
 - Mangools KWFinder free tier (5 queries/day)
 - Keywords Everywhere browser extension (paid, but cheap)
 
-## What's degraded vs Ahrefs mode
+## What's degraded vs OpenSEO / Ahrefs mode
 
 Be explicit with the user about what's missing:
 
-| Capability | Ahrefs mode | Manual mode |
+| Capability | OpenSEO / Ahrefs mode | Manual mode |
 |---|---|---|
-| Keyword volume | Precise monthly searches | Range estimate or "validate before targeting" |
-| Keyword difficulty (KD) | 0-100 score | Heuristic ("competitive" if top-3 are DR>60) |
-| Traffic potential | Per-keyword TP score | Not available — use volume × CTR estimate |
-| Striking-distance | GSC pos 5-20 via MCP | Requires user to paste GSC data manually |
-| Backlink target research | competitor referring-domains | Manual: who links to top-3 competitor results? |
-| SERP overview | Top 10 with DR per result | firecrawl-scrape the SERP page |
+| Keyword volume | Measured monthly searches | Range estimate or `unknown` |
+| Keyword difficulty (KD) | 0-100 score | Heuristic ("competitive" if top-3 are established sites) |
+| Traffic potential | Per-keyword TP score | Not available; use volume x CTR estimate |
+| Striking-distance | GSC pos 5-20 via OpenSEO MCP | Requires user to paste GSC data manually |
+| Backlink target research | Competitor referring domains | Manual: who links to top-3 competitor results? |
+| SERP overview | Top 10 with authority per result | Built-in web search/fetch of top results |
 
 ## Roadmap impact
 
 In manual mode, the roadmap doc should:
 - Front-load the "validate this volume" step on every phase
 - Use 3-tier confidence labels per row: `high`, `medium`, `estimated`
-- Include a top-of-doc note: "Manual research mode — refine with Ahrefs when available."
+- Include a top-of-doc note: "Manual research mode: refine with OpenSEO when connected."
 
-When Ahrefs MCP becomes available later, run an "Initialize: refresh" pass to upgrade `estimated` rows to real numbers.
+When OpenSEO (or Ahrefs) MCP becomes available later, run an "Initialize: refresh" pass to upgrade `estimated` rows to measured numbers.

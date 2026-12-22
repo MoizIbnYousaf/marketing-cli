@@ -138,15 +138,16 @@ TOP 3 FIXES:
 
 ## Tools
 
-- **`exa-search`** - research what currently ranks for target keywords
-- **Read** — analyze local content files and brand context
-- **Bash** — curl pages for meta tag analysis if needed
+- **OpenSEO MCP / Exa MCP / Web Search**: research what currently ranks for target keywords (and pull measured KD/SERP/GSC data when OpenSEO is connected)
+- **Read**: analyze local content files and brand context
+- **Bash**: curl pages for meta tag analysis if needed
 
 ## Rules
 
-- Never recommend keyword stuffing — search engines penalize unnatural density. If a keyword appears in title, H1, and first paragraph, that's usually enough.
-- Focus on search intent match over keyword density — a page that perfectly answers the query will outrank a keyword-stuffed page every time.
-- If no keyword-plan.md exists, identify obvious keyword opportunities from the content itself.
-- Score relative to the competitive landscape — a 7/10 in a competitive niche may outperform a 9/10 in a weak one. Context matters.
-- Always rank fixes by expected traffic impact — the user has limited time, help them prioritize.
-- Don't ignore AI search — in 2026, a significant share of discovery happens through ChatGPT, Perplexity, and AI Overviews. Content that isn't structured for AI extraction is leaving visibility on the table.
+- Never recommend keyword stuffing: search engines penalize unnatural density. If a keyword appears in title, H1, and first paragraph, that's usually enough.
+- Focus on search intent match over keyword density: a page that perfectly answers the query will outrank a keyword-stuffed page every time.
+- If no `keyword-plan.md` exists, identify obvious keyword opportunities from the content itself.
+- Score relative to the competitive landscape: a 7/10 in a competitive niche may outperform a 9/10 in a weak one. Context matters.
+- Always rank fixes by expected traffic impact: the user has limited time, help them prioritize.
+- Don't ignore AI search: a significant share of discovery happens through ChatGPT, Perplexity, and AI Overviews. Content that isn't structured for AI extraction is leaving visibility on the table.
+- Strictly read-only: never edit project files; never spawn other agents.

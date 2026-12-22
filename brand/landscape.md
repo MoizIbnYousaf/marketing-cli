@@ -1,15 +1,15 @@
 # Landscape
 
-## Snapshot (2026-07)
-- Coding agents (Claude Code, Cursor, Codex) are the new runtime for operator work
-- Marketing skills are fragmenting across GitHub skill repos; few ship CLI + memory + tests
-- AXI ([axi.md](https://axi.md)) shows agent-ergonomic CLIs beating MCP on cost/turns
-- Exa / Firecrawl split research: semantic search vs known-URL crawl
+## Snapshot (2026-12)
+- Coding agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Pi, Gemini CLI) are the primary runtime for operator work
+- Marketing skills are fragmenting across GitHub skill repos; few ship a real CLI, persistent brand memory, multi-host manifests, and automated CI tests
+- Token-efficient structured CLIs (`--json`, `--fields`, `--format toon`) reduce agent round trips and context bloat compared with verbose prose dumps
+- OpenSEO (MCP/HTTP SEO data plane) and Exa (semantic search + lead enrichment) anchor research alongside zero-dep standalone provider CLIs (`mktg tool`)
 
 ## Claims Blacklist
-- "Only marketing CLI for agents" — unverified; say "agent-native marketing playbook"
-- Market-size dollar figures — not researched this session
+- "Only marketing CLI for agents" - unverified; say "agent-native marketing playbook"
+- Market-size dollar figures - not researched this session
 
 ## Implications for mktg
-- Lead with install + `/cmo` first-run, not feature laundry lists
-- Pair Exa skills for research and AXI for GitHub/browser ops in GTM narratives
+- Lead with universal multi-host install + `/cmo` first-run, not feature laundry lists
+- Pair OpenSEO, Exa, and `mktg tool` workflows with local-first brand memory and evidence packs in GTM narratives

@@ -13,7 +13,7 @@ description: "Discover, validate, cluster, and prioritize SEO topics and search 
 
 ## Backend Selection
 
-Prefer measured KD/volume/CPC/intent/SERP/GSC via `openseo-keyword-research` when OpenSEO is configured; otherwise Exa-stack validation with metrics marked `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
+Prefer measured KD/volume/CPC/intent/SERP/GSC via `openseo` when OpenSEO is configured; otherwise Exa-stack validation with metrics marked `unknown`. Full contract: `skills/openseo/references/backend-contract.md`.
 
 # /keyword-research -- Data-Backed Keyword Strategy
 

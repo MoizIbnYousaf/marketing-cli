@@ -37,7 +37,7 @@ Commands:
   doctor     Health checks + skill updates (--fix to auto-remediate)
   plan       Execution loop — prioritized task queue from project state
   status     Project marketing state snapshot
-  setup      Install host integration hooks (Claude Code, Codex, Antigravity)
+  setup      Install host integration hooks (claude, codex, antigravity, cursor, opencode, pi, cline, windsurf)
   catalog    Upstream catalog registry (list, info, sync, status, add)
   list       Show available skills
   update     Force-update skills
@@ -59,7 +59,7 @@ Commands:
   publish    Distribution pipeline — push content to platforms
   compete    Competitor change monitor — detect changes, route to skills
   studio     Launch the mktg-studio dashboard (Bun API + Next.js UI)
-  verify     Orchestrated test-suite runner across the mktgmono ecosystem (dry-run planning + live execution)
+  verify     Orchestrated test-suite runner across the marketing-cli ecosystem (dry-run planning + live execution)
   ship-check Aggregated go/no-go 🟢/🟡/🔴 verdict across all ecosystem surfaces (wraps verify + git + typecheck + doctor)
   cmo        Invoke /cmo via headless runner (--runner claude|codex|agy|auto) — returns structured CmoResponse
 

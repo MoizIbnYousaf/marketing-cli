@@ -100,7 +100,7 @@ describe("mktg skill info", () => {
     expect(parsed.name).toBe("direct-response-copy");
   });
 
-  test("follows redirect for tiktok → tiktok-slideshow", async () => {
+  test("follows redirect for tiktok -> video-content", async () => {
     const { stdout } = await run(["skill", "info", "tiktok", "--json"]);
     const parsed = JSON.parse(stdout);
     expect(parsed.name).toBe("video-content");

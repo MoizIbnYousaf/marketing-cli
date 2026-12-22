@@ -10,6 +10,11 @@ const TARGETS = [
   "skills/reverse-engineer-marketing/SKILL.md",
   "skills/marketing-loops/SKILL.md",
   "skills/competitive-intel/references/exa.md",
+  "skills/remotion-video/SKILL.md",
+  "skills/attribution/SKILL.md",
+  "skills/ab-testing/SKILL.md",
+  "skills/ads/SKILL.md",
+  "skills/lead-generation/SKILL.md",
 ];
 
 const hits = [];

@@ -202,7 +202,8 @@ describe("mktg seo sync-keywords", () => {
     expect(exitCode).toBe(1);
     const parsed = JSON.parse(stdout);
     expect(parsed.error.code).toBe("NOT_FOUND");
-    expect(parsed.error.suggestions.join(" ")).toContain("openseo-keyword-research");
+    expect(parsed.error.suggestions.join(" ")).toContain("/openseo");
+    expect(parsed.error.suggestions.join(" ")).toContain("/keyword-research");
   });
 
   test("template keyword-plan refuses merge", async () => {

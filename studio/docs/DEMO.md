@@ -50,22 +50,20 @@ You should see a banner:
   Ctrl+C to stop.
 ```
 
-→ screenshot: `docs/screenshots/dashboard-pulse.png`
-
 Sanity check from a second terminal:
 
 ```bash
 curl -fsS http://localhost:3001/api/health | jq
-# → { ok: true, version: "<marketing-cli version>", ts: "...", subscribers: 0 }
+# -> { ok: true, version: "<marketing-cli version>", ts: "...", subscribers: 0 }
 ```
 
 ## Step 3 -- Seed demo data (optional, makes the dashboard non-empty)
 
 ```bash
-bun run seed:demo
+bun run --cwd studio seed:demo
 ```
 
-→ inserts 20 signals + 5 opportunities + 10 activity entries + 3 briefs +
+-> inserts 20 signals + 5 opportunities + 10 activity entries + 3 briefs +
 6 publish-log rows tagged with a `demo:` sentinel so they're easy to
 clear later.
 
@@ -85,10 +83,10 @@ AUTH="Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)"
 
 ### "What endpoints does the studio expose?"
 
-`/cmo` runs `curl -fsS http://localhost:3001/api/schema | jq` →
+`/cmo` runs `curl -fsS http://localhost:3001/api/schema | jq` ->
 returns the full route registry. Try it with the route filter:
 `curl -fsS "http://localhost:3001/api/schema?route=/api/activity/log" | jq`
-→ one entry with method, params, accepts, dryRun flag.
+-> one entry with method, params, accepts, dryRun flag.
 
 ### "Log that I just ran landscape-scan -- 45 seconds, wrote brand/landscape.md"
 
@@ -100,10 +98,8 @@ curl -fsS -X POST http://localhost:3001/api/activity/log \
   -d '{"kind":"skill-run","skill":"landscape-scan","summary":"45s, 5 new claims","filesChanged":["brand/landscape.md"]}'
 ```
 
-→ Activity panel on the right side scrolls to show the new entry **within
+-> Activity panel on the right side scrolls to show the new entry **within
 500ms** (SSE).
-
-→ screenshot: `docs/screenshots/activity-panel-stream.png`
 
 ### "Switch the dashboard to Pulse"
 
@@ -113,7 +109,7 @@ curl -fsS -X POST http://localhost:3001/api/navigate \
   -d '{"tab":"pulse"}'
 ```
 
-→ Browser tab switches; URL becomes `/dashboard`.
+-> Browser tab switches; URL becomes `/dashboard`.
 
 ### "Recommend keyword-research as the next thing -- explain why"
 
@@ -123,7 +119,7 @@ curl -fsS -X POST http://localhost:3001/api/opportunities/push \
   -d '{"skill":"keyword-research","reason":"You have a landscape but no keyword-plan yet -- that gates seo-content","priority":80}'
 ```
 
-→ Pulse gets a new next-action card with the reason + priority. Open Pulse
+-> Pulse gets a new next-action card with the reason + priority. Open Pulse
 with `g p` or the command palette.
 
 ### "Update brand/voice-profile.md -- make it more casual"
@@ -141,33 +137,31 @@ curl -fsS -X POST http://localhost:3001/api/brand/write \
   -d "{\"file\":\"voice-profile.md\",\"content\":$CONTENT,\"expectedMtime\":\"$MTIME\"}"
 ```
 
-→ The atomic write fires `brand-file-changed` + `activity-new` SSE
+-> The atomic write fires `brand-file-changed` + `activity-new` SSE
 events; dependent surfaces (Pulse, Signals/Trend radar, Brand) re-fetch.
 
-→ screenshot: `docs/screenshots/brand-voice-profile-editing.png`
-
-→ Optimistic-lock test: while /cmo's write is in flight, edit the same
-file in a text editor. /cmo's POST returns `409 CONFLICT` with a `fix`
+-> Optimistic-lock test: while `/cmo`'s write is in flight, edit the same
+file in a text editor. `/cmo`'s POST returns `409 CONFLICT` with a `fix`
 hint pointing at `/api/brand/read` to re-fetch + merge.
 
 ## Deeper walkthroughs
 
 Each canonical flow (brand refresh, publish, /cmo soak, signals) has a
 reproducible script under `tests/e2e/real-pipeline/`. Run them locally:
-`bun test tests/e2e/real-pipeline`.
+`bun test tests/e2e/real-pipeline` (from `studio/`).
 
 ## What this proves
 
-- **The plumbing is real**: a single user prompt routes through Claude
-  Code → Bash → curl → HTTP → SQLite/SSE → React → the user's eyeballs.
+- **The plumbing is real**: a single user prompt routes through your agent
+  host -> Bash -> curl -> HTTP -> SQLite/SSE -> React -> the user's eyeballs.
 - **No special protocol**: every action is the same `curl` you'd type by
-  hand. Claude Code doesn't need an SDK or a tool registry.
+  hand. The agent doesn't need an SDK or a tool registry.
 - **Optimistic locking** keeps `/cmo` from clobbering user edits during a
   brand-file write.
 - **Graceful degradation**: if the studio is down, `curl` exits non-zero
   and `/cmo` falls back to CLI-only behaviour. Nothing throws or hangs.
 
-## Verifying without Claude Code
+## Verifying without an agent host
 
 The whole loop is curl. You can drive it from any terminal:
 
@@ -198,7 +192,7 @@ Headlines from the maintainer's known-gap list:
 - The studio doesn't yet expose UI-only state (palette open, scroll
   position, focused element) -- `GET /api/ui/state` is not implemented,
   deferred until production users ask.
-- `mktg publish` through Studio requires `marketing-cli ≥ 0.3.0` (postiz
+- `mktg publish` through Studio requires `marketing-cli >= 0.3.0` (postiz
   adapter, stdin-JSON manifest, and the bundled Studio launcher). If your
   global is older, `npm i -g marketing-cli@latest` before Step 4. Verify
   with `mktg --version`.
@@ -206,7 +200,7 @@ Headlines from the maintainer's known-gap list:
 ## Reset
 
 ```bash
-bun run seed:demo -- --reset    # clear demo rows; real /cmo data is untouched
+bun run --cwd studio seed:demo -- --reset    # clear demo rows; real /cmo data is untouched
 ```
 
 Or stop the launcher with Ctrl+C and delete `marketing.db*` for a

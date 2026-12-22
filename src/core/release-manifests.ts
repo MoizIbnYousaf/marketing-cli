@@ -1,10 +1,10 @@
-// Plugin manifest registry — shared by `mktg release` and `agent-packaging.test.ts`.
+// Plugin manifest registry - shared by `mktg release` and `agent-packaging.test.ts`.
 //
-// Each plugin host (Claude Code marketplace, Claude Code plugin, Codex plugin,
-// Gemini extension) ships its own version field. `mktg release` must keep them
-// in lockstep with `package.json.version`; `agent-packaging.test.ts` enforces
-// that lockstep on every `bun test`. Both surfaces import this file so a fifth
-// plugin host gets a single-line addition, not two divergent edits.
+// Each versioned plugin host manifest ships its own version field (11 files total,
+// matching scripts/derive-counts.cjs). `mktg release` keeps them in lockstep with
+// `package.json.version`; `agent-packaging.test.ts` enforces that lockstep on every
+// `bun test`. Both surfaces import this file so adding a host manifest is a single
+// edit here, not two divergent edits.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,9 +16,16 @@ export type ManifestSpec = {
 };
 
 export const MANIFEST_SPECS: readonly ManifestSpec[] = [
+  { relativePath: "plugin.json", versionPath: ["version"] },
+  { relativePath: ".antigravity-plugin/plugin.json", versionPath: ["version"] },
   { relativePath: ".claude-plugin/plugin.json", versionPath: ["version"] },
   { relativePath: ".claude-plugin/marketplace.json", versionPath: ["plugins", 0, "version"] },
   { relativePath: ".codex-plugin/plugin.json", versionPath: ["version"] },
+  { relativePath: ".cursor-plugin/plugin.json", versionPath: ["version"] },
+  { relativePath: ".omp-plugin/marketplace.json", versionPath: ["plugins", 0, "version"] },
+  { relativePath: ".kimi-plugin/plugin.json", versionPath: ["version"] },
+  { relativePath: ".grok-plugin/plugin.json", versionPath: ["version"] },
+  { relativePath: ".devin-plugin/plugin.json", versionPath: ["version"] },
   { relativePath: "gemini-extension.json", versionPath: ["version"] },
 ] as const;
 

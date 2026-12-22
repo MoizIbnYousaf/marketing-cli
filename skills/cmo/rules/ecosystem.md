@@ -7,7 +7,7 @@ Always run `mktg doctor --json` first to verify installed tools. Do not route to
 | Tool | Role | Wrapped By | Install |
 |---|---|---|---|
 | `ffmpeg` / `ffprobe` | Video encode, loudnorm, sampling, readability | `video-content`, `mktg media` | `brew install ffmpeg` |
-| `remotion` | Programmatic React video rendering | `remotion-video` | `npm i -g @remotion/cli` |
+| `remotion` | Programmatic React video rendering | `remotion-video` | `npx create-video@latest` (+ plugin at `https://remotion.dev/plugins`) |
 | `whisper-cli` + `yt-dlp` | Media download & transcription | `mktg transcribe` | `brew install whisper-cpp yt-dlp` |
 | `playwright-cli` / Chromium | Browser audits, email snapshots, HTML ads | `mktg email snapshot`, `mktg ad render`, `page-cro` | `npm i -g @playwright/cli` |
 | `gh` | GitHub CLI (releases, PRs, repo intel) | `startup-launcher`, dev workflows | `brew install gh` |

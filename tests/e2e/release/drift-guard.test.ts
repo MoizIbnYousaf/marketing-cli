@@ -121,17 +121,15 @@ describe("e2e: drift guard catches real drift across surface types", () => {
 // ===========================================================================
 
 describe("e2e: drift guard does not falsely fire on intentionally-ignored shapes", () => {
-  test("category sub-counts in parens — '(99 skills)' — do NOT trigger the guard", () => {
-    // studio/CLAUDE.md uses "### Foundation (11 skills)" etc. The guard's
-    // negative-lookahead regex `(?![-\w)])` excludes parenthesized counts on
-    // purpose because they are category-internal sub-totals, not the
-    // canonical total. Inject a wrong sub-count and verify the guard ignores it.
-    captureAndMutate("studio/CLAUDE.md", (orig) =>
-      orig.replace("Foundation (11 skills)", "Foundation (99 skills)"),
-    );
+  test("category sub-counts in parens - '(99 skills)' - do NOT trigger the guard", () => {
+    // The guard's negative-lookahead regex `(?![-\w)])` excludes parenthesized
+    // counts on purpose because they are category-internal sub-totals, not the
+    // canonical total. Inject a synthetic parenthesized sub-count into
+    // studio/CLAUDE.md and verify the guard ignores it.
+    captureAndMutate("studio/CLAUDE.md", (orig) => `${orig}\n### Example (99 skills)\n`);
 
     const result = runDriftGuard();
-    // The guard must STILL pass — sub-counts are out of scope for it.
+    // The guard must STILL pass - sub-counts are out of scope for it.
     expect(result.exitCode).toBe(0);
     expect(result.combined).toContain("0 fail");
   });

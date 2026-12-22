@@ -111,7 +111,7 @@ curl -H "$AUTH" -fsS -X POST $STUDIO/api/opportunities/push \
 ```bash
 curl -H "$AUTH" -fsS -X POST $STUDIO/api/toast \
   -H 'content-type: application/json' \
-  -d '{"level":"success","message":"New launch creative is ready in Content"}'
+  -d '{"level":"success","message":"New launch creative is ready in Signals"}'
 ```
 
 ### Navigate
@@ -137,7 +137,7 @@ curl -fsS $STUDIO/api/help | jq '.data.entryPoints'
 
 ---
 
-## 4. Worked example — "Refresh the competitive landscape"
+## 4. Worked example: "Refresh the competitive landscape"
 
 User says: *Refresh the competitive landscape.*
 
@@ -152,9 +152,9 @@ curl -H "$AUTH" -fsS -X POST $STUDIO/api/activity/log -H 'content-type: applicat
   "summary": "Refreshing competitive landscape"
 }'
 
-# 2. Do the actual work — read brand/positioning.md, run web research,
+# 2. Do the actual work: read brand/positioning.md, run web research,
 #    write brand/competitors.md
-# (ordinary /cmo skill execution here — not an HTTP call)
+# (ordinary /cmo skill execution here, not an HTTP call)
 
 # 3. Note the brand-file write so dependent tabs refresh
 EXCERPT=$(head -c 800 brand/competitors.md | jq -Rs .)
@@ -165,7 +165,7 @@ curl -H "$AUTH" -fsS -X POST $STUDIO/api/brand/note -H 'content-type: applicatio
 curl -H "$AUTH" -fsS -X POST $STUDIO/api/activity/log -H 'content-type: application/json' -d '{
   "kind": "skill-run",
   "skill": "competitive-intel",
-  "summary": "Done — found 3 new competitors, 2 positioning gaps",
+  "summary": "Done: found 3 new competitors, 2 positioning gaps",
   "filesChanged": ["brand/competitors.md"],
   "meta": {"newCompetitors": 3, "gaps": 2}
 }'
@@ -173,48 +173,48 @@ curl -H "$AUTH" -fsS -X POST $STUDIO/api/activity/log -H 'content-type: applicat
 # 5. If gaps surfaced, push an opportunity
 curl -H "$AUTH" -fsS -X POST $STUDIO/api/opportunities/push -H 'content-type: application/json' -d '{
   "skill": "competitor-alternatives",
-  "reason": "2 positioning gaps — write X vs Y SEO pages",
+  "reason": "2 positioning gaps: write X vs Y SEO pages",
   "priority": 75
 }'
 
 # 6. Toast + navigate so the user sees the result
 curl -H "$AUTH" -fsS -X POST $STUDIO/api/toast -H 'content-type: application/json' -d '{
   "level": "success",
-  "message": "Launch creative is ready in Content"
+  "message": "Competitive landscape refreshed in Signals"
 }'
 
 curl -H "$AUTH" -fsS -X POST $STUDIO/api/navigate -H 'content-type: application/json' -d '{
-  "tab": "content"
+  "tab": "signals"
 }'
 ```
 
-The Activity panel renders each `activity-new` event in real time. Content reflects generated assets and drafts, Pulse gets the new action, and Brand keeps the source-of-truth files.
+The Activity panel renders each `activity-new` event in real time. Signals shows the updated competitive intel and Trend radar, Pulse gets the new action, and Brand keeps the source-of-truth files.
 
 ---
 
-## 5. Onboarding — the foundation flow
+## 5. Onboarding: the foundation flow
 
-When a fresh user goes through onboarding, the studio kicks off the foundation research via `POST /api/onboarding/foundation`. /cmo does NOT need to call this directly — the dashboard does it.
+When a fresh user goes through onboarding, the studio kicks off the foundation research via `POST /api/onboarding/foundation`. `/cmo` does NOT need to call this directly; the dashboard does it.
 
-What /cmo SHOULD do once it's invoked after onboarding:
+What `/cmo` SHOULD do once it's invoked after onboarding:
 
 1. The studio's foundation runner can populate `brand/voice-profile.md`, `brand/audience.md`, `brand/competitors.md` from templates (or scrape via `mktg init --from <url>`). These are placeholder content.
-2. /cmo's first job is to read those files and produce real research — overwriting the templates with brand-specific content.
+2. `/cmo`'s first job is to read those files and produce real research, overwriting the templates with brand-specific content.
 3. Per file written, fire `POST /api/brand/note` so the dashboard activity feed shows the work landing.
 4. After all 3 are populated, fire `POST /api/toast {"level":"success","message":"Foundation research complete"}` and `POST /api/navigate {"tab":"pulse"}`.
 
-The dashboard surfaces three lanes during onboarding (`mktg-brand-researcher`, `mktg-audience-researcher`, `mktg-competitive-scanner`). Each lane corresponds to one file — when /cmo writes the file, the dashboard knows from the file watcher + `brand/note`.
+The dashboard surfaces three lanes during onboarding (`mktg-brand-researcher`, `mktg-audience-researcher`, `mktg-competitive-scanner`). Each lane corresponds to one file: when `/cmo` writes the file, the dashboard knows from the file watcher + `brand/note`.
 
 ---
 
 ## 6. Listening to the dashboard from /cmo
 
-Less common but useful: /cmo can subscribe to `GET /api/events` (SSE) to know what the user is doing. For example:
+Less common but useful: `/cmo` can subscribe to `GET /api/events` (SSE) to know what the user is doing. For example:
 
 ```bash
 curl -H "$AUTH" -fsS -N $STUDIO/api/events | while read -r line; do
   case "$line" in
-    *publish-completed*) echo "user published — maybe queue a follow-up";;
+    *publish-completed*) echo "user published: maybe queue a follow-up";;
     *navigate*) echo "user changed tabs";;
   esac
 done
@@ -226,11 +226,11 @@ This is overkill for most turns; only set it up if you're building an autonomous
 
 ## 7. Limitations and footguns
 
-**The studio cannot spawn /cmo.** The Bun server runs in its own process and has no way to invoke a Claude Code session. The onboarding `/api/onboarding/foundation` endpoint can only seed templates or run `mktg init --from <url>` for a quick scrape — real per-skill agent work needs /cmo running in the user's terminal. This is by design (no AGPL-style coupling, no API key sprawl).
+**The studio cannot spawn /cmo.** The Bun server runs in its own process and has no way to invoke an agent host session. The onboarding `/api/onboarding/foundation` endpoint can only seed templates or run `mktg init --from <url>` for a quick scrape; real per-skill agent work needs `/cmo` running in the user's terminal. This is by design (no AGPL-style coupling, no API key sprawl).
 
-**Rate limits.** Every mutating endpoint is rate-limited to 60 requests/minute per IP. /cmo's typical turn is 4–6 calls — well under the limit. Bursts above that get a `429` with `Retry-After`.
+**Rate limits.** Every mutating endpoint is rate-limited to 60 requests/minute per IP. `/cmo`'s typical turn is 4-6 calls, well under the limit. Bursts above that get a `429` with `Retry-After`.
 
-**Error envelope.** Every error is `{ok:false, error:{code, message, fix?}}`. The `fix` field is agent-actionable — read it and follow it. Don't retry blindly on `BAD_INPUT`; fix the field named in `fix` first.
+**Error envelope.** Every error is `{ok:false, error:{code, message, fix?}}`. The `fix` field is agent-actionable: read it and follow it. Don't retry blindly on `BAD_INPUT`; fix the field named in `fix` first.
 
 **Idempotency.** Most endpoints are idempotent by intent (logging the same activity twice creates two rows; that's fine for a feed). Use `?dryRun=true` on any mutating POST to preview the response shape without writing.
 
@@ -240,6 +240,6 @@ This is overkill for most turns; only set it up if you're building an autonomous
 
 ## 8. When the studio isn't running
 
-If `/api/health` doesn't respond, /cmo falls back to its CLI-only behavior — write brand files, run skills, do the work. The user sees output in the terminal. When they next open the studio, the file watcher picks up the writes and surfaces them.
+If `/api/health` doesn't respond, `/cmo` falls back to its CLI-only behavior: write brand files, run skills, do the work. The user sees output in the terminal. When they next open the studio, the file watcher picks up the writes and surfaces them.
 
-This is the correct behavior — /cmo never blocks on the studio.
+This is the correct behavior: `/cmo` never blocks on the studio.

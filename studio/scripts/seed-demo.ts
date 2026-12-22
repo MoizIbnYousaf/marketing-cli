@@ -127,7 +127,7 @@ const OPPORTUNITIES = [
 const ACTIVITIES = [
   { kind: "skill-run",   skill: "audience-research",  summary: "Audience personas refreshed: 3 archetypes written.",
     files: ["brand/audience.md"],          meta: { durationMs: 48200, successes: 1 } },
-  { kind: "brand-write", skill: "voice-extraction",   summary: "Voice profile rewritten from 6 founder-letter samples.",
+  { kind: "brand-write", skill: "brand-voice",        summary: "Voice profile rewritten from 6 founder-letter samples.",
     files: ["brand/voice-profile.md"],     meta: { samplesUsed: 6 } },
   { kind: "skill-run",   skill: "competitive-intel",  summary: "Competitor table updated: added 3 new entries.",
     files: ["brand/competitors.md"],       meta: { added: 3 } },

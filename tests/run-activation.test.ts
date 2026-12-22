@@ -19,7 +19,7 @@ const run = async (
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
-  const proc = Bun.spawn(["bun", "run", "src/cli.ts", ...args], {
+  const proc = Bun.spawn([process.execPath, "run", "src/cli.ts", ...args], {
     cwd: CLI_DIR,
     stdout: "pipe",
     stderr: "pipe",
@@ -159,22 +159,26 @@ describe("run --strict + rich prerequisites", () => {
     expect(exitCode).toBe(0);
   });
 
-  test("offline skill (marketing-brief) stays exit 0 with empty envs under --strict", async () => {
+  test("offline skill (create-skill) stays exit 0 with empty envs under --strict", async () => {
     const { exitCode } = await run(
       ["run", "create-skill", "--strict", "--json", "--cwd", tmpDir],
-      { POSTIZ_API_KEY: undefined, POSTIZ_API_BASE: undefined, EXA_API_KEY: undefined, FIRECRAWL_API_KEY: undefined },
+      { POSTIZ_API_KEY: undefined, POSTIZ_API_BASE: undefined, EXA_API_KEY: undefined },
     );
     expect(exitCode).toBe(0);
   });
 
   test("skill with missing CLI tool reports it in missing.tools with doctor-identical hint", async () => {
-    // firecrawl CLI is not installed in this environment
-    const { stdout, exitCode } = await run(["run", "openseo", "--json", "--cwd", tmpDir], { FIRECRAWL_API_KEY: "k" });
+    // Empty PATH guarantees `higgsfield` is unavailable regardless of host installs.
+    const { stdout, exitCode } = await run(
+      ["run", "higgsfield-generate", "--json", "--cwd", tmpDir],
+      { PATH: "" },
+    );
     expect(exitCode).toBe(0);
     const parsed = JSON.parse(stdout);
-    if (parsed.prerequisites.missing.tools.includes("firecrawl")) {
-      expect(parsed.prerequisites.remediation.join(" ")).toContain("npm i -g firecrawl");
-    }
+    expect(parsed.prerequisites.missing.tools).toContain("higgsfield");
+    expect(parsed.prerequisites.remediation.join(" ")).toContain(
+      "npm i -g @higgsfield/cli && higgsfield auth login",
+    );
   });
 });
 
