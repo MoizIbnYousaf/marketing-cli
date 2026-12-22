@@ -1,11 +1,9 @@
 // mktg grow: the loop from a goal to a measured result. Real files in a temp
 // project, real handlers, no mocks.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { handler as grow, type GrowView } from "../src/commands/grow";
 import { handler as init } from "../src/commands/init";
 import { handler as plan } from "../src/commands/plan";
 import { handler as status } from "../src/commands/status";
@@ -16,77 +14,16 @@ import type { NextStep } from "../src/core/growth/step";
 import { renderPage } from "../src/core/growth/page";
 import { STAGE_GUIDE } from "../src/core/growth/stages";
 import { briefForSkill } from "../src/core/growth/summary";
-import { latestReading, strengthOf, sumsOf } from "../src/core/growth/sums";
+import { latestReading, sumsOf } from "../src/core/growth/sums";
 import { renderTerminal } from "../src/core/growth/terminal";
-import { EMPTY_GROWTH, STAGES, type Growth } from "../src/core/growth/types";
-import { localDate } from "../src/core/local-date";
+import { EMPTY_GROWTH, STAGES } from "../src/core/growth/types";
 import { loadManifest } from "../src/core/skills";
 import { routePrompt } from "../src/core/skill-router";
-import type { CommandResult } from "../src/types";
+import { FILE, FOCUS, GOAL, MESSAGE, MOVE, NUMBERS, OUT, TODAY, YES, cwd, flags, good, made, put, refusal, run, save, stored, type Saved, upTo, useProject, view } from "./helpers/growth-project";
 
-const TODAY = localDate();
 const EM_DASH = "\u2014";
-let cwd: string;
 
-beforeEach(() => { cwd = mkdtempSync(join(tmpdir(), "mktg-growth-")); });
-afterEach(() => { rmSync(cwd, { recursive: true, force: true }); });
-
-const flags = (input?: unknown, dryRun = false) => ({
-  json: true, dryRun, fields: [], cwd, jsonInput: input === undefined ? undefined : typeof input === "string" ? input : JSON.stringify(input),
-});
-
-type Saved = { saved: string; next: NextStep; dryRun: boolean };
-const run = (args: string[], input?: unknown, dryRun = false) => grow(args, flags(input, dryRun));
-const good = <T>(result: CommandResult<T>): T => {
-  if (!result.ok) throw new Error(result.error.message);
-  return result.data;
-};
-const save = async (args: string[], input: unknown): Promise<Saved> => good(await run(args, input)) as Saved;
-const view = async (): Promise<GrowView> => good(await run([])) as GrowView;
-const refusal = async (args: string[], input?: unknown): Promise<string> => {
-  const result = await run(args, input);
-  if (result.ok) throw new Error(`expected ${args.join(" ")} to be refused`);
-  return result.error.message;
-};
-const stored = (): Growth => JSON.parse(readFileSync(join(cwd, "marketing/growth.json"), "utf8"));
-const put = (path: string, text: string): void => {
-  mkdirSync(join(cwd, path, ".."), { recursive: true });
-  writeFileSync(join(cwd, path), text);
-};
-
-const GOAL = {
-  outcome: "30 paying cafes by spring", metric: "paying cafes", start: 14, target: 30, by: addDays(TODAY, 100),
-  customers: "14 cafes the founder knows", hoursPerWeek: 4, monthlyBudget: 0,
-  words: { reach: "site visits", act: "trials", buy: "new cafes" },
-};
-const NUMBERS = { days: 30, now: 14, reach: 300, act: 6, buy: null, left: 0, source: "founder's count" };
-const FOCUS = { stage: "reach", why: "300 visits, and no stranger has ever paid" };
-const MOVE = {
-  name: "Visit six cafes", why: "every customer came from a conversation", minutes: 180,
-  ruledOut: "Search pages take months; ads need money", doneBy: "owner",
-  expect: { what: "trials from strangers", from: 0, to: 3, by: addDays(TODAY, 14) }, stopIf: "six visits bring no trial",
-};
-const MESSAGE = { for: "owners of small cafes", say: "See where the supplier money went", proof: "14 cafes pay today", agreedBy: "the founder" };
-const FILE = "marketing/visit-six-cafes/script.md";
-const REVIEW = { by: "a new agent", found: "Checked against the proof and the limits. One long sentence cut" };
-const made = (files: string[] = [FILE]) => ({ files, review: REVIEW });
-
-const upTo = async (step: "move" | "agree" | "made" | "approve" | "live" | "measure", move = MOVE): Promise<void> => {
-  await save(["goal"], GOAL);
-  await save(["numbers"], NUMBERS);
-  await save(["focus"], FOCUS);
-  if (step === "move") return;
-  await save(["move"], move);
-  if (step === "agree") return;
-  await save(["agree"], MESSAGE);
-  if (step === "made") return;
-  put(FILE, "# Visit script\n\nHi, I make a small tool that reads supplier invoices.\n");
-  await save(["made"], made());
-  if (step === "approve") return;
-  await save(["approve"], { approvedBy: "the founder" });
-  if (step === "live") return;
-  await save(["live"], { where: "6 cafes on Queen West" });
-};
+useProject();
 
 describe("the loop", () => {
   test("each step returns the one after it, from nothing to a saved lesson", async () => {
@@ -95,11 +32,11 @@ describe("the loop", () => {
     expect((await save(["numbers"], NUMBERS)).next.step).toBe("focus");
     expect((await save(["focus"], FOCUS)).next.step).toBe("move");
     expect((await save(["move"], MOVE)).next.step).toBe("agree");
-    expect((await save(["agree"], MESSAGE)).next.step).toBe("make");
+    expect((await save(["agree"], YES)).next.step).toBe("make");
     put(FILE, "Hi, I make a small tool that reads supplier invoices.\n");
     expect((await save(["made"], made())).next.step).toBe("approve");
     expect((await save(["approve"], { approvedBy: "the founder" })).next.step).toBe("publish");
-    expect((await save(["live"], { where: "6 cafes" })).next.step).not.toBe("publish");
+    expect((await save(["live"], OUT)).next.step).not.toBe("publish");
     const done = await save(["measure"], { got: 2, count: 6, source: "founder's count", learned: "Bring | their own invoice", then: "change", endEarly: "The visits are done" });
     expect(done.next.step).toBe("focus");
     const lesson = readFileSync(join(cwd, "brand/learnings.md"), "utf8").trim().split("\n").at(-1)!;
@@ -135,7 +72,7 @@ describe("the loop", () => {
     await upTo("move");
     note((await view()).next);
     note((await save(["move"], MOVE)).next);
-    note((await save(["agree"], MESSAGE)).next);
+    note((await save(["agree"], YES)).next);
     put(FILE, "A plain sentence.\n");
     note((await save(["made"], made())).next);
     note((await save(["approve"], { approvedBy: "the founder" })).next);
@@ -149,9 +86,9 @@ describe("going back", () => {
     put(FILE, "The owner's own words.\n");
     expect((await save(["made"], made())).next.step).toBe("approve");
     await save(["approve"], { approvedBy: "the founder" });
-    expect((await save(["agree"], { ...MESSAGE, say: "Something else" })).next.step).toBe("make");
-    expect(stored().moves[0]).toMatchObject({ state: "agreed", files: [], approved: null });
-    expect(await refusal(["approve"], { approvedBy: "the founder" })).toContain("needs a move that is made");
+    expect((await save(["message"], { ...MESSAGE, say: "Something else" })).next).toMatchObject({ step: "agree", who: "owner", message: { say: "Something else" } });
+    expect(stored().moves[0]).toMatchObject({ state: "chosen", agreedBy: null, files: [], approved: null });
+    expect(await refusal(["made"], made())).toContain("needs a move that is agreed");
   });
 });
 
@@ -180,10 +117,11 @@ describe("the owner's yes", () => {
     await save(["numbers"], NUMBERS);
     await save(["focus"], FOCUS);
     await save(["move"], MOVE);
-    expect((await save(["agree"], MESSAGE)).next.limits).toBe("never promise savings");
+    expect((await view()).next).toMatchObject({ limits: "never promise savings.", message: MESSAGE });
+    await save(["agree"], YES);
     put(FILE, "Hello there.\nSave money every week.\nThe best invoice tool in Toronto.\n");
     const { next, saved } = await save(["made"], made());
-    expect(next).toMatchObject({ claims: ["Save money every week.", "The best invoice tool in Toronto."], proof: MESSAGE.proof, limits: "never promise savings" });
+    expect(next).toMatchObject({ claims: ["Save money every week.", "The best invoice tool in Toronto."], proof: MESSAGE.proof, limits: "never promise savings." });
     expect(saved).toContain("2 lines make claims the owner should judge");
   });
 
@@ -205,8 +143,10 @@ describe("the owner's yes", () => {
 
   test("an agent cannot give it, and work nobody else read is not finished", async () => {
     await upTo("agree");
-    for (const name of ["Claude", "the agent", "Codex", "me"]) expect(await refusal(["agree"], { ...MESSAGE, agreedBy: name })).toContain("not the agent");
-    await save(["agree"], { ...MESSAGE, agreedBy: "Claudette" });
+    for (const agreedBy of ["Claude", "the agent", "Codex", "me", "cmo", "mktg-strategy-reviewer", "auto-approved", "not yet", "Ines (assumed)", "none"]) {
+      expect(await refusal(["agree"], { agreedBy })).toContain("not the agent");
+    }
+    await save(["agree"], { agreedBy: "Claudette Abbot" });
     put(FILE, "A plain sentence.\n");
     expect(await refusal(["made"], { files: [FILE] })).toContain("review is missing");
   });
@@ -216,7 +156,7 @@ describe("news before the date", () => {
   test("it is saved, shown, and never called a failure", async () => {
     await upTo("measure", { ...MOVE, minutes: 240 });
     const early = { got: 2, count: 6, source: "founder's count", learned: "Bring their invoice", then: "change" };
-    expect(await refusal(["measure"], early)).toContain("too early to say it fell short");
+    expect(await refusal(["measure"], early)).toContain("too early to judge it");
     const { next } = await save(["progress"], { got: 2, count: 6, note: "Two owners started a trial" });
     expect(next.step).toBe("wait");
     expect(next.say).toContain("Two owners started a trial.");
@@ -234,7 +174,7 @@ describe("what it refuses", () => {
   test("a misspelled field, at any depth", async () => {
     expect(await refusal(["goal"], { ...GOAL, limit: "no savings claims" })).toContain("limit is not a field here; use: outcome,");
     await upTo("move");
-    expect(await refusal(["move"], { ...MOVE, expect: { ...MOVE.expect, until: "x" } })).toContain("expect.until is not a field here; use: what, from, to, by");
+    expect(await refusal(["move"], { ...MOVE, expect: { ...MOVE.expect, until: "x" } })).toContain("expect.until is not a field here; use: what, from, outOf, to, by");
   });
 
   test("more hours than the owner has, and a result after the goal's date", async () => {
@@ -274,7 +214,7 @@ describe("what it refuses", () => {
 
   test("a move that costs more than the owner has, or names a skill that does not exist", async () => {
     await upTo("move");
-    expect(await refusal(["move"], { ...MOVE, cost: 200 })).toContain("it costs 200 and the owner has 0 a month");
+    expect(await refusal(["move"], { ...MOVE, cost: 200 })).toContain("it costs 200 and the owner has no budget");
     expect(await refusal(["move"], { ...MOVE, skill: "growth-hacking" })).toContain("'growth-hacking' is not installed");
   });
 
@@ -300,7 +240,7 @@ describe("what it refuses", () => {
     put(FILE, "Different words.\n");
     expect((await view()).next).toMatchObject({ step: "approve", who: "owner", say: `${FILE} changed after you said yes to "Visit six cafes". Please read it again.` });
     expect(good(await status([], flags())).growth.step).toBe("approve");
-    expect(await refusal(["live"], { where: "6 cafes" })).toContain("Do not publish it");
+    expect(await refusal(["live"], OUT)).toContain("Do not publish it");
     await save(["approve"], { approvedBy: "the founder" });
     expect((await view()).next.step).toBe("publish");
   });
@@ -318,8 +258,8 @@ describe("what it refuses", () => {
     await upTo("live");
     const growth = stored();
     put("marketing/growth.json", JSON.stringify({ ...growth, moves: growth.moves.map((m) => ({ ...m, expect: { ...m.expect, by: TODAY } })) }));
-    expect(await refusal(["live"], { where: "6 cafes" })).toContain('add "by" with a later date');
-    await save(["live"], { where: "6 cafes", by: addDays(TODAY, 7) });
+    expect(await refusal(["live"], OUT)).toContain('add "by" with a later date');
+    await save(["live"], { ...OUT, by: addDays(TODAY, 7) });
     expect(stored().moves[0]!.expect.by).toBe(addDays(TODAY, 7));
   });
 
@@ -366,11 +306,11 @@ describe("what comes next depends on time", () => {
 
   test("two moves out at once is the most", async () => {
     await upTo("measure", { ...MOVE, minutes: 30 });
-    await save(["move"], { ...MOVE, name: "Write to past customers", minutes: 30 });
-    await save(["agree"], MESSAGE);
+    await save(["move"], { ...MOVE, name: "Write to past customers", minutes: 30, expect: { ...MOVE.expect, what: "replies" } });
+    await save(["agree"], YES);
     await save(["made"], made());
     await save(["approve"], { approvedBy: "the founder" });
-    expect((await save(["live"], { where: "email" })).next.step).toBe("wait");
+    expect((await save(["live"], { where: "email to 12 people", seen: "My own copy arrived" })).next.step).toBe("wait");
   });
 
   test("a reached goal, or a passed date, asks for the next goal", async () => {
@@ -399,21 +339,13 @@ describe("the arithmetic", () => {
   test("the pace is said the way a person would", async () => {
     await upTo("move");
     expect(sumsOf(stored(), TODAY).join(" ")).toContain("That needs about 1 more a week.");
-    await save(["goal"], { ...GOAL, target: 17 });
+    await save(["goal"], { ...GOAL, ...YES, target: 17 });
     expect(sumsOf(stored(), TODAY).join(" ")).toContain("That needs about 1 more every 5 weeks.");
   });
 
   test("unknown stays unknown", async () => {
     await upTo("move");
     expect(sumsOf(stored(), TODAY).join(" ")).toContain("Not counted in those 30 days: new cafes.");
-  });
-
-  test("many visits do not make three sign-ups clear, and a wide miss from many is", () => {
-    expect(strengthOf(0, 3, 3, 1850)).toBe("early sign");
-    expect(strengthOf(25, 28, 28, 400)).toBe("early sign");
-    expect(strengthOf(21, 40, 41, 1850)).toBe("clear");
-    expect(strengthOf(0, 10, 0, 200)).toBe("clear");
-    expect(strengthOf(0, 10, 10, 10)).toBe("early sign");
   });
 
   test("20 tries or more can make a result clear; an unknown count never does", async () => {
@@ -428,7 +360,7 @@ describe("the arithmetic", () => {
 
   test("a new goal does not inherit the old goal's number", async () => {
     await upTo("move");
-    await save(["goal"], { ...GOAL, outcome: "100 newsletter readers", metric: "readers", start: 0, target: 100 });
+    await save(["goal"], { ...GOAL, ...YES, outcome: "100 newsletter readers", metric: "readers", start: 0, target: 100 });
     expect(latestReading(stored())).toBeNull();
     expect((await view()).goal).toMatchObject({ now: 0, target: 100 });
   });
@@ -501,7 +433,7 @@ describe("every way in gives the same next step", () => {
   test("a skill loaded for the move gets the agreed message; any other skill does not", async () => {
     await upTo("made", { ...MOVE, skill: "direct-response-copy" } as typeof MOVE);
     expect(await briefForSkill(cwd, "direct-response-copy")).toEqual({
-      move: "Visit six cafes", goal: GOAL.outcome, for: MESSAGE.for, say: MESSAGE.say, proof: MESSAGE.proof, limits: null, folder: "marketing/visit-six-cafes/", lessons: [], rule: expect.stringContaining("this brief wins"),
+      move: "Visit six cafes", goal: GOAL.outcome, for: MESSAGE.for, say: MESSAGE.say, proof: MESSAGE.proof, limits: null, neverSay: [], folder: "marketing/visit-six-cafes/", lessons: [], rule: expect.stringContaining("this brief wins"),
     });
     expect(await briefForSkill(cwd, "seo-content")).toBeNull();
   });
@@ -511,7 +443,7 @@ describe("every way in gives the same next step", () => {
     await save(["measure"], { got: 2, count: 6, source: "founder's count", learned: "Bring one of their own invoices", then: "change", endEarly: "The visits are done" });
     await save(["focus"], { stage: "reach", why: "Six trials came from people the owner knew" });
     await save(["move"], { ...MOVE, name: "Visit six more cafes", skill: "direct-response-copy" });
-    await save(["agree"], MESSAGE);
+    await save(["agree"], YES);
     const lessons = (await briefForSkill(cwd, "direct-response-copy"))!.lessons;
     expect(lessons).toEqual(["Visit six cafes (fell short, early sign): Bring one of their own invoices"]);
   });

@@ -5,7 +5,7 @@ import { withDigits } from "./number-words";
 
 const NUM = String.raw`\d[\d,.]*\s*(?:k|m|thousand|million|billion|hundred)?\b\+?`;
 const ABOUT = String.raw`(?:over|more than|nearly|almost|about|around|some)\s+`;
-const MANY = String.raw`(?:tens of |hundreds of )?(?:hundreds|thousands|millions)\b`;
+const MANY = String.raw`(?:tens of |hundreds of )?(?:dozens|hundreds|thousands|millions)\b`;
 const PEOPLE =
   "customers|users|teams|companies|businesses|brands|subscribers|founders|creators|marketers|developers|agencies|clients|members";
 
@@ -26,9 +26,11 @@ const BUYERS_ACT_RE = new RegExp(
 );
 /** "340 teams", "12,000+ happy customers". Group 1 is what comes before the number. */
 const HEADCOUNT_RE = new RegExp(String.raw`^(.*?)(?<![\d$.,-])(?!0\b)${NUM}\s+(?:[a-z-]+\s+)?(?:${PEOPLE})\b(.*)$`, "i");
+/** "Hundreds of teams", "dozens of small studios". Group 1 is what comes before. */
+const CROWD_RE = new RegExp(String.raw`^(.*?)\b${MANY}\s+of\s+(?:[a-z-]+\s+){0,2}(?:${PEOPLE}|owners|shops|stores|restaurants|cafes|studios|schools|freelancers|startups|families)\b(.*)$`, "i");
 /** A count that is a limit, an instruction or a step, not a statement about who already bought. */
 const NOT_A_HEADCOUNT_BEFORE =
-  /\b(?:first|next|last|up to|under|below|fewer than|less than|at least|at most|minimum(?: of)?|maximum(?: of)?|per|every|each|for|of|to|with|from|find|get|reach|interview|ask|email|call|contact|recruit|invite|pick|choose|list|if|when|until|after|once|your)\s+(?:your\s+|the\s+|our\s+)?(?:first\s+)?$|[<>=≤≥~]\s*$/i;
+  /\b(?:first|next|last|up to|under|below|fewer than|less than|at least|at most|minimum(?: of)?|maximum(?: of)?|per|every|each|for|of|to|with|from|find|get|reach|interview|ask|email|call|contact|recruit|invite|pick|choose|list|if|when|until|after|once|your|say|suppose|imagine|picture)\s+(?:your\s+|the\s+|our\s+)?(?:first\s+)?$|[<>=≤≥~]\s*$/i;
 const NOT_A_HEADCOUNT_AFTER = /^\s*(?:included|max\b|maximum|limit|per\b|or (?:fewer|less|more)|\/)/i;
 
 const RESULT_VERB =
@@ -46,7 +48,7 @@ const DISCOUNT_RE = /\b(?:annual(?:ly)?|yearly|billed|discount|coupon|promo|code
 const TARGET_RE = /\b(?:goal|target|objective|aim|hypothesis|threshold)\b/i;
 
 const isHeadcount = (line: string): boolean => {
-  const match = HEADCOUNT_RE.exec(line);
+  const match = HEADCOUNT_RE.exec(line) ?? CROWD_RE.exec(line);
   return match !== null && !NOT_A_HEADCOUNT_BEFORE.test(match[1]!) && !NOT_A_HEADCOUNT_AFTER.test(match[2]!);
 };
 

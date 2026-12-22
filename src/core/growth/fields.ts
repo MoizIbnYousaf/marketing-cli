@@ -7,8 +7,15 @@ import { isDate } from "./dates";
 const MAX_TEXT = 600;
 /** "<paying members>" is a slot in the template from inputs.ts, not an answer. A link in angle brackets is. */
 const UNFILLED_RE = /<(?!https?:)[a-z0-9][^<>]*>/i;
-/** A yes is only worth something when a person gave it. */
-const AGENT_RE = /^(?:the |an? |your |my )?(?:ai |coding )?(?:agent|assistant|claude(?: code)?|codex|gemini|cursor|copilot|chatgpt|gpt[\w. -]*|opencode|ai|bot|me|myself)$/i;
+/** A yes is only worth something when a person gave it: not an agent, a skill, or a word that stands for nobody. */
+const NOT_A_PERSON_RE = new RegExp(
+  [
+    String.raw`^(?:the |an? |your |my )?(?:ai |coding )?(?:agent|assistant|claude(?: code)?|codex|gemini|cursor|copilot|chatgpt|gpt[\w. -]*|opencode|ai|bot|me|myself|cmo|reviewer)$`,
+    String.raw`^mktg\b|[\w]-(?:agent|reviewer|assistant|bot|analyst)$|^auto\b|\b(?:assumed|implied|simulated)\b`,
+    String.raw`^(?:not\b.*|no|none|nobody|n\/?a|pending|unknown|tbd|yes|approved|ok)$`,
+  ].join("|"),
+  "i",
+);
 
 export type Fields = {
   readonly text: (key: string, hint: string) => string;
@@ -20,6 +27,7 @@ export type Fields = {
   readonly known: (key: string, hint: string) => number | null;
   readonly date: (key: string, fallback?: string) => string;
   readonly list: (key: string, hint: string) => readonly string[];
+  readonly optionalList: (key: string) => readonly string[];
   readonly choice: <T extends string>(key: string, options: readonly T[]) => T;
   readonly object: (key: string, hint: string) => Fields;
   readonly has: (key: string) => boolean;
@@ -69,6 +77,17 @@ export const readFields = (raw: unknown, prefix = "", found: string[] = [], leve
     return value ?? "";
   };
 
+  const list: Fields["list"] = (key, hint) => {
+    const value = take(key);
+    if (!Array.isArray(value) || value.length === 0) {
+      found.push(`${at(key)} must be a list of text: ${hint}`);
+      return [];
+    }
+    const items = value.map((item) => cleanText(key, item));
+    if (items.includes(null)) found.push(`${at(key)} must be a list of text: ${hint}`);
+    return items.filter((item) => item !== null);
+  };
+
   return {
     text,
     optionalText: (key) => {
@@ -80,7 +99,7 @@ export const readFields = (raw: unknown, prefix = "", found: string[] = [], leve
     },
     person: (key, hint) => {
       const value = text(key, hint);
-      if (AGENT_RE.test(value)) found.push(`${at(key)} must be the person who said yes, not the agent. Show them and wait`);
+      if (NOT_A_PERSON_RE.test(value)) found.push(`${at(key)} must be the name of the person who said yes, not the agent. Show them and wait`);
       return value;
     },
     number: (key, hint, limits = {}) => {
@@ -110,13 +129,10 @@ export const readFields = (raw: unknown, prefix = "", found: string[] = [], leve
       }
       return value;
     },
-    list: (key, hint) => {
+    list,
+    optionalList: (key) => {
       const value = take(key);
-      if (!Array.isArray(value) || value.length === 0 || !value.every((v) => typeof v === "string" && v.trim().length > 0)) {
-        found.push(`${at(key)} must be a list of text: ${hint}`);
-        return [];
-      }
-      return value.map((v: string) => v.trim());
+      return value === undefined || value === null || (Array.isArray(value) && value.length === 0) ? [] : list(key, "leave it out when there are none");
     },
     choice: (key, options) => {
       const value = take(key);

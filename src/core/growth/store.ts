@@ -77,7 +77,8 @@ export const saveGrowth = async (cwd: string, growth: Growth, today: string): Pr
     const path = sandboxPath(cwd, file);
     if (!path.ok) return { ok: false, message: `${file}: ${path.message}` };
   }
-  await writeWhole(join(cwd, GROWTH_FILE), `${JSON.stringify(growth, null, 2)}\n`);
-  await writeWhole(join(cwd, GROWTH_PAGE), renderPage(growth, today));
+  const saved: Growth = { ...growth, savedOn: today };
+  await writeWhole(join(cwd, GROWTH_FILE), `${JSON.stringify(saved, null, 2)}\n`);
+  await writeWhole(join(cwd, GROWTH_PAGE), renderPage(saved, today));
   return { ok: true, value: true };
 };

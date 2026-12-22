@@ -4,13 +4,18 @@
 
 ### The growth loop
 
-- **`mktg grow` runs marketing from a goal to a measured result.** Bare, it says where things stand and the one next step. Each step (`goal`, `numbers`, `focus`, `move`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `drop`) saves an answer and returns the step after it. Before this, nothing stored a goal, a live link or a result.
-- It keeps the owner's yes: the message is agreed before anything is made, the exact files are approved before anything goes out, and work that changed after the yes goes back to the owner.
+- **`mktg grow` runs marketing from a goal to a measured result.** Bare, it says where things stand and the one next step. Each step (`goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop`) saves an answer and returns the step after it. Before this, nothing stored a goal, a live link or a result.
+- It keeps the owner's yes: the message is saved with the move, so everyone sees the same words, and it is agreed before anything is made, the exact files are approved before anything goes out, and work that changed after the yes goes back to the owner.
 - Finished work is held to the agreed proof. A customer count that is not in it is refused, in words or digits, in Markdown, HTML or SVG. Lines a rule cannot judge (superlatives, promises, quotes, numbers) are listed for the owner beside the proof and their limits.
+- The words and names the owner ruled out are refused in the message, in finished work and in `mktg lint copy`. `mktg grow avoid` adds one at any time.
+- Changing a goal that is still running takes the owner's yes and leaves a line on their page. A limit left out of the new goal stays.
+- `live` asks what was seen there, refuses a queue or a draft, and can be saved again to correct it.
 - Work is not finished until someone who did not write it has read it, and what they found is saved. An agent cannot give the owner's yes.
+- A result is judged by its share as well as its count: 41 sign-ups from 9,000 visits is no success when it was 21 from 1,900. "Clear" means the change is bigger than luck would make.
+- When the goal is far off its pace, the sums say where that pace leads.
 - News that comes early goes in with `mktg grow progress`. A move is judged on its date, or as soon as it reaches its number.
 - It works out the sums and marks counts that are too small to judge. An unknown number stays unknown.
-- It fits the owner: a move over their budget or their hours is refused, a result due after the goal's date is refused, and once this week's hours are used the next step is to wait.
+- It fits the owner: a move over their hours, or over what is left of this month's budget, is refused, a result due after the goal's date is refused, and once this week's hours are used the next step is to wait.
 - A misspelled field, a wrong type or a sample left unfilled is refused by name. A step out of turn names the command that comes next.
 - `marketing/GROWTH.md` is the page people read, brought up to date on every look. `marketing/growth.json` is the record.
 - `mktg plan`, `mktg status`, the home screen and the session hook lead with the same step.

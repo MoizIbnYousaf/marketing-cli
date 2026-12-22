@@ -20,9 +20,13 @@ export type Goal = {
 /** What the owner told us that decides which moves are possible. */
 export type Business = {
   readonly customers: string;
-  readonly hoursPerWeek: number;
-  readonly monthlyBudget: number;
+  /** null until somebody says. */
+  readonly hoursPerWeek: number | null;
+  readonly monthlyBudget: number | null;
+  readonly currency: string;
   readonly limits: string | null;
+  /** Words and names the owner ruled out. Finished work that holds one is refused. */
+  readonly neverSay: readonly string[];
   /** The owner's own words for each stage: {"act": "trials"}. */
   readonly words: Partial<Record<Stage, string>>;
 };
@@ -60,10 +64,12 @@ export type Result = {
   readonly on: string;
   readonly got: number | null;
   /** How many tries it rests on: visits, calls, people reached. */
-  readonly count: number;
+  readonly count: number | null;
   readonly source: string;
   readonly verdict: "worked" | "fell short" | "not known";
   readonly strength: "clear" | "early sign";
+  /** "2.2 in 100, against 1.1 before", when both crowds were counted. */
+  readonly share: string | null;
   readonly learned: string;
   readonly then: "keep" | "change" | "stop";
   /** Why it was judged before its date, when it was. */
@@ -84,11 +90,19 @@ export type Move = {
   readonly minutes: number;
   /** Money it takes, in the owner's currency. */
   readonly cost: number;
-  readonly expect: { readonly what: string; readonly from: number; readonly to: number; readonly by: string };
+  readonly expect: {
+    readonly what: string;
+    readonly from: number;
+    /** The tries `from` was a share of, such as visits. null when it is a plain count. */
+    readonly outOf: number | null;
+    readonly to: number;
+    readonly by: string;
+  };
   readonly stopIf: string;
   readonly state: MoveState;
   readonly addedOn: string;
-  readonly message: Message | null;
+  readonly message: Message;
+  /** Whoever said yes to the message. null while it is only proposed. */
   readonly agreedBy: string | null;
   readonly files: readonly string[];
   /** Whoever read the work without having written it, and what they found. */
@@ -98,9 +112,9 @@ export type Move = {
   /** Files edited after the owner's yes. Worked out on every read, so an undone edit keeps the yes. */
   readonly changed: readonly string[];
   readonly approved: { readonly by: string; readonly on: string; readonly hashes: Readonly<Record<string, string>> } | null;
-  readonly live: { readonly on: string; readonly where: string } | null;
+  readonly live: { readonly on: string; readonly where: string; readonly seen: string } | null;
   /** News before the date. It is not a verdict. */
-  readonly soFar: { readonly on: string; readonly got: number | null; readonly count: number; readonly note: string } | null;
+  readonly soFar: { readonly on: string; readonly got: number | null; readonly count: number | null; readonly note: string } | null;
   readonly result: Result | null;
   readonly droppedBecause: string | null;
 };
@@ -110,20 +124,26 @@ export type Growth = {
   /** What was typed as a goal before it had a number and a date. */
   readonly saidGoal: string | null;
   readonly goal: Goal | null;
+  /** Goals this one replaced before they were reached or ran out, oldest first. */
+  readonly goalChanges: readonly { readonly on: string; readonly by: string; readonly was: string }[];
   readonly business: Business | null;
   readonly readings: readonly Reading[];
   readonly focus: Focus | null;
   readonly moves: readonly Move[];
+  /** The day the last step was saved. */
+  readonly savedOn: string | null;
 };
 
 export const EMPTY_GROWTH: Growth = {
   version: 1,
   saidGoal: null,
   goal: null,
+  goalChanges: [],
   business: null,
   readings: [],
   focus: null,
   moves: [],
+  savedOn: null,
 };
 
 export type Outcome<T> = { readonly ok: true; readonly value: T } | {

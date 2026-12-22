@@ -41,13 +41,13 @@ Open with two or three lines on what you understood, so they can correct you. Th
 4. How many hours a week can you give this, and how much money a month?
 5. Is there anything I must not say or do?
 
-Use their words for the numbers ("trials", "bookings", "members"). When the goal has no number ("grow", "launch"), offer one worked out from what they told you and let them change it. Never fill a gap with a guess: an unknown count is `null`.
+Use their words for the numbers ("trials", "bookings", "members"). When the goal has no number ("grow", "launch"), offer one worked out from what they told you and let them change it. Never fill a gap with a guess: an unknown count is `null`, and so are hours or money nobody has named.
 
 ## 4. Save the answers
 
 `mktg grow goal` and then `mktg grow numbers`. Each command shows the input it takes, and returns the next step.
 
-Their limits go in the goal, where every later step repeats them.
+Their limits go in the goal, in their own words, and every later step repeats them. Put each word or name they rule out in `neverSay` as well: "don't call it enterprise, don't name my customers" gives `["enterprise", "<each customer's name>"]`. Finished work that holds one is refused.
 
 Write `brand/cmo-preferences.md` only when they told you where they already post, which tool sends it, or that they want the dashboard. Without the file the defaults hold: Studio off, and drafts saved as files. Do not ask about it:
 

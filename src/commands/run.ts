@@ -39,7 +39,7 @@ export const schema: CommandSchema = {
     event: "'loaded' | 'completed' — what was logged: load events never imply work",
     result: "'success' | 'partial' | 'failed' | null — outcome with --complete; null on loads",
     writes: "string[] | null — validated files recorded with --complete; null on loads",
-    brief: "{move, goal, for, say, proof, limits, folder, rule, lessons} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
+    brief: "{move, goal, for, say, proof, limits, neverSay, folder, rule, lessons} | null: with --with-context, the agreed message when this skill is making the current `mktg grow` move",
     context: "object | null — with --with-context: {layer, files, tokenEstimate, budgetDropped, templatesSkipped}; null otherwise",
     priorRuns: "object — lastRun timestamp, lastEvent, runCount, and lastResult for this skill",
     learningAppended: "string | null — the table row appended to learnings.md, or null if --learning not provided",

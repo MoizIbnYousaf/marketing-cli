@@ -1,6 +1,6 @@
 # Quality Gate: Pre-Ship Pipeline & AI Slop Audit
 
-Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
+Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
 
 ## 4 Structural Anti-Slop Dimensions
 

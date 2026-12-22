@@ -1,11 +1,13 @@
 // mktg growth: the one next step, worked out from marketing/growth.json.
 // Pure: same file and same day always give the same answer.
 
-import type { Growth } from "./types";
+import type { Growth, Move } from "./types";
+import { asSentence } from "./wording";
 import { addDays, daysBetween, plainDate } from "./dates";
 import { commandFor } from "./inputs";
 import { measureStep, openStep } from "./move-steps";
-import { isDue, liveMoves, minutesUsedThisWeek, openMove } from "./moves";
+import { liveMoves, minutesUsedThisWeek, openMove } from "./moves";
+import { isDue, shareText } from "./results";
 import { STAGE_GUIDE, skillsForStage } from "./stages";
 import { latestReading, paceOf, sumsOf } from "./sums";
 import type { NextStep } from "./step";
@@ -68,23 +70,39 @@ const focusStep = (growth: Growth, today: string): NextStep => ({
   command: commandFor("focus"),
 });
 
+/** "Rewrite the home page" is out, and its result is due January 20. */
+const outNow = (move: Move, today: string): string => {
+  const share = move.soFar ? shareText(move, move.soFar.got, move.soFar.count) : null;
+  const news = move.soFar ? ` So far: ${asSentence(move.soFar.note)}${share ? ` That is ${share}.` : ""}` : "";
+  return `"${move.name}" is out, and its result is due ${plainDate(move.expect.by, today)}.${news}`;
+};
+
+const newsLine = (id: string): string => `When the owner has news about what is out, save it: ${commandFor("progress", id)}`;
+
 const moveStep = (growth: Growth, today: string): NextStep => {
   const { focus, business } = growth;
+  const { customers, currency, hoursPerWeek, monthlyBudget } = business!;
   const stage = focus!.stage;
-  const tried = growth.moves.filter((m) => m.result !== null);
+  const live = liveMoves(growth);
   const left = hoursLeft(growth, today);
+  const time = left === null ? "the time they have (nobody has said how much, so ask)" : left < hoursPerWeek! ? `the ${left} hours left this week` : `${left} hours a week`;
+  const money = monthlyBudget === null ? "no money until they say what may be spent" : monthlyBudget > 0 ? `a budget of ${currency}${monthlyBudget} a month` : "no budget";
   return {
     step: "move",
     who: "agent",
-    say: `${STAGE_GUIDE[stage].label} is what holds growth back. Next I'll pick one move to fix it.`,
+    say: live.length > 0
+      ? `${live.map((m) => outNow(m, today)).join(" ")} There is time for one more, so next I'll pick one that brings people from somewhere else.`
+      : `${STAGE_GUIDE[stage].label} is what holds growth back. Next I'll pick one move to fix it.`,
     do: [
-      ...(tried.length > 0 ? ["Read what was already tried in marketing/GROWTH.md, and brand/learnings.md. Do not repeat a move that fell short without changing it."] : []),
-      ...(liveMoves(growth).length > 0 ? ["One move is already out. Count something different this time, so you can tell the two apart."] : []),
-      `Think of three moves that fit ${left < business!.hoursPerWeek ? `the ${left} hours left this week` : `${business!.hoursPerWeek} hours a week`} and ${business!.monthlyBudget > 0 ? `a budget of ${business!.monthlyBudget} a month` : "no budget"}.`,
-      "Doing it by hand counts: introductions, visits, calls. With few customers that is often the fastest way to learn.",
+      ...live.map((m) => newsLine(m.id)),
+      ...(growth.moves.some((m) => m.result) ? ["Read what was already tried in marketing/GROWTH.md, and brand/learnings.md. Do not repeat a move that fell short without changing it."] : []),
+      ...(live.length > 0 ? ["Count something only the new move can change, so you can tell the two apart."] : []),
+      `Think of three moves that fit ${time} and ${money}. Doing it by hand counts: introductions, visits, calls.`,
+      `Let one of the three use what is known about the people who already bought: ${asSentence(customers)}`,
+      "When the sums say the goal is far off its pace, tell the owner, and prefer a move big enough to matter.",
       "Recommend the one most likely to change the number soonest. Say in one line why the other two lost, and save that with it.",
       "Look for the strongest reason it would fail. If the move costs money or takes more than a week of the owner's hours, have mktg-strategy-reviewer or a new agent argue against it first.",
-      "Set the number that means it worked, the date, and what would make you stop, before starting.",
+      "Set the number that means it worked, the date, and what would make you stop. Write the three lines of its message, so the owner has something to say yes to.",
     ],
     sums: sumsOf(growth, today),
     skills: skillsForStage(stage, business),
@@ -92,7 +110,7 @@ const moveStep = (growth: Growth, today: string): NextStep => {
   };
 };
 
-const waitStep = (growth: Growth, today: string, reason: string): NextStep => {
+const waitStep = (growth: Growth, today: string, reason: string, blockedStage = false): NextStep => {
   const live = liveMoves(growth);
   // The next result, or a week after the last move went out: whichever is sooner.
   const dates = [
@@ -105,8 +123,8 @@ const waitStep = (growth: Growth, today: string, reason: string): NextStep => {
     who: "agent",
     until,
     say: [
+      ...live.map((m) => outNow(m, today)),
       reason,
-      ...live.flatMap((m) => (m.soFar ? [`So far for "${m.name}": ${m.soFar.note}${/[.!?]$/.test(m.soFar.note) ? "" : "."}`] : [])),
       `Nothing new needs starting until ${plainDate(until, today)}.${live.length > 0 ? " Tell me as soon as you hear anything." : ""}`,
     ].join(" "),
     do: [
@@ -114,6 +132,7 @@ const waitStep = (growth: Growth, today: string, reason: string): NextStep => {
       ...(live.length > 0 ? [
         "Answer replies and fix anything broken in what is already out.",
         "When the owner has news, save it with the command below. It is not a verdict; the result is judged on its date, or as soon as the target is reached.",
+        ...(blockedStage ? ["If they have hours left and want to go on, work on a different stage: save a new focus with mktg grow focus."] : []),
       ] : []),
       "If the owner asks for one more thing anyway, make it.",
     ],
@@ -122,9 +141,10 @@ const waitStep = (growth: Growth, today: string, reason: string): NextStep => {
   };
 };
 
-const hoursLeft = (growth: Growth, today: string): number => {
+/** null when nobody has said how many hours there are. */
+const hoursLeft = (growth: Growth, today: string): number | null => {
   const { hoursPerWeek } = growth.business!;
-  return Math.max(0, Math.round((hoursPerWeek - minutesUsedThisWeek(growth, today) / 60) * 10) / 10);
+  return hoursPerWeek === null ? null : Math.max(0, Math.round((hoursPerWeek - minutesUsedThisWeek(growth, today) / 60) * 10) / 10);
 };
 
 export const nextStep = (growth: Growth, today: string): NextStep => {
@@ -137,10 +157,14 @@ export const nextStep = (growth: Growth, today: string): NextStep => {
   if (pace.reached) return goalStep(growth, `You reached the goal: ${growth.goal.outcome}. What should the next one be?`);
   if (pace.daysLeft < 0) return goalStep(growth, `The date for "${growth.goal.outcome}" has passed, at ${pace.now} of ${pace.target}. Let's set the next goal from what we learned.`);
   const open = openMove(growth);
-  if (open) return openStep(open, growth.business.limits);
+  if (open) return openStep(open, growth.business);
   if (daysBetween(reading.on, today) >= READ_NUMBERS_EVERY_DAYS) return numbersStep(growth, today);
   if (!growth.focus) return focusStep(growth, today);
   if (liveMoves(growth).length >= MAX_LIVE) return waitStep(growth, today, `${MAX_LIVE} moves are out and need time. A third would hide which one worked.`);
+  // Everyone who arrives goes through the same page, trial or checkout. Two changes to it cannot be told apart.
+  if (growth.focus.stage !== "reach" && liveMoves(growth).some((m) => m.stage === growth.focus!.stage)) {
+    return waitStep(growth, today, "A second change to the same step would hide which one worked.", true);
+  }
   const used = minutesUsedThisWeek(growth, today);
   if (used > 0 && hoursLeft(growth, today) === 0) return waitStep(growth, today, `This week's ${growth.business.hoursPerWeek} hours are used.`);
   return moveStep(growth, today);

@@ -726,7 +726,7 @@ Source of truth: [`src/core/command-registry.ts`](src/core/command-registry.ts).
 | `mktg route` | - | Deterministic manifest-trigger and playbook routing without an LLM |
 | `mktg transcribe` | - | Audio/video to transcript via `whisper.cpp` and `yt-dlp` (refuses overwrite without `--confirm`) |
 | `mktg context` | - | Compile token-budgeted brand context JSON artifact |
-| `mktg grow` | `goal`, `numbers`, `focus`, `move`, `agree`, `made`, `approve`, `live`, `measure`, `drop` | The growth loop: bare for the one next step, a step name to save its answer (`marketing/growth.json`, `marketing/GROWTH.md`) |
+| `mktg grow` | `goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop` | The growth loop: bare for the one next step, a step name to save its answer (`marketing/growth.json`, `marketing/GROWTH.md`) |
 | `mktg plan` | `next`, `complete` | Task queue: the growth step first, then brand files, unfinished work and distribution |
 | `mktg publish` | - | Push content via `mktg-native`, `postiz`, `typefully`, `resend`, or `file` |
 | `mktg compete` | `scan`, `watch`, `list`, `diff` | Competitor watchlist (offline by default) and change monitor |

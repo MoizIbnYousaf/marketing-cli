@@ -27,7 +27,7 @@ mktg schema --json --fields commands.name,commands.flags,commands.subcommands
 | `skill` | `info`, `validate`, `graph`, `check`, `register`, `evaluate`, `unregister`, `add`, `history`, `log`. |
 | `brand` | `export`, `import`, `update`, `freshness`, `diff`, `append-learning`, `claims`, `evidence` (`--strict`), `kit`, `refs` (`list\|scan\|add\|update\|rename\|retire\|verify`), `research` (`init\|check\|blind-review-packet`), `delete`, `reset`. |
 | `context` | Compile token-budgeted brand context (`--layer`, `--budget`). |
-| `grow` | The growth loop: bare for the next step; `goal`, `numbers`, `focus`, `move`, `agree`, `made`, `approve`, `live`, `measure`, `drop` save a step (`--input '{...}'`, or `--input -` for stdin). |
+| `grow` | The growth loop: bare for the next step; `goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop` save a step (`--input '{...}'`, or `--input -` for stdin). |
 | `plan` | Task queue, the growth step first: default list, `next`, `complete <id>`, `--save`. |
 | `publish` | Route to `mktg-native`, `postiz`, `typefully`, `resend`, `file` (dry-run default; exit 4 on any failed item). |
 | `compete` | `list` (default, offline), `watch <url>`, `scan` (network), `diff <url>`. |

@@ -13,6 +13,7 @@ Work from the end: a leak near the end wastes everything before it.
 | Do the right people arrive and do nothing? | `act` |
 | Do too few of the right people know it exists? | `reach` |
 
+- Compare the pace with the goal first. When the sums say the last month leads to 12 and the goal is 25, say so in those words, and look for a move big enough to matter.
 - Small counts cannot prove a rate. Six sign-ups from 300 visits could be luck in either direction. When every count is small, the focus is usually `reach`, and the best evidence is a conversation: what did the last few customers do before they bought? Ask that with the first questions, not on its own later.
 - "All our customers came through friends" is a `reach` answer. It says the product can sell and strangers have not been asked yet.
 - Never quote an industry benchmark as this project's number. If you use one to think with, name the source and call it outside evidence.
@@ -26,11 +27,17 @@ Write down three, then recommend one. Save why the other two lost in `ruledOut`;
 3. **Does it fit?** The owner's hours this week and their money this month, counting their time to review and answer replies.
 4. **What do they already have?** Customers who would vouch for them, a waitlist, a talk they gave, a change that shipped last week.
 
+The best clue is usually what the last customers did just before they bought. If they came the week something broke, be where people look when it breaks.
+
 In a code project, look at what shipped since the last move (`git log --since`). A change customers can see is a reason to write to them. A refactor is not.
 
 Then argue against your own choice: what is the most likely reason it fails? If that reason is stronger than the evidence for it, pick the next one. When the move costs money or takes more than a week of the owner's time, give the goal, the numbers and the move to `mktg-strategy-reviewer`, or a new agent, and ask only for the case against. Show the owner the best objection with your answer to it.
 
 Set the test before the work: what you will count, from what to what, by when, and the result that ends it. "More awareness" cannot be counted, so it is not a test.
+
+Give both halves of a share: 21 free pages `from`, 1,900 visits `outOf`. Without the visits, a busy month looks like a better page. Write null when the count is not a share of anything.
+
+One change at a time on a step everyone passes through, such as a home page or a checkout. Moves that bring people from different places can run side by side when each has its own count.
 
 ## Agreeing the message
 
@@ -40,7 +47,7 @@ Three lines the owner can read in ten seconds:
 > **It says:** children's pottery, 10 to 11, and you can leave them with us
 > **Proof:** 25 families come every week
 
-If they change a line, change it and show all three again. With no proof yet, write "none yet": the work can then describe what the product does and may not claim results.
+The three lines are saved with the move, so the page and the next session show the same words. If they change a line, save it with `mktg grow message` and show all three again. With no proof yet, write "none yet": the work can then describe what the product does and may not claim results.
 
 ## Handing work to a skill
 
@@ -48,14 +55,22 @@ Load it with `mktg run <skill> --with-context --json`. For the move's own skill,
 
 - The move: its name, and the folder `marketing/<move-id>/` for every file.
 - The agreed message, word for word, and its proof.
-- The limits the owner set, and the claims they may not make.
+- The limits the owner set, and the words and names in `neverSay`. The copy check refuses those words. It cannot judge the rest of a limit, so the reader and you must.
 - What finished means: which files, how long, where it will appear.
+
+A real example persuades more than a description of one. Ask the owner for a screenshot, an invoice, a real incident, a photo of the class.
 
 The skill returns the files, what it could not check, and any claim it left out for lack of proof. Pass the last two on to the owner with the work.
 
 Before you save `made`, a reader who did not write it goes through it: `mktg-content-reviewer`, or a new agent given only the files, the three agreed lines and the limits. Ask them which claims the proof does not cover and which line breaks a limit. Fix what they find, and save who read it and what they found in `review`. Look at pages and pictures at phone width as well as desktop.
 
-The copy check catches customer counts outside the proof, and banned claims. It cannot tell whether "the best in town" or a quoted customer is true, so `approve` lists those lines. Show them to the owner beside the proof.
+The copy check catches customer counts outside the proof, and words the owner ruled out. It cannot tell whether "the best in town" or a quoted customer is true, so `approve` lists those lines. Show them to the owner beside the proof.
+
+When the owner dislikes a word ("I'm sick of seamless"), save it with `mktg grow avoid`. It is then refused in everything after.
+
+## Putting it out
+
+Saying it is out is a claim too. Open the page, the post or your own copy of the email, read it there, and save what you saw. A queue, a draft or a commit that has not deployed is not out.
 
 ## While a move is out
 
@@ -68,20 +83,21 @@ Go back to where the fault is. Polishing the last step hides it.
 | What went wrong | Go back to |
 |---|---|
 | The copy check or the reader found faults in the writing | `make`: fix the file |
-| The reader cannot say who it is for or why to care | `agree`: the message is unclear |
-| The owner says "this isn't us" | `agree`, and save their reason with `mktg brand append-learning` |
+| The reader cannot say who it is for or why to care | `message`: the words are unclear |
+| The owner says "this isn't us" | `message`, and save their reason with `mktg brand append-learning` |
 | It went out and few people saw it | `move`: the place was wrong. Keep the message |
-| Many saw it and nobody acted | `agree`: the message or the offer was wrong. Keep the place |
+| Many saw it and nobody acted | `message` in the next move: the words or the offer were wrong. Keep the place |
 | They acted and did not buy | `focus`: it has probably moved to `buy` |
 | You cannot tell | `numbers`: fix the counting before making anything else |
 
 ## Reading a result
 
-- Count the same thing, from the same source, over the same number of days.
+- Count the same thing, from the same source, over the same number of days. Give the tries it came from, so the share can be compared.
+- Ask where the new ones came from, and how many went on to pay. More sign-ups that never pay is a new leak, not a win.
 - `mktg grow` calls a result clear when it rests on 20 tries or more and the change is bigger than luck would make. Anything else is an early sign. An early sign is worth following once more. It is not worth a rule.
 - When a move worked, do it again before inventing a new one, until it stops working.
 - Write the lesson as an instruction: "Let people try the clay before you mention the price." "Engagement was lower than expected" teaches nobody anything.
-- When something else changed the same week, say so in the lesson.
+- When something else changed the same week, such as a holiday or a price, say so in the lesson.
 
 ## Coming back after a break
 

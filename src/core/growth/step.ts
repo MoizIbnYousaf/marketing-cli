@@ -1,6 +1,6 @@
 // mktg growth: what "the one next step" looks like to an agent.
 
-import type { Stage } from "./types";
+import type { Message, Stage } from "./types";
 
 export const NEXT_STEPS = ["goal", "numbers", "focus", "move", "agree", "make", "approve", "publish", "measure", "wait"] as const;
 export type NextStepName = typeof NEXT_STEPS[number];
@@ -20,6 +20,8 @@ export type NextStep = {
   readonly show?: readonly string[];
   /** Lines of those files that make a claim, to read beside the proof. */
   readonly claims?: readonly string[];
+  /** The three lines the owner is asked to say yes to. */
+  readonly message?: Message;
   readonly proof?: string;
   readonly limits?: string;
   readonly move?: string;

@@ -6,7 +6,7 @@ import { liveMoves } from "./moves";
 import { nextStep } from "./next";
 import { progressBar, progressOf } from "./page";
 import { STAGE_GUIDE } from "./stages";
-import { paceOf } from "./sums";
+import { isFresh, paceOf } from "./sums";
 import type { Growth } from "./types";
 
 const MAX_WIDTH = 84;
@@ -43,7 +43,7 @@ export const renderTerminal = (growth: Growth, today: string, columns: number | 
   };
   if (growth.goal && pace) {
     say(growth.goal.outcome, bold);
-    lines.push(`${green(progressBar(progressOf(growth.goal, pace.now)))}  ${pace.now} of ${pace.target} ${growth.goal.metric}`);
+    lines.push(`${green(progressBar(progressOf(growth.goal, pace.now)))}  ${pace.now} of ${pace.target} ${growth.goal.metric}${isFresh(growth, pace, today) ? "" : dim(` on ${plainDate(pace.countedOn, today)}`)}`);
     if (!pace.reached && pace.daysLeft > 0) lines.push(dim(`${pace.daysLeft} days left`));
     lines.push("");
   }
@@ -57,6 +57,7 @@ export const renderTerminal = (growth: Growth, today: string, columns: number | 
   if (live.length > 0) lines.push("");
   lines.push(next.who === "owner" ? yellow("Your turn") : bold("Next"));
   say(next.say);
+  if (next.message) for (const line of [`For: ${next.message.for}`, `It says: ${next.message.say}`, `Proof: ${next.message.proof}`]) item(line);
   for (const question of next.ask ?? []) item(question);
   for (const file of next.show ?? []) item(file);
   lines.push("");

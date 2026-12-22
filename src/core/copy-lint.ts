@@ -21,7 +21,7 @@ export type LintIssue = {
   readonly snippet: string;
 };
 
-const UNRESOLVED_RE = /\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}|\b(?:TBD|TODO)\b/g;
+const UNRESOLVED_RE = /\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}|\bTBD\b|\bTODO\b(?! (?:lists?|apps?)\b)|\blorem ipsum\b/gi;
 const ATTRIBUTION_RE = /\[(?:Documented|Observed|Inferred|Calculated|Modeled|Reported|E-\d+|TO FILL OUT)\]|https?:\/\/|\S+\.(?:md|json|csv|pdf)\b|\bE-\d{3,}\b/i;
 const META_COMMENTARY_RE = /\b(?:as requested in the prompt|i could not find|based on the brand guidelines provided|as an ai(?: language model)?|here is (?:your|the) revised draft|per your prompt instructions)\b/i;
 

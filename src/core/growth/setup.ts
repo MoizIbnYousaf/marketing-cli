@@ -5,12 +5,24 @@ import type { Business, Growth, Outcome, Reading, Stage } from "./types";
 import { STAGES } from "./types";
 import { daysBetween } from "./dates";
 import { readFields } from "./fields";
-import { latestReading } from "./sums";
+import { latestReading, paceOf } from "./sums";
 
 const fail = (problems: readonly string[]): { ok: false; message: string } => ({ ok: false, message: problems.join("; ") });
 
+const NO_LIMITS_RE = /^(?:none|no limits?|nothing)\.?$/i;
+
+const joined = (kept: readonly string[], added: readonly string[]): readonly string[] =>
+  [...new Map([...kept, ...added].map((word) => [word.toLowerCase(), word])).values()];
+
+/** A goal still running is the owner's. Replacing it takes their yes and leaves a trace. */
+const isRunning = (growth: Growth, today: string): boolean => {
+  const pace = paceOf(growth, today);
+  return pace !== null && !pace.reached && pace.daysLeft >= 0;
+};
+
 export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Growth> => {
   const f = readFields(raw);
+  const old = growth.business;
   const goal = {
     outcome: f.text("outcome", "the result in one line, such as \"40 paying members by June 30\""),
     metric: f.text("metric", "what the number counts, such as \"paying members\""),
@@ -19,7 +31,7 @@ export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Gr
     by: f.date("by"),
     setOn: today,
   };
-  const words: Partial<Record<Stage, string>> = {};
+  const words: Partial<Record<Stage, string>> = { ...old?.words };
   if (f.has("words")) {
     const w = f.object("words", "the owner's words for each stage");
     for (const stage of STAGES) {
@@ -27,18 +39,35 @@ export const setGoal = (growth: Growth, raw: unknown, today: string): Outcome<Gr
       if (word) words[stage] = word;
     }
   }
+  const limits = f.optionalText("limits");
   const business: Business = {
     customers: f.text("customers", "who buys today, where they came from, and what the last few did just before"),
-    hoursPerWeek: f.number("hoursPerWeek", "hours the owner can give each week", { min: 0 }),
-    monthlyBudget: f.number("monthlyBudget", "money available each month, 0 when there is none", { min: 0 }),
-    limits: f.optionalText("limits"),
+    hoursPerWeek: f.known("hoursPerWeek", "hours the owner can give each week"),
+    monthlyBudget: f.known("monthlyBudget", "money available each month, 0 when there is none"),
+    currency: f.optionalText("currency") ?? old?.currency ?? "",
+    // Left out means unchanged. A limit goes away only when somebody says so.
+    limits: limits === null ? old?.limits ?? null : NO_LIMITS_RE.test(limits) ? null : limits,
+    neverSay: joined(old?.neverSay ?? [], f.optionalList("neverSay")),
     words,
   };
+  const replaces = growth.goal && isRunning(growth, today) ? growth.goal : null;
+  const agreedBy = replaces && f.has("agreedBy") ? f.person("agreedBy", "the person who said yes to the change") : null;
   const problems = [...f.problems];
+  if (problems.length === 0 && replaces && !agreedBy) problems.push(`the goal is already "${replaces.outcome}". Changing it takes the owner's yes: ask them, then add "agreedBy" with their name`);
   if (problems.length === 0 && goal.target === goal.start) problems.push("target must differ from start");
   if (problems.length === 0 && daysBetween(today, goal.by) < 7) problems.push("by must be at least a week away");
   if (problems.length > 0) return fail(problems);
-  return { ok: true, value: { ...growth, saidGoal: null, goal, business, focus: null } };
+  const goalChanges = replaces && agreedBy ? [...growth.goalChanges, { on: today, by: agreedBy, was: replaces.outcome }] : growth.goalChanges;
+  return { ok: true, value: { ...growth, saidGoal: null, goal, goalChanges, business, focus: null } };
+};
+
+/** Words and names the owner rules out later, usually while reading a draft. */
+export const avoidWords = (growth: Growth, raw: unknown): Outcome<Growth> => {
+  if (!growth.business) return { ok: false, message: "Set the goal first", notNow: true };
+  const f = readFields(raw);
+  const words = f.list("words", "each word or name on its own, such as [\"seamless\"]");
+  if (f.problems.length > 0) return fail(f.problems);
+  return { ok: true, value: { ...growth, business: { ...growth.business, neverSay: joined(growth.business.neverSay, words) } } };
 };
 
 export const addReading = (growth: Growth, raw: unknown, today: string): Outcome<Growth> => {

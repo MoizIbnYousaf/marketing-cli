@@ -5,6 +5,7 @@ import { ok, err, type CommandHandler, type CommandResult, type CommandSchema, t
 import { invalidArgs, notFound, parseJsonInput, rejectControlChars, sandboxPath } from "../core/errors";
 
 import { lintText, loadClaimsBlacklist, type LintIssue } from "../core/copy-lint";
+import { loadGrowth } from "../core/growth/store";
 import { checkCampaign, campaignSchema } from "../core/campaign-lint";
 export { lintText, loadClaimsBlacklist, type LintIssue } from "../core/copy-lint";
 
@@ -104,7 +105,9 @@ export const handler: CommandHandler = async (
     return invalidArgs("Usage: mktg lint <copy|campaign> <file...> [--strict] [--input <json>] [--json]");
   }
 
-  const claims = await loadClaimsBlacklist(flags.cwd);
+  const growth = await loadGrowth(flags.cwd);
+  // What the owner ruled out in `mktg grow` holds for every piece of copy.
+  const claims = [...(await loadClaimsBlacklist(flags.cwd)), ...(growth.ok ? growth.value.business?.neverSay ?? [] : [])];
   const allIssues: LintIssue[] = [];
   const filesChecked: string[] = [];
 

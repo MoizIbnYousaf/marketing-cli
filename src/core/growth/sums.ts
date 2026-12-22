@@ -17,6 +17,8 @@ export const latestReading = (growth: Growth): Reading | null => readingsForGoal
 
 export type Pace = {
   readonly now: number;
+  /** The day `now` was counted. */
+  readonly countedOn: string;
   readonly target: number;
   readonly remaining: number;
   readonly daysLeft: number;
@@ -25,17 +27,10 @@ export type Pace = {
   readonly reached: boolean;
 };
 
-const round = (n: number): number => Math.round(n * 10) / 10;
+export const round = (n: number): number => Math.round(n * 10) / 10;
 
 export const isReached = (start: number, target: number, now: number): boolean =>
   target >= start ? now >= target : now <= target;
-
-/** Counts swing by about their square root on luck alone, so a real change is at least twice that. */
-const isBeyondLuck = (a: number, b: number): boolean => Math.abs(a - b) >= 2 * Math.sqrt(a + b);
-
-/** A result is clear when enough people had the chance, and the gap is wider than luck makes. */
-export const strengthOf = (from: number, to: number, got: number | null, count: number): "clear" | "early sign" =>
-  got !== null && count >= ENOUGH_TO_JUDGE && isBeyondLuck(got, isReached(from, to, got) ? from : to) ? "clear" : "early sign";
 
 export const paceOf = (growth: Growth, today: string): Pace | null => {
   const { goal } = growth;
@@ -46,6 +41,7 @@ export const paceOf = (growth: Growth, today: string): Pace | null => {
   const measuredDays = known.length > 0 ? daysBetween(goal.setOn, known.at(-1)!.on) : 0;
   return {
     now,
+    countedOn: known.at(-1)?.on ?? goal.setOn,
     target: goal.target,
     remaining: round(goal.target - now),
     daysLeft,
@@ -78,6 +74,22 @@ const inPlainPace = (perWeek: number, more: string): string => {
   return `about 1 ${more} every ${Math.round(1 / size)} weeks`;
 };
 
+/** Counted this week and not contradicted since. Older numbers are given with their date. */
+export const isFresh = (growth: Growth, pace: Pace, today: string): boolean =>
+  daysBetween(pace.countedOn, today) < 7 && (latestReading(growth)?.on ?? pace.countedOn) === pace.countedOn;
+
+const lastWord = (text: string): string => text.toLowerCase().split(/\s+/).at(-1)!;
+
+/** Where the last reading leads if nothing changes. Only when the goal counts the customers in it. */
+const projection = (growth: Growth, reading: Reading, pace: Pace, today: string): string | null => {
+  const goal = growth.goal!;
+  if (reading.buy === null || goal.target < goal.start || lastWord(wordFor("buy", growth.business)) !== lastWord(goal.metric)) return null;
+  const gained = reading.buy - (reading.left ?? 0);
+  const expected = Math.round(pace.now + (gained / reading.days) * pace.daysLeft);
+  if (expected >= goal.target) return null;
+  return `In those ${reading.days} days the number changed by ${gained}. At that pace it is about ${Math.max(0, expected)} by ${plainDate(goal.by, today)}, not ${goal.target}, so small fixes alone will not get there.`;
+};
+
 /** Plain sentences an agent can say to the owner as they are. */
 export const sumsOf = (growth: Growth, today: string): readonly string[] => {
   const reading = latestReading(growth);
@@ -101,7 +113,10 @@ export const sumsOf = (growth: Growth, today: string): readonly string[] => {
     const more = goal.target > goal.start ? "more" : "fewer";
     const rising = (pace.soFarPerWeek ?? 0) >= 0;
     const soFar = pace.soFarPerWeek === null ? "" : ` So far it has been ${inPlainPace(pace.soFarPerWeek, rising ? "more" : "fewer")}.`;
-    lines.push(`${pace.now} ${goal.metric} now, and the goal is ${goal.target} by ${plainDate(goal.by, today)}. That needs ${inPlainPace(pace.neededPerWeek, more)}.${soFar}`);
+    const when = isFresh(growth, pace, today) ? "now" : `on ${plainDate(pace.countedOn, today)}, the last time it was counted`;
+    lines.push(`${pace.now} ${goal.metric} ${when}, and the goal is ${goal.target} by ${plainDate(goal.by, today)}. That needs ${inPlainPace(pace.neededPerWeek, more)}.${soFar}`);
+    const ahead = reading ? projection(growth, reading, pace, today) : null;
+    if (ahead) lines.push(ahead);
   }
   return lines;
 };

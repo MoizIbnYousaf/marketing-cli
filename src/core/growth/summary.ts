@@ -58,6 +58,8 @@ export type MoveBrief = {
   /** The finished work may claim only what this supports. */
   readonly proof: string;
   readonly limits: string | null;
+  /** Words and names the owner ruled out. */
+  readonly neverSay: readonly string[];
   readonly folder: string;
   readonly rule: string;
   /** What earlier moves taught, newest first. */
@@ -79,7 +81,7 @@ export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBri
   if (!loaded.ok) return null;
   const { goal, business, moves } = loaded.value;
   const move = moves.find((m) => m.skill === skill && (m.state === "agreed" || m.state === "made"));
-  if (!goal || !move?.message) return null;
+  if (!goal || !move) return null;
   const { for: audience, say, proof } = move.message;
   return {
     move: move.name,
@@ -88,6 +90,7 @@ export const briefForSkill = async (cwd: string, skill: string): Promise<MoveBri
     say,
     proof,
     limits: business?.limits ?? null,
+    neverSay: business?.neverSay ?? [],
     folder: `marketing/${move.id}/`,
     rule: "Where this skill names another folder, tone, length or score, this brief wins. The questions it answers are not asked again.",
     lessons: lessonsFrom(moves),
