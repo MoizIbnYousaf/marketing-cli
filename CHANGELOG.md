@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### The growth loop
+
+- **`mktg grow` runs marketing from a goal to a measured result.** Bare, it says where things stand and the one next step. Each step (`goal`, `numbers`, `focus`, `move`, `agree`, `made`, `approve`, `live`, `measure`, `drop`) saves an answer and returns the step after it. Before this, nothing stored a goal, a live link or a result.
+- It keeps the owner's yes: the message is agreed before anything is made, the exact files are approved before anything goes out, and work that changed after the yes goes back to the owner.
+- It works out the sums and marks counts that are too small to judge. An unknown number stays unknown.
+- It fits the owner: a move over their budget is refused, and once this week's hours are used the next step is to wait.
+- `marketing/GROWTH.md` is the page people read. `marketing/growth.json` is the record.
+- `mktg plan`, `mktg status`, the home screen and the session hook lead with the same step.
+- `mktg route` understands how founders ask: "what should I do next", "where were we", "how do I get my first 100 customers".
+- `/cmo` is rewritten around the loop, with `rules/grow.md` for the judgment in each step. `mktg-setup` asks one message and saves a goal.
+- `--input -` reads JSON from stdin, for text with apostrophes.
+
+### Changed
+
+- `mktg plan` no longer lists every skill as something to run "for the first time". It lists runs that ended partial or failed as `finish-<skill>`.
+- `mktg plan complete` refuses a brand file that is still the blank template.
+- Refreshing an old brand file names the skill that owns it instead of `/cmo`.
+- The setup skill no longer asks about posture or Studio. Studio stays off until someone asks for it.
+
 ### Campaign, media and installation checks
 
 - Added `mktg lint campaign` to compare actual and expected row counts, account targets, scheduled days, individual thread lengths, duplicate copy, reused time slots and local files.

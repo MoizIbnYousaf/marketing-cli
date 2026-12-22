@@ -1,10 +1,10 @@
 # Learning Loop: Compounding Across Sessions
 
-Persistent memory lives in `brand/learnings.md` (append-only) and `.mktg/plan.json` (task queue). Every session starts smarter than the last.
+`marketing/growth.json` holds the goal, the numbers and every move with its result (`marketing/GROWTH.md` is the same thing for people). `brand/learnings.md` holds the lessons, one line each. `.mktg/plan.json` holds the task queue.
 
 ## Returning Activation
 
-1. `mktg plan next --json` -> propose the single highest-priority unblocked task before asking what to do.
+1. `mktg grow --json` -> the goal, what is out, and the one next step. Say it in three lines before anything else.
 2. `mktg status --json --fields brandSummary.populated,brandSummary.stale,integrations` -> catch drift since last run.
 3. Read the last ~10 entries of `brand/learnings.md` (do not dump the entire history).
 
@@ -13,6 +13,8 @@ Persistent memory lives in `brand/learnings.md` (append-only) and `.mktg/plan.js
 ```bash
 mktg run <skill> --complete --writes <paths> --result success --json
 ```
+`mktg grow made` and `mktg grow measure` record the run and the lesson for a move. For work outside a move, use the commands here.
+
 Only `completed` events with `--result success` advance `mktg plan` and publish readiness. A bare `mktg run <skill>` logs `loaded` only; `partial` / `failed` records the run without unlocking dependent tasks.
 
 Append durable insights (wins, losses, surprising buyer behavior, recurring tool/rate-limit gotchas, voice drift corrections):
@@ -23,9 +25,10 @@ Optional `date` defaults to today. Never log credentials, PII, raw tool logs, or
 
 ## Plan Queue (`.mktg/plan.json`)
 
+- The step toward the goal comes first and closes itself when it is done.
 - Refresh: `mktg plan --save --json`.
 - Mark complete immediately after success: `mktg plan complete <task-id> --json`.
-- Queue classes: setup, populate, refresh, execute, distribute (ordered with `blockedBy` dependencies).
+- Queue classes: grow, setup, populate, refresh, execute, distribute (ordered with `blockedBy` dependencies).
 
 ## How Past Evidence Shapes Routing
 

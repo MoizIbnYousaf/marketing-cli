@@ -48,6 +48,7 @@ const SMOKE_CASES: Record<string, SmokeCase> = {
   route: { args: () => ["route", "keyword research", "--json"], key: "skill" },
   transcribe: { args: () => ["transcribe", "https://example.com/audio.mp3", "--dry-run", "--json"], key: "action" },
   context: { args: (tmpCwd) => ["context", "--json", "--cwd", tmpCwd], key: "files" },
+  grow: { args: (tmpCwd) => ["grow", "--json", "--cwd", tmpCwd], key: "next" },
   plan: { args: (tmpCwd) => ["plan", "--json", "--cwd", tmpCwd], key: "tasks" },
   publish: { args: () => ["publish", "--list-adapters", "--json"], key: "adapters" },
   compete: { args: (tmpCwd) => ["compete", "list", "--json", "--cwd", tmpCwd], key: "urls" },

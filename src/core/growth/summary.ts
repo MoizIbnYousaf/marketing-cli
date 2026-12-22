@@ -1,0 +1,48 @@
+// mktg growth: the short answer that status, plan and the home screen share,
+// so every door gives the same next step as `mktg grow`.
+
+import { localDate } from "./dates";
+import { nextStep, type NextStep } from "./next";
+import { loadGrowth, saveGrowth } from "./store";
+import { paceOf } from "./sums";
+
+export type GrowthSummary = {
+  readonly goal: string | null;
+  readonly now: number | null;
+  readonly target: number | null;
+  readonly by: string | null;
+  readonly step: NextStep["step"];
+  readonly who: NextStep["who"];
+  readonly say: string;
+  /** Skill the current move uses, when there is one. */
+  readonly skill: string | null;
+};
+
+/** An unreadable file is said out loud here; `mktg grow` gives the details. */
+export const growthSummary = async (cwd: string): Promise<GrowthSummary> => {
+  const today = localDate();
+  const loaded = await loadGrowth(cwd);
+  if (!loaded.ok) {
+    return { goal: null, now: null, target: null, by: null, step: "goal", who: "agent", say: loaded.message, skill: null };
+  }
+  const growth = loaded.value;
+  const next = nextStep(growth, today);
+  const pace = paceOf(growth, today);
+  return {
+    goal: growth.goal?.outcome ?? null,
+    now: pace?.now ?? null,
+    target: growth.goal?.target ?? null,
+    by: growth.goal?.by ?? null,
+    step: next.step,
+    who: next.who,
+    say: next.say,
+    skill: growth.moves.find((m) => m.id === next.move)?.skill ?? null,
+  };
+};
+
+/** Keep the words typed at init until they become a real goal with a number. */
+export const rememberSaidGoal = async (cwd: string, said: string): Promise<void> => {
+  const loaded = await loadGrowth(cwd);
+  if (!loaded.ok || loaded.value.goal) return;
+  await saveGrowth(cwd, { ...loaded.value, saidGoal: said.trim().slice(0, 300) }, localDate());
+};

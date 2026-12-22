@@ -10,11 +10,11 @@
 
 ## What This Is
 
-A TypeScript/Bun agent-native marketing playbook CLI. 51 marketing skills (50 playbook + `/cmo`), 7 agents (4 research + 3 review), 29 commands, 2 upstream catalogs (`postiz`, `openseo`), 12 standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), and 5 clean-room local-first flows. The Studio dashboard (Next.js + Bun API) ships inside the same tarball and is launched via `mktg studio`.
+A TypeScript/Bun agent-native marketing playbook CLI. 51 marketing skills (50 playbook + `/cmo`), 7 agents (4 research + 3 review), 30 commands, 2 upstream catalogs (`postiz`, `openseo`), 12 standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), and 5 clean-room local-first flows. The Studio dashboard (Next.js + Bun API) ships inside the same tarball and is launched via `mktg studio`.
 
 | Component | Count | Purpose |
 |---|---|---|
-| `mktg` CLI | 29 commands | Infrastructure: setup, health, skill management, catalog registry, local QA (`index`, `email`, `media`, `ad`, `lint`), `tool` dispatcher, and orchestration |
+| `mktg` CLI | 30 commands | Infrastructure: setup, health, skill management, catalog registry, local QA (`index`, `email`, `media`, `ad`, `lint`), `tool` dispatcher, and orchestration |
 | `/cmo` skill | 1 orchestrator | Routes every marketing request to the right skill |
 | `brand/` directory | 10 memory files (+ SCHEMA.md) | Persistent marketing memory, compounds across sessions |
 | Marketing skills | 51 total (50 playbook + `/cmo`) | The playbook, installed across 14+ supported hosts (8 CLI-sync host IDs via `mktg update --host all`) |
@@ -38,9 +38,9 @@ This is a bun-workspaces monorepo with one publishable package: `marketing-cli`.
 src/
 ├── cli.ts              # Entry point, command router, global flag parsing
 ├── types.ts            # All shared TypeScript types
-├── commands/           # 29 command modules (init, doctor, status, brand, index, email, media, ad, lint, tool, etc.)
+├── commands/           # 30 command modules (init, doctor, status, brand, index, email, media, ad, lint, tool, etc.)
 ├── core/
-│   ├── command-registry.ts # Authoritative registry of the 29 top-level commands
+│   ├── command-registry.ts # Authoritative registry of the 30 top-level commands
 │   ├── hosts.ts        # 8 CLI-sync host IDs, symlink-safe dedup, Remotion plugin scanner
 │   ├── tool-registry.ts # Canonical external CLI registry shared by doctor + prerequisites
 │   ├── catalogs.ts     # Upstream catalog loader and env readiness

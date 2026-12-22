@@ -8,7 +8,7 @@
 
 ## Repository Landscape
 
-`marketing-cli` is the canonical source of truth for the `mktg` CLI (`29` commands), `/cmo`, `51` skills (`50` playbook + `/cmo`), `7` agents, `2` upstream catalogs (`postiz`, `openseo`), `12` standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), `5` clean-room local-first flows, manifests, publishing adapters, and the Studio app under `studio/`.
+`marketing-cli` is the canonical source of truth for the `mktg` CLI (`30` commands), `/cmo`, `51` skills (`50` playbook + `/cmo`), `7` agents, `2` upstream catalogs (`postiz`, `openseo`), `12` standalone MIT CLIs (`tools/clis/`, dispatched via `mktg tool`), `5` clean-room local-first flows, manifests, publishing adapters, and the Studio app under `studio/`.
 
 | Repository | Role | Boundary |
 |---|---|---|

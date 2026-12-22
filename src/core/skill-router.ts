@@ -45,6 +45,7 @@ export const PLAYBOOKS: ReadonlyArray<{
   { name: "email-infrastructure", phrases: ["email infrastructure", "email setup", "transactional email setup"], entrySkill: "send-email" },
   { name: "seo-authority-build", phrases: ["seo authority", "seo strategy", "organic traffic plan"], entrySkill: "keyword-research" },
   { name: "newsletter-launch", phrases: ["newsletter launch", "start a newsletter", "newsletter strategy"], entrySkill: "newsletter" },
+  { name: "growth-loop", phrases: ["first 100 customers", "first customers", "more customers", "more users", "more paying", "bottleneck", "matters most", "grow it", "grow this", "grow my business", "grow my company", "grow my product", "grow my startup", "grow my app", "grow our business", "grow our company", "grow our product", "run the marketing", "run my marketing", "run our marketing", "do my marketing", "do the marketing", "marketing plan", "where were we", "where did we leave off", "what should i do", "what should we do", "what to do next", "what do i do next", "what did we do last week", "campaign did last week", "did it work", "is it working", "what is working", "what s working", "this week s numbers", "hours a week"], entrySkill: "cmo" },
   { name: "studio-launch", phrases: ["studio launch", "open the dashboard", "launch the studio"], entrySkill: "cmo" },
 ];
 
@@ -182,6 +183,6 @@ export const routePrompt = (
     rationale,
     matchedTriggers: top.matchedTriggers,
     candidates: candidates.slice(0, MAX_CANDIDATES),
-    nextCommand: `mktg run ${top.skill} --with-context --json`,
+    nextCommand: playbook?.name === "growth-loop" && top.skill === "cmo" ? "mktg grow --json" : `mktg run ${top.skill} --with-context --json`,
   };
 };

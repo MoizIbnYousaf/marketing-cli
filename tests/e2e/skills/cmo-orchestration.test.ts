@@ -19,6 +19,7 @@
 import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { userHome } from "../../../src/core/user-home";
+import { NEXT_STEPS } from "../../../src/core/growth/next";
 import type { SkillsManifest } from "../../../src/types";
 
 const projectRoot = import.meta.dir.replace("/tests/e2e/skills", "");
@@ -195,6 +196,8 @@ describe("E2E: every routing-table skill name resolves to a real skill in the ma
         // run-log event names in the close-the-loop rows
         "loaded", "completed",
         "selected", "distribution",
+        // `mktg grow` step names, the fields of a step, and a health value
+        ...NEXT_STEPS, "say", "do", "ask", "who", "owner", "null", "needs-setup",
       ]);
       if (nonSkills.has(candidate)) continue;
       skillRefs.add(candidate);
@@ -235,7 +238,7 @@ describe("E2E: 12 named playbooks reference real skills only", () => {
         "voice", "audience", "competitors", "landscape", "positioning",
         "creative-kit", "keyword-plan", "stack", "assets", "learnings",
         "rules", "communication", "persona", "watering-hole", "no-fallback",
-        "brand-file-map", "scrape", "import", "init",
+        "brand-file-map", "scrape", "import", "init", ...NEXT_STEPS,
       ]);
       if (skip.has(c)) continue;
       refs.add(c);

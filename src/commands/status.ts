@@ -12,6 +12,8 @@ import {
   type AssessedBrandEntry,
   type BrandSummary,
 } from "../core/project-assess";
+import { growthSummary, type GrowthSummary } from "../core/growth/summary";
+import { GROWTH_PAGE } from "../core/growth/store";
 import { bold, dim, green, red, yellow, isTTY } from "../core/output";
 import { join } from "node:path";
 
@@ -34,6 +36,7 @@ export const schema: CommandSchema = {
     "recentActivity": "Record<string, {lastRun, result|null, event: 'loaded'|'completed', daysSince}> — per-skill run history (loads never imply outcomes)",
     "recentActivityCount": "number — number of skills with run history (0 = nothing has run yet)",
     "nextActions": "string[] — prioritized suggestions for what the agent should do next",
+    "growth": "{goal, now, target, by, step, who, say, skill}: the goal and the one next step, the same one `mktg grow` gives",
     "health": "'ready' | 'incomplete' | 'needs-setup' — overall project marketing readiness",
     "help": "string[] — concrete next-command templates (mktg init --json, mktg run <skill> --json, mktg brand freshness --json)",
   },
@@ -78,6 +81,7 @@ type StatusResult = {
   readonly recentActivity: Record<string, ActivityEntry>;
   readonly recentActivityCount: number;
   readonly nextActions: readonly string[];
+  readonly growth: GrowthSummary;
   readonly health: "ready" | "incomplete" | "needs-setup";
 };
 
@@ -92,7 +96,8 @@ const countContentFiles = async (cwd: string): Promise<ContentSummary> => {
     let count = 0;
     try {
       const glob = new Bun.Glob("**/*.{md,mdx,txt,html}");
-      for await (const _file of glob.scan({ cwd: dirPath })) {
+      for await (const file of glob.scan({ cwd: dirPath })) {
+        if (`${dir}/${file}` === GROWTH_PAGE) continue;
         count++;
       }
     } catch {
@@ -111,6 +116,7 @@ const buildNextActions = (
   brand: Record<string, BrandEntry>,
   recentActivity: Record<string, ActivityEntry>,
   skillForFile: (file: string) => string,
+  growth: GrowthSummary,
 ): string[] => {
   const actions: string[] = [];
 
@@ -118,6 +124,9 @@ const buildNextActions = (
     actions.push("Run 'mktg init' to scaffold brand/ directory and install skills");
     return actions;
   }
+
+  // The next step toward the goal always comes before tidying files.
+  actions.push(`${growth.say} (mktg grow --json)`);
 
   // Priority 1: Populate template files (foundation first)
   for (const file of FOUNDATION_FILES) {
@@ -159,8 +168,8 @@ const buildNextActions = (
 // Concrete command templates that mirror nextActions (agents copy these verbatim).
 const buildHelp = (health: StatusResult["health"], brandAttention: readonly string[]): string[] => {
   if (health === "needs-setup") return ["mktg init --json", "mktg doctor --json", "mktg list --json"];
-  const help = ["mktg plan --json", "mktg run <skill> --json", "mktg brand freshness --json"];
-  if (brandAttention.length > 0) help.unshift("mktg context --json");
+  const help = ["mktg grow --json", "mktg plan --json", "mktg run <skill> --json", "mktg brand freshness --json"];
+  if (brandAttention.length > 0) help.push("mktg context --json");
   return help;
 };
 
@@ -192,14 +201,15 @@ export const handler: CommandHandler<StatusResult> = async (_args, flags) => {
   }
 
   // Run checks in parallel
-  const [assessment, contentSummary, recentActivity] = await Promise.all([
+  const [assessment, contentSummary, recentActivity, growth] = await Promise.all([
     assessProject(cwd, { withLines: true }),
     countContentFiles(cwd),
     getRunSummary(cwd),
+    growthSummary(cwd),
   ]);
 
   const { projectName, health, brand, brandSummary, brandStatuses, skillForFile } = assessment;
-  const nextActions = buildNextActions(health, brand, recentActivity, skillForFile);
+  const nextActions = buildNextActions(health, brand, recentActivity, skillForFile, growth);
 
   const result: StatusResult = {
     project: projectName,
@@ -225,6 +235,7 @@ export const handler: CommandHandler<StatusResult> = async (_args, flags) => {
     recentActivity,
     recentActivityCount: Object.keys(recentActivity).length,
     nextActions,
+    growth,
     health,
   };
 
@@ -246,6 +257,7 @@ export const handler: CommandHandler<StatusResult> = async (_args, flags) => {
         ? yellow("● Incomplete")
         : red("● Needs setup");
   lines.push(`  Health: ${healthIcon}`);
+  if (growth.goal) lines.push(`  Goal:   ${growth.goal} ${dim(`(${growth.now} of ${growth.target})`)}`);
   lines.push("");
 
   lines.push(bold("  Brand Files") + dim(` (${brandSummary.populated} populated, ${brandSummary.template} template, ${brandSummary.missing} missing)`));

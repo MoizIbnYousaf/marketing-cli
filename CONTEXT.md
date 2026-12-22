@@ -21,7 +21,7 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | `--json` / `--pretty` | Compact JSON contract (errors are always JSON) / 2-space indent for humans |
 | `--format toon` | ~40% smaller TOON encoding for large successful list reads |
 | `--fields` | Dot-notation field filter (e.g. `brandSummary.populated,integrations`) |
-| `--input <json>` | Raw JSON payload for mutating commands |
+| `--input <json>` | Raw JSON payload for mutating commands. `--input -` reads stdin |
 | `--dry-run` / `--confirm` (cmd) | Preview without side effects / authorize destructive or external writes |
 | `--ndjson` (cmd) | Streaming newline-delimited JSON for list/batch commands |
 | `--verbose` / `--full` (cmd) | Expanded item shapes / full schema dump |
@@ -38,6 +38,14 @@ mktg <command> [subcommand] [--json] [--dry-run] [--fields <dot.path>]
 | 4 | Execution failed (`publish` partial/failed, `ship-check` block, `TIMEOUT`, `FFMPEG_ERROR`) | Read stdout JSON payload (`adapters[].results[]`, `blockers[]`) |
 | 5 | Network error | Retry once or check connectivity |
 | 6 | Not implemented | Check `mktg schema <cmd> --json` |
+
+## Start Here: the Growth Loop
+```bash
+mktg grow --json                             # where things stand + the one next step
+mktg grow <step> --input '{...}' --json      # save the step's answer, get the step after it
+mktg grow <step> --input - --json < in.json  # same, from stdin (text with apostrophes)
+```
+`next.who` is `owner` when a person has to answer: show them what the step lists and stop. Data lives in `marketing/growth.json`; people read `marketing/GROWTH.md`. Never edit either by hand.
 
 ## Common Agent Workflows
 
@@ -60,7 +68,7 @@ mktg run <skill> --strict --json                        # exit 3 if prereqs miss
 mktg run <skill> --complete --writes <paths> --result success --json
 mktg brand append-learning --input '{"action":"...","result":"...","learning":"...","nextStep":"..."}'
 ```
-Only `completed` events with `--result success` advance `mktg plan` and publish readiness.
+Only `completed` events with `--result success` count as finished work in `mktg plan` and publish readiness.
 
 ### Brand Memory, References & Evidence Rigor
 ```bash

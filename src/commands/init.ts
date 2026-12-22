@@ -13,6 +13,7 @@ import { isTTY, writeStderr, green, bold, dim, yellow } from "../core/output";
 import { handler as doctorHandler } from "./doctor";
 import { toolInstallHint } from "../core/tool-registry";
 import { GITHUB_REPO_BLOB_MAIN } from "../constants";
+import { rememberSaidGoal } from "../core/growth/summary";
 import { mkdir } from "node:fs/promises";
 
 export const schema: CommandSchema = {
@@ -245,7 +246,7 @@ const getInput = async (
   // driving the CLI from a PTY (tmux, herdr) must not block on stdin.
   const nonInteractive = globalJson || process.env.OUTPUT_FORMAT === "json" || !!process.env.CI;
   if (flags.yes || nonInteractive || !isTTY()) {
-    return ok({ business: projectName, goal: "launch" });
+    return ok({ business: projectName, goal: DEFAULT_GOAL });
   }
 
   // TTY: interactive two-question onboarding
@@ -261,12 +262,14 @@ const getInput = async (
 
   writeStderr("");
   const business = await ask("What's the business/project?", projectName);
-  const goal = await ask("Primary marketing goal?", "launch");
+  const goal = await ask("What result do you want, and by when?", DEFAULT_GOAL);
   rl.close();
   writeStderr("");
 
   return ok({ business, goal });
 };
+
+const DEFAULT_GOAL = "launch";
 
 export const handler: CommandHandler<InitResult> = async (args, flags) => {
   const hostSelector = parseHostFlag(args, "claude");
@@ -329,7 +332,9 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
   if (!inputResult.ok) return inputResult;
   const input = inputResult.data;
   const projectName = input.business ?? project.name;
-  const goal = input.goal ?? "launch";
+  const goal = input.goal ?? DEFAULT_GOAL;
+  // A goal somebody typed is kept, so the first conversation starts from it.
+  if (input.goal && input.goal !== DEFAULT_GOAL && !flags.dryRun) await rememberSaidGoal(cwd, input.goal);
 
   const totalSteps = (initFlags.skipBrand ? 0 : 1) + (initFlags.skipSkills ? 0 : 1) + (initFlags.skipAgents ? 0 : 1) + 1;
   let step = 0;
@@ -534,7 +539,7 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     "mktg status --json",
     ...(setup.brandTemplateCount > 0 ? ["mktg run brand-voice --json"] : []),
     ...(setup.integrations.missing.length > 0 ? ["mktg doctor --configure --json"] : []),
-    "mktg plan --json",
+    "mktg grow --json",
   ];
   return ok({
     brand: brandResult,

@@ -4,6 +4,12 @@ End-to-end recipes. Announce the plan before step 1, pause at each **Gate**, sto
 
 When a request is strategic or ambiguous, run the **B2B Archetype Check** first when business model changes advice: classify primary archetype (subscription software / industrial / expert services / platform / regulated financial / ambiguous), state confidence, evidence, assumptions, and where benchmarks from other archetypes would break.
 
+## 0. Growth Loop
+**Trigger:** "grow this", "get more customers", "what should we do next", "where were we". The default when no other recipe is named.
+1. `mktg grow --json`, then the step it returns, until it is the owner's turn or the step is `wait`.
+2. Judgment for each step: `rules/grow.md`. The recipes below are ways to carry out one move.
+**Stop:** A result is measured and its lesson is saved, or the owner has something to answer.
+
 ## 1. Full Product Launch
 **Trigger:** "launch my product", "zero to launch", "new startup".
 | # | Skill / Step | Artifact | Gate |
@@ -104,4 +110,4 @@ Check `mktg seo status --json --fields readiness,project` first. If `*_ready`, u
 See `rules/sub-agents.md`.
 
 ## Quick Selector
-launch -> #1 | content system -> #2 | voice off -> #3 | CRO audit -> #4 | churn -> #5 | visuals -> #6 | video -> #7 | email infra -> #8 | SEO/traffic -> #9 | newsletter -> #10 | dashboard -> #11 | parallel agents -> #12.
+grow / what next -> #0 | launch -> #1 | content system -> #2 | voice off -> #3 | CRO audit -> #4 | churn -> #5 | visuals -> #6 | video -> #7 | email infra -> #8 | SEO/traffic -> #9 | newsletter -> #10 | dashboard -> #11 | parallel agents -> #12.
