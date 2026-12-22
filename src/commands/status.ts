@@ -1,7 +1,7 @@
 // mktg status — Project marketing state snapshot
 // The most important command for agents. /cmo reads this first on every activation.
 
-import { ok, type CommandHandler, type CommandSchema, type BrandFile } from "../types";
+import { BRAND_APPEND_FILES, ok, type CommandHandler, type CommandSchema, type BrandFile } from "../types";
 import { loadManifest, getInstallStatus } from "../core/skills";
 import { loadAgentManifest, getAgentInstallStatus } from "../core/agents";
 import { getIntegrationStatus } from "../core/integrations";
@@ -128,8 +128,11 @@ const buildNextActions = (
   // The next step toward the goal always comes before tidying files.
   actions.push(`${growth.say} (mktg grow --json)`);
 
+  // With a goal, a move decides which blank file to fill, and when.
+  const ledByGoal = growth.goal !== null;
+
   // Priority 1: Populate template files (foundation first)
-  for (const file of FOUNDATION_FILES) {
+  for (const file of ledByGoal ? [] : FOUNDATION_FILES) {
     const entry = brand[file];
     if (entry && entry.isTemplate) {
       actions.push(`Run /${skillForFile(file)} to populate ${file} (still template)`);
@@ -152,7 +155,8 @@ const buildNextActions = (
 
   // Priority 4: Remaining template files (non-foundation)
   for (const [file, entry] of Object.entries(brand)) {
-    if (entry.isTemplate && !FOUNDATION_FILES.includes(file as BrandFile)) {
+    const grows = (BRAND_APPEND_FILES as readonly string[]).includes(file); // filled by working, not by hand
+    if (entry.isTemplate && !ledByGoal && !grows && !FOUNDATION_FILES.includes(file as BrandFile)) {
       actions.push(`Populate brand/${file} (still template)`);
     }
   }

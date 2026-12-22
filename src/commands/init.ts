@@ -39,7 +39,7 @@ export const schema: CommandSchema = {
   },
   examples: [
     { args: "mktg init --yes", description: "Init with defaults" },
-    { args: "mktg init --input '{\"business\":\"SaaS\",\"goal\":\"launch\"}'", description: "Non-interactive init via global --input" },
+    { args: "mktg init --input '{\"business\":\"SaaS\",\"goal\":\"50 paying teams by June\"}'", description: "Non-interactive init via global --input" },
     { args: "mktg init --yes --host all", description: "Install skills and agents across all supported hosts" },
   ],
   vocabulary: ["init", "setup", "initialize", "get started"],
@@ -63,7 +63,8 @@ type InitResult = {
     brandTemplateCount: number;
     nextSteps: string[];
   };
-  readonly project: { name: string; goal: string };
+  /** The goal somebody typed, or null: init never guesses one. */
+  readonly project: { name: string; goal: string | null };
   readonly from?: FromReport;
 };
 
@@ -158,13 +159,13 @@ const getInput = async (
   // && mktg init`) — inside a shell pipeline stdout is not a TTY, so we
   // cannot prompt. Returning MISSING_INPUT there was the biggest DX break
   // in 0.1.0: the one-line install from the README exited with a structured
-  // error. Defaults resolve to the detected project name + "launch" goal;
-  // the user can always override with --json after the fact.
+  // error. The name defaults to the detected project; the goal stays open for
+  // `mktg grow` to ask about.
   // Also never prompt when --json / OUTPUT_FORMAT=json / CI is set: an agent
   // driving the CLI from a PTY (tmux, herdr) must not block on stdin.
   const nonInteractive = globalJson || process.env.OUTPUT_FORMAT === "json" || !!process.env.CI;
   if (flags.yes || nonInteractive || !isTTY()) {
-    return ok({ business: projectName, goal: DEFAULT_GOAL });
+    return ok({ business: projectName });
   }
 
   // TTY: interactive two-question onboarding
@@ -180,14 +181,14 @@ const getInput = async (
 
   writeStderr("");
   const business = await ask("What's the business/project?", projectName);
-  const goal = await ask("What result do you want, and by when?", DEFAULT_GOAL);
+  const goal = await ask("What result do you want, and by when?", NO_GOAL);
   rl.close();
   writeStderr("");
 
-  return ok({ business, goal });
+  return ok({ business, ...(goal === NO_GOAL ? {} : { goal }) });
 };
 
-const DEFAULT_GOAL = "launch";
+const NO_GOAL = "decide later";
 
 export const handler: CommandHandler<InitResult> = async (args, flags) => {
   const hostSelector = parseHostFlag(args, "claude");
@@ -251,9 +252,9 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
   if (!inputResult.ok) return inputResult;
   const input = inputResult.data;
   const projectName = input.business ?? project.name;
-  const goal = input.goal ?? DEFAULT_GOAL;
+  const goal = input.goal?.trim() || null;
   // A goal somebody typed is kept, so the first conversation starts from it.
-  if (input.goal && input.goal !== DEFAULT_GOAL && !flags.dryRun) await rememberSaidGoal(cwd, input.goal);
+  if (goal && !flags.dryRun) await rememberSaidGoal(cwd, goal);
 
   const totalSteps = (initFlags.skipBrand ? 0 : 1) + (initFlags.skipSkills ? 0 : 1) + (initFlags.skipAgents ? 0 : 1) + 1;
   let step = 0;
@@ -411,18 +412,12 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
     const templateCheck = brandChecks.find((c: any) => c.name === "brand-content");
     const templateCount = templateCheck?.detail?.match(/(\d+) files still have template/)?.[1] ?? "0";
 
-    const nextSteps: string[] = [];
-    if (parseInt(templateCount) > 0) {
-      nextSteps.push("Run /cmo to populate brand files with real content (or /brand-voice to start with voice)");
-    }
+    const nextSteps: string[] = ["Run /cmo and say what you want. It asks for a goal, then gives one step at a time (mktg grow --json)"];
     if (missingIntegrations.length > 0) {
-      nextSteps.push(`Set up ${missingIntegrations.length} optional integration(s) for full capabilities: mktg doctor --configure`);
+      nextSteps.push(`Leave ${missingIntegrations.length} optional integration(s) until a move needs one: mktg doctor --configure`);
     }
     if (missingClis.length > 0) {
-      nextSteps.push(`Install ${missingClis.length} optional CLI tool(s) for advanced features`);
-    }
-    if (nextSteps.length === 0) {
-      nextSteps.push("You're fully configured! Run /cmo to start marketing.");
+      nextSteps.push(`Leave ${missingClis.length} optional CLI tool(s) until a move needs one`);
     }
 
     return {
@@ -458,10 +453,9 @@ export const handler: CommandHandler<InitResult> = async (args, flags) => {
 
   // help[] mirrors setup.nextSteps as concrete command templates (agents copy verbatim).
   const help = [
-    "mktg status --json",
-    ...(setup.brandTemplateCount > 0 ? ["mktg run brand-voice --json"] : []),
-    ...(setup.integrations.missing.length > 0 ? ["mktg doctor --configure --json"] : []),
     "mktg grow --json",
+    "mktg status --json",
+    ...(setup.integrations.missing.length > 0 ? ["mktg doctor --configure --json"] : []),
   ];
   return ok({
     brand: brandResult,

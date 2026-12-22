@@ -73,6 +73,9 @@ export const buildTasks = async (
     reason: growth.goal ? `Toward the goal: ${growth.goal}` : "Everything else follows from the goal", blocked: false,
   });
   if (growth.step !== "wait") emitGrowth();
+  // With a goal, a move decides which brand file to fill and what goes out. A
+  // second list of chores would compete with it.
+  const ledByGoal = growth.goal !== null;
 
   // Template files need population (foundation first, then strategy/config).
   // isTemplate comes from assessProject (freshness === "template", plus
@@ -91,7 +94,7 @@ export const buildTasks = async (
       });
       continue;
     }
-    if (entry.isTemplate) {
+    if (entry.isTemplate && !ledByGoal) {
       const skill = skillForFile(file);
       const needsVoice = file !== "voice-profile.md" && FOUNDATION_FILES.includes(file);
       emitTask({
@@ -138,7 +141,7 @@ export const buildTasks = async (
   const hasDistributed = completedSkills.some(s =>
     ["content-atomizer", "email-sequences", "social-campaign", "typefully"].includes(s),
   );
-  if (contentEvidence && !hasDistributed) {
+  if (contentEvidence && !hasDistributed && !ledByGoal) {
     emitTask({
       id: "distribute-content", order: tasks.length, category: "distribute",
       action: "Distribute created content", command: "mktg run content-atomizer",

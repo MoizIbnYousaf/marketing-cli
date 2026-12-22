@@ -16,7 +16,7 @@ const SUBCOMMANDS = {
   "update": "Write brand files from raw JSON payload via --input",
   "freshness": "Check each brand file's age against its review days (the numbers in brand/SCHEMA.md)",
   "diff": "Show brand file changes since the last brand diff, then record the current state as the new baseline (--dry-run compares without recording). The baseline is per project: any caller's diff resets it for everyone",
-  "append-learning": "Append a structured learning entry to brand/learnings.md",
+  "append-learning": "Append a learning to brand/learnings.md. Input: {action, result, learning, nextStep, date?}",
   "claims": "Extract Claims Blacklist from landscape.md as structured JSON",
   "evidence": "Audit epistemic evidence tags ([Documented], [Observed], [Inferred]) across brand/ files",
   "kit": "Parse creative-kit.md into structured brand tokens (colors, typography, visual)",

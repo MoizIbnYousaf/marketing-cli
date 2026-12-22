@@ -139,8 +139,8 @@ export const parseJsonInput = <T>(raw: string): { ok: true; data: T } | { ok: fa
     }
 
     return { ok: true, data: parsed };
-  } catch {
-    return { ok: false, message: "Invalid JSON" };
+  } catch (error) {
+    return { ok: false, message: `Invalid JSON${error instanceof Error ? `: ${error.message.replace(/^JSON Parse error: /, "")}` : ""}` };
   }
 };
 

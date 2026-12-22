@@ -36,18 +36,20 @@ Every answer you find is a question you do not ask.
 Open with two or three lines on what you understood, so they can correct you. Then ask only what is still missing, in one message:
 
 1. What result do you want, as one number, and by what date?
-2. How many customers do you have today, and where did they come from?
+2. How many customers do you have today, where did they come from, and what did the last few do just before they bought?
 3. In the last 30 days, how many people found you, took the first step, paid, and left? "I don't know" is fine.
 4. How many hours a week can you give this, and how much money a month?
 5. Is there anything I must not say or do?
 
-Use their words for the numbers ("trials", "bookings", "paying cafes"). When the goal has no number ("grow", "launch"), offer one worked out from what they told you and let them change it. Never fill a gap with a guess: an unknown count is `null`.
+Use their words for the numbers ("trials", "bookings", "members"). When the goal has no number ("grow", "launch"), offer one worked out from what they told you and let them change it. Never fill a gap with a guess: an unknown count is `null`.
 
 ## 4. Save the answers
 
 `mktg grow goal` and then `mktg grow numbers`. Each command shows the input it takes, and returns the next step.
 
-Then write `brand/cmo-preferences.md`. Fill it from what you learned. Do not ask about it:
+Their limits go in the goal, where every later step repeats them.
+
+Write `brand/cmo-preferences.md` only when they told you where they already post, which tool sends it, or that they want the dashboard. Without the file the defaults hold: Studio off, and drafts saved as files. Do not ask about it:
 
 ```markdown
 # CMO Preferences
@@ -64,9 +66,6 @@ Then write `brand/cmo-preferences.md`. Fill it from what you learned. Do not ask
 
 ## Studio
 - **studio_enabled**: no
-
-## Limits
-- {anything they said must not be said or done, or "None given"}
 ```
 
 Set `studio_enabled: yes` only when they ask for the dashboard. Mention once that `mktg studio` opens it.
