@@ -1,15 +1,16 @@
 // The npm package in a clean home: installed for the first time, and over an
 // older version whose files the user has changed.
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Check } from "./checks";
 import { createProfile, HOST_FOLDERS, removeProfile, run, type Profile, type Result } from "./profile";
-import { skillFolders, versionOf, type Source } from "./source";
+import { skillFolders, versionOf, type PackedNpm, type Source } from "./source";
 
 export type Report = (check: Check) => void;
-type Options = { readonly source: Source; readonly tarball: string; readonly keep: boolean };
+type Options = { readonly source: Source; readonly packed: PackedNpm; readonly keep: boolean };
 type Json = Record<string, unknown>;
 
 const check = (name: string, good: boolean, detail: string): Check => ({ name, status: good ? "pass" : "fail", detail });
@@ -23,7 +24,9 @@ const answer = (result: Result): Json => {
   }
 };
 
-const install = (profile: Profile, what: string): Result => run(profile, "npm", ["install", "--global", "--prefix", join(profile.root, "npm"), "--no-audit", "--no-fund", what], 300);
+const install = (profile: Profile, ...specs: readonly string[]): Result =>
+  run(profile, "npm", ["install", "--global", "--prefix", join(profile.root, "npm"), "--no-audit", "--no-fund", ...specs], 300);
+const specsOf = (packed: PackedNpm): readonly string[] => (packed.platform ? ["--offline", "--omit=optional", packed.platform, packed.root] : [packed.root]);
 const mktg = (profile: Profile, ...args: readonly string[]): Result => run(profile, "mktg", [...args, "--json"], 300);
 const versionIn = (profile: Profile): string => String(answer(run(profile, "mktg", ["--version", "--json"])).version ?? "none");
 
@@ -47,7 +50,11 @@ const post = (metadata: Json): string =>
 export const cleanInstall = (options: Options, report: Report): void =>
   inHome("package", [], options, (profile) => {
     const wanted = versionOf(options.source.work);
-    const installed = install(profile, options.tarball);
+    const rootEntries = execFileSync("tar", ["-tzf", options.packed.root], { encoding: "utf8" }).split("\n");
+    const bundledBins = rootEntries.filter((entry) => entry.includes("blood/bin/"));
+    report(check("root tarball contains no single-arch blood/bin binaries", bundledBins.length === 0, bundledBins.length === 0 ? "clean" : bundledBins.join(", ")));
+
+    const installed = install(profile, ...specsOf(options.packed));
     report(check("npm install", installed.ok, installed.ok ? "done" : installed.why));
     if (!installed.ok) return;
 
@@ -128,7 +135,7 @@ export const upgrade = (options: Options & { readonly from: string }, report: Re
       report(check(`the ${files.size} files the user changed or added are the same ${when}`, lost.length === 0, lost.join(", ") || "same checksums"));
     };
 
-    const over = install(profile, options.tarball);
+    const over = install(profile, ...specsOf(options.packed));
     const version = versionIn(profile);
     report(check("npm install over it", over.ok && version === wanted, over.ok ? `${version}, package.json says ${wanted}` : over.why));
     if (!over.ok) return;

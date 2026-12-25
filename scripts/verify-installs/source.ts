@@ -133,14 +133,26 @@ export const withdrawNewer = (source: Source): void => {
   git(source.work, "push", "--quiet", "--force", "origin", "HEAD:refs/heads/main");
 };
 
+export type PackedNpm = {
+  readonly root: string;
+  readonly platform: string | null;
+  readonly platformPackageName: string | null;
+};
+
+const PLATFORM_PACKAGES: Readonly<Record<string, string>> = {
+  "darwin-arm64": "@moizibnyousaf/marketing-cli-darwin-arm64",
+  "linux-x64": "@moizibnyousaf/marketing-cli-linux-x64",
+  "linux-arm64": "@moizibnyousaf/marketing-cli-linux-arm64",
+};
+
 /** True when this checkout can pack an npm tarball containing a native Blood binary. */
 export const canPackNpm = (checkout: string): boolean => {
   if (existsSync(join(checkout, "blood/bin/mktg"))) return true;
   return Bun.which("blood") !== null && existsSync(join(checkout, "blood/.blood/pkgs"));
 };
 
-/** Builds (or copies prebuilt Blood binaries) and packs the npm package in a copy of its own, because packing rewrites package.json. */
-export const packNpm = (source: Source): string => {
+/** Packs the cross-platform root npm package plus the matching host platform binary package in a clean copy. */
+export const packNpm = (source: Source): PackedNpm => {
   const dir = join(source.root, "package");
   git(source.root, "clone", "--quiet", source.work, dir);
   const realNode = resolveProgram("node");
@@ -148,10 +160,17 @@ export const packNpm = (source: Source): string => {
   const realNpm = resolveProgram("npm", nodeBinDir) ?? "npm";
   const pathEnv = nodeBinDir ? `${nodeBinDir}:${process.env.PATH ?? ""}` : (process.env.PATH ?? "");
   const env = { PATH: pathEnv, HOME: source.root, npm_config_cache: join(source.root, "npm-cache"), npm_config_update_notifier: "false" };
+
+  const packedRoot = execFileSync(realNpm, ["pack", "--silent", "--pack-destination", source.root], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const root = join(source.root, packedRoot.trim().split("\n").at(-1) ?? "");
+
+  const target = `${process.platform}-${process.arch}`;
+  const platformPackageName = PLATFORM_PACKAGES[target] ?? null;
+  if (!platformPackageName) return { root, platform: null, platformPackageName: null };
+
   const prebuilt = join(source.checkout, "blood/bin");
-  if (existsSync(join(prebuilt, "mktg"))) {
-    cpSync(prebuilt, join(dir, "blood/bin"), { recursive: true, verbatimSymlinks: true });
-  } else {
+  let binSource = prebuilt;
+  if (!existsSync(join(prebuilt, "mktg"))) {
     const pkgsCache = join(source.checkout, "blood/.blood/pkgs");
     if (existsSync(pkgsCache)) {
       mkdirSync(join(dir, "blood/.blood"), { recursive: true });
@@ -161,7 +180,38 @@ export const packNpm = (source: Source): string => {
     mkdirSync(join(bloodDir, "bin"), { recursive: true });
     execFileSync("blood", ["build", "mktg.main", "-o", "bin/mktg"], { cwd: bloodDir, env, stdio: "pipe" });
     symlinkSync("mktg", join(bloodDir, "bin/mktg-studio"));
+    binSource = join(bloodDir, "bin");
   }
-  const packed = execFileSync(realNpm, ["pack", "--silent", "--pack-destination", source.root], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  return join(source.root, packed.trim().split("\n").at(-1) ?? "");
+
+  const rootPkg = readJson(join(dir, "package.json"));
+  const platDir = join(source.root, `platform-${target}`);
+  mkdirSync(join(platDir, "bin"), { recursive: true });
+  for (const name of ["mktg", "mktg-studio", "studio"]) {
+    const src = join(binSource, name);
+    if (existsSync(src)) cpSync(src, join(platDir, "bin", name), { verbatimSymlinks: true });
+  }
+  if (existsSync(join(dir, "LICENSE"))) cpSync(join(dir, "LICENSE"), join(platDir, "LICENSE"));
+  writeFileSync(
+    join(platDir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: platformPackageName,
+        version: String(rootPkg.version),
+        description: `Native Blood binaries for marketing-cli (${target}).`,
+        os: [process.platform],
+        cpu: [process.arch],
+        files: ["bin", "LICENSE"],
+        license: rootPkg.license,
+        author: rootPkg.author,
+        repository: rootPkg.repository,
+        homepage: rootPkg.homepage,
+        bugs: rootPkg.bugs,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const packedPlatform = execFileSync(realNpm, ["pack", "--silent", "--pack-destination", source.root], { cwd: platDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const platform = join(source.root, packedPlatform.trim().split("\n").at(-1) ?? "");
+  return { root, platform, platformPackageName };
 };

@@ -83,7 +83,7 @@ jobs:
             blood_host: macos-arm64
             blood_sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
           - target: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             platform: linux
             cpu: x64
             blood_host: linux-x86_64
@@ -239,7 +239,7 @@ jobs:
             const fs = require("node:fs");
             const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
             const manifest = {
-              name: `@marketing-cli/${process.env.TARGET}`,
+              name: `@moizibnyousaf/marketing-cli-${process.env.TARGET}`,
               version: process.env.VERSION,
               description: `Native Blood binaries for marketing-cli (${process.env.TARGET}).`,
               os: [process.env.PLATFORM],
@@ -344,7 +344,7 @@ jobs:
             const version = process.env.VERSION;
             const targets = ["darwin-arm64", "linux-x64", "linux-arm64"];
             const opt = pkg.optionalDependencies || {};
-            const missingOpt = targets.filter((t) => opt[`@marketing-cli/${t}`] !== version);
+            const missingOpt = targets.filter((t) => opt[`@moizibnyousaf/marketing-cli-${t}`] !== version);
             const missingBins = targets.filter(
               (t) => !fs.existsSync(`platform-packages/${t}/bin/mktg`) ||
                      !fs.existsSync(`platform-packages/${t}/package.json`),
@@ -374,16 +374,32 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
+          set +e
+          platform_ok=1
           for target in darwin-arm64 linux-x64 linux-arm64; do
-            pkg_name="@marketing-cli/${target}"
+            pkg_name="@moizibnyousaf/marketing-cli-${target}"
             if [ -n "$(npm view "${pkg_name}@${VERSION}" version 2>/dev/null)" ]; then
               echo "${pkg_name}@${VERSION} is already on npm; skipping."
             else
               (cd "platform-packages/${target}" && npm stage publish --access public)
+              status=$?
+              if [ "$status" -ne 0 ]; then
+                echo "::warning::npm trusted staging skipped for ${pkg_name}@${VERSION} (exit ${status}); configure Trusted Publishing on npmjs.com or publish staged tarballs manually."
+                platform_ok=0
+              fi
             fi
           done
+          if [ "$platform_ok" -ne 1 ]; then
+            echo "::warning::Skipping root marketing-cli@${VERSION} npm staging because one or more platform packages were not staged via Trusted Publishing. GitHub Release succeeded."
+            exit 0
+          fi
           if [ -n "$(npm view "marketing-cli@${VERSION}" version 2>/dev/null)" ]; then
             echo "marketing-cli@${VERSION} is already on npm; skipping."
           else
             npm stage publish
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              echo "::warning::npm trusted staging skipped for marketing-cli@${VERSION} (exit ${status}); configure Trusted Publishing on npmjs.com or publish staged tarballs manually."
+            fi
           fi
+          exit 0

@@ -757,7 +757,7 @@ git push origin main --follow-tags
 
 The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It verifies that the tag matches `package.json`, runs all repository hygiene and manifest guards, builds and tests native Blood binaries across the 3-target matrix (`darwin-arm64`, `linux-x64`, `linux-arm64`, installing Linux `apt` dependencies on Linux runners and failing fast if the `blood` toolchain is unavailable so an empty GitHub Release is never published), packages per-target `.tar.gz` archives with a combined `SHA256SUMS.txt` (`fail_on_unmatched_files: true`), and creates the GitHub release.
 
-Multi-arch npm staging (`@marketing-cli/{darwin-arm64,linux-x64,linux-arm64}` plus `marketing-cli` via `bin/mktg.cjs`) runs only when all three platform packages are built and wired in `package.json#optionalDependencies` (see [`docs/PACKAGING.md`](docs/PACKAGING.md)). `package.json#prepublishOnly` runs `node scripts/verify-bundle.mjs` (not `./blood/check.sh`) so publishing from a single workstation cannot accidentally ship a single-architecture binary under the global `marketing-cli` package.
+Multi-arch npm staging (`@moizibnyousaf/marketing-cli-{darwin-arm64,linux-x64,linux-arm64}` plus `marketing-cli` via `bin/mktg.cjs`) runs only when all three platform packages are built and wired in `package.json#optionalDependencies` (see [`docs/PACKAGING.md`](docs/PACKAGING.md)). `package.json#prepublishOnly` runs `node scripts/verify-bundle.mjs` (not `./blood/check.sh`) so publishing from a single workstation cannot accidentally ship a single-architecture binary under the global `marketing-cli` package.
 
 ```bash
 npm stage approve <stage-id>

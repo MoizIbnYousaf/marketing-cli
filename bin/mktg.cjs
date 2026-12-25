@@ -2,7 +2,7 @@
 "use strict";
 
 // Thin zero-dependency launcher for the native Blood `mktg` binary.
-// Resolves the matching per-platform npm package first (@marketing-cli/<target>),
+// Resolves the matching per-platform npm package first (@moizibnyousaf/marketing-cli-<target>),
 // then falls back to a locally built blood/bin/mktg binary.
 
 const { spawnSync } = require("node:child_process");
@@ -10,9 +10,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PLATFORM_PACKAGES = {
-  "darwin-arm64": "@marketing-cli/darwin-arm64",
-  "linux-x64": "@marketing-cli/linux-x64",
-  "linux-arm64": "@marketing-cli/linux-arm64",
+  "darwin-arm64": "@moizibnyousaf/marketing-cli-darwin-arm64",
+  "linux-x64": "@moizibnyousaf/marketing-cli-linux-x64",
+  "linux-arm64": "@moizibnyousaf/marketing-cli-linux-arm64",
 };
 
 const RELEASES_URL = "https://github.com/MoizIbnYousaf/marketing-cli/releases";

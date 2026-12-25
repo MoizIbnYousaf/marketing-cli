@@ -6,24 +6,39 @@
 // 4. tools/clis/manifest.json entries exist on disk.
 // Whether Studio runs from the package: scripts/smoke-linux.mjs.
 // package.json#bin points to bin/mktg.cjs, which resolves the matching
-// @marketing-cli/<target> package or falls back to blood/bin/mktg (docs/PACKAGING.md).
+// @moizibnyousaf/marketing-cli-<target> package or falls back to blood/bin/mktg (docs/PACKAGING.md).
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SOURCE_ONLY = process.argv.includes("--source-only");
 const BUILD_ARTIFACTS = new Set(["blood/bin"]);
+const PLATFORM_TARGETS = ["darwin-arm64", "linux-x64", "linux-arm64"];
+const PLATFORM_SCOPE_PREFIX = "@moizibnyousaf/marketing-cli-";
 const errors = [];
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8"));
 const files = Array.isArray(pkg.files) ? pkg.files : [];
 
-// 1. Every package.json#files entry exists on disk (skip build outputs under --source-only)
+// 1. Every package.json#files entry exists on disk (and never bundles host-specific blood/bin)
 for (const entry of files) {
+  const normEntry = entry.replace(/\\/g, "/").replace(/\/$/, "");
+  if (BUILD_ARTIFACTS.has(normEntry) || normEntry.startsWith("blood/bin/")) {
+    errors.push(`package.json#files must not bundle single-arch build artifact: ${entry}`);
+    continue;
+  }
   if (entry.includes("*")) continue;
-  if (SOURCE_ONLY && BUILD_ARTIFACTS.has(entry.replace(/\/$/, ""))) continue;
   if (!fs.existsSync(path.join(ROOT, entry))) {
     errors.push(`package.json#files entry missing on disk: ${entry}`);
+  }
+}
+
+// 1a. Multi-arch optionalDependencies must match package.json#version
+const optDeps = pkg.optionalDependencies && typeof pkg.optionalDependencies === "object" ? pkg.optionalDependencies : {};
+for (const target of PLATFORM_TARGETS) {
+  const name = `${PLATFORM_SCOPE_PREFIX}${target}`;
+  if (optDeps[name] !== pkg.version) {
+    errors.push(`package.json#optionalDependencies["${name}"] must equal ${pkg.version} (got ${JSON.stringify(optDeps[name])})`);
   }
 }
 

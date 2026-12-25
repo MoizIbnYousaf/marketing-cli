@@ -65,10 +65,10 @@ The command must produce zero matches so Linux servers without desktop libraries
 To keep `npm i -g marketing-cli` working seamlessly across macOS and Linux without shipping wrong-architecture binaries:
 
 - Publish three tiny platform binary packages containing only the verified binaries for one target:
-  - `@marketing-cli/darwin-arm64` (`os: ["darwin"]`, `cpu: ["arm64"]`)
-  - `@marketing-cli/linux-x64` (`os: ["linux"]`, `cpu: ["x64"]`)
-  - `@marketing-cli/linux-arm64` (`os: ["linux"]`, `cpu: ["arm64"]`)
-- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, `rex/`, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a thin Node shim (`bin/mktg.cjs`) that resolves the matching platform binary via `require.resolve("@marketing-cli/<target>/bin/mktg")` and `execFileSync`s it with inherited stdio and exit code.
+  - `@moizibnyousaf/marketing-cli-darwin-arm64` (`os: ["darwin"]`, `cpu: ["arm64"]`)
+  - `@moizibnyousaf/marketing-cli-linux-x64` (`os: ["linux"]`, `cpu: ["x64"]`)
+  - `@moizibnyousaf/marketing-cli-linux-arm64` (`os: ["linux"]`, `cpu: ["arm64"]`)
+- The top-level `marketing-cli` package keeps all cross-platform skills, manifests, host plugin files, `rex/`, and `tools/clis/`, declares the three platform packages under `optionalDependencies`, and exposes a thin Node shim (`bin/mktg.cjs`) that resolves the matching platform binary via `require.resolve("@moizibnyousaf/marketing-cli-<target>/bin/mktg")` and runs it via `spawnSync` with inherited stdio and exit code (falling back to a local `blood/bin/mktg` checkout build when present).
 - If no matching platform package was installed (for example `--no-optional` or an unsupported architecture), the shim prints an actionable fix pointing to GitHub Releases or building from source with `./blood/check.sh`.
 
 ## Release Verification Checklist

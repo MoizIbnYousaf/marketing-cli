@@ -7,7 +7,7 @@ import { nothingCopied, noDocumentAsAgent, oneVersion, personasReachable, skills
 import { byFolder, describeOurs, mentions, ourFiles, ourNewFiles, sizeOf, snapshot, type Ours } from "./files";
 import type { Host, Listing } from "./hosts/types";
 import { createProfile, removeProfile, run, type Profile, type Result } from "./profile";
-import { NEW_SKILL, publishNewer, skillFolders, versionOf, withdrawNewer, type Source } from "./source";
+import { NEW_SKILL, publishNewer, skillFolders, versionOf, withdrawNewer, type PackedNpm, type Source } from "./source";
 
 export type Report = (check: Check) => void;
 
@@ -15,7 +15,7 @@ export type Report = (check: Check) => void;
 export type Release = {
   readonly source: Source;
   readonly canUpdate: boolean;
-  readonly pack: (() => string) | null;
+  readonly pack: (() => PackedNpm) | null;
 };
 
 const step = (name: string, result: Result): Check => ({ name, status: result.ok ? "pass" : "fail", detail: result.ok ? "done" : result.why });
@@ -79,7 +79,7 @@ const pluginAlone = (host: Host, release: Release, keep: boolean, report: Report
     nothingLeft(host, profile, source, before, await host.list(profile, source), ours, report);
   });
 
-const withNpmPackage = (host: Host, release: Release, tarball: string, keep: boolean, report: Report): Promise<void> =>
+const withNpmPackage = (host: Host, release: Release, packed: PackedNpm, keep: boolean, report: Report): Promise<void> =>
   inProfile(host, release.source, keep, async (profile) => {
     const { source } = release;
     const prefix = join(profile.root, "npm");
@@ -90,7 +90,8 @@ const withNpmPackage = (host: Host, release: Release, tarball: string, keep: boo
     const files = snapshot(profile.home);
     const npm = (...args: string[]): Result => run(profile, "npm", [...args, "--global", "--prefix", prefix, "--no-audit", "--no-fund"], 150);
 
-    report(step("npm package on top: npm install", npm("install", tarball)));
+    const installSpecs = packed.platform ? ["--offline", "--omit=optional", packed.platform, packed.root] : [packed.root];
+    report(step("npm package on top: npm install", npm("install", ...installSpecs)));
     const ours = describeOurs([source.work, join(prefix, "lib/node_modules", source.plugin)], expected, source.plugin);
     report(nothingCopied("npm install copies nothing into the home", ourNewFiles(files, snapshot(profile.home), ours)));
     report(skillsOnce("npm install: each skill is still listed once", host, before, await host.list(profile, source), expected));
@@ -103,12 +104,13 @@ const withNpmPackage = (host: Host, release: Release, tarball: string, keep: boo
     report(skillsOnce("mktg update: each skill is still listed once", host, before, updated, expected));
     report(oneVersion("mktg update: one version is active", host, updated, versionOf(source.work)));
 
-    report(step("uninstall the npm package and the plugin", [npm("uninstall", source.plugin), host.uninstall(profile, source)].find((result) => !result.ok) ?? installed));
+    const uninstallSpecs = packed.platformPackageName ? [source.plugin, packed.platformPackageName] : [source.plugin];
+    report(step("uninstall the npm package and the plugin", [npm("uninstall", ...uninstallSpecs), host.uninstall(profile, source)].find((result) => !result.ok) ?? installed));
     nothingLeft(host, profile, source, before, await host.list(profile, source), ours, report);
   });
 
 /** A package that does not build is one failed check. It must not hide what the plugin itself does. */
-const packed = (pack: () => string, report: Report): string | null => {
+const packed = (pack: () => PackedNpm, report: Report): PackedNpm | null => {
   try {
     return pack();
   } catch (error) {
@@ -122,8 +124,8 @@ export const verifyHost = async (host: Host, release: Release, keep: boolean, re
   await pluginAlone(host, release, keep, report);
   if (release.pack) {
     withdrawNewer(release.source);
-    const tarball = packed(release.pack, report);
-    if (tarball) await withNpmPackage(host, release, tarball, keep, report);
+    const pkg = packed(release.pack, report);
+    if (pkg) await withNpmPackage(host, release, pkg, keep, report);
   } else if (release.canUpdate) {
     report({ name: "npm package on top", status: "not proven", detail: "skipped (--plugin-only or no built native mktg binary)" });
   }
