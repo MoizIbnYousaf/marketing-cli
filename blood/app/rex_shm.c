@@ -44,17 +44,23 @@ typedef struct {
 } RxSlot;
 
 typedef struct {
+    uint8_t *visible, *draft;
+    bool changed;
+} RxColumn;
+
+typedef struct {
     RxSlot slots[RX_SLOTS];
     unsigned cursor, used;
-    bool tty, shm;
+    bool tty, shm, draft_ready;
     struct termios saved;
     struct sigaction old[4];
     int sigs, wake[2];
     uint64_t serial;
     size_t page;
-    uint8_t *rgb, *previous, *draft;
+    uint8_t *rgb;
+    RxColumn history[3];
     size_t rgb_cap;
-    uint32_t width, height;
+    uint32_t width, height, left, right;
     uint64_t *hashes;
     int32_t *index, *next;
     size_t buckets;
@@ -178,6 +184,18 @@ static bool rx_tty(RexIo *r) {
     return true;
 }
 
+static void rx_clear_history(RexIo *r) {
+    for (int i = 0; i < 3; ++i) {
+        free(r->history[i].visible);
+        free(r->history[i].draft);
+        r->history[i] = (RxColumn){0};
+    }
+    free(r->hashes);
+    free(r->index);
+    free(r->next);
+    r->width = r->height = 0;
+}
+
 int32_t studio_rex_close(uint64_t handle) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
     if (!r) return 0;
@@ -189,7 +207,8 @@ int32_t studio_rex_close(uint64_t handle) {
     for (int i = 0; i < 2; ++i) if (r->wake[i] >= 0) close(r->wake[i]);
     for (int i = 0; i < RX_SLOTS; ++i) rx_free_slot(&r->slots[i]);
     if (r->zinit) deflateEnd(&r->stream);
-    free(r->previous); free(r->draft); free(r->rgb); free(r->hashes); free(r->index); free(r->next);
+    rx_clear_history(r);
+    free(r->rgb);
     free(r);
     return ok;
 }
@@ -310,12 +329,15 @@ static size_t rx_pack(RexIo *r, const uint8_t *src, size_t len, uint8_t *dst) {
 // Return only the actual number of bytes, never the rounded mapping size.
 // A shorter payload than 3 * pixels means we selected zlib. out is the
 // NUL-terminated transfer name, base64 encoded only by the Blood protocol.
-uint64_t studio_rex_band(uint64_t handle, const uint8_t *bgra, uint64_t len,
-                         int32_t mode, uint8_t *out, uint64_t cap) {
+uint64_t studio_rex_strip(uint64_t handle, const uint8_t *bgra, uint64_t len,
+                          uint32_t stride, uint32_t left, uint32_t width,
+                          int32_t mode, uint8_t *out, uint64_t cap) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
     if (!r || !bgra || !len || len % 4 || len/4 > RX_LIMIT || !out || cap < 192 ||
         r->used >= RX_SLOTS || (mode != RX_SHM && mode != RX_TEMP)) return 0;
-    size_t n = (size_t)(len / 4) * 3;
+    if (!stride || !width || width > stride || left > stride - width || (len/4) % stride) return 0;
+    size_t rows = (size_t)(len / 4) / stride;
+    size_t n = rows * width * 3;
     size_t work = n * 2u;
     if (work > r->rgb_cap) {
         uint8_t *p = realloc(r->rgb, work);
@@ -323,7 +345,9 @@ uint64_t studio_rex_band(uint64_t handle, const uint8_t *bgra, uint64_t len,
         r->rgb = p;
         r->rgb_cap = work;
     }
-    rx_rgb24(bgra, r->rgb, (size_t)(len/4));
+    if (stride == width) rx_rgb24(bgra, r->rgb, (size_t)(len/4));
+    else for (size_t y = 0; y < rows; ++y)
+        rx_rgb24(bgra + 4 * (y * stride + left), r->rgb + 3 * y * width, width);
     size_t bytes = rx_pack(r, r->rgb, n, r->rgb + n);
     RxSlot *s = &r->slots[(r->cursor + r->used) % RX_SLOTS];
     if (mode == RX_SHM) {
@@ -340,6 +364,11 @@ uint64_t studio_rex_band(uint64_t handle, const uint8_t *bgra, uint64_t len,
     }
     ++r->used;
     return bytes;
+}
+
+uint64_t studio_rex_band(uint64_t handle, const uint8_t *bgra, uint64_t len,
+                         int32_t mode, uint8_t *out, uint64_t cap) {
+    return studio_rex_strip(handle, bgra, len, 1, 0, 1, mode, out, cap);
 }
 
 static void rx_retire(RexIo *r, unsigned n, bool tail) {
@@ -363,7 +392,9 @@ void studio_rex_release(uint64_t handle, uint32_t n) {
     rx_retire((RexIo *)(uintptr_t)handle, n, false);
 }
 void studio_rex_abort(uint64_t handle, uint32_t n) {
-    rx_retire((RexIo *)(uintptr_t)handle, n, true);
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    if (r) r->draft_ready = false;
+    rx_retire(r, n, true);
 }
 void studio_rex_acked(uint64_t handle) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
@@ -387,100 +418,139 @@ static size_t rx_bucket(uint64_t hash, size_t count) {
     return (size_t)(hash ^ (hash >> 32)) & (count - 1);
 }
 
-// Match 1-row strips. A hash is only an index: every reused row must compare
-// equal. Prefer a continuation while scrolling across repeated blank lines.
-static int32_t rx_rows(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
-                       uint64_t len, int32_t *out, uint64_t cap, bool tentative) {
-    RexIo *r = (RexIo *)(uintptr_t)handle;
-    if (!r || !w || !h || h > 32768 || (uint64_t)w*h > RX_LIMIT ||
-        !p || len != (uint64_t)w*h*4 || !out || cap < h) return 0;
-    size_t stride = (size_t)w * 4;
-    bool fresh = r->width != w || r->height != h;
-    if (tentative && fresh) return 0;
-    if (fresh) {
-        free(r->draft); r->draft = NULL;
-        size_t buckets = 1;
-        while (buckets < h * 2) buckets *= 2;
-        free(r->previous); free(r->hashes); free(r->index); free(r->next);
-        r->width = r->height = 0;
-        r->previous = malloc((size_t)len);
-        r->hashes = malloc(h * sizeof *r->hashes);
-        r->index = malloc(buckets * sizeof *r->index);
-        r->next = malloc(h * sizeof *r->next);
-        if (!r->previous || !r->hashes || !r->index || !r->next) return 0;
-        r->width = w; r->height = h; r->buckets = buckets;
+// Keep the current and proposed indexes apart. A delayed, unsent image
+// must never become the source for another frame.
+static void rx_publish_rows(RexIo *r) {
+    r->draft_ready = false;
+    size_t columns = r->left ? 3 : 1;
+    size_t count = columns * r->height;
+    memcpy(r->hashes, r->hashes + count, count * sizeof *r->hashes);
+    memset(r->index, 0xff, columns * r->buckets * sizeof *r->index);
+    for (size_t col = 0; col < columns; ++col) {
+        int32_t *index = r->index + col * r->buckets;
+        for (uint32_t y = 0; y < r->height; ++y) {
+            size_t at = col * r->height + y;
+            size_t slot = rx_bucket(r->hashes[at], r->buckets);
+            r->next[at] = index[slot];
+            index[slot] = (int32_t)y;
+        }
     }
+}
+
+// Each column compares only to that column in the last ordered write. A
+// matching row can borrow its hash. Always compare the actual bytes too.
+static void rx_match_column(RexIo *r, const uint8_t *pixels, int32_t *rows,
+                            size_t col, size_t columns, size_t left, size_t width, bool fresh) {
+    size_t stride = (size_t)r->width * 4, h = r->height, bytes = width * 4;
+    RxColumn *history = &r->history[col];
+    const uint8_t *previous = history->visible;
+    history->changed = false;
+    const int32_t *index = r->index + col * r->buckets;
+    const int32_t *next = r->next + col * h;
+    uint64_t *old = r->hashes + col * h, *candidate = old + columns * h;
     int32_t following = -1;
-    for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t *row = p + y * stride;
-        uint64_t hash = rx_hash(row, stride);
+    for (size_t y = 0; y < h; ++y) {
+        const uint8_t *row = pixels + y * stride + left * 4;
         int32_t found = -1;
-        if (!fresh) {
-            if (r->hashes[y] == hash && !memcmp(row, r->previous + y * stride, stride)) {
-                found = (int32_t)y;
-            } else if (following >= 0 && following < (int32_t)h &&
-                       r->hashes[following] == hash && !memcmp(row, r->previous + following * stride, stride)) {
-                found = following;
-            } else {
+        // Keep moving through equal blank lines. A fixed match here
+        // would take a source row needed by the next line of the feed.
+        if (following >= 0 && following < (int32_t)h && following != (int32_t)y &&
+            !memcmp(row, previous + following * bytes, bytes)) {
+            found = following;
+            candidate[y] = old[following];
+        } else if (!fresh && !memcmp(row, previous + y * bytes, bytes)) {
+            found = (int32_t)y;
+            candidate[y] = old[y];
+        } else {
+            uint64_t hash = candidate[y] = rx_hash(row, bytes);
+            if (!fresh) {
                 int tries = 0;
-                for (int32_t j = r->index[rx_bucket(hash, r->buckets)]; j >= 0 && tries++ < 16; j = r->next[j]) {
-                    if (r->hashes[j] == hash && !memcmp(row, r->previous + j * stride, stride)) {
+                for (int32_t j = index[rx_bucket(hash, r->buckets)]; j >= 0 && tries++ < 16; j = next[j]) {
+                    if (old[j] == hash && !memcmp(row, previous + j * bytes, bytes)) {
                         found = j;
                         break;
                     }
                 }
             }
         }
-        out[y] = found;
+        rows[y] = found;
+        if (found != (int32_t)y) history->changed = true;
         following = found < 0 ? -1 : found + 1;
     }
-    // One unsent CPU buffer for a busy link. Compare each new wheel
-    // event against the last transmitted rows, never against this buffer.
-    if (tentative) {
-        if (!r->draft) r->draft = malloc((size_t)len);
-        if (!r->draft) return 0;
-        memcpy(r->draft, p, (size_t)len);
-        return 1;
-    }
-    // Compare with the last ordered write. Its slots remain reserved until
-    // the frame ACK, even while planning a second set of placements.
-    memset(r->index, 0xff, r->buckets * sizeof *r->index);
-    for (uint32_t y = 0; y < h; ++y) {
-        if (out[y] != (int32_t)y) {
-            const uint8_t *row = p + y * stride;
-            r->hashes[y] = rx_hash(row, stride);
-            memcpy(r->previous + y * stride, row, stride);
+}
+
+// A single viewport-wide column uses left = right = 0. On wide windows
+// Blood can request three columns, with cell-aligned cuts at left and right.
+int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
+                           uint64_t len, uint32_t left, uint32_t right, int32_t tentative,
+                           int32_t *out, uint64_t cap) {
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    size_t columns = left ? 3 : 1;
+    if (!r || !w || !h || h > 32768 || (uint64_t)w*h > RX_LIMIT ||
+        !p || len != (uint64_t)w*h*4 || !out || cap < columns*h ||
+        (left ? right <= left || right >= w : right != 0)) return 0;
+    size_t stride = (size_t)w * 4;
+    bool fresh = r->width != w || r->height != h || r->left != left || r->right != right;
+    if (tentative && fresh) return 0;
+    r->draft_ready = false;
+    size_t cuts[4] = {0, left ? left : w, right, w};
+    if (fresh) {
+        size_t buckets = 1;
+        while (buckets < h * 2) buckets *= 2;
+        rx_clear_history(r);
+        r->hashes = malloc(2 * columns * h * sizeof *r->hashes);
+        r->index = malloc(columns * buckets * sizeof *r->index);
+        r->next = malloc(columns * h * sizeof *r->next);
+        if (!r->hashes || !r->index || !r->next) return 0;
+        for (size_t col = 0; col < columns; ++col) {
+            r->history[col].visible = malloc(4 * (cuts[col+1] - cuts[col]) * h);
+            if (!r->history[col].visible) return 0;
         }
-        size_t slot = rx_bucket(r->hashes[y], r->buckets);
-        r->next[y] = r->index[slot];
-        r->index[slot] = (int32_t)y;
+        r->width = w; r->height = h; r->buckets = buckets;
+        r->left = left; r->right = right;
     }
+    // Fixed margins need neither a staged copy nor a second allocation.
+    // Pack the moving column contiguously so swapping it costs one pointer.
+    for (size_t col = 0; col < columns; ++col) {
+        size_t span = cuts[col+1] - cuts[col], bytes = 4 * span;
+        RxColumn *history = &r->history[col];
+        rx_match_column(r, p, out + col*h, col, columns, cuts[col], span, fresh);
+        if (!history->changed) continue;
+        if (tentative && !history->draft) {
+            history->draft = malloc(h * bytes);
+            if (!history->draft) return 0;
+        }
+        uint8_t *dest = tentative ? history->draft : history->visible;
+        for (size_t y = 0; y < h; ++y) {
+            if (!tentative && out[col*h+y] == (int32_t)y) continue;
+            memcpy(dest + y * bytes, p + y * stride + cuts[col] * 4, bytes);
+        }
+    }
+    if (tentative) r->draft_ready = true;
+    else rx_publish_rows(r);
     return 1;
 }
 
 int32_t studio_rex_rows(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
                         uint64_t len, int32_t *out, uint64_t cap) {
-    return rx_rows(handle, w, h, p, len, out, cap, false);
+    return studio_rex_columns(handle, w, h, p, len, 0, 0, false, out, cap);
 }
 
 int32_t studio_rex_draft(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
                          uint64_t len, int32_t *out, uint64_t cap) {
-    return rx_rows(handle, w, h, p, len, out, cap, true);
+    return studio_rex_columns(handle, w, h, p, len, 0, 0, true, out, cap);
 }
 
 int32_t studio_rex_commit(uint64_t handle) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
-    if (!r || !r->draft || !r->previous) return 0;
-    uint8_t *prev = r->previous;
-    r->previous = r->draft;
-    r->draft = prev;
-    size_t stride = (size_t)r->width * 4;
-    memset(r->index, 0xff, r->buckets * sizeof *r->index);
-    for (uint32_t y = 0; y < r->height; ++y) {
-        r->hashes[y] = rx_hash(r->previous + stride * y, stride);
-        size_t slot = rx_bucket(r->hashes[y], r->buckets);
-        r->next[y] = r->index[slot];
-        r->index[slot] = (int32_t)y;
+    if (!r || !r->draft_ready) return 0;
+    for (int i = 0; i < 3; ++i) {
+        RxColumn *c = &r->history[i];
+        if (!c->changed) continue;
+        uint8_t *prev = c->visible;
+        c->visible = c->draft;
+        c->draft = prev;
     }
+    rx_publish_rows(r);
     return 1;
 }

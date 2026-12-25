@@ -36,13 +36,12 @@ pub extern service RexWire {
     fn read(handle: u64, ms: i32, mut out: [u8]) -> i32 = "studio_rex_read"
     fn write(handle: u64, bytes: [u8]) -> i32 = "studio_rex_write"
     fn size(handle: u64, mut out: [u32]) -> i32 = "studio_rex_size"
-    fn band(handle: u64, pixels: [u8], mode: i32, mut name: [u8]) -> u64 = "studio_rex_band"
+    fn strip(handle: u64, pixels: [u8], stride: u32, left: u32, width: u32, mode: i32, mut name: [u8]) -> u64 = "studio_rex_strip"
     fn release(handle: u64, n: u32) = "studio_rex_release"
     fn abort(handle: u64, n: u32) = "studio_rex_abort"
     fn acked(handle: u64) = "studio_rex_acked"
-    fn draft(handle: u64, width: u32, height: u32, bgra: [u8], mut from: [i32]) -> i32 = "studio_rex_draft"
+    fn columns(handle: u64, width: u32, height: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
     fn commit(handle: u64) -> i32 = "studio_rex_commit"
-    fn rows(handle: u64, width: u32, height: u32, bgra: [u8], mut from: [i32]) -> i32 = "studio_rex_rows"
 }
 
 pub fn rex_write(handle: u64, text: str) -> bool needs { RexWire } {
@@ -115,7 +114,8 @@ struct RexQueue {
 }
 
 fn RexQueue.room(q: RexQueue) -> u64 {
-    if q.retry || q.flying.len() >= 2 || q.used >= REX_SLOTS { return 0 }
+    // A fragmented update still needs space for one upload per column.
+    if q.retry || q.flying.len() >= 2 || q.used > REX_SLOTS - 3 { return 0 }
     if !q.moving && !q.flying.is_empty() { return 0 }
     // Leave room for a second wheel or resize, even in a highly fragmented frame.
     if q.moving { std.num.min(REX_SLOTS / 2, REX_SLOTS - q.used) } else { REX_SLOTS - q.used }
@@ -160,6 +160,7 @@ pub struct RexTerminal {
     decoder: RexDecoder = RexDecoder {}
     display: RexReady = .Pixels
     scale: u64 = 1
+    layout: Option<RexSize> = .None
     ask_after: u64 = 0
 }
 
@@ -167,6 +168,19 @@ priv fn measure_rex(handle: u64, scale: u64) -> RexSize needs { RexWire } {
     let dims: [u32; 4] = [0u32; 4]
     if RexWire.size(handle, mut dims) == 0 || dims[0] == 0 || dims[1] == 0 { return rex_size(80, 24, 0, 0, scale) }
     rex_size(dims[0].to_u64(), dims[1].to_u64(), dims[2].to_u64(), dims[3].to_u64(), scale)
+}
+
+/// The window last laid out the scene at size(). SIGWINCH may arrive while
+/// Cairo is painting or zlib is packing uploads. In either case leave the
+/// old placements alone and ask the window for a fresh scene.
+fn RexTerminal.matches_layout(mut t: RexTerminal, grid: RexSize) -> bool {
+    if t.layout == .Some(grid) { return true }
+    t.decoder.input.resized = true
+    t.decoder.input.redraw = true
+    // An immediate pack may already have advanced the row history.
+    t.pane.full = true
+    t.flush_at = 0
+    false
 }
 
 /// Clears all placed Kitty images and switches the terminal state to text fallback.
@@ -247,7 +261,7 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
     let moved = wheel || t.decoder.input.resized
     if t.draft is .Some(_) && (moved || t.queue.retry || t.queue.flying.is_empty() || now >= t.flush_at) {
         if std.mem.replace(mut t.draft, .None) is .Some(staged) {
-            if moved || t.queue.retry {
+            if moved || t.queue.retry || !t.matches_layout(measure_rex(handle, t.scale)) {
                 RexWire.abort(handle, staged.packet.uploads.to_u32())
             } else {
                 t.pane = move staged.next
@@ -292,10 +306,13 @@ priv fn RexTerminal.transmit(mut t: RexTerminal, handle: u64, packet: RexPacket)
 }
 
 priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width: u64, height: u64, bgra: [u8]) -> bool needs { RexWire, std.sys.Clock } {
+    if !t.matches_layout(sz) { return true }
     t.pane.slots = t.queue.room()
     if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return false }
     let now = std.sys.Clock.now()
-    if !t.queue.flying.is_empty() && t.flush_at > now && !t.pane.full {
+    // A large paint can run past the quiet interval while the next wheel
+    // is already waiting in the PTY. Drain it before spending credit two.
+    if !t.queue.flying.is_empty() && t.flush_at != 0 && !t.pane.full {
         let next = t.pane.clone()
         next.tentative = true
         if next.frame(handle, sz, width, height, bgra, now) is .Some(packet) {
@@ -305,13 +322,22 @@ priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width:
         }
         // A resized frame or a missing scratch buffer can still be sent now.
     }
-    if t.pane.frame(handle, sz, width, height, bgra, now) is .Some(packet) { return t.transmit(handle, packet) }
-    // No bytes left the program on allocation failure. Retry with temporary
-    // files instead of requiring a large /dev/shm in a container.
-    if !t.pane.temporary {
+    // Keep the visible ledger until the last size check. This also covers
+    // resizes during full-frame compression, when there is no draft.
+    loop {
+        let next = t.pane.clone()
+        if next.frame(handle, sz, width, height, bgra, std.sys.Clock.now()) is .Some(packet) {
+            if !t.matches_layout(measure_rex(handle, sz.scale)) {
+                RexWire.abort(handle, packet.uploads.to_u32())
+                return true
+            }
+            t.pane = move next
+            return t.transmit(handle, packet)
+        }
+        // No bytes left the program on allocation failure. Retry once with files.
+        if t.pane.temporary { break }
         t.pane.temporary = true
         t.pane.full = true
-        if t.pane.frame(handle, sz, width, height, bgra, std.sys.Clock.now()) is .Some(packet) { return t.transmit(handle, packet) }
     }
     t.fallback(handle)
     t.display == .Text
@@ -341,7 +367,7 @@ pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, g
     fn write_text(body: str) -> bool { rex_write(handle, body) }
     fn size() -> RexSize {
         let sz = measure_rex(handle, override_scale)
-        std.sync.Mutex.with(terminal, { mut t => t.scale = sz.scale })
+        std.sync.Mutex.with(terminal, { mut t => t.scale = sz.scale; t.layout = .Some(sz) })
         sz
     }
     fn theme() -> RexPalette { std.sync.Mutex.with(terminal, { t => t.decoder.palette }) }

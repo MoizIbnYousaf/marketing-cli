@@ -91,14 +91,12 @@ typedef struct {
     uint32_t surf_h;
 
     // Dirty-band verification & incremental strip cache
-    uint8_t *prev_bgra;
     uint8_t *patched_bgra;
     uint32_t prev_w;
     uint32_t prev_h;
-    uint64_t *band_hashes;
-    uint32_t band_count;
     uint32_t band_h_px;
     bool has_prev_frame;
+    bool borrowed_frame;
 
     // Inbox & wake pipe
     pthread_mutex_t mu;
@@ -938,73 +936,34 @@ static void hl_composite_overlays(cairo_t *cr) {
     pthread_mutex_unlock(&g_overlay_mu);
 }
 
-static uint64_t hl_fnv1a_band(const uint8_t *bgra, uint32_t stride, uint32_t y0, uint32_t y1) {
-    uint64_t h = 14695981039346656037uLL;
-    for (uint32_t y = y0; y < y1; y++) {
-        const uint8_t *row = bgra + (size_t)y * stride;
-        const uint64_t *p64 = (const uint64_t *)row;
-        uint32_t n64 = stride / 8u;
-        for (uint32_t i = 0; i < n64; i++) {
-            h ^= p64[i];
-            h *= 1099511628211uLL;
-        }
-        for (uint32_t i = n64 * 8u; i < stride; i++) {
-            h ^= row[i];
-            h *= 1099511628211uLL;
-        }
-    }
-    return h;
-}
-
+// This cache verifies the headless renderer independently of Rex's
+// placement history. Compare the exact bytes and patch only changed bands.
 static void hl_update_dirty_cache(HlWindow *w, uint32_t band_h_px) {
     if (!w || !w->surface) return;
-    if (band_h_px == 0u) band_h_px = 16u;
+    if (!band_h_px) band_h_px = 16u;
     cairo_surface_flush(w->surface);
     const uint8_t *cur = cairo_image_surface_get_data(w->surface);
-    uint32_t pw = w->surf_w, ph = w->surf_h;
-    uint32_t stride = (uint32_t)cairo_image_surface_get_stride(w->surface);
-    uint32_t bands = (ph + band_h_px - 1u) / band_h_px;
-    size_t total = (size_t)stride * ph;
-
-    if (!w->has_prev_frame || w->prev_w != pw || w->prev_h != ph || w->band_h_px != band_h_px) {
-        free(w->prev_bgra);
-        free(w->patched_bgra);
-        free(w->band_hashes);
-        w->prev_bgra = (uint8_t *)malloc(total);
-        w->patched_bgra = (uint8_t *)malloc(total);
-        w->band_hashes = (uint64_t *)calloc(bands, sizeof(uint64_t));
-        w->prev_w = pw;
-        w->prev_h = ph;
-        w->band_count = bands;
-        w->band_h_px = band_h_px;
-        if (w->prev_bgra && w->patched_bgra && w->band_hashes) {
-            memcpy(w->prev_bgra, cur, total);
-            memcpy(w->patched_bgra, cur, total);
-            for (uint32_t b = 0; b < bands; b++) {
-                uint32_t y0 = b * band_h_px;
-                uint32_t y1 = y0 + band_h_px;
-                if (y1 > ph) y1 = ph;
-                w->band_hashes[b] = hl_fnv1a_band(cur, stride, y0, y1);
-            }
-            w->has_prev_frame = true;
-        }
-        return;
-    }
-
-    // Patch ONLY dirty bands into patched_bgra so studio_hl_dirty_patch_diff verifies 0-bad-pixel parity.
-    for (uint32_t b = 0; b < bands; b++) {
-        uint32_t y0 = b * band_h_px;
-        uint32_t y1 = y0 + band_h_px;
-        if (y1 > ph) y1 = ph;
-        uint64_t h = hl_fnv1a_band(cur, stride, y0, y1);
-        if (h != w->band_hashes[b]) {
-            w->band_hashes[b] = h;
-            size_t off = (size_t)y0 * stride;
-            size_t len = (size_t)(y1 - y0) * stride;
-            memcpy(w->patched_bgra + off, cur + off, len);
+    size_t stride = (size_t)cairo_image_surface_get_stride(w->surface);
+    size_t total = stride * w->surf_h;
+    if (!w->has_prev_frame || w->prev_w != w->surf_w || w->prev_h != w->surf_h) {
+        w->has_prev_frame = false;
+        uint8_t *new_frame = realloc(w->patched_bgra, total);
+        if (!new_frame) return;
+        w->patched_bgra = new_frame;
+        w->prev_w = w->surf_w;
+        w->prev_h = w->surf_h;
+        memcpy(w->patched_bgra, cur, total);
+        w->has_prev_frame = true;
+    } else {
+        for (size_t y = 0; y < w->surf_h; y += band_h_px) {
+            size_t rows = w->surf_h - y;
+            if (rows > band_h_px) rows = band_h_px;
+            size_t off = y * stride;
+            if (memcmp(w->patched_bgra + off, cur + off, rows * stride))
+                memcpy(w->patched_bgra + off, cur + off, rows * stride);
         }
     }
-    memcpy(w->prev_bgra, cur, total);
+    w->band_h_px = band_h_px;
 }
 
 // --- Public Overlay & Configuration Hooks
@@ -1143,9 +1102,7 @@ uint64_t studio_hl_close(uint64_t host) {
         if (g_watches[i].active && g_watches[i].host == host) g_watches[i].active = false;
     }
     if (w->surface) { cairo_surface_destroy(w->surface); w->surface = NULL; }
-    free(w->prev_bgra); w->prev_bgra = NULL;
     free(w->patched_bgra); w->patched_bgra = NULL;
-    free(w->band_hashes); w->band_hashes = NULL;
     free(w->clip_buf); w->clip_buf = NULL;
     for (uint32_t i = 0; i < HL_MAX_FACES; i++) {
         if (w->faces[i].shape) hb_font_destroy(w->faces[i].shape);
@@ -1430,6 +1387,88 @@ static void hl_draw_layer(
     }
 }
 
+// A square, opaque first rectangle in layer zero paints every backing
+// pixel. A clip, a rounded corner or a fractional edge requires a clear.
+static bool hl_covers_surface(const HlWindow *w, const StudioQuadInst *q) {
+    if (q->flags || q->kind != SHL_QUAD_RECT || q->fill[3] != 1 ||
+        q->rect[0] != 0 || q->rect[1] != 0 ||
+        (double)q->rect[2] * w->scale != w->surf_w ||
+        (double)q->rect[3] * w->scale != w->surf_h) return false;
+    for (int i = 0; i < 4; ++i) if (q->radii[i] != 0 || q->clip[i] != 0) return false;
+    return true;
+}
+
+uint64_t studio_hl_paint(
+    uint64_t host,
+    const StudioQuadInst *quads, uint64_t ql,
+    const StudioTriInst *tris, uint64_t tl,
+    const StudioIconRun *icons, uint64_t icl,
+    const StudioTextRun *runs, uint64_t rl,
+    const uint8_t *text_bytes, uint64_t tbl,
+    const StudioStrokeInst *strokes, uint64_t stl,
+    const StudioImageInst *images, uint64_t iml,
+    const StudioClipRect *clips, uint64_t cll,
+    uint8_t *target, uint64_t cap
+) {
+    uint64_t t0 = hl_mono_ns();
+    pthread_mutex_lock(&g_mu);
+    HlWindow *w = hl_get_win_locked(host);
+    if (!w) { pthread_mutex_unlock(&g_mu); return 0uLL; }
+    hl_ensure_surface(w);
+    if (!w->surface || cairo_surface_status(w->surface) != CAIRO_STATUS_SUCCESS) {
+        pthread_mutex_unlock(&g_mu);
+        return 0uLL;
+    }
+
+    // Rex lends its initialized pixel buffer to this call only. No Cairo
+    // object referring to it may survive the return to Blood.
+    cairo_surface_t *surface = w->surface;
+    if (cap) {
+        int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, (int)w->surf_w);
+        if (!target || (uintptr_t)target % 4 || stride <= 0 ||
+            (uint32_t)stride != w->surf_w * 4 || (uint64_t)stride * w->surf_h != cap) {
+            pthread_mutex_unlock(&g_mu);
+            return 0;
+        }
+        surface = cairo_image_surface_create_for_data(target, CAIRO_FORMAT_ARGB32,
+            (int)w->surf_w, (int)w->surf_h, stride);
+        if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+            cairo_surface_destroy(surface);
+            pthread_mutex_unlock(&g_mu);
+            return 0;
+        }
+    }
+    cairo_t *cr = cairo_create(surface);
+    if (!cap || !ql || !hl_covers_surface(w, quads)) {
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        if (w->light_theme) cairo_set_source_rgba(cr, 0.957, 0.961, 0.969, 1.0);
+        else cairo_set_source_rgba(cr, 0.043, 0.047, 0.055, 1.0);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    }
+    cairo_scale(cr, (double)w->scale, (double)w->scale);
+
+    uint32_t cn = cll > HL_MAX_CLIPS ? HL_MAX_CLIPS : (uint32_t)cll;
+    hl_draw_layer(cr, w, false, quads, ql, tris, tl, icons, icl, runs, rl, text_bytes, tbl, strokes, stl, images, iml, clips, cn);
+    hl_composite_overlays(cr);
+    hl_draw_layer(cr, w, true, quads, ql, tris, tl, icons, icl, runs, rl, text_bytes, tbl, strokes, stl, images, iml, clips, cn);
+    bool ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    w->borrowed_frame = cap != 0;
+    if (cap) {
+        w->has_prev_frame = false;
+        cairo_surface_destroy(surface);
+    } else {
+        hl_update_dirty_cache(w, w->band_h_px ? w->band_h_px : 16u);
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (!ok) return 0;
+    uint64_t us = (hl_mono_ns() - t0) / 1000uLL;
+    return us > 0uLL ? us : 1uLL;
+}
+
+// Keep the WindowHost ABI for non-terminal callers.
 uint64_t studio_hl_present_frame(
     uint64_t host,
     const StudioQuadInst *quads, uint64_t ql,
@@ -1444,35 +1483,8 @@ uint64_t studio_hl_present_frame(
     uint64_t sidebar_w_milli
 ) {
     (void)flags; (void)sidebar_w_milli;
-    uint64_t t0 = hl_mono_ns();
-    pthread_mutex_lock(&g_mu);
-    HlWindow *w = hl_get_win_locked(host);
-    if (!w) { pthread_mutex_unlock(&g_mu); return 0uLL; }
-    hl_ensure_surface(w);
-    if (!w->surface || cairo_surface_status(w->surface) != CAIRO_STATUS_SUCCESS) {
-        pthread_mutex_unlock(&g_mu);
-        return 0uLL;
-    }
-
-    cairo_t *cr = cairo_create(w->surface);
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    if (w->light_theme) cairo_set_source_rgba(cr, 0.957, 0.961, 0.969, 1.0);
-    else cairo_set_source_rgba(cr, 0.043, 0.047, 0.055, 1.0);
-    cairo_paint(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    cairo_scale(cr, (double)w->scale, (double)w->scale);
-
-    uint32_t cn = cll > HL_MAX_CLIPS ? HL_MAX_CLIPS : (uint32_t)cll;
-    hl_draw_layer(cr, w, false, quads, ql, tris, tl, icons, icl, runs, rl, text_bytes, tbl, strokes, stl, images, iml, clips, cn);
-    hl_composite_overlays(cr);
-    hl_draw_layer(cr, w, true, quads, ql, tris, tl, icons, icl, runs, rl, text_bytes, tbl, strokes, stl, images, iml, clips, cn);
-    cairo_destroy(cr);
-    cairo_surface_flush(w->surface);
-
-    hl_update_dirty_cache(w, w->band_h_px ? w->band_h_px : 16u);
-    pthread_mutex_unlock(&g_mu);
-    uint64_t us = (hl_mono_ns() - t0) / 1000uLL;
-    return us > 0uLL ? us : 1uLL;
+    return studio_hl_paint(host, quads, ql, tris, tl, icons, icl, runs, rl, text_bytes, tbl,
+                           strokes, stl, images, iml, clips, cll, NULL, 0);
 }
 
 uint64_t studio_hl_gpu_fence(uint64_t host, uint64_t token) { (void)host; (void)token; return 0uLL; }
@@ -1690,7 +1702,7 @@ uint64_t studio_hl_screenshot(uint64_t host, const uint8_t *path, uint64_t path_
     pthread_mutex_lock(&g_mu);
     HlWindow *w = hl_get_win_locked(host);
     bool ok = false;
-    if (w && w->surface) {
+    if (w && w->surface && !w->borrowed_frame) {
         cairo_surface_flush(w->surface);
         ok = (cairo_surface_write_to_png(w->surface, cpath) == CAIRO_STATUS_SUCCESS);
     }
@@ -1702,6 +1714,7 @@ uint64_t studio_hl_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {
     pthread_mutex_lock(&g_mu);
     HlWindow *w = hl_get_win_locked(host);
     if (!w || !w->surface) { pthread_mutex_unlock(&g_mu); return 0uLL; }
+    if (!dst_cap) hl_ensure_surface(w);
     uint32_t pw = w->surf_w, ph = w->surf_h;
     if (dst_cap == 0uLL) {
         pthread_mutex_unlock(&g_mu);
@@ -1709,7 +1722,7 @@ uint64_t studio_hl_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap) {
     }
     uint64_t row_bytes = (uint64_t)pw * 4uLL;
     uint64_t total = row_bytes * (uint64_t)ph;
-    if (!dst || dst_cap < total) { pthread_mutex_unlock(&g_mu); return 0uLL; }
+    if (w->borrowed_frame || !dst || dst_cap < total) { pthread_mutex_unlock(&g_mu); return 0uLL; }
     cairo_surface_flush(w->surface);
     const uint8_t *src = cairo_image_surface_get_data(w->surface);
     uint32_t stride = (uint32_t)cairo_image_surface_get_stride(w->surface);
@@ -1815,14 +1828,15 @@ uint64_t studio_hl_dirty_bands(uint64_t host, uint32_t band_h_px, uint32_t *out_
     const uint8_t *cur = cairo_image_surface_get_data(w->surface);
     uint32_t ph = w->surf_h;
     uint32_t stride = (uint32_t)cairo_image_surface_get_stride(w->surface);
-    uint32_t bands = (ph + band_h_px - 1u) / band_h_px;
+    uint32_t bands = ph / band_h_px + (ph % band_h_px != 0);
     uint64_t count = 0uLL;
     for (uint32_t b = 0; b < bands; b++) {
         uint32_t y0 = b * band_h_px;
         uint32_t y1 = y0 + band_h_px;
         if (y1 > ph) y1 = ph;
-        uint64_t h = hl_fnv1a_band(cur, stride, y0, y1);
-        bool dirty = (!w->has_prev_frame || w->band_h_px != band_h_px || b >= w->band_count || w->band_hashes[b] != h);
+        size_t off = (size_t)y0 * stride;
+        bool dirty = !w->has_prev_frame || w->band_h_px != band_h_px ||
+            memcmp(cur + off, w->patched_bgra + off, (size_t)(y1 - y0) * stride);
         if (dirty) {
             if (out_bands && count < cap) out_bands[count] = b;
             count++;
@@ -1837,7 +1851,7 @@ uint64_t studio_hl_dirty_bands(uint64_t host, uint32_t band_h_px, uint32_t *out_
 uint64_t studio_hl_dirty_patch_diff(uint64_t host, uint32_t band_h_px) {
     pthread_mutex_lock(&g_mu);
     HlWindow *w = hl_get_win_locked(host);
-    if (!w || !w->surface) { pthread_mutex_unlock(&g_mu); return UINT64_MAX; }
+    if (!w || !w->surface || w->borrowed_frame) { pthread_mutex_unlock(&g_mu); return UINT64_MAX; }
     if (band_h_px > 0u && w->band_h_px != band_h_px) {
         hl_update_dirty_cache(w, band_h_px);
     }

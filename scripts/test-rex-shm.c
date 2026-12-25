@@ -74,7 +74,129 @@ static void slots(size_t page) {
     printf("PASS %zu byte pages, RGB24, zlib, file fallback, 16-slot bound and cleanup\n",page);
 }
 
+// Alternating scroll directions exercise both the continuation and the index.
+// A delayed frame can be replaced, abandoned or sent. Only the last case
+// changes the set of rows Kitty can place.
+static void staged_rows(void) {
+    enum { width = 31, height = 47, stride = 4 * width };
+    uint8_t last[height][stride], next[height][stride], other[height][stride];
+    int32_t rows[height];
+    uint64_t h = studio_rex_open(0);
+    assert(h);
+    for (int y = 0; y < height; ++y) memset(last[y], y, stride);
+    assert(studio_rex_rows(h, width, height, &last[0][0], sizeof last, rows, height));
+    for (int frame = 0; frame < 48; ++frame) {
+        int shift = frame % 2 ? 5 : height - 7;
+        for (int y = 0; y < height; ++y) {
+            memcpy(next[y], last[(y + shift) % height], stride);
+            memset(other[y], 128 + y, stride);
+        }
+        // Changing the last byte keeps the entire prefix equal.
+        int changed = (frame * 3) % height;
+        next[changed][stride-1] = (uint8_t)(192 + frame);
+        assert(studio_rex_draft(h, width, height, &other[0][0], sizeof other, rows, height));
+        assert(studio_rex_draft(h, width, height, &next[0][0], sizeof next, rows, height));
+        for (int y = 0; y < height; ++y)
+            assert(rows[y] == (y == changed ? -1 : (y + shift) % height));
+        if (frame % 3 == 0) {
+            studio_rex_abort(h, 0);
+        } else {
+            if (frame % 3 == 1) assert(studio_rex_commit(h));
+            else assert(studio_rex_rows(h, width, height, &next[0][0], sizeof next, rows, height));
+            memcpy(last, next, sizeof last);
+        }
+        assert(!studio_rex_commit(h));
+        assert(studio_rex_rows(h, width, height, &last[0][0], sizeof last, rows, height));
+        for (int y = 0; y < height; ++y) assert(rows[y] == y);
+    }
+    assert(studio_rex_close(h));
+    puts("PASS replacement, abort, commit and exact row reuse");
+}
+
+// A moving center cut, a single edge pixel and fixed neighbors. A row
+// that looks the same in a different column cannot be its source.
+static void columns(void) {
+    enum { w = 79, h = 67, left = 13, right = 66, span = right - left };
+    uint8_t first[h][w][4], next[h][w][4], name[192], got[h][span][3];
+    int32_t map[3*h];
+    uint64_t handle = studio_rex_open(0);
+    RexIo *r = (RexIo *)(uintptr_t)handle;
+    assert(r && r->shm);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            first[y][x][0] = (uint8_t)(x % 3);
+            first[y][x][1] = (uint8_t)y;
+            first[y][x][2] = (uint8_t)(x % 4);
+            first[y][x][3] = 255;
+        }
+    }
+    const uint8_t *src = &first[0][0][0];
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, 0, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, left, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, right, left, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, w, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, right, 0, map, 3*h-1));
+    assert(studio_rex_columns(handle, w, h, src, sizeof first, left, right, 0, map, 3*h));
+    for (int i = 0; i < 3*h; ++i) assert(map[i] == -1);
+    memcpy(next, first, sizeof next);
+    for (int y = 0; y < h - 7; ++y) memcpy(next[y]+left, first[y+7]+left, 4*span);
+    for (int y = h - 7; y < h; ++y) memset(next[y]+left, 0, 4*span);
+    // Preview a center-only scroll and replace it before the ACK.
+    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    assert(!r->history[0].draft && r->history[1].draft && !r->history[2].draft);
+    studio_rex_abort(handle, 0);
+    assert(!studio_rex_commit(handle));
+    next[3][left-1][3] ^= 1;
+    next[9][right][0] ^= 1;
+    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    for (int y = 0; y < h; ++y) {
+        assert(map[y] == (y == 3 ? -1 : y));
+        assert(map[h+y] == (y < h - 7 ? y + 7 : -1));
+        assert(map[2*h+y] == (y == 9 ? -1 : y));
+    }
+    assert(studio_rex_commit(handle) && !studio_rex_commit(handle));
+    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    for (int i = 0; i < 3*h; ++i) assert(map[i] == i % h);
+    memcpy(next[3]+left-1, first[3]+left-1, 4);
+    uint8_t *center = r->history[1].visible;
+    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    assert(studio_rex_commit(handle) && r->history[1].visible == center);
+    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    for (int i = 0; i < 3*h; ++i) assert(map[i] == i % h);
+    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left+1, right, 1, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, src, sizeof first, left+1, right, 0, map, 3*h));
+    for (int i = 0; i < 3*h; ++i) assert(map[i] == -1);
+    assert(!studio_rex_strip(handle, src, sizeof first, 0, left, span, RX_SHM, name, sizeof name));
+    assert(!studio_rex_strip(handle, src, sizeof first - 4, w, left, span, RX_SHM, name, sizeof name));
+    assert(!studio_rex_strip(handle, src, sizeof first, w, UINT32_MAX, span, RX_SHM, name, sizeof name));
+    assert(!studio_rex_strip(handle, src, sizeof first, w, left, 0, RX_SHM, name, sizeof name));
+    assert(r->used == 0);
+    for (int i = 0; i < 2; ++i) {
+        int rows = i ? h : 2;
+        uLongf total = 3 * span * rows;
+        uint64_t n = studio_rex_strip(handle, src, 4*w*rows, w, left, span, RX_SHM, name, sizeof name);
+        assert(n && (i ? n < total : n == total));
+        int fd = shm_open((char *)name, O_RDONLY, 0);
+        assert(fd >= 0 && !shm_unlink((char *)name));
+        uint8_t *wire = mmap(NULL, n, PROT_READ, MAP_SHARED, fd, 0);
+        assert(wire != MAP_FAILED);
+        if (i) assert(uncompress(&got[0][0][0], &total, wire, n) == Z_OK);
+        else memcpy(got, wire, n);
+        assert(total == 3u * span * rows);
+        for (int y = 0; y < rows; ++y)
+            for (int x = 0; x < span; ++x)
+                for (int ch = 0; ch < 3; ++ch) assert(got[y][x][ch] == first[y][left+x][2-ch]);
+        assert(!munmap(wire, n) && !close(fd));
+        studio_rex_release(handle, 1);
+        assert(!r->used);
+    }
+    assert(studio_rex_close(handle));
+    puts("PASS independent columns, cut changes and exact odd-stride RGB24 crops");
+}
+
 int main(void) {
+    columns();
+    staged_rows();
     slots(4096); slots(16384);
     uint64_t h = studio_rex_open(0);
     unsigned char image[79*301*4], old[sizeof image];

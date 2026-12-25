@@ -19,7 +19,7 @@ pub fn RexView.open(mut r: RexView, host: u64, mut s: Studio, o: Opening) -> boo
         if w == 0 { r.close(); return false }
         r.watch.push(w)
     }
-    r.size = RexSurface.size()
+    s.wide = r.size.wide().to_f32()
     r.palette = RexSurface.theme()
     s.look = r.palette.studio_look(o.light)
     s.reduce_motion = true
@@ -53,13 +53,12 @@ pub fn RexView.show(mut r: RexView, host: u64, mut sh: CairoShell, s: Studio) ->
         .Pixels => ()
     }
     if !sh.dirty { return true }
-    if sh.flush() == 0 { return false }
     let empty: [u8; 0] = []
     let sz = ui.PixelSize.unpack(HeadlessUi.read_pixels(host, mut empty))
     let len = sz.w.to_u64() * sz.h.to_u64() * 4
     if len == 0 || len > 268_435_456 { return false }
     if r.pixels.len() != len { r.pixels = Vec.zeroed_u8(len) }
-    if HeadlessUi.read_pixels(host, mut r.pixels.slice_mut(0, len)) == 0 { return false }
+    if sh.paint(mut r.pixels.slice_mut(0, len)) == 0 { return false }
     RexSurface.write_frame(sz.w.to_u64(), sz.h.to_u64(), r.pixels.view_of())
 }
 

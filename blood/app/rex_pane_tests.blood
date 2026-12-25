@@ -11,6 +11,22 @@ test "the phone threshold is in points, including a 3x iPhone" {
     assert rex_size(80, 24, 640, 384, 0).at(35) == ("\u{1b}[3;1H", 3)
 }
 
+test "a resize during a paint requests fresh layout without retiring the visible scene" {
+    let phone = rex_size(42, 42, 1260, 2520, 0)
+    let short = rex_size(76, 17, 1064, 476, 0)
+    let shown = RexBand { top: 0, high: 2520, image: 7200, place: 7201 }
+    let term = RexTerminal { layout: .Some(phone), pane: RexPane { grid: .Some(phone), full: false, visible: [shown] } }
+    assert term.matches_layout(phone) && !term.pane.full
+    assert !term.matches_layout(short)
+    assert term.pane.full && term.pane.visible == [shown] && term.queue.flying.is_empty()
+    let input = term.decoder.take()
+    assert input.resized && input.redraw && !input.quit
+    term.layout = .Some(short)
+    assert term.matches_layout(short)
+    assert !term.matches_layout(rex_size(152, 34, 1064, 476, 0))
+    assert term.decoder.take().redraw
+}
+
 test "unmoved, moved and exposed strips exactly cover the viewport" {
     let pane = RexPane { full: false, visible: [RexBand { top: 0, high: 12, image: 7200, place: 7201 }] }
     let map: [i32; 12] = [0, 1, 4, 5, 6, 7, 8, 9, -1, -1, 10, 11]
@@ -144,6 +160,65 @@ test "real transport gates all subsequent frames on a matching final ACK and reu
         assert pane.accept(d.replies[0].0, d.replies[0].1)
         RexWire.acked(handle)
     }
+}
+
+test "the feed moves between two fixed cell-aligned margins with one final ACK" {
+    let sz = rex_size(128, 6, 1280, 120, 1)
+    assert sz.cuts(1280) == (460, 1100)
+    assert sz.at(24, 460) == ("\u{1b}[2;47H", 4)
+    assert sz.cuts(1279) == (0, 0)
+    assert rex_size(129, 6, 1280, 120, 1).cuts(1280) == (0, 0)
+    assert rex_size(45, 6, 900, 120, 1).cuts(900) == (0, 0)
+    assert rex_size(42, 52, 1260, 2520, 0).cuts(1260) == (0, 0)
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+        let pane = RexPane {}
+        let pixels = Vec.filled<u8>(1280 * 120 * 4, 255)
+        for y in 0..120 { pixels[(y * 1280 + 460) * 4] = y.to_u8() }
+        let first = pane.frame(handle, sz, 1280, 120, pixels, 20)
+        assert first is .Some(p) && p.uploads == 3 && p.body.split("q=0").len() == 2
+        assert pane.visible.len() == 3
+        let left = pane.visible[0]
+        let middle = pane.visible[1]
+        let right = pane.visible[2]
+        assert middle.left == 460 && middle.span == 640
+        assert left.span == 460 && right.span == 180
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+        for y in 0..120 { pixels[(y * 1280 + 460) * 4] = (y + 4).to_u8() }
+        let next = pane.frame(handle, sz, 1280, 120, pixels, 40)
+        assert next is .Some(p) && p.reused == 116 && p.uploads == 1 && p.uploaded == 4 && p.bytes < 15000
+        assert next is .Some(p) && p.body.contains("y=4,w=640,h=116") && p.body.split("q=0").len() == 2
+        assert pane.visible.len() == 4 && pane.visible[0] == left && pane.visible[3] == right
+        assert pane.visible[1].image == middle.image && pane.visible[1].source == 4
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+        assert pane.frame(handle, sz, 1280, 120, pixels, 60) is .Some(p) && p.body.is_empty()
+        // A different grid has the same cut positions and identical pixels.
+        let grid = rex_size(256, 8, 1280, 120, 1)
+        assert grid.cuts(1280) == sz.cuts(1280)
+        pane.slots = 2
+        assert pane.frame(handle, grid, 1280, 120, pixels, 80) is .None
+        pane.slots = 3
+        assert pane.frame(handle, grid, 1280, 120, pixels, 90) is .Some(p) && p.uploads == 3
+        assert pane.visible.len() == 3 && pane.visible[0].image != left.image
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+        assert pane.frame(handle, grid, 1280, 120, pixels, 100) is .Some(p) && p.body.is_empty()
+        pane.full = true
+        assert pane.frame(handle, grid, 1280, 120, pixels, 120) is .Some(p) && p.uploads == 3
+    }
+}
+
+test "a full-width motion frame has room for a dirty strip in every column" {
+    let q = RexQueue {}
+    let p = RexPane { waiting: 45, placement: 48 }
+    q.sent(mut p, 14)
+    q.moving = true
+    assert q.room() == 0
+    assert q.reply(45, 48, true) == 14 && q.room() == 8
 }
 
 test "Ctrl+L repaints once without inserting text or activating a Studio shortcut" {
