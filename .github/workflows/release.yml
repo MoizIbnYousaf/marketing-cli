@@ -73,21 +73,28 @@ jobs:
     needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - target: darwin-arm64
             os: macos-15
             platform: darwin
             cpu: arm64
+            blood_host: macos-arm64
+            blood_sha256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
           - target: linux-x64
             os: ubuntu-latest
             platform: linux
             cpu: x64
+            blood_host: linux-x86_64
+            blood_sha256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
           - target: linux-arm64
             os: ubuntu-24.04-arm
             platform: linux
             cpu: arm64
+            blood_host: linux-arm64
+            blood_sha256: 248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -101,26 +108,78 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld pkg-config curl meson ninja-build xz-utils g++ \
+            ca-certificates clang lld pkg-config curl meson ninja-build xz-utils g++ \
             liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev \
             libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev \
             libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev \
             libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev \
             libwebp-dev libjpeg-dev fonts-dejavu-core
 
-      - name: Require Blood 0.0.19 toolchain
+      - name: Install Blood 0.0.19 toolchain
+        env:
+          BLOOD_VER: "0.0.19"
+          BLOOD_HOST: ${{ matrix.blood_host }}
+          BLOOD_SHA256: ${{ matrix.blood_sha256 }}
         run: |
-          for dir in "$HOME/.blood/bin" "$HOME/.local/blood"; do
-            if [ -x "$dir/blood" ]; then
+          set -euo pipefail
+          INSTALL_DIR="$HOME/.local/blood"
+          ARCHIVE="blood-${BLOOD_VER}-${BLOOD_HOST}.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+
+          for dir in "$HOME/.blood/bin" "$INSTALL_DIR"; do
+            if [ -x "$dir/blood" ] && "$dir/blood" --version 2>/dev/null | grep -Fq "$BLOOD_VER"; then
               echo "$dir" >> "$GITHUB_PATH"
-              export PATH="$dir:$PATH"
+              "$dir/blood" --version
+              exit 0
             fi
           done
-          if ! command -v blood >/dev/null 2>&1; then
-            echo "::error::Blood 0.0.19 toolchain not found on ${{ matrix.os }} (${{ matrix.target }}). Refusing to create an incomplete or empty GitHub Release (see docs/PACKAGING.md)."
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          curl -fsSL --retry 3 "${BASE_URL}/${ARCHIVE}" -o "${tmp}/${ARCHIVE}"
+          curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+
+          (
+            cd "$tmp"
+            tr -d '\r' < SHA256SUMS.txt | awk -v file="${ARCHIVE}" '$2 == file { print }' > archive.sha256
+            if [ ! -s archive.sha256 ]; then
+              echo "::error::${ARCHIVE} missing from Blood v${BLOOD_VER} SHA256SUMS.txt"
+              exit 1
+            fi
+            printf '%s  %s\n' "${BLOOD_SHA256}" "${ARCHIVE}" > pinned.sha256
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c archive.sha256
+              sha256sum -c pinned.sha256
+            else
+              shasum -a 256 -c archive.sha256
+              shasum -a 256 -c pinned.sha256
+            fi
+          )
+
+          mkdir -p "$HOME/.local" "${tmp}/extract"
+          tar -xzf "${tmp}/${ARCHIVE}" -C "${tmp}/extract"
+          if [ ! -f "${tmp}/extract/blood" ]; then
+            echo "::error::Expected blood binary at archive root of ${ARCHIVE}"
             exit 1
           fi
-          blood --version
+          chmod +x "${tmp}/extract/blood"
+          if [ -f "${tmp}/extract/blood-dev" ]; then
+            chmod +x "${tmp}/extract/blood-dev"
+          fi
+          rm -rf "$INSTALL_DIR"
+          mv "${tmp}/extract" "$INSTALL_DIR"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+          VERSION_OUT="$("$INSTALL_DIR/blood" --version)"
+          echo "$VERSION_OUT"
+          case "$VERSION_OUT" in
+            *"$BLOOD_VER"*) ;;
+            *)
+              echo "::error::Expected Blood ${BLOOD_VER}, got: ${VERSION_OUT}"
+              exit 1
+              ;;
+          esac
 
       - name: Build native Blood binaries and verify full bundle
         env:
@@ -146,15 +205,35 @@ jobs:
         run: |
           STAGE="marketing-cli-v${VERSION}-${TARGET}"
           mkdir -p "release-assets/${STAGE}/bin"
-          cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "release-assets/${STAGE}/bin/"
+          if [ "blood/bin/studio" -ef "blood/bin/mktg" ]; then
+            cp -P blood/bin/mktg blood/bin/mktg-studio "release-assets/${STAGE}/bin/"
+            ln "release-assets/${STAGE}/bin/mktg" "release-assets/${STAGE}/bin/studio"
+          else
+            cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "release-assets/${STAGE}/bin/"
+          fi
           cp -R data rex skills tools "release-assets/${STAGE}/"
           cp skills-manifest.json catalogs-manifest.json plugin.json package.json LICENSE PRIVACY.md THIRD_PARTY_NOTICES.md "release-assets/${STAGE}/"
-          tar -C release-assets -czf "release-assets/${STAGE}.tar.gz" "${STAGE}"
+          COPYFILE_DISABLE=1 tar -C release-assets -czf "release-assets/${STAGE}.tar.gz" "${STAGE}"
           rm -rf "release-assets/${STAGE}"
+
+          SMOKE_DIR="$(mktemp -d)"
+          SMOKE_HOME="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR" "$SMOKE_HOME"' EXIT
+          tar -C "$SMOKE_DIR" -xzf "release-assets/${STAGE}.tar.gz"
+          (
+            cd "$SMOKE_HOME"
+            HOME="$SMOKE_HOME" "${SMOKE_DIR}/${STAGE}/bin/mktg" --version --json
+            HOME="$SMOKE_HOME" "${SMOKE_DIR}/${STAGE}/bin/mktg" studio --rex --dry-run --json
+          )
 
           PKG_DIR="platform-packages/${TARGET}"
           mkdir -p "${PKG_DIR}/bin"
-          cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "${PKG_DIR}/bin/"
+          if [ "blood/bin/studio" -ef "blood/bin/mktg" ]; then
+            cp -P blood/bin/mktg blood/bin/mktg-studio "${PKG_DIR}/bin/"
+            ln "${PKG_DIR}/bin/mktg" "${PKG_DIR}/bin/studio"
+          else
+            cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "${PKG_DIR}/bin/"
+          fi
           cp LICENSE "${PKG_DIR}/"
           PKG_DIR="${PKG_DIR}" node -e '
             const fs = require("node:fs");
@@ -174,7 +253,7 @@ jobs:
             };
             fs.writeFileSync(`${process.env.PKG_DIR}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
           '
-          tar -C platform-packages -czf "platform-packages/platform-pkg-${TARGET}.tar.gz" "${TARGET}"
+          COPYFILE_DISABLE=1 tar -C platform-packages -czf "platform-packages/platform-pkg-${TARGET}.tar.gz" "${TARGET}"
           rm -rf "${PKG_DIR}"
 
       - name: Upload release archive (${{ matrix.target }})
@@ -235,6 +314,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          make_latest: "true"
           files: |
             release-assets/*.tar.gz
             release-assets/SHA256SUMS.txt
