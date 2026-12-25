@@ -188,4 +188,4 @@ The intermediate `.wav` is deleted by default (pass `--keep-wav` to retain).
 
 ## Attribution
 
-Core transcription logic ported from [crafter-station/trx](https://github.com/crafter-station/trx) (MIT, © 2026 Crafter Station). See `src/commands/ATTRIBUTION.md` for the full port map.
+Core transcription logic ported from [crafter-station/trx](https://github.com/crafter-station/trx) (MIT, © 2026 Crafter Station) into `blood/core/film/transcribe.blood`. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for attribution details.

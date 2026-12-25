@@ -89,8 +89,8 @@ The check needs Chrome, Edge, Brave or Chromium on this computer. It starts one 
 
 A normal page takes one to three seconds, most of it for the browser to start. After 8 seconds the check stops and the page is `unchecked`. `MKTG_BROWSER` names another browser, and `MKTG_BROWSER=none` turns the check off.
 
-The rules, their limits and their exceptions come from the layout audit of [lavish-axi](https://github.com/kunchenguid/lavish-axi) (MIT, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). The code is in `src/core/page-check/`. Its tests need a browser that you name:
+The rules, their limits and their exceptions come from the layout audit of [lavish-axi](https://github.com/kunchenguid/lavish-axi) (MIT, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). The code lives in `blood/core/page/` (`check.blood`, `says.blood`, `browser.blood`, `look.js`, `listen.js`). Run its unit tests with:
 
 ```bash
-MKTG_TEST_BROWSER=/path/to/chromium bun test tests/page-check
+(cd blood && blood test core/page)
 ```

@@ -152,7 +152,7 @@
       try {
         if (typeof formEl.checkValidity === 'function' &&
             formEl.checkValidity() === false) return;
-      } catch (e) { /* validation unavailable — fall through */ }
+      } catch (e) { /* validation unavailable; fall through */ }
 
       watch(formEl);
     } catch (e) {

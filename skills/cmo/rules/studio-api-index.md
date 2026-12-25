@@ -17,7 +17,7 @@ Public paths: `/api/health`, `/api/schema`, `/api/help`, localhost `/api/auth/bo
 mktg studio --json --intent cmo --session <id>   # opens it behind the command, or finds the open one. urls has its address
 mktg studio --close                              # closes it. Unused for eight hours, it ends by itself
 ```
-Never auto-launch if `brand/cmo-preferences.md` sets `Studio.studio_enabled: no`. Resolution order: `MKTG_STUDIO_BIN` -> bundled `studio/bin/mktg-studio.ts` -> legacy sibling `mktg-studio/` -> `PATH`.
+Never auto-launch if `brand/cmo-preferences.md` sets `Studio.studio_enabled: no`. Resolution order: `MKTG_STUDIO_BIN` -> built-in Studio in the `mktg` native binary -> `mktg-studio` on `PATH`.
 
 ## Pages
 

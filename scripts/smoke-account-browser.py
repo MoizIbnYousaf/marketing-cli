@@ -245,7 +245,7 @@ def main():
         return browser(Path(sys.argv[0]).name)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--allow-host-net", action="store_true", help="Allow running outside a Linux lo-only netns (e.g. macOS sandbox-exec local-only.sb)")
+    parser.add_argument("--allow-host-net", action="store_true", help="Allow running outside a Linux lo-only netns (for example, under a macOS loopback-only sandbox-exec profile)")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     if not __debug__:

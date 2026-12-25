@@ -67,8 +67,10 @@ mktg skill validate skills/<name> --json
 bun scripts/check-brand-io.ts
 node scripts/check-versions.mjs
 node scripts/check-em-dash.mjs
+node scripts/check-hidden-content.mjs
 node scripts/derive-counts.cjs --check
-bun test tests/skills.test.ts tests/skill-conventions.test.ts tests/skill-self-contained.test.ts tests/skill-handovers.test.ts tests/e2e/skills/all-skills-run.test.ts
+node scripts/verify-bundle.mjs --source-only
+(cd blood && blood test core/files/skill_tests.blood && blood test core/files/skills_tests.blood)
 ```
 
 `validate` takes the path of the folder. `derive-counts` fails until the number of skills is right in the README and the plugin files: run it without `--check` to correct them.

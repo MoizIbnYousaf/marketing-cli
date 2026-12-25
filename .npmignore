@@ -1,14 +1,8 @@
 # Tarball exclusions. `package.json:files` is the allowlist; this is the
 # subtractive layer for local runtime/build artifacts that may appear inside
-# an allowlisted directory (such as `studio/`) and should never ship.
+# an allowlisted directory and should never ship.
 
-# Local SQLite WAL/SHM that bun:sqlite leaves around when the studio is
-# launched once at the marketing-cli root. Shouldn't ever ship.
+# Local SQLite database files created when Studio runs at the repo root.
 marketing.db
 marketing.db-wal
 marketing.db-shm
-studio/marketing.db
-studio/marketing.db-wal
-studio/marketing.db-shm
-
-studio/tsconfig.tsbuildinfo

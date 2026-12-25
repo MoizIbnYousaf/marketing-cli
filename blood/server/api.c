@@ -1,7 +1,7 @@
 // Embedded inputs server/api.pack 814269724-171164 server/in-page.js 365108768-17452
 #include <stdint.h>
 
-// What the server says about itself. `api.ts` makes the file.
+// Embedded Studio HTTP API docs and in-page script from api.pack and in-page.js.
 #if defined(__has_embed)
 static const unsigned char pack[] = {
 #embed "api.pack"

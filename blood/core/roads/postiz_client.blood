@@ -31,7 +31,7 @@ pub fn No.words(n: No) -> str {
         .BadKey => "Invalid POSTIZ_API_KEY (${n.said}). Verify the key in the postiz UI → Settings → API."
         .NoPlan => "Hosted postiz requires an active subscription (${n.said}). Upgrade at https://postiz.com/pricing, or self-host (mktg catalog info postiz)."
         .TooMany => if n.wait_s == "" { "Postiz rate limit (posts created per hour). Retry later or raise API_LIMIT on self-host." } else { "Postiz rate limit (posts created per hour). Retry in ${n.wait_s}s. On self-host, raise API_LIMIT env var." }
-        .Refused => "Postiz rejected request (HTTP ${n.status}): ${n.said}. Check CreatePostDto body shape — see docs/integration/postiz-api-reference.md §4."
+        .Refused => "Postiz rejected request (HTTP ${n.status}): ${n.said}. Check CreatePostDto body shape; see docs/integration/postiz-api-reference.md §4."
         .Broken => "Postiz server error (HTTP ${n.status}): ${n.said}. Retry; if persistent, check postiz health at POSTIZ_API_BASE."
         .NotReached | .NoAnswer => "Network error contacting postiz: ${ground.text.without_end(n.said, ".")}. Verify POSTIZ_API_BASE and connectivity."
     }

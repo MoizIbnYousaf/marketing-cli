@@ -20,7 +20,7 @@ mktg and Marketing Studio in Blood.
 
 - Never read a file, change the text and write it back on your own. One file: `ground.files.change(path, owner_only, { now => .Put { … } })`. Several that belong together: `core.project.in_turn(root, file, dry, { => … })`, where `file` is the one that names the others, and `core.project.write_all` inside it. One more line at the end: `core.project.add_line`.
 - `now` is `.None` only when the file is not there. A file that cannot be read, or that is broken, is refused and stays as it is: `core.project.read_text`, `core.project.read_json`, `core.project.no_json`.
-- A lock with a name of its own: `core.project.Turn { lock, busy }` in a project, `ground.files.Turn` elsewhere. Where the TypeScript program takes a lock for it, take that one, by the same name and in the same way: both may be at work on one project.
+- A lock with a name of its own: `core.project.Turn { lock, busy }` in a project, `ground.files.Turn` elsewhere. Keep lock names stable across versions so concurrent `mktg` processes share the same lock on a project.
 - A secret of this computer: `ground.files.secret`. What must be there once, or not at all: `ground.files.write_new`, `write_new_bytes`.
 
 ### A file whose name came from outside
@@ -65,5 +65,4 @@ mktg and Marketing Studio in Blood.
     ./lint.sh                                 # nothing may come out
     blood test core                           # one package; a file or a name works too
     blood build mktg.main -o bin/mktg && ln -sf mktg bin/mktg-studio   # one program with two names
-    bun judge.ts --mktg bin/mktg --studio bin/mktg-studio [part]   # the tests from outside; --list shows the parts
-    bun window.ts --window bin/studio --mktg bin/mktg [part]       # native window tests from outside
+    blood build studio.main -o bin/studio                            # native Studio window

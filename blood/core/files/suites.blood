@@ -12,8 +12,8 @@ pub enum Kind { Unit, Integration, E2e, Dx, Typecheck }
 @std.Json(rename_all: "lowercase")
 pub enum Status { Pass, Fail, Skipped, Error }
 
-/// The repository, with its Studio and the folder around it.
-pub struct Layout { pub cli: str, pub studio: str, pub around: str }
+/// The repository, with its Blood workspace and the folder around it.
+pub struct Layout { pub cli: str, pub blood: str, pub around: str }
 
 /// `MKTG_CLI_PATH`, or the package that this program belongs to.
 pub fn layout(package: str) -> Layout needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
@@ -23,10 +23,7 @@ pub fn layout(package: str) -> Layout needs { std.sys.Env, std.sys.Fs } fails { 
         fail core.missing("the repository of marketing-cli", ["This is for releasing marketing-cli itself. Name its folder: MKTG_CLI_PATH=<folder> mktg verify --dry-run --json", "mktg doctor --json says whether this computer and this project are ready"])
     }
     let around = std.path.parent(cli) ?? "/"
-    let bundled = "$cli/studio"
-    let studio = if std.sys.Env.var_non_empty("MKTG_STUDIO_BIN") is .Some(bin) { std.path.parent(std.path.parent(bin) ?? "/") ?? "/" }
-        else if core.disk.is_folder(bundled) { bundled } else { "$around/mktg-studio" }
-    .{ cli, studio, around }
+    .{ cli, blood: "$cli/blood", around }
 }
 
 /// `will_run`: the filter lets it through and its folder is there. No suite needs a key, which the last fields say.
@@ -38,20 +35,17 @@ pub struct Suite {
 }
 
 priv fn suites(l: Layout) -> Vec<Suite> {
-    let all: [(str, Kind, [str], u64, str); 8] = [
-        ("marketing-cli-unit", .Unit, ["bun", "test", "tests"], 60_000, "marketing-cli full test suite")
-        ("marketing-cli-typecheck", .Typecheck, ["bun", "x", "tsc", "--noEmit"], 15_000, "marketing-cli TypeScript strict typecheck")
-        ("studio-unit", .Unit, ["bun", "test", "tests/unit"], 30_000, "mktg-studio unit tests")
-        ("studio-server", .Integration, ["bun", "test", "tests/server"], 30_000, "mktg-studio server route tests")
-        ("studio-integration", .Integration, ["bun", "test", "tests/integration"], 60_000, "mktg-studio integration tests (spawned server per suite)")
-        ("studio-dx", .Dx, ["bun", "test", "tests/dx", "tests/agent-dx.test.ts"], 20_000, "mktg-studio Agent DX 21/21 probe suite")
-        ("studio-typecheck", .Typecheck, ["bun", "x", "tsc", "--noEmit"], 20_000, "mktg-studio TypeScript strict typecheck")
-        ("studio-playwright", .E2e, ["bun", "x", "playwright", "test"], 120_000, "Browser E2E journeys (Playwright, headless)")
+    let all: [(str, Kind, [str], u64, str, bool); 6] = [
+        ("blood-check", .Typecheck, ["blood", "check"], 30_000, "Blood workspace type, borrow, and effect check", true)
+        ("blood-lint", .Typecheck, ["sh", "./lint.sh"], 30_000, "Blood workspace lint and embedded pack stamp check", true)
+        ("blood-test", .Unit, ["blood", "test", "--all-reaching", "--timeout=120"], 180_000, "Blood workspace full test suite", true)
+        ("repo-versions", .Dx, ["node", "scripts/check-versions.mjs"], 10_000, "Skill description budgets, manifest parity, and relative links", false)
+        ("repo-em-dash", .Dx, ["node", "scripts/check-em-dash.mjs"], 10_000, "Zero em-dash check across skills", false)
+        ("repo-guards", .Integration, ["sh", "-c", "node scripts/check-json-duplicates.mjs && node scripts/check-hidden-content.mjs && node scripts/derive-counts.cjs --check && node scripts/verify-bundle.mjs --source-only && sh blood/pack-stamps.sh"], 15_000, "Repository JSON, hidden content, manifest counts, bundle, and pack stamp guards", false)
     ]
     let out: Vec<Suite> = []
-    for (name, kind, cmd, estimated_ms, description) in all {
-        let is_studio = name.starts_with("studio-")
-        out.push(.{ name: name.clone(), kind, cmd: cmd.to_vec(), estimated_ms, description: description.clone(), cwd_from: if is_studio { "mktg-studio" } else { "marketing-cli" }, cwd: if is_studio { l.studio.clone() } else { l.cli.clone() } })
+    for (name, kind, cmd, estimated_ms, description, in_blood) in all {
+        out.push(.{ name: name.clone(), kind, cmd: cmd.to_vec(), estimated_ms, description: description.clone(), cwd_from: if in_blood { "blood" } else { "marketing-cli" }, cwd: if in_blood { l.blood.clone() } else { l.cli.clone() } })
     }
     out
 }
@@ -78,7 +72,7 @@ pub fn named(given: Vec<str>, what: str, all: Vec<str>) fails { core.Refusal } {
     }
 }
 
-/// What `bun test` counted.
+/// What a test run counted (`blood test` or `bun test`).
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 pub struct Stats { pub pass: u64, @std.Json(rename: "fail") pub failed: u64, pub expect: u64 }
 
@@ -159,8 +153,14 @@ priv fn Suite.run(s: Suite, keep_in: Option<str>, env: Vec<str>) -> Outcome need
 }
 priv fn shortened(text: str) -> str { if text.len() <= TAIL { text.clone() } else { "[...truncated ${text.len() - TAIL} chars...]\n${ground.programs.last_of(text, TAIL)}" } }
 
-/// The last lines of `bun test`. Nothing when it is no test run, such as a look at the types.
+/// The summary line of `blood test` (or `bun test`). Nothing when it is no test run, such as `blood check`.
 pub fn stats(said: str) -> Option<Stats> {
+    if ground.rx.of(r"^(?:ok|fail)\b.*\bpassed=(\d+)\b.*\bfailed=(\d+)\b", "m").first(said, 0) is .Some(f) {
+        let .Some(pass) = ground.text.count(f.text(said, 1)) else { return .None }
+        let .Some(failed) = ground.text.count(f.text(said, 2)) else { return .None }
+        let expect = number(said, r"^(?:ok|fail)\b.*\bexecuted=(\d+)\b") ?? (pass + failed)
+        return .Some(.{ pass, failed, expect })
+    }
     let .Some(pass) = number(said, r"^\s*(\d+)\s+pass\s*$") else { return .None }
     let .Some(failed) = number(said, r"^\s*(\d+)\s+fail\s*$") else { return .None }
     .Some(.{ pass, failed, expect: number(said, r"(\d+)\s+expect\(\)\s+calls") ?? 0 })

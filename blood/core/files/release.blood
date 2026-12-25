@@ -98,7 +98,7 @@ pub fn Plan.ready(p: Plan, to_npm: bool) needs { Tools } fails { core.Refusal } 
     let bump = p.bump.word()
     if !is_clean(p.root) {
         fail core.Refusal {
-            code: "WORKING_TREE_DIRTY", exit: 2, message: "Working tree is not clean \u{2014} commit or stash changes before releasing"
+            code: "WORKING_TREE_DIRTY", exit: 2, message: "Working tree is not clean; commit or stash changes before releasing"
             fixes: ["git status", "git stash", "mktg release $bump --dry-run --json (preview without checks)"]
         }
     }
@@ -131,10 +131,16 @@ pub fn skips_tests() -> bool needs { std.sys.Env } { std.sys.Env.var("MKTG_RELEA
 /// The tests, all files at once, the commit, the tag, and npm when `to_npm`. It stops at the first that fails.
 pub fn Plan.made(p: Plan, to_npm: bool) -> Made needs { Tools } fails { core.Refusal } {
     if !skips_tests() {
-        let ran = tool(p.root, "bun", ["test"], 600_000)
-        if ran.code != .Some(0) {
-            fail core.Refusal { code: "TESTS_FAILED", exit: 4, message: "bun test failed (${ended(ran)}). Nothing was changed", fixes: ["Fix failing tests then re-run", "Last lines: ${last_lines(ran, 5)}"] }
+        let blood_dir = "${p.root}/blood"
+        if !core.disk.is_folder(blood_dir) {
+            fail core.Refusal {
+                code: "TESTS_FAILED", exit: 4, message: "Blood workspace not found at $blood_dir. Nothing was changed"
+                fixes: ["Run mktg release from the marketing-cli repository root", "Or set MKTG_RELEASE_SKIP_TESTS=1 to skip local test execution"]
+            }
         }
+        check_step(blood_dir, "blood check", "blood", ["check"])?
+        check_step(blood_dir, "./blood/lint.sh", "sh", ["./lint.sh"])?
+        check_step(blood_dir, "blood test", "blood", ["test", "--all-reaching", "--timeout=120"])?
     }
     let files = p.files()?
     // The tests take minutes. What is committed now has to be what was looked at.
@@ -169,13 +175,13 @@ pub fn Plan.made(p: Plan, to_npm: bool) -> Made needs { Tools } fails { core.Ref
     }
     let undo = "To abandon instead: git tag -d $tag && git reset --hard HEAD~1"
     // npm gets what lies in the folder, not what is in the commit.
-    p.same(made) catch { r => return Made { tagged: true, failed: .Some(.NpmPublish), recovery: [r.message.clone(), "Then: bun publish", "Or let the Release workflow stage it for approval: $push", undo.clone()] } }
-    let sent = tool(p.root, "bun", ["publish"], 300_000)
+    p.same(made) catch { r => return Made { tagged: true, failed: .Some(.NpmPublish), recovery: [r.message.clone(), "Then: npm publish", "Or let the Release workflow stage it for approval: $push", undo.clone()] } }
+    let sent = tool(p.root, "npm", ["publish"], 300_000)
     if sent.code != .Some(0) {
         return Made { tagged: true, on_npm: .Unsure, failed: .Some(.NpmPublish), recovery: [
-            "bun publish failed (${ended(sent)}): ${last_lines(sent, 3)}"
+            "npm publish failed (${ended(sent)}): ${last_lines(sent, 3)}"
             "It may be on npm all the same. Look before you try again: npm view ${p.name}@${p.new} version"
-            "It is not there: check npm auth (npm whoami), then retry the publish from this commit: bun publish"
+            "It is not there: check npm auth (npm whoami), then retry the publish from this commit: npm publish"
             "Or let the Release workflow stage it for approval: $push"
             undo
         ] }
@@ -223,6 +229,13 @@ priv fn is_clean(root: str) -> bool needs { Tools } { let s = git(root, ["status
 priv fn head(root: str) -> str needs { Tools } { ground.text.trim(git(root, ["rev-parse", "HEAD"]).out) }
 priv fn branch(root: str) -> str needs { Tools } { let name = ground.text.trim(git(root, ["rev-parse", "--abbrev-ref", "HEAD"]).out); if name == "" || name == "HEAD" { "main" } else { name } }
 
+priv fn check_step(blood_dir: str, label: str, bin: str, args: [str]) needs { Tools } fails { core.Refusal } {
+    let ran = tool(blood_dir, bin, args, 600_000)
+    if ran.code != .Some(0) {
+        fail core.Refusal { code: "TESTS_FAILED", exit: 4, message: "$label failed (${ended(ran)}). Nothing was changed", fixes: ["Fix failing checks then re-run", "Last lines: ${last_lines(ran, 5)}"] }
+    }
+}
+
 priv fn git(root: str, args: [str]) -> ground.programs.Ran needs { Tools } { tool(root, "git", args, 30_000) }
 /// With the settings of the project, which may hold the key of npm.
 priv fn tool(root: str, program: str, args: [str], ms: u64) -> ground.programs.Ran needs { Tools } {
@@ -231,6 +244,7 @@ priv fn tool(root: str, program: str, args: [str], ms: u64) -> ground.programs.R
 }
 priv fn ended(r: ground.programs.Ran) -> str { if r.code is .Some(n) { "exit $n" } else if r.timed_out { "it did not end in time" } else { "it could not be started" } }
 priv fn last_lines(r: ground.programs.Ran, most: u64) -> str {
-    let lines: Vec<str> = [ground.text.trim(l) for l in r.err.split("\n") if ground.text.trim(l) != ""]
+    let text = if ground.text.trim(r.err) != "" { r.err.clone() } else { r.out.clone() }
+    let lines: Vec<str> = [ground.text.trim(l) for l in text.split("\n") if ground.text.trim(l) != ""]
     std.text.join(lines[if lines.len() > most { lines.len() - most } else { 0 }..lines.len()].to_vec(), " | ")
 }

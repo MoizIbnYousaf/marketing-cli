@@ -1,7 +1,7 @@
 // Embedded inputs mktg/package.pack 2730547721-2042108
 #include <stdint.h>
 
-// The skills, and the two files that list them and the services. `judge-copies.ts` makes the file.
+// Embedded skills, manifests, and catalog metadata from package.pack.
 #if defined(__has_embed)
 static const unsigned char pack[] = {
 #embed "package.pack"

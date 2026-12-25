@@ -8,6 +8,7 @@ indexes under `skills/cmo/rules/`:
 
 | File | What it covers |
 |------|----------------|
+| [AGENT-SETUP.md](AGENT-SETUP.md) | Copy-paste setup prompt for any coding agent, Rex live-push listener, and Terminal Browser OAuth rules |
 | [skill-contract.md](skill-contract.md) | Skill format: frontmatter, body structure, manifest entry, cross-harness CI checks, and validation |
 | [EXIT_CODES.md](EXIT_CODES.md) | Exit codes 0 to 6, their constructors, findings and failures, and the security helpers |
 | [campaign-review.md](campaign-review.md) | `mktg lint campaign`: check all the posts of a campaign together |

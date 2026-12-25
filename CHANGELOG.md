@@ -57,7 +57,7 @@ No command and no flag was removed. These answer differently:
 - `mktg publish --input` sends the manifest you give it. Before, a `publish.json` in the folder was used instead, without a word.
 - An item for Postiz with `metadata.publish_at` is scheduled now. That field was ignored, and the item stayed a draft.
 - `mktg studio`, run by an agent, opens Studio. It only showed what it would do; `--dry-run` still does. `mktg studio --dry-run --json` gives the same address for `urls.dashboard` and `urls.api`, and has no `env.DASHBOARD_PORT`.
-- Studio's API takes a change only with `Authorization: Bearer <token>` and `Content-Type: application/json`, as the examples in `studio/docs/cmo-api.md` do. In `mktg studio do screen.open`, `skill` is gone, and `library` leads to Made for you.
+- Studio's API takes a change only with `Authorization: Bearer <token>` and `Content-Type: application/json`, as documented in `skills/cmo/rules/studio-api-index.md`. In `mktg studio do screen.open`, `skill` is gone, and `library` leads to Made for you.
 - **An option or a word that would be ignored is refused, with exit code 2.** Take it out of your script, it never had an effect.
 - `mktg skill validate` ends with exit code 4 for a skill that is not valid, `mktg compete scan` when no page could be read, and `mktg media` with exit code 3 without FFmpeg.
 - `mktg cmo brief` is a command now. If you used the one word `brief` as a prompt, write `mktg cmo "/cmo brief"`. `brief` in the answer of `mktg cmo take --json` has a new form: `today`, `asked` and `areas`.
@@ -145,7 +145,7 @@ Studio also opens and saves nothing in a hidden file or folder or in `node_modul
 - Numbers nobody could name a source for are gone from the skills for ads, tracking and launches.
 - Studio opens on a computer without git.
 
-For people who work on marketing-cli: the skills for that are in `.claude/skills/`, and do not ship in the npm package.
+For people who work on marketing-cli: contributor workflows and Blood workspace rules live in `CONTRIBUTING.md`, `AGENTS.md`, and `blood/AGENTS.md`.
 
 ## [0.10.1]
 

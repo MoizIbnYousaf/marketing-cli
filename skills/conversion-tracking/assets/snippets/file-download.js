@@ -8,7 +8,7 @@
 
   /* For gated content that is NOT gated: price lists, brochures, spec
      sheets, lead magnets served as a direct link. If the download sits
-     behind a form, track the form instead — that is where the lead is.
+     behind a form, track the form instead: that is where the lead is.
 
      GA4 already collects file_download as an enhanced measurement event.
      Use this when you need the same signal in Google Ads or Meta, which

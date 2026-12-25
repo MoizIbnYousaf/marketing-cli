@@ -207,53 +207,6 @@ if (CHECK_MODE) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Markdown / TS surface patches - anchored regex on count tokens.
-// ---------------------------------------------------------------------------
-
-// The Studio docs count /cmo on its own: "50 marketing skills + `/cmo`".
-const besideCmo = `${totalSkillCount - 1} marketing skills`;
-
-/** @type {Array<{file: string, replacements: Array<{pattern: RegExp, replacement: string}>}>} */
-const TEXT_PATCHES = [
-  {
-    file: "studio/README.md",
-    replacements: [
-      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: besideCmo },
-      { pattern: /(\d+)\s+skills(\s+\+\s+studio launcher)/g, replacement: `${totalSkillCount} skills$2` },
-    ],
-  },
-  {
-    file: "studio/CLAUDE.md",
-    replacements: [
-      { pattern: /(\d+)\s+marketing\s+skills/g, replacement: besideCmo },
-      { pattern: /\b(\d+)\s+skills(?![-\w)])/g, replacement: `${totalSkillCount} skills` },
-    ],
-  },
-];
-
-for (const { file, replacements } of TEXT_PATCHES) {
-  const fullPath = path.join(REPO_ROOT, file);
-  if (!fs.existsSync(fullPath)) {
-    log(`skipping missing file: ${file}`);
-    continue;
-  }
-  const before = fs.readFileSync(fullPath, "utf-8");
-  let after = before;
-  for (const { pattern, replacement } of replacements) {
-    after = after.replace(pattern, replacement);
-  }
-  if (CHECK_MODE) {
-    if (after !== before) {
-      drifts.push(`${file} has stale skill count (run node scripts/derive-counts.cjs)`);
-    }
-  } else if (after !== before) {
-    fs.writeFileSync(fullPath, after);
-    log(`rewrote ${file}`);
-    touched++;
-  }
-}
-
 if (CHECK_MODE) {
   if (drifts.length > 0) {
     console.error(`[derive-counts] --check FAILED (${drifts.length} drift(s)):`);

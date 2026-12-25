@@ -26,7 +26,7 @@ priv fn connected(mut w: Work) -> Vec<std.json.Value> needs { core.roads.Goes } 
 }
 
 priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) -> core.roads.Told needs { core.roads.Goes } fails { No, core.postiz_plan.No } {
-    if w.is_over { return core.roads.skipped(i, "Skipped — prior item failed with hard-stop error") }
+    if w.is_over { return core.roads.skipped(i, "Skipped: prior item failed with hard-stop error") }
     let item = r.items[i].clone()
     let plan = core.postiz_plan.plan(item, connected(mut w)?)?
     let is_post = plan.at is .Some(_)
@@ -78,8 +78,7 @@ priv fn one(r: core.roads.Run, i: u64, mut w: Work, mut book: core.book.Book) ->
         // A 5xx may have left a draft behind. One more draft goes out to nobody, so it is asked for again.
         if !no.is_sure() && (is_post || no.kind != .Broken) {
             let odd = "Postiz answered HTTP ${no.status} with a body that is not JSON, so the $what is not confirmed"
-            // The dash is what callers of a draft look for.
-            if no.status >= 200 && no.status < 300 { fail No { why: if is_post { unsure("$odd.", book) } else { "$odd — check Postiz before re-sending. ${recorded(book)}" } } }
+            if no.status >= 200 && no.status < 300 { fail No { why: if is_post { unsure("$odd.", book) } else { "$odd; check Postiz before re-sending. ${recorded(book)}" } } }
             fail No { why: unsure("Postiz gave no clear answer (${no.words()}) The $what is not confirmed.", book) }
         }
         let note = try { drop_or_back(mut book, mark, before)?; "" } catch { err => " The pending entry could not be removed from ${book.path()} (${core.project.reason(err)}); a re-run will report this item unconfirmed." }

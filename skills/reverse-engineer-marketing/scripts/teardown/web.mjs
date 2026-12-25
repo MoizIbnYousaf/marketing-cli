@@ -125,7 +125,7 @@ async function safeGet(url, { headers = {}, maxBytes = MAX_BYTES, isAllowed = is
 }
 
 // In the alphabet that the server or the page itself names. Older pages are not in UTF-8.
-// This script also runs on its own, without mktg, so it cannot use mktg's src/core/page-text.ts.
+// This script also runs on its own, without mktg, so it cannot use mktg's blood/core/words/letters.blood.
 function textOf({ body, type }) {
   const inPage = body.toString('latin1', 0, 4096).match(/<meta\b[^>]*charset[^>]*/i)?.[0] ?? '';
   const [, name] = `${type} ${inPage}`.match(/charset\s*=\s*["']?\s*([\w:.-]+)/i) || [];

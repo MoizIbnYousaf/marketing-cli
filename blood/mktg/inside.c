@@ -1,7 +1,7 @@
-// Embedded inputs mktg/inside.pack 2561669645-305969
+// Embedded inputs mktg/inside.pack 481037823-305958
 #include <stdint.h>
 
-// What the command says about itself. `inside.ts` makes the file.
+// Embedded CLI command schemas, templates, and prompts from inside.pack.
 #if defined(__has_embed)
 static const unsigned char pack[] = {
 #embed "inside.pack"

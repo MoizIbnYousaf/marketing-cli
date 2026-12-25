@@ -12,9 +12,9 @@ pub struct Ran {
     pub timed_out: bool
 }
 
-/// On Linux glibc, `posix_spawnp` ignores `PATH` inside `cmd.env`; resolve bare names against `env`'s `PATH`.
+/// `posix_spawnp` ignores `PATH` inside `cmd.env`; resolve bare names against `env`'s `PATH`.
 pub fn resolve(program: str, env: [str]) -> str needs { std.sys.Fs } {
-    if !std.os.linux() || program.is_empty() || program.contains("/") { return program.clone() }
+    if program.is_empty() || program.contains("/") { return program.clone() }
     for entry in env {
         if ground.text.after(entry, "PATH=") is .Some(path) {
             for dir in path.split(":") {

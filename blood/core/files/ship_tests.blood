@@ -3,11 +3,17 @@ namespace core.ship
 bundle Machine = { ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks }
 
 fn git(at: str, line: str) needs { Machine } { let _ = ground.programs.run_in("$at/shop", "/usr/bin/git", line.split(" "), 20_000, .None) }
-/// A repository of its own, tagged with the version it says, whose `bun` answers as `bun_says`.
-fn repository(at: str, bun_says: str) needs { Machine } fails { std.sys.IoError } {
+/// A repository of its own, tagged with the version it says, whose stub `blood` and `node` answer as `tool_says`.
+fn repository(at: str, tool_says: str, with_blood: bool = true) needs { Machine } fails { std.sys.IoError } {
     ground.files.write_whole("$at/shop/package.json", "{\"name\":\"small\",\"version\":\"1.2.3\"}")?
-    ground.files.write_whole("$at/bin/bun", "#!/bin/sh\n$bun_says\n")?
-    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/bun"], 5_000, .None)
+    if with_blood {
+        ground.files.write_whole("$at/shop/blood/lint.sh", "#!/bin/sh\n$tool_says\n")?
+        ground.files.write_whole("$at/shop/blood/pack-stamps.sh", "#!/bin/sh\nexit 0\n")?
+        let _ = ground.programs.run("/bin/chmod", ["+x", "$at/shop/blood/lint.sh", "$at/shop/blood/pack-stamps.sh"], 5_000, .None)
+    }
+    ground.files.write_whole("$at/bin/blood", "#!/bin/sh\n$tool_says\n")?
+    ground.files.write_whole("$at/bin/node", "#!/bin/sh\n$tool_says\n")?
+    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/blood", "$at/bin/node"], 5_000, .None)
     for line in ["init -q -b main", "config user.email test@example.com", "config user.name Test", "config commit.gpgsign false", "config tag.gpgsign false", "add .", "commit -q -m one", "tag v1.2.3"] { git(at, line) }
 }
 fn settings(at: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "$at/bin:/usr/bin:/bin"), ("MKTG_CLI_PATH", "$at/shop"), ("GIT_CONFIG_NOSYSTEM", "1")])? }
@@ -22,11 +28,11 @@ test "clean and on its tag it passes, one more file blocks, and a tag that is be
         let tmp = std.r#test.TempDir.with_prefix("ship")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let at = tmp.path()
-        repository(at, "exit 0")?
+        repository(at, "exit 0", false)?
         provide { std.sys.Env.Fixed(settings(at)?) } {
-            let three = ["marketing-cli-clean", "mktg-studio-clean", "version-tag-consistency"]
+            let three = ["marketing-cli-clean", "blood-check", "version-tag-consistency"]
             let r = looked(at, three, .{})?
-            assert r.verdict == .Pass && r.checks[1].verdict == .Skipped && r.commits.marketing_cli is .Some(sha) && sha.len() == 40 && r.commits.mktg_studio is .None
+            assert r.verdict == .Pass && r.checks[1].verdict == .Skipped && r.commits.marketing_cli is .Some(sha) && sha.len() == 40
             assert core.disk.json_or_null(r.summary_path) == ground.js.of(r.clone())
             ground.files.write_whole("$at/shop/extra.txt", "x")?
             let dirty = looked(at, three, .{})?
@@ -40,6 +46,25 @@ test "clean and on its tag it passes, one more file blocks, and a tag that is be
     }
 }
 
+test "blood check and blood lint block when failing and pass when clean" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("ship-blood")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        repository(at, "exit 0")?
+        provide { std.sys.Env.Fixed(settings(at)?) } {
+            let ok = looked(at, ["blood-check", "blood-lint"], .{})?
+            assert ok.verdict == .Pass && ok.checks[1].detail == "blood check clean" && ok.checks[2].detail == "blood lint clean"
+        }
+        ground.files.write_whole("$at/bin/blood", "#!/bin/sh\necho 'type error' >&2\nexit 1\n")?
+        let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/blood"], 5_000, .None)
+        provide { std.sys.Env.Fixed(settings(at)?) } {
+            let bad = looked(at, ["blood-check"], .{})?
+            assert bad.verdict == .Block && bad.checks[1].detail == "blood check reported errors (exit 1)"
+        }
+    }
+}
+
 test "the last report of the suites counts until a new one is asked for, and one that nobody can read counts for nothing" {
     provide { Machine } {
         let tmp = std.r#test.TempDir.with_prefix("ship")?
@@ -48,14 +73,13 @@ test "the last report of the suites counts until a new one is asked for, and one
         repository(at, "exit 3")?
         provide { std.sys.Env.Fixed(settings(at)?) } {
             for (saved, detail) in [
-                ("{\"counts\":{\"passed\":3,\"failed\":0,\"errored\":0}}", "cached verify: 3 suites passed (from 9999.json)")
-                ("{\"counts\":{\"passed\":2,\"failed\":1,\"errored\":0}}", "cached verify: 1 failed + 0 errored (from 9999.json)")
-                ("{ torn", "2 failed + 0 errored")
+                ("{\"counts\":{\"passed\":6,\"failed\":0,\"errored\":0}}", "cached verify: 6 suites passed (from 9999.json)")
+                ("{\"counts\":{\"passed\":5,\"failed\":1,\"errored\":0}}", "cached verify: 1 failed + 0 errored (from 9999.json)")
+                ("{ torn", "1 failed + 0 errored")
             ] {
                 ground.files.write_whole("$at/home/.mktg/verify/9999.json", saved)?
                 let r = looked(at, ["mktg-verify"], .{})?
-                // Two of the eight have their folder here. Four may run at once, so both begin before the first fails.
-                assert r.checks[5].detail == detail
+                assert r.checks[4].detail == detail
             }
         }
     }
@@ -70,9 +94,9 @@ test "the doctor never blocks, and a dry run says for each check what it would l
         provide { std.sys.Env.Fixed(settings(at)?) } {
             let sick = core.doctor.Check { name: "brand", status: .Fail, detail: "no brand" }
             let r = looked(at, ["mktg-doctor", "studio-health"], .{ doctor: .Ok([sick.clone(), sick.clone(), sick.clone(), sick]), is_open: true })?
-            assert r.verdict == .Warn && r.warnings == ["mktg-doctor: doctor failed: brand, brand, brand, +1"] && r.checks[7].verdict == .Pass
+            assert r.verdict == .Warn && r.warnings == ["mktg-doctor: doctor failed: brand, brand, brand, +1"] && r.checks[6].verdict == .Pass
             let dry = check(core.suites.layout("/nowhere")?, how(.{ skip: ["studio-health"], dry: true, fresh: true })?, "$at/dry", .{})?
-            assert dry.verdict == .NotRun && dry.summary.not_run == 7 && dry.summary.skipped == 1 && !core.disk.exists("$at/dry")
+            assert dry.verdict == .NotRun && dry.summary.not_run == 6 && dry.summary.skipped == 1 && !core.disk.exists("$at/dry")
             assert dry.checks[0].detail == "not run: would check that marketing-cli working tree has no uncommitted changes"
             assert (try how(.{ skip: ["no-such-check"], dry: true, fresh: true })).err() is .Some(no) && no.fixes[0].starts_with("Valid checks: ")
         }

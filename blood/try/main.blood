@@ -17,7 +17,7 @@ learn <topic>
   exit <code>                 ends with that code
 """
 
-/// The exit codes of `src/types.ts`.
+/// Uses mktg exit codes (see `core.Refusal`).
 pub fn main() -> u8 {
     // Only a root, `main` or a test, may hand out what reaches outside.
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ground.web.Curl, ground.web.MemoryFile, ground.cmem.CMemory, ground.db.Sqlite, ground.text.Icu } {

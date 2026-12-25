@@ -1,9 +1,10 @@
 # Postiz API reference
 
 What the Postiz adapter relies on: the routes it calls, the body it sends, and
-what it does with each answer. The code is `src/core/publish/postiz/`, called
-from `src/commands/publish.ts`, and its comments point to the section numbers
-here. Checked against postiz-app `v2.26.4`, the release in `catalogs-manifest.json`.
+what it does with each answer. The code is `blood/core/roads/postiz*.blood`,
+called from `blood/mktg/publish.blood` via `blood/core/roads/publishing.blood`,
+and its comments point to the section numbers here. Checked against postiz-app
+`v2.26.4`, the release in `catalogs-manifest.json`.
 
 ---
 
@@ -21,7 +22,7 @@ The adapter never links `@postiz/node`: it is AGPL-3.0 and may not appear in
 
 ## 1. Endpoints We Use
 
-The adapter calls **two required endpoints** (`GET /integrations`, `POST /posts`), **two optional media upload endpoints** (`/upload`, `/upload-from-url`, implemented in `src/core/publish/postiz/media.ts`), and, only for scheduled posts, `GET /find-slot/:id`, `GET /posts` and `DELETE /posts/:id` (§10). Every claim below cites postiz-app
+The adapter calls **two required endpoints** (`GET /integrations`, `POST /posts`), **two optional media upload endpoints** (`/upload`, `/upload-from-url`, implemented in `blood/core/roads/postiz.blood`), and, only for scheduled posts, `GET /find-slot/:id`, `GET /posts` and `DELETE /posts/:id` (§10). Every claim below cites postiz-app
 `main` via `raw.githubusercontent.com` with file:line, aligned with the pinned `v2.26.4` catalog release.
 
 ### 1.1 `GET /public/v1/integrations`, always
@@ -122,9 +123,9 @@ Every other `/public/v1/*` route
 
 ---
 
-## 2. `postizFetch`
+## 2. HTTP client (`blood/core/roads/postiz_client.blood`)
 
-One helper on native `fetch` (`client.ts`) makes every request.
+One helper over `core.calls.Ask` (`blood/core/roads/postiz_client.blood`) makes every request.
 
 - `POSTIZ_API_BASE` defaults to `https://api.postiz.com`. For a self-hosted
   address without `/api`, a `GET` also tries `<base>/api`; a create goes only
@@ -141,7 +142,7 @@ One helper on native `fetch` (`client.ts`) makes every request.
 
 1. A confirmed run takes the campaign lock (§5.5) and reads the marker (§5).
 2. `GET /integrations` gives the connected channels. If it fails, every item fails and nothing is sent.
-3. For each item, `planItem` (`plan.ts`) finds its channels, refusing unknown and
+3. For each item, `blood/core/roads/postiz_plan.blood` finds its channels, refusing unknown and
    disabled ones, and works out the settings.
 4. A dry run stops there and says what it would do.
 5. Otherwise the media is uploaded, the item is recorded as pending, and
@@ -152,7 +153,7 @@ One helper on native `fetch` (`client.ts`) makes every request.
 
 ## 4. `CreatePostDto` Mapping
 
-`item.metadata` (on `PublishItem`, `src/core/publish/types.ts`) asks for less
+`item.metadata` (parsed by `blood/core/roads/publishing.blood`) asks for less
 than Postiz's body holds. The adapter fills in the rest.
 
 ### 4.1 Input (mktg side)
@@ -172,7 +173,7 @@ type PublishItemMetadataForPostiz = {
 
 ### 4.2 Output (postiz DTO)
 
-`buildCreatePost` in `adapter.ts` makes the body. This is Postiz's own type
+`blood/core/roads/postiz_plan.blood` builds the body. This is Postiz's own type
 (`libraries/nestjs-libraries/src/dtos/posts/create.post.dto.ts`):
 
 ```ts
@@ -209,7 +210,7 @@ answers 400 when it refuses it.
 | Field | Why |
 |---|---|
 | `posts[i].settings` on a draft | Not required for drafts. Sent only when the caller passed `metadata.settings` for that channel. |
-| `posts[i].value[j].image` (unattached) | Emitted as `[]` when no media is attached; populated via `src/core/publish/postiz/media.ts` (`POST /public/v1/upload` or `/upload-from-url`) when media is supplied. |
+| `posts[i].value[j].image` (unattached) | Emitted as `[]` when no media is attached; populated via `blood/core/roads/postiz.blood` (`POST /public/v1/upload` or `/upload-from-url`) when media is supplied. |
 | `posts[i].value[j].id`, `delay` | Both optional; not relevant for draft creation. |
 | `posts[i].group`, `posts[i].type` | Optional; draft doesn't need grouping. |
 | Top-level `order`, `inter` | Both optional and scheduling-related. |
@@ -227,7 +228,7 @@ per campaign per catalog.
 
 ### 5.1 Schema
 
-`SentMarker<"postiz">` in `src/core/publish/markers.ts`, which Typefully shares:
+`core.book.Entry` in `blood/core/roads/book.blood`, which Typefully shares:
 
 ```ts
 type SentMarker = {
@@ -265,7 +266,7 @@ Canonical example:
 
 ### 5.2 Hash key
 
-`sentMarkerKey` (`src/core/publish/markers.ts`) hashes the campaign, the exact
+`core.book.key` (`blood/core/roads/book.blood`) hashes the campaign, the exact
 text and the sorted channel ids, so the order of the platforms does not matter.
 
 A scheduled item adds one more field to the key, so a draft and a scheduled
@@ -333,7 +334,7 @@ removed again when the run sends nothing.
 
 ## 6. Errors
 
-`mapPostizError` (`client.ts`) turns each `PostizError` into the one line that
+`blood/core/roads/postiz_client.blood` turns each HTTP error into the one line that
 goes into `results[i].detail` and `errors[]`. `mktg publish` then exits 4 with
 the whole result. `--list-integrations` has no items to report on, so it
 returns an error itself: `POSTIZ_AUTH` (exit 3) for a missing or refused key
@@ -369,8 +370,7 @@ wait when Postiz said so. Larger campaigns go out over several runs.
 
 ## 8. License firewall
 
-`@postiz/node` never appears in `package.json` or in an import. The first two
-tests in `tests/integration/postiz-adapter.test.ts` hold that.
+`@postiz/node` never appears in `package.json` or in any Blood or JS source. The adapter communicates solely over HTTP via `core.calls.Ask` (`blood/core/roads/postiz_client.blood`, tested in `blood/core/roads/postiz_tests.blood`).
 
 ---
 
@@ -378,7 +378,7 @@ tests in `tests/integration/postiz-adapter.test.ts` hold that.
 
 ### 9.1 Settings from the channel's own schema
 
-Scheduling uses the table in `platforms.ts` and what the caller passes.
+Scheduling uses the platform defaults in `blood/core/roads/postiz_plan.blood` and what the caller passes.
 `GET /public/v1/integration-settings/:id` returns the schema of one connected
 channel, which would also cover platforms the table does not know.
 
@@ -406,13 +406,14 @@ returns numbers per post. Nothing calls it.
 Facts in this section come from Postiz's public documentation
 (https://docs.postiz.com/llms.txt lists the pages: `posts/create`,
 `posts/list`, `posts/delete`, `integrations/list`, `find-slot`, and one page
-per provider), read in December 2026. Tests run against a stand-in written
-from those pages (`studio/tests/server/fake-postiz.ts`), never the service.
+per provider), read in December 2026. Unit tests run against an injected
+Blood `core.calls.Calls` stand-in (`blood/core/roads/postiz_tests.blood` and
+`blood/core/roads/roads_tests.blood`), never the live service.
 
 ### 10.1 The request
 
 `metadata.publish_at` follows the same rules as Typefully's
-(`src/core/publish/publish-at.ts`): `"now"`, `"next-free-slot"` or an ISO 8601
+(`blood/core/roads/postiz_plan.blood`): `"now"`, `"next-free-slot"` or an ISO 8601
 time with a zone. Missing, `null` or `""` is a draft. The body is the one in
 §4.2 with three differences:
 

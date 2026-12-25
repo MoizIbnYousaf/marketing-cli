@@ -14,7 +14,7 @@
 //
 // Needs the npm registry for the old version. It never signs in, sends nothing,
 // and never uses the real home folder. It does not start Studio:
-// scripts/check-installed-studio.mjs does that.
+// scripts/smoke-linux.mjs exercises the native CLI and Studio server.
 // Exit code: 0 when nothing failed, 1 when a check failed, 2 when it could not run.
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";

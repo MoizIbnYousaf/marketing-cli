@@ -6,9 +6,12 @@ the PTY and its Kitty uploads. No display server, image packages or accounts.
 
 import argparse
 import base64
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import errno
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -16,6 +19,7 @@ import re
 import secrets
 import select
 import signal
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -49,6 +53,170 @@ def png(path, width, height, rgb):
                      chunk(b"IDAT", zlib.compress(rows, 3)) + chunk(b"IEND", b""))
 
 
+def seed_harbor_coffee(project, token):
+    """Seed Harbor Coffee sample posts directly into <project>/marketing.db using blood/core/tables/*.sql."""
+    now_dt = datetime.now(timezone.utc)
+    iso = lambda dt: dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    seal = lambda parts: hmac.new(
+        token.encode(),
+        json.dumps(["studio-post-seal", *parts], separators=(",", ":"), ensure_ascii=False).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    at_time = lambda days, hour, minute=0: (now_dt + timedelta(days=days)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    posted = lambda days, title, why, copy, replies=None: dict(
+        title=title, status="posted", due=min(at_time(-days, 9), now_dt - timedelta(minutes=30)),
+        why=why, copy=copy, replies=replies or {},
+    )
+    samples = [
+        posted(40, "Why we roast on Tuesdays", "People ask when the beans are freshest.", {"linkedin": "We roast on Tuesdays, so the beans you buy on Thursday have had two days to rest. That is when they taste best."}),
+        posted(35, "What a rested bean is", "A follow-up to the Tuesday roast.", {"linkedin": "Fresh coffee needs two days before it tastes like itself. Here is what happens in the bag."}),
+        posted(30, "The one thing we clean every hour", "It shows the care behind the counter.", {"linkedin": "The steam wand. Every hour, all day. Milk is the first thing you taste when we forget."}),
+        posted(26, "Meet Ana, who opens at five", "People posts get kind replies.", {"linkedin": "Ana unlocks the door at five so the first cup is ready at six. Say hello if you are early."}),
+        posted(21, "How long an open bag lasts", "Customers ask this at the counter.", {"linkedin": "Three weeks, if you close it well and keep it out of the fridge."}),
+        posted(18, "Why our cups are smaller this year", "Two customers noticed and asked.", {"linkedin": "Same shot, less milk. More people finished the smaller cup, so we kept it."}),
+        posted(12, "Gift boxes are here", "The boxes arrived.", {"linkedin": "Gift boxes are here: two bags, one mug and a card you can write on.", "x": "Gift boxes are here."}, {"linkedin": 4, "x": 2}),
+        posted(9, "New winter hours", "The hours changed on the first.", {"linkedin": "We open at six and close at five until March.", "x": "New winter hours: six to five until March."}, {"linkedin": 5, "x": 4}),
+        posted(5, "Do you sell the mugs?", "The question came up four times in a week.", {"linkedin": "Do you sell the mugs? People ask while holding one. Yes, they are next to the till.", "threads": "Do you sell the mugs? Yes. Next to the till."}, {"linkedin": 29, "threads": 12}),
+        posted(1, "Meet the farm behind the winter blend", "It introduced the winter blend.", {"linkedin": "Meet the farm behind our winter blend.", "instagram": "The farm behind the winter blend."}, {"linkedin": 11, "instagram": 6}),
+        posted(0, "Is dark roast stronger? A short answer", "Customers ask this most weeks.", {
+            "x": "Is dark roast stronger? Not in caffeine. In taste, yes.",
+            "threads": "Is dark roast stronger? Not in caffeine.",
+            "linkedin": "Is dark roast stronger? Customers ask us most weeks. Not in caffeine. In taste, yes.",
+        }, {"x": 14, "threads": 9, "linkedin": 25}),
+        dict(title="Last day to order a gift box", status="scheduled", due=at_time(1, 17), why="Orders close tomorrow night.", handed_over=["x", "threads"], copy={
+            "x": "Gift boxes: order by tonight and we will have yours ready in the morning.",
+            "threads": "Tonight is the last night to order a gift box.",
+            "instagram": "Last night to order a gift box.",
+        }),
+        dict(title="Sunday cinnamon buns, first tray", status="scheduled", due=at_time(5, 10), why="Photos are saved more often on Sundays.", copy={"instagram": "First tray is out at 10. They go fast."}),
+        dict(title="What a good roast costs, line by line", status="scheduled", due=at_time(8, 9), why="It explains your prices before the January change.", handed_over=["linkedin"], copy={"linkedin": "What goes into the price of one bag, line by line."}),
+        dict(title="Why our espresso tastes different in January", status="needs_you", due=at_time(1, 9),
+             why="Three customers asked this at the counter last week, and question posts get the most replies.",
+             say="Three customers asked this at the counter last week, so I wrote it up for each platform.",
+             copy={
+                 "linkedin": "People keep asking why our espresso tastes different in January.\n\nThe beans are the same. The air is colder and drier, and that changes how they grind.\n\nSo every winter we grind a little finer and pull the shot two seconds longer.\n\nCome in and taste it.",
+                 "x": "Same beans, different January.\n\nCold, dry air changes how coffee grinds. So every winter we go a little finer and pull the shot two seconds longer.",
+                 "threads": "Does your coffee taste different in winter?\n\nOurs did, until we started grinding finer in January.",
+             }),
+        dict(title="The 6 a.m. roast in 20 seconds", status="needs_you", due=at_time(2, 12),
+             why="You filmed four clips on Saturday. This one shows the beans dropping, the part people replay.",
+             say="I cut one of the clips you filmed on Saturday to 20 seconds. The beans drop at second four.",
+             copy={"instagram": "What 6 a.m. sounds like here. Sound on for the drop.", "tiktok": "pov: you roast coffee before the sun is up", "youtube": "The 6 a.m. roast at Harbor Coffee, start to finish"}),
+        dict(title="Opening hours on December 26", status="needs_you", due=at_time(3, 16),
+             why="People search for your hours around the holidays, and your website does not say.",
+             question={"text": "People are searching for your holiday hours and your website does not say. Are you open on December 26?", "choices": ["Closed", "Open 9 to 2"]},
+             copy={"instagram": "Our hours on December 26: waiting for your answer.", "facebook": "Our hours on December 26: waiting for your answer."}),
+        dict(title="Three grinders we tested so you can skip two", status="working", due=at_time(7, 9),
+             why="It answers the most searched question in your keyword plan.",
+             working={"agent": "cmo", "doing": "Writing the LinkedIn version"},
+             copy={"linkedin": "We tested three grinders at the shop for a month.", "bluesky": "We tested three grinders for a month."}),
+        dict(title="Newsletter: the January menu", status="working", due=at_time(9, 8),
+             why="The new menu starts on January 4.",
+             working={"agent": "Reviewer", "doing": "Checking facts"},
+             copy={"email": "The January menu starts on the 4th. Here is what is new."}),
+        dict(title="How we pick a new farm", status="idea", due=None,
+             why="A follow-up to the farm behind the winter blend.",
+             copy={"linkedin": "How we pick a new farm.", "youtube": "How we pick a new farm"}),
+    ]
+    checks = ["Sounds like you", "Facts checked", "Fits each platform"]
+    names = {"x": "X", "threads": "Threads", "linkedin": "LinkedIn", "instagram": "Instagram", "tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook", "bluesky": "Bluesky", "email": "Email"}
+    now_iso = iso(now_dt)
+    migrations = sorted((ROOT / "blood/core/tables").glob("*.sql"))
+    with closing(sqlite3.connect(project / "marketing.db")) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA foreign_keys = ON")
+        for sql_file in migrations:
+            db.executescript(sql_file.read_text(encoding="utf-8"))
+        with db:
+            db.execute(
+                "INSERT INTO learnings (headline, changes, created_at) VALUES (?, ?, ?)",
+                ("Posts that open with a customer question got the most replies", json.dumps([
+                    "The next three LinkedIn posts now start with a question customers ask at the counter.",
+                    "Product photos moved from Tuesday to Sunday, when they were saved more often.",
+                ]), now_iso),
+            )
+            for platform in sorted({p for s in samples for p in s["copy"]}):
+                db.execute(
+                    "INSERT OR REPLACE INTO post_rules (platform, mode, adapter, per_day, seal, updated_at) VALUES (?, 'ask', 'none', NULL, ?, ?)",
+                    (platform, seal(["rule", platform, "ask", "none"]), now_iso),
+                )
+            for sample in samples:
+                status, due = sample["status"], sample["due"]
+                decided = status in ("scheduled", "posted")
+                written = (due - timedelta(hours=26)) if (decided and status == "posted") else (now_dt - timedelta(minutes=180))
+                step = lambda minutes: iso(written + timedelta(minutes=minutes))
+                finished = status not in ("idea", "working")
+                due_iso = iso(due) if due else None
+                approved_at = step(40) if decided else None
+                question = sample.get("question")
+                working = sample.get("working")
+                cur = db.execute(
+                    "INSERT INTO posts (title, status, due_at, rev, agent, skill, doing, why, say, question, choices, checks, media, approved_at, approved_rev, leaves_at, undo, seal, created_at, updated_at) "
+                    "VALUES (?, ?, ?, 1, ?, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, NULL, NULL, NULL, ?, ?)",
+                    (sample["title"], status, due_iso, working["agent"] if working else "cmo",
+                     working["doing"] if working else None, sample["why"],
+                     sample.get("say") or (question["text"] if question else None),
+                     question["text"] if question else None,
+                     json.dumps(question["choices"] if question else []),
+                     json.dumps(checks if (finished and not question) else []),
+                     approved_at, 1 if decided else None, step(0), step(40 if finished else 10)),
+                )
+                post_id = cur.lastrowid
+                entries = list(sample["copy"].items())
+                handed_over = sample.get("handed_over") or []
+                for pos, (platform, text) in enumerate(entries):
+                    state, adapter, detail, d_at = "none", None, None, None
+                    if status == "posted":
+                        state, detail, d_at = "sent", "Sample post", due_iso
+                    elif status == "scheduled":
+                        if platform in handed_over:
+                            state, adapter, detail, d_at = "handed_over", "typefully", "Sample post: nothing is scheduled on Typefully", step(45)
+                        else:
+                            state, d_at = "no_account", step(45)
+                    db.execute(
+                        "INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, delivery_adapter, delivery_detail, delivery_url, delivery_at, delivery_ref, delivery_needs, delivery_readings, leaves_as, updated_at) "
+                        "VALUES (?, ?, ?, ?, '{}', 'agent', ?, ?, ?, NULL, ?, NULL, NULL, 0, NULL, ?)",
+                        (post_id, platform, pos, text, state, adapter, detail, d_at, step(10)),
+                    )
+                if decided:
+                    parts = ["approval", post_id, 1, due_iso, approved_at, [], [[p, t] for p, t in sorted(entries, key=lambda kv: kv[0])]]
+                    if any(p == "youtube" for p, _ in entries):
+                        parts.append(sample["title"])
+                    db.execute("UPDATE posts SET seal = ? WHERE id = ?", (seal(parts), post_id))
+                say_ev = lambda who, kind, text, minutes: db.execute(
+                    "INSERT INTO post_events (post_id, who, kind, text, change, created_at) VALUES (?, ?, ?, ?, NULL, ?)",
+                    (post_id, who, kind, text, step(minutes)),
+                )
+                say_ev("cmo", "created", "saved the idea" if status == "idea" else "wrote the post", 0)
+                if working:
+                    say_ev(working["agent"], "action", "started working on it" if working["agent"] == "cmo" else "is checking the facts", 10)
+                if finished and not question:
+                    say_ev("Reviewer", "action", "checked your voice, the facts and each platform", 20)
+                if question:
+                    say_ev("cmo", "question", question["text"], 25)
+                elif sample.get("say"):
+                    say_ev("cmo", "message", sample["say"], 25)
+                elif finished:
+                    say_ev("cmo", "action", "marked it ready for you", 25)
+                if decided and due:
+                    say_ev("you", "approved", f"approved it for {due.strftime('%b')} {due.day}", 40)
+                if handed_over:
+                    joined = " and ".join(names.get(p, p) for p in handed_over)
+                    say_ev("Studio", "delivered", f"handed the {joined} version to Typefully, which has it scheduled", 45)
+                if status == "posted":
+                    say_ev("cmo", "delivered", "reports it is out", int((due - written).total_seconds() // 60))
+                for platform, value in (sample.get("replies") or {}).items():
+                    db.execute(
+                        "INSERT INTO post_results (post_id, platform, metric, value, measured_at, auto) VALUES (?, ?, 'replies', ?, ?, 0)",
+                        (post_id, platform, value, now_iso),
+                    )
+                if working:
+                    db.execute(
+                        "INSERT OR REPLACE INTO agent_presence (agent, doing, post_id, listening, last_seen_at, app) VALUES (?, ?, ?, 0, ?, NULL)",
+                        (working["agent"], working["doing"], post_id, now_iso),
+                    )
+
+
 def fixture(folder, binary, port=43263, *, seed=True):
     """Only offline, user-owned throwaway data. No inherited service settings."""
     assert set(os.listdir("/sys/class/net")) == {"lo"} or {
@@ -72,9 +240,7 @@ def fixture(folder, binary, port=43263, *, seed=True):
                MKTG_PROJECT_ROOT=str(project), MKTG_STUDIO_UNDO_SECONDS="10")
     if not seed:
         return project, env
-    subprocess.run(["bun", "--no-env-file", "run", "studio/scripts/seed-posts.ts", "--project", project],
-                   cwd=ROOT, env=dict(env, MKTG_STUDIO_TOKEN=stub), stdout=subprocess.DEVNULL,
-                   check=True, timeout=20)
+    seed_harbor_coffee(project, stub)
     return project, env
 
 

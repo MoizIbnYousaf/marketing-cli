@@ -17,11 +17,10 @@ pub struct Check {
 priv fn Check.found(mut c: Check, verdict: Found, detail: str, evidence: Option<str>) { c.verdict = verdict; c.detail = detail.clone(); c.evidence = evidence.clone() }
 
 /// `about`: what holds when it passes.
-const CHECKS: [(str, str, bool, str); 8] = [
+const CHECKS: [(str, str, bool, str); 7] = [
     ("marketing-cli-clean", "repo", true, "marketing-cli working tree has no uncommitted changes")
-    ("mktg-studio-clean", "repo", true, "mktg-studio working tree has no uncommitted changes")
-    ("marketing-cli-typecheck", "tests", true, "marketing-cli passes bun x tsc --noEmit")
-    ("mktg-studio-typecheck", "tests", true, "mktg-studio passes bun x tsc --noEmit")
+    ("blood-check", "tests", true, "Blood workspace passes blood check")
+    ("blood-lint", "tests", true, "Blood workspace passes ./lint.sh and pack-stamps.sh")
     ("mktg-doctor", "tools", false, "mktg doctor reports no failing checks")
     ("mktg-verify", "tests", true, "mktg verify --fail-fast passes (consumed from cached summary or fresh)")
     ("version-tag-consistency", "versions", false, "marketing-cli package.json version matches latest git tag")
@@ -33,7 +32,7 @@ const CHECKS: [(str, str, bool, str); 8] = [
 pub struct Summary { total: u64, passed: u64, warned: u64, failed: u64, skipped: u64, not_run: u64 }
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct Commits { marketing_cli: Option<str>, mktg_studio: Option<str> }
+pub struct Commits { marketing_cli: Option<str> }
 
 @derive(std.Copy, std.Eq, std.Json, std.Show)
 @std.Json(rename_all: "kebab-case")
@@ -67,15 +66,14 @@ pub fn check(l: core.suites.Layout, how: How, home: str, around: Around) -> Repo
             let began = std.sys.Clock.now()
             match name {
                 "marketing-cli-clean" => c.clean(l.cli, how.verbose)
-                "mktg-studio-clean" => c.clean(l.studio, how.verbose)
-                "marketing-cli-typecheck" => c.types(l.cli, how.verbose)
-                "mktg-studio-typecheck" => c.types(l.studio, how.verbose)
+                "blood-check" => c.blood_check(l.blood, how.verbose)
+                "blood-lint" => c.blood_lint(l.blood, how.verbose)
                 "mktg-doctor" => c.doctor(around.doctor, how.verbose)
                 "mktg-verify" => c.suites(l, home, how.fresh)
                 "version-tag-consistency" => c.version(l.cli, how.verbose)
                 _ => if around.is_open { c.found(.Pass, "studio /api/health \u{2192} 200", .None) } else {
                     c.found(.Skipped, "studio not running (no connection on health port)", .None)
-                    c.skip_reason = .Some("studio offline \u{2014} start with `mktg studio` to include this check")
+                    c.skip_reason = .Some("studio offline; start with `mktg studio` to include this check")
                 }
             }
             c.duration_ms = (std.sys.Clock.now() - began) / 1_000_000 + if name == "mktg-doctor" { around.ms } else { 0 }
@@ -89,8 +87,8 @@ pub fn check(l: core.suites.Layout, how: How, home: str, around: Around) -> Repo
     let r = Report {
         verdict, icon: match verdict { .Pass => "\u{1F7E2}", .Warn => "\u{1F7E1}", .Block => "\u{1F534}", .NotRun => "\u{26AA}" }, timestamp, mktgmono_root: l.around.clone(), blockers, warnings
         summary: Summary { total: checks.len(), passed: count(checks, .Pass), warned: count(checks, .Warn), failed: count(checks, .Fail), skipped: count(checks, .Skipped), not_run: count(checks, .NotRun) }, checks
-        commits: Commits { marketing_cli: head(l.cli), mktg_studio: head(l.studio) }, duration_ms: (std.sys.Clock.now() - from) / 1_000_000
-        summary_path: if how.dry { "(dry-run \u{2014} no file written)" } else { "$home/$file" }, mode: if how.dry { "dry-run" } else { "execute" }
+        commits: Commits { marketing_cli: head(l.cli) }, duration_ms: (std.sys.Clock.now() - from) / 1_000_000
+        summary_path: if how.dry { "(dry-run; no file written)" } else { "$home/$file" }, mode: if how.dry { "dry-run" } else { "execute" }
     }
     if !how.dry { core.project.write_json(home, file, std.json.encode(r))? }
     r
@@ -111,12 +109,19 @@ priv fn Check.clean(mut c: Check, folder: str, verbose: bool) needs { Looking } 
     else if changes == "" { c.found(.Pass, "working tree clean", .None) }
     else { c.found(.Fail, "${changes.split("\n").len()} uncommitted change(s)", if verbose { .Some(changes) } else { .None }) }
 }
-priv fn Check.types(mut c: Check, folder: str, verbose: bool) needs { Looking } {
+priv fn Check.blood_check(mut c: Check, folder: str, verbose: bool) needs { Looking } {
     if c.missing(folder) { return }
-    let ran = tool(folder, "bun", ["x", "tsc", "--noEmit"], 600_000)
+    let ran = tool(folder, "blood", ["check"], 600_000)
     let said = ground.programs.last_of(ground.text.trim("${ran.out}${ran.err}"), 4_000)
-    if ran.code == .Some(0) { c.found(.Pass, "tsc clean", if verbose { .Some(said) } else { .None }) }
-    else { c.found(.Fail, if ran.code is .Some(n) { "tsc reported errors (exit $n)" } else { "tsc did not run to its end" }, .Some(said)) }
+    if ran.code == .Some(0) { c.found(.Pass, "blood check clean", if verbose { .Some(said) } else { .None }) }
+    else { c.found(.Fail, if ran.code is .Some(n) { "blood check reported errors (exit $n)" } else { "blood check did not run to its end" }, .Some(said)) }
+}
+priv fn Check.blood_lint(mut c: Check, folder: str, verbose: bool) needs { Looking } {
+    if c.missing(folder) { return }
+    let ran = tool(folder, "sh", ["./lint.sh"], 600_000)
+    let said = ground.programs.last_of(ground.text.trim("${ran.out}${ran.err}"), 4_000)
+    if ran.code == .Some(0) { c.found(.Pass, "blood lint clean", if verbose { .Some(said) } else { .None }) }
+    else { c.found(.Fail, if ran.code is .Some(n) { "blood lint reported findings or errors (exit $n)" } else { "blood lint did not run to its end" }, .Some(said)) }
 }
 priv fn Check.doctor(mut c: Check, said: Result<Vec<core.doctor.Check>, core.Refusal>, verbose: bool) {
     let .Ok(all) = said else { if said is .Err(r) { c.found(.Fail, "doctor failed: ${r.message}", .None) }; return }
@@ -136,7 +141,7 @@ priv fn Check.suites(mut c: Check, l: core.suites.Layout, home: str, fresh: bool
         if failed + errored == 0 { c.found(.Pass, "cached verify: $passed suites passed $from", evidence) } else { c.found(.Fail, "cached verify: $failed failed + $errored errored $from", evidence) }
         return
     }
-    let ran = try core.suites.verify(l, .{ at_once: 4, fail_fast: true }, home)
+    let ran = try core.suites.verify(l, .{ at_once: 1, fail_fast: true }, home)
     match ran {
         .Ok(r) => {
             let evidence: Option<str> = if r.execution is .Some(e) { .Some(e.summary_path.clone()) } else { .None }
@@ -158,7 +163,7 @@ priv fn Check.version(mut c: Check, folder: str, verbose: bool) needs { Looking 
     if version == "" { c.found(.Warn, "could not read version info: $folder/package.json names no version", .None); return }
     let ran = tool(folder, "git", ["describe", "--tags", "--abbrev=0"], 30_000)
     let tag = ground.text.without_start(ground.text.trim(ran.out), "v")
-    if ran.code != .Some(0) || tag == "" { c.found(.Warn, "no git tag found \u{2014} version cannot be cross-checked", if verbose { .Some("package.json: $version") } else { .None }); return }
+    if ran.code != .Some(0) || tag == "" { c.found(.Warn, "no git tag found; version cannot be cross-checked", if verbose { .Some("package.json: $version") } else { .None }); return }
     let evidence: Option<str> = if verbose { .Some("package.json: $version \u{B7} latest tag: v$tag") } else { .None }
     if version == tag { c.found(.Pass, "package.json $version matches tag v$tag", evidence) } else { c.found(.Warn, "package.json $version does NOT match latest tag v$tag", evidence) }
 }

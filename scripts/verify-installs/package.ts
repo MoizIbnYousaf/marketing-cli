@@ -28,7 +28,7 @@ const mktg = (profile: Profile, ...args: readonly string[]): Result => run(profi
 const versionIn = (profile: Profile): string => String(answer(run(profile, "mktg", ["--version", "--json"])).version ?? "none");
 
 const inHome = (label: string, programs: readonly string[], { source, keep }: Options, work: (profile: Profile) => void): void => {
-  const profile = createProfile(label, ["bun", ...programs]);
+  const profile = createProfile(label, programs);
   writeFileSync(join(profile.home, ".gitconfig"), source.gitconfig);
   try {
     work(profile);
@@ -112,7 +112,7 @@ export const upgrade = (options: Options & { readonly from: string }, report: Re
   const here = apps.filter(([program]) => Bun.which(program) !== null);
   for (const [program] of apps) if (!Bun.which(program)) report({ name: `the plugin in ${program}`, status: "not proven", detail: `${program} is not installed on this machine` });
 
-  inHome("upgrade", here.map(([program]) => program), options, (profile) => {
+  inHome("upgrade", ["bun", ...here.map(([program]) => program)], options, (profile) => {
     const wanted = versionOf(options.source.work);
     const old = install(profile, `marketing-cli@${options.from}`);
     const init = old.ok ? mktg(profile, "init", "--yes", "--host", "all") : old;
