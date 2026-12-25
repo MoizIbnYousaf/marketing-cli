@@ -5,7 +5,10 @@ pub fn main() -> u8 {
     provide {
         std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
         ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.near.Near.Nobody, server.table.Inside
-    } { run() }
+    } {
+        ground.web.start()
+        run()
+    }
 }
 
 /// What Marketing Studio needs of the computer. The window holds one too, see `app/`.

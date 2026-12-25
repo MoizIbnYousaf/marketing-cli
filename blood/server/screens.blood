@@ -32,7 +32,7 @@ pub fn page(app: server.routes.App, req: http.Request) -> http.Response needs { 
     with_policy(http.Response.text(200, html), "$POLICY; frame-src http://$host/shut/").with_content_type(kind).with_header("Cache-Control", "no-store")
 }
 
-const NO_SCREENS: str = "This program came without the web screens. Set MKTG_CLI_ROOT to a marketing-cli folder that has them. They are built there with: bun run build:ui, in its studio folder"
+const NO_SCREENS: str = "This program came without the web screens. Set MKTG_CLI_ROOT to a marketing-cli folder that has them, or open Studio directly in your terminal with: mktg studio --rex"
 
 /// So many lines of the talk stand on Home from the start.
 const LINES: i64 = 8

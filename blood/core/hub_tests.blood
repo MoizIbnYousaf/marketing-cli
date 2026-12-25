@@ -1,7 +1,6 @@
 /// The line between the open app and the agents, with real sockets in a folder of its own.
 namespace core.hub
 
-bundle Bench = { Host, ground.hash.CommonCrypto, std.sys.Poll }
 /// A socket's path has room for about 100 letters, and the usual folder of a test takes half of them.
 fn folder() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.r#test.TempDir.keep(std.r#test.TempDir.new_in("/tmp", "mh")?) }
 fn line(h: core.link.Heard) -> str { match h { .Line { text } => text.clone(), .Silent => "silent", .Closed => "closed" } }

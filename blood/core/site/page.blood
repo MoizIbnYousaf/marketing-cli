@@ -51,8 +51,9 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     let (titled, described, for_app, scripts, linked) = (false, false, false, false, false)
     for (name, value) in headers { if name == "x-robots-tag" { robots.push(value.clone()) } }
     let text = ""
-    let links: Set<str> = Set.new()
-    let nofollow_hrefs: Set<str> = Set.new()
+    let links: Vec<str> = []
+    let links_seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let nofollow_hrefs: std.BTreeSet<str> = std.BTreeSet.new()
     // What we are inside of that nobody sees, and the last tag that opened.
     let unseen: Vec<str> = []
     let (last, is_facts) = ("", false)
@@ -113,7 +114,7 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
                         if core.site.html.has(given, "href") {
                             let href = core.site.html.said(given, "href")
                             linked = true
-                            let _ = links.insert(href.clone())
+                            if links_seen.insert(href.clone()) { links.push(href.clone()) }
                             let rel = std.text.ascii_lower_str(core.site.html.said(given, "rel"))
                             if rel.split(" ").any({ r => r == "nofollow" }) { let _ = nofollow_hrefs.insert(href) }
                         }
@@ -139,9 +140,9 @@ pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { g
     page.canonical_html = from_html.clone()
     page.canonical_header = from_header.clone()
     page.canonical = if from_html is .Some(_) { from_html } else { from_header }
-    let inside: Set<str> = Set.new()
-    let outside: Set<str> = Set.new()
-    for href in links.items_view() {
+    let inside: std.BTreeSet<str> = std.BTreeSet.new()
+    let outside: std.BTreeSet<str> = std.BTreeSet.new()
+    for href in links {
         let low = std.text.ascii_lower_str(href)
         if !(href == "" || low.starts_with("#") || low.starts_with("javascript:") || low.starts_with("mailto:") || low.starts_with("tel:")) {
             if outside.insert(href.clone()) && nofollow_hrefs.contains(href) { page.nofollow_links += 1 }

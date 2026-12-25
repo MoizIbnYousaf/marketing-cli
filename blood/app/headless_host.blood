@@ -72,9 +72,9 @@ impl ui.engine.Backend for CairoShell {
         ui.engine.encode_gpu(decl, shown, sh.theme, mut sh.fb)
         sh.text.clear()
         if sh.fb.text.is_empty() {
-            for b in decl.bytes { sh.text.push(b) }
+            sh.text.push_bytes(decl.bytes.view_of())
         } else {
-            for b in sh.fb.text { sh.text.push(b) }
+            sh.text.push_bytes(sh.fb.text.view_of())
         }
         sh.dirty = true
         sh.presented += 1

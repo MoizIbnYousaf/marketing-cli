@@ -86,7 +86,7 @@ pub fn Runner.leaves(r: Runner, t: Tool, kind: core.gate.Kind, a: Asked, args: [
     let body = core.shape.child(request, "body")
     for name in core.shape.names(body) { parts.insert("with $name", in_text(core.shape.child(body, name))) }
     // A broadcast stands at Resend already, and the command names only its id.
-    if t.name == "resend" && kind == .Sends && a.words[0] == "broadcasts" {
+    if t.name == "resend" && kind == .Sends && a.words.get_cloned(0) == .Some("broadcasts") {
         let it = r.read(t, ["broadcasts", "get", a.words.get_cloned(2) ?? ""])
         parts.insert("broadcast", if it is .Null { "It could not be read. Look at it in Resend before you say yes." } else { in_text(it) })
     }

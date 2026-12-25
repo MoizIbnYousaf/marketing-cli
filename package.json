@@ -8,7 +8,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "mktg": "blood/bin/mktg"
+    "mktg": "bin/mktg.cjs"
   },
   "pi": {
     "extensions": [
@@ -19,6 +19,7 @@
     ]
   },
   "files": [
+    "bin/mktg.cjs",
     "blood/bin",
     "data/hosts.json",
     "data/published-files.json",
@@ -54,10 +55,10 @@
   ],
   "scripts": {
     "build": "./blood/check.sh",
-    "test": "cd blood && blood test --all-reaching",
+    "test": "./blood/check.sh quick",
     "postinstall": "node ./scripts/postinstall.cjs",
     "prepack": "node ./scripts/derive-counts.cjs",
-    "prepublishOnly": "./blood/check.sh"
+    "prepublishOnly": "node scripts/verify-bundle.mjs"
   },
   "keywords": [
     "marketing",

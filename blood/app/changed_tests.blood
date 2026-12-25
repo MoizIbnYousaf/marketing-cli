@@ -2,7 +2,6 @@
 /// themselves is never lost to a change by somebody else.
 namespace studio
 
-priv fn piece(is: core.seen.Fate, text: str) -> core.seen.Piece { core.seen.Piece { text: text.clone(), is } }
 priv fn drawn_lines_of(before: str, after: str) -> Vec<str> {
     let out: Vec<str> = []
     for one in in_lines(core.seen.pieces(before, after)) {

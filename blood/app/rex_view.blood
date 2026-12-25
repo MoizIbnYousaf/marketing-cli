@@ -34,10 +34,16 @@ pub fn RexView.close(mut r: RexView) needs { HeadlessUi } {
 
 pub fn RexView.report(mut r: RexView, s: Studio) -> bool needs { RexSurface } {
     let (status, count) = s.rex_status()
-    let activity = if s.home.cmo() is .Some(cmo) { cmo.state.clone() } else { "" }
-    if status != r.status || count != r.count || activity != r.activity {
-        if !RexSurface.set_status(status, count, activity) { return false }
-        r.activity = activity
+    if s.home.lead is .Some(lead) && lead.cmo is .Some(cmo) {
+        if status != r.status || count != r.count || cmo.state != r.activity {
+            if !RexSurface.set_status(status, count, cmo.state) { return false }
+            r.activity = cmo.state.clone()
+            r.status = status
+            r.count = count
+        }
+    } else if status != r.status || count != r.count || !r.activity.is_empty() {
+        if !RexSurface.set_status(status, count, "") { return false }
+        r.activity = ""
         r.status = status
         r.count = count
     }

@@ -58,9 +58,15 @@ priv fn quoted(q: QuestionScore) -> str { "\"${q.text}\"" }
 priv fn shortly(q: QuestionScore) -> str { "\"${core.say.one_line(q.text, 80)}\"" }
 priv fn is_link(text: str) -> bool { text.starts_with("http://") || text.starts_with("https://") }
 
+priv fn push_group<V: std.Clone>(mut m: ground.by_name.ByName<Vec<V>>, move key: str, move value: V) {
+    let list = m.lookup(key) ?? []
+    list.push(move value)
+    m.insert(move key, list)
+}
+
 priv fn wrong_facts(score: Score) -> Vec<Found> needs { ground.text.Icu } {
-    let groups: Map<str, Vec<Wrong>> = Map.new()
-    for w in score.wrong { groups.push_entry(ground.text.lower(ground.text.trim(w.truth)), w.clone()) }
+    let groups: ground.by_name.ByName<Vec<Wrong>> = ground.by_name.ByName.new()
+    for w in score.wrong { push_group(mut groups, ground.text.lower(ground.text.trim(w.truth)), w.clone()) }
     let out: Vec<Found> = []
     for truth in groups.keys_view() {
         let same = groups.lookup(truth) ?? []
@@ -126,13 +132,13 @@ priv fn pages_without_you(look: Look, score: Score, s: Setup) -> Vec<Found> need
 
 /// The three that stand in the most of these questions.
 priv fn most_named(qs: Vec<QuestionScore>) -> Vec<str> {
-    let times: Map<str, u64> = Map.new()
+    let times: ground.by_name.ByName<u64> = ground.by_name.ByName.new()
     for q in qs {
         let all: Vec<str> = []
         for c in q.cells { all.append_cloned(c.others) }
         for name in once(all) { times.insert(name.clone(), (times.lookup(name) ?? 0) + 1) }
     }
-    let names = times.keys()
+    let names = times.keys_view().to_vec()
     names.sort_by({ a, b => (times.lookup(b) ?? 0).cmp(times.lookup(a) ?? 0) })
     names.slice(0, std.num.min(3, names.len()))
 }
@@ -156,9 +162,9 @@ priv fn read_and_passed_over(score: Score, s: Setup) -> Vec<Found> {
 }
 
 priv fn nothing_of_yours(score: Score) -> Vec<Found> needs { ground.text.Icu } {
-    let groups: Map<str, Vec<QuestionScore>> = Map.new()
+    let groups: ground.by_name.ByName<Vec<QuestionScore>> = ground.by_name.ByName.new()
     for q in score.questions {
-        if q.not_counted != .Some(.You) && !is_picked(q) && q.cells.any({ c => c.answers > 0 }) && q.cells.all({ c => c.cited == 0 }) { groups.push_entry("${q.stage.name()}/${q.buyer}", q.clone()) }
+        if q.not_counted != .Some(.You) && !is_picked(q) && q.cells.any({ c => c.answers > 0 }) && q.cells.all({ c => c.cited == 0 }) { push_group(mut groups, "${q.stage.name()}/${q.buyer}", q.clone()) }
     }
     let out: Vec<Found> = []
     for group in groups.keys_view() {

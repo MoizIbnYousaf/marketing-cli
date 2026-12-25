@@ -561,7 +561,7 @@ rex.action{
         cmd = { bridge, "--project", project, "--session", ctx.session_id, "--cmo", (args and args.cmo) or ctx.block_id or "",
                 "--mktg", resolve_mktg(), "--theme", (args and args.theme) or state.theme }
       else
-        cmd = { resolve_mktg(), "studio", "--tui", "--project", project }
+        cmd = { resolve_mktg(), "studio", "--rex", "--project", project }
       end
       layout = studio_terminal(project, cmd)
     end
@@ -589,19 +589,6 @@ studio_action("mktg_studio_beside", "Marketing Studio: Open beside this pane", "
 studio_action("mktg_studio_pane", "Marketing Studio: Open in new tab")
 
 rex.action{
-  name = "mktg_studio_tui",
-  title = "Open Marketing Studio (Terminal TUI)",
-  category = "Marketing Studio",
-  description = "Open the pure-Blood terminal Radar for Marketing Studio (no graphics protocol required).",
-  args = { project = "string?", split = "string?" },
-  run = function(ctx, args)
-    local project = resolve_project(ctx, args)
-    local layout = studio_terminal(project, { resolve_mktg(), "studio", "--tui", "--project", project })
-    return open_layout(ctx, layout, "Studio TUI", args and args.split)
-  end,
-}
-
-rex.action{
   name = "mktg_cmo_feedback",
   title = "Attach CMO Feedback Listener",
   category = "Marketing Studio",
@@ -620,6 +607,7 @@ rex.action{
         cwd = project,
         command = { resolve_mktg(), "cmo", "listen", "--follow", "--as", agent, "--rex", target },
         shell = "none",
+        login = false,
       },
     }
     return open_layout(ctx, layout, "CMO Feedback", (args and args.split) or "below")

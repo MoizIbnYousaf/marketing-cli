@@ -169,9 +169,12 @@ pub fn Studio.ask_pictures(mut s: Studio, mut window: ui.Window) needs { ui.Wind
 
 /// Gives the window a picture that was read: "picture <number> <wide> <high>".
 pub fn Studio.take_picture(mut s: Studio, mut window: ui.Window, line: str) needs { ui.WindowHost, Views } {
-    let said = [(try std.num.parse_u64(word)).ok() ?? 0 for word in line.split(" ")]
-    if said.len() != 4 { return }
-    let (number, wide, high) = (said[1], said[2], said[3])
+    let fields = line.split(" ")
+    if fields.len() != 4 { return }
+    let .Some(number) = ground.text.count(fields[1]) else { return }
+    let .Some(wide) = ground.text.count(fields[2]) else { return }
+    let .Some(high) = ground.text.count(fields[3]) else { return }
+    if wide > 16_384 || high > 16_384 || wide * high > 64_000_000 { return }
     let pixels = Vec.filled<u8>(wide * high * 4, 0)
     let is_read = Views.take_picture(number, mut pixels)
     for name in s.pictures.keys() {

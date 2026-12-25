@@ -175,6 +175,7 @@ priv fn look(root: str, home: str, w: Whom) -> Looked needs { Looks } fails { co
     let (site, theirs, mail, others) = scope {
         let site = fork {
             let v = core.site.visit.visitor_for(.None, BUDGET_MS)
+            // The profile worker may have already exited; ignoring a closed-channel send loses nothing.
             let seen: Option<SiteLook> = if w.address is .Some(a) { .Some(look_at_site(a, mut v, today, { found => linked.send(found.clone()).ok() ?? () })) } else { .None }
             std.sync.Channel.close(linked)
             seen

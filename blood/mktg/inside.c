@@ -1,4 +1,4 @@
-// Embedded inputs mktg/inside.pack 2074417244-307045
+// Embedded inputs mktg/inside.pack 923365142-306913
 #include <stdint.h>
 
 // Embedded CLI command schemas, templates, and prompts from inside.pack.

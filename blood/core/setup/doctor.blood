@@ -170,7 +170,7 @@ priv fn programs(home: str) -> Vec<Check> needs { std.sys.Env, std.sys.Fs } {
     for (name, how) in core.ready.PROGRAMS {
         out.push(if name == "remotion" { remotion(home, how) }
             else if core.ready.has_program(name) { .{ name: "cli-$name", status: .Pass, detail: "$name found" } }
-            else if name == "bun" { .{ name: "cli-bun", status: .Warn, detail: "Marketing Studio needs Bun, and it is not on this computer. Everything else works without it", fix: .Some(how.clone()) } }
+            else if name == "bun" { .{ name: "cli-bun", status: .Warn, severity: .Some(.Info), detail: "bun not found (optional; Marketing Studio is built in and does not need Bun)", fix: .Some(how.clone()) } }
             else { .{ name: "cli-$name", status: .Warn, severity: .Some(.Info), detail: "$name not found (optional)", fix: .Some(how.clone()) } })
     }
     out

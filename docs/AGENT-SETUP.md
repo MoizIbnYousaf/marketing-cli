@@ -61,10 +61,14 @@ mktg cmo listen --follow --as <agent> --rex
 
 Pass `--rex <block-id>` to target another pane, or omit `--rex` outside Rex to read JSON lines on stdout. Before each send, `mktg` captures the pane and waits if a permission or question dialog is open so queued Studio feedback is never dropped.
 
+Note that `rex capture` reads only VT text and omits Kitty Graphics pixel planes. An empty VT capture on a full-pixel Studio pane does not mean Studio failed to render; check `mktg cmo who --json` or `GET /api/health` instead.
+
 Run `mktg cmo who --json` in the project directory. `cmo.agent` identifies the role holder.
 `listenerConnected` is true while that agent has a feedback call or stream open in this Studio.
 It can briefly be false between calls. Older servers omit the field. To verify Rex delivery, also
 check the listener's working directory, its explicit `--rex` target and the destination pane.
+
+Ensure `~/.mktg/.runtime` has owner-only permissions (`0700`). If it was created with looser permissions (such as `0755`), Studio refuses the Unix notification socket and listeners silently degrade to 1-second polling. Run `chmod 700 ~/.mktg/.runtime` and restart Studio to restore instant socket delivery.
 
 If Studio has a recorded port but fails to answer, check that this shell can reach localhost.
 An outdated record can also remain after a crash. Reopen Studio from the project directory
@@ -86,6 +90,8 @@ Before approving any OAuth consent screen or connecting a third-party provider (
 2. When multiple accounts or organizations exist, confirm with the person that the target account is selected before clicking Authorize or Consent.
 3. Never guess a hardcoded browser or tab identifier across restarts; discover the live browser and tab from `terminal-browser ls --all --json`.
 
+Local queue profiles under `mktg-native` (`localOnly: true`, `connectionMethod: "manual"`) and signed-in browser sessions grant no direct publishing access. Always run `mktg accounts ways <platform> --json` from the project directory to inspect the actual sending route (direct API vs manual handoff).
+
 ## Rex custom blocks (optional)
 
 Install the portable Marketing Studio Radar custom block (`com.moiz.mktg.radar`) and Rex actions for macOS and Linux without modifying a symlinked `~/.config/rex/init.lua`:
@@ -95,4 +101,11 @@ mktg setup --rex --dry-run --json
 mktg setup --rex
 ```
 
-Then add `require("mktg")` to your Rex `init.lua` and verify with `rex config check`. See [rex/README.md](../rex/README.md) for RPCs, keyboard shortcuts, and Rex 1.0.1 bridge details.
+Then add `require("mktg")` to your Rex `init.lua` and verify with `rex config check --json` that `"diagnostics": []` is empty (`rex config check` exits `0` even when Rex ignores a duplicate plugin registration). See [rex/README.md](../rex/README.md) for RPCs, keyboard shortcuts, and Rex 1.0.1 bridge details.
+
+## Headless Linux setup & troubleshooting (optional)
+
+- **PATH shadowing and version check:** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` (including inside subshells or script runners). An older global npm shim earlier on `PATH` can silently shadow a newly built native binary.
+- **Scheduled outbox sending on Linux:** `mktg outbox timer on` configures macOS `launchd` and exits `4` (`TIMER_FAILED`) on Linux. On Linux, schedule `mktg outbox run --timer --json` every minute via `cron` or a `systemd --user` timer.
+- **Package root (`MKTG_CLI_ROOT`):** Both `mktg` and `mktg-studio` locate their skills and manifests relative to the real executable, or via `MKTG_CLI_ROOT`. When setting `MKTG_CLI_ROOT`, point it to a directory that contains `skills-manifest.json` (along with `package.json`, `catalogs-manifest.json`, `skills/`, and `data/`).
+- **Native-only `GET /` `503` vs `/api/health` `200`:** Native-only builds ship without a separate web UI bundle, so `GET http://127.0.0.1:<port>/` returns HTTP `503` even while `GET /api/health` returns `200` and native macOS or full-pixel Rex Studio runs normally. Always check `/api/health` to verify Studio readiness.

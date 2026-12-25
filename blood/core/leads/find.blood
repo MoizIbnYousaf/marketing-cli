@@ -167,7 +167,7 @@ priv fn Raws.from_search(mut out: Raws, results: [core.firecrawl.Found]) needs {
 priv fn Leads.merge(l: Leads, raw: [Found], limit: u64) -> (Vec<Found>, u64) needs { ground.hash.CommonCrypto, ground.text.Icu } {
     let known = l.ids()
     let out: Vec<Found> = []
-    let ids: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    let ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let hidden: Vec<str> = []
     for r in raw {
         let id = id_of(r.site, r.name)

@@ -25,7 +25,7 @@ priv fn grouped(findings: [Finding]) -> Vec<Fault> {
 
 /// Faults of `a` that `b` does not have. A page that `b` did not get to says nothing.
 priv fn gone(a: Health, b: Health) -> u64 {
-    let (has, read): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    let (has, read): (std.BTreeSet<str>, std.BTreeSet<str>) = (std.BTreeSet.new(), std.BTreeSet.new())
     for f in b.faults { for p in f.pages { let _ = has.insert("${f.id} ${p.leads_to ?? p.address}") } }
     for p in b.pages { let _ = read.insert(p.address.clone()) }
     let n: u64 = 0
@@ -34,12 +34,8 @@ priv fn gone(a: Health, b: Health) -> u64 {
 }
 
 /// Reads up to `most` pages and finds the faults. Nothing is saved. `own`: the address is on the person's own computer
-/// or network, and they said so. `told` hears how many pages are read, and of how many.
-pub fn check_site(address: str, most: u64, own: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
-    check_site_with(address, most, own, false, told)?
-}
-
-/// Same as [[check_site]]; `strict` turns on the extra OpenSEO parity fault checks.
+/// or network, and they said so. `strict` turns on the extra OpenSEO parity fault checks. `told` hears how many pages
+/// are read, and of how many.
 priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: |u64, u64|) -> Health needs { core.site.walk.Reads } fails { core.Refusal } {
     let host: Option<str> = if own && core.site.address.read(address) is .Some(u) { .Some(core.site.address.place(u)) } else { .None }
     let v = core.site.visit.visitor(host)
@@ -54,7 +50,7 @@ priv fn check_site_with(address: str, most: u64, own: bool, strict: bool, told: 
         if s.status != 200 && !s.refused { fail not_read("${s.address} did not load: ${s.say.clone() ?? "it answered ${s.status}"}") }
     }
     let findings = find_faults_with(w, strict)
-    let harmed: Set<str> = Set.new()
+    let harmed: std.BTreeSet<str> = std.BTreeSet.new()
     for f in findings {
         if known(f.id).level is .Tidy { continue }
         if f.on.len() == 0 { let _ = harmed.insert(f.address.clone()) }

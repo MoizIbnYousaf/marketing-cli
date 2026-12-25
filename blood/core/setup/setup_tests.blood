@@ -326,3 +326,20 @@ test "a skill that shows up twice is named with its apps, and only when both rea
         }
     }
 }
+
+test "doctor reports bun as optional without claiming Marketing Studio needs Bun" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("doctor-bun")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        write("${c.ours.package}/skills-manifest.json", "{\"skills\":{}}")?
+        provide { std.sys.Env.Fixed(shell("/nowhere")?) } {
+            let w = core.doctor.Where { root: tmp.path().clone(), home: c.home.clone(), ours: c.ours.clone(), studio: .Some("/bin/mktg") }
+            let checks = core.doctor.every(core.doctor.look(w, "claude")?)
+            let bun_checks = [x.clone() for x in checks if x.name == "cli-bun"]
+            assert bun_checks.len() == 1 && bun_checks[0].severity == .Some(.Info)
+            assert !bun_checks[0].detail.contains("needs Bun")
+            assert bun_checks[0].detail.contains("does not need Bun")
+        }
+    }
+}

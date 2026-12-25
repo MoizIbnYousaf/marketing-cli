@@ -479,7 +479,7 @@ class Terminal:
             assert report.startswith(f"pid={self.pid}:".encode())
             if b":argv=" in report:
                 argv = [base64.b64decode(word).decode() for word in report.split(b":argv=")[1].split(b",")]
-                assert argv[:5] == ["mktg", "studio", self.flag, "--project", str(self.project)]
+                assert argv[:5] == ["mktg", "studio", "--rex", "--project", str(self.project)]
                 self.resume.append("argv")
             else:
                 assert report.endswith(b":clear=1")

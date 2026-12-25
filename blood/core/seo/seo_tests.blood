@@ -320,6 +320,7 @@ layer Line.Stub: core.calls.Line needs { StubLog } {
 
 test "indexnow sets up a key, checks verification status, gates submit behind confirm, and falls back on 429" {
     provide { Computer } { provide { std.sys.Dns.Memory, StubLog.Live } {
+        std.sys.DnsTable.set("harbor.example", ["93.184.216.34"])
         let tmp = std.r#test.TempDir.with_prefix("indexnow")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = "${tmp.path()}/shop"

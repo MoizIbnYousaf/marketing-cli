@@ -5,8 +5,8 @@
 // 3. skills-manifest.json names every folder in skills/, and no other.
 // 4. tools/clis/manifest.json entries exist on disk.
 // Whether Studio runs from the package: scripts/smoke-linux.mjs.
-// Note: package.json#bin currently points directly to blood/bin/mktg until the
-// multi-arch bin/mktg.cjs launcher (docs/PACKAGING.md) ships.
+// package.json#bin points to bin/mktg.cjs, which resolves the matching
+// @marketing-cli/<target> package or falls back to blood/bin/mktg (docs/PACKAGING.md).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -34,6 +34,50 @@ function isCoveredByFiles(relPath) {
     const e = entry.replace(/\\/g, "/").replace(/\/$/, "");
     return norm === e || norm.startsWith(`${e}/`);
   });
+}
+
+function isExecutableFile(absPath) {
+  try {
+    if (!fs.statSync(absPath).isFile()) return false;
+    fs.accessSync(absPath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 1b. Binary entrypoint checks
+const binRel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.mktg;
+if (typeof binRel !== "string" || binRel.trim() === "") {
+  errors.push("package.json#bin.mktg is missing");
+} else {
+  const normBin = binRel.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!isCoveredByFiles(normBin)) {
+    errors.push(`package.json#bin.mktg missing from package.json#files: ${normBin}`);
+  }
+  const binAbs = path.join(ROOT, normBin);
+  const isBuildArtifact = [...BUILD_ARTIFACTS].some(
+    (prefix) => normBin === prefix || normBin.startsWith(`${prefix}/`),
+  );
+  if (!SOURCE_ONLY || !isBuildArtifact) {
+    if (!fs.existsSync(binAbs)) {
+      errors.push(`package.json#bin.mktg missing on disk: ${normBin}`);
+    } else if (!isExecutableFile(binAbs)) {
+      errors.push(`package.json#bin.mktg is not executable: ${normBin}`);
+    }
+  }
+}
+
+if (!SOURCE_ONLY) {
+  const bloodBinDir = path.join(ROOT, "blood/bin");
+  if (fs.existsSync(bloodBinDir)) {
+    const nativeMktg = path.join(bloodBinDir, "mktg");
+    if (!fs.existsSync(nativeMktg)) {
+      errors.push("blood/bin exists but blood/bin/mktg is missing");
+    } else if (!isExecutableFile(nativeMktg)) {
+      errors.push("blood/bin/mktg is not executable");
+    }
+  }
 }
 
 // 2. Host manifests and declared paths

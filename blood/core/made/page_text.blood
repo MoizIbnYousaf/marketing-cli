@@ -246,7 +246,7 @@ const MOST_FACTS: u64 = 2_000
 /// block it stands in. `said`: the words of a link or a button in it.
 struct Open { tag: str, is_read: bool, slot: Option<u64>, around: Option<u64>, address: Option<str> = .None, text: str = "", said: Vec<str> = [] }
 /// `many`: how many of a name are open, so that nobody goes through all of them for a tag that ends nothing.
-struct Reader { slots: Vec<Vec<core.seen.Fact>> = [], open: Vec<Open> = [], many: Map<str, u64> = Map.new() }
+struct Reader { slots: Vec<Vec<core.seen.Fact>> = [], open: Vec<Open> = [], many: std.BTreeMap<str, u64> = std.BTreeMap.new() }
 
 priv fn words(text: str) -> str { ground.text.first_units(one_line(plain(text)), MOST_LETTERS) }
 
@@ -265,7 +265,8 @@ fn Reader.hears(mut r: Reader, text: str) { if r.is_reading() { if r.around() is
 /// Closes what was opened last.
 fn Reader.close(mut r: Reader) {
     let o = r.open.pop() catch { std.NotFound {} => return }
-    r.many.insert(o.tag.clone(), (r.many.lookup(o.tag) ?? 1) - 1)
+    let left = (r.many.get_cloned(o.tag) ?? 1) - 1
+    if left == 0 { let _ = r.many.remove(o.tag) } else { r.many.insert(o.tag.clone(), left) }
     let .Some(slot) = o.slot else { return }
     let name = kind_of(o.tag)
     let text = words(o.text)
@@ -310,7 +311,7 @@ pub fn facts(html: str) -> Vec<core.seen.Fact> {
 
 /// What was left open in it ends with it. One that nobody opened ends nothing.
 priv fn closed(mut r: Reader, name: str) {
-    if (r.many.lookup(name) ?? 0) == 0 { return }
+    if (r.many.get_cloned(name) ?? 0) == 0 { return }
     loop {
         let is_it = r.open[r.open.len() - 1].tag == name
         r.close()
@@ -334,7 +335,7 @@ priv fn opened(mut r: Reader, html: str, t: Tag) {
     }
     if NEVER_ENDS.any({ n => n == t.name }) { return }
     let slot: Option<u64> = if has_room && kind_of(t.name) != "" { r.slots.push([]); .Some(r.slots.len() - 1) } else { .None }
-    r.many.insert(t.name.clone(), (r.many.lookup(t.name) ?? 0) + 1)
+    r.many.insert(t.name.clone(), (r.many.get_cloned(t.name) ?? 0) + 1)
     let around = r.around()
     r.open.push(Open { tag: t.name.clone(), is_read: is_read && !NOT_READ.any({ n => n == t.name }), slot, around, address: if t.name == "a" { t.says(html, "href") } else { .None } })
 }

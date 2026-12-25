@@ -50,7 +50,6 @@ layer Places.Made: core.platforms.Platforms needs { Desk } {
     fn sign_out(a: core.accounts.Account) { stage({ mut s => s.out.push(a.id.clone()) }) }
 }
 layer Made = { Desk.Kept, World.Made, SignIns.Made, Places.Made, core.calls.Kept, std.tasks.PoolTasks }
-bundle Test = { Way, Desk, std.os.Libc, std.sys.Host }
 
 /// A port that nobody has in this moment, from those that tests may use.
 fn free_port() -> str needs { ground.door.Opening, ground.hash.CommonCrypto } {

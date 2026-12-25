@@ -37,6 +37,7 @@ pub fn Link.hear(mut l: Link, ms: u64) -> Heard needs { std.sys.Clock, std.sys.N
 priv fn readable(fd: i32, end: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
     // Without a poll the read itself waits, which is only less exact.
     let p = std.sys.Poll.open() ?? return true
+    // If registration fails, Poll.wait returns immediately or times out and the caller falls through safely.
     std.sys.Poll.register(mut p, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
     let out: Vec<std.sys.PollEvent> = []
     let ready = loop {
@@ -45,6 +46,7 @@ priv fn readable(fd: i32, end: u64) -> bool needs { std.sys.Clock, std.sys.Poll 
         if out.len() > 0 { break true }
         if now >= end || got is .Err(_) { break false }
     }
+    // Best-effort poller teardown after waiting; readiness has already been decided.
     std.sys.Poll.close(mut p) ?? ()
     ready
 }

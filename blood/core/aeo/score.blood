@@ -113,23 +113,23 @@ priv fn standing(rows: [Row], b: Brand, times_named: u64) -> Standing needs { gr
 }
 
 /// Where each name stands in the order of the alphabet.
-priv fn alphabet(names: Vec<str>) -> Map<str, u64> needs { ground.text.Icu } {
+priv fn alphabet(names: Vec<str>) -> std.BTreeMap<str, u64> needs { ground.text.Icu } {
     let all = names.clone()
     ground.text.sort_names(mut all)
-    let out: Map<str, u64> = Map.new()
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..all.len() { if !out.contains(all[i]) { out.insert(all[i].clone(), i) } }
     out
 }
 /// The most first, and of two that are as many the first in the alphabet.
-priv fn more_first(a: u64, b: u64, places: Map<str, u64>, x: str, y: str) -> std.Ordering { if a == b { (places.lookup(x) ?? 0).cmp(places.lookup(y) ?? 0) } else { b.cmp(a) } }
+priv fn more_first(a: u64, b: u64, places: std.BTreeMap<str, u64>, x: str, y: str) -> std.Ordering { if a == b { (places.get_cloned(x) ?? 0).cmp(places.get_cloned(y) ?? 0) } else { b.cmp(a) } }
 
 /// Each name once, the most frequent one first.
 priv fn by_count(names: Vec<str>) -> Vec<str> needs { ground.text.Icu } {
-    let times: Map<str, u64> = Map.new()
-    for n in names { times.insert(n.clone(), (times.lookup(n) ?? 0) + 1) }
+    let times: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for n in names { times.insert(n.clone(), (times.get_cloned(n) ?? 0) + 1) }
     let places = alphabet(names)
-    let out = times.keys()
-    out.sort_by({ a, b => more_first(times.lookup(a) ?? 0, times.lookup(b) ?? 0, places, a, b) })
+    let out = times.keys_cloned()
+    out.sort_by({ a, b => more_first(times.get_cloned(a) ?? 0, times.get_cloned(b) ?? 0, places, a, b) })
     out
 }
 
@@ -147,10 +147,10 @@ priv fn cell(run: Run, engine: core.sources.Engine, rows: [Row], b: Brand, id: s
 }
 
 priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
-    let (out, at): (Vec<Page>, Map<str, u64>) = ([], Map.new())
+    let (out, at): (Vec<Page>, std.BTreeMap<str, u64>) = ([], std.BTreeMap.new())
     for r in rows {
         for p in r.answer.sources {
-            let i = at.lookup(p.url) ?? out.len()
+            let i = at.get_cloned(p.url) ?? out.len()
             if i == out.len() {
                 at.insert(p.url.clone(), i)
                 let theirs: Option<str> = .None
@@ -162,39 +162,46 @@ priv fn pages(rows: [Row], s: Setup) -> Vec<Page> needs { ground.text.Icu } {
         }
     }
     let places = alphabet(["${host_of(p.url)} ${p.url}" for p in out])
-    let hosts: Map<str, u64> = Map.new()
-    for p in out { hosts.insert(p.url.clone(), places.lookup("${host_of(p.url)} ${p.url}") ?? 0) }
+    let hosts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for p in out { hosts.insert(p.url.clone(), places.get_cloned("${host_of(p.url)} ${p.url}") ?? 0) }
     out.sort_by({ a, b => if a.questions.len() == b.questions.len() { more_first(a.answers, b.answers, hosts, a.url, b.url) } else { b.questions.len().cmp(a.questions.len()) } })
     out
+}
+
+/// Appends `value` to the list stored under `key` in a BTreeMap.
+priv fn push_tree<V: std.Clone>(mut m: std.BTreeMap<str, Vec<V>>, move key: str, move value: V) {
+    let list = m.get_cloned(key) ?? []
+    list.push(move value)
+    m.insert(move key, list)
 }
 
 /// The numbers of a check. They come from the check and who is followed now, and from nothing else.
 pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
     let (rows, aside) = (run.answered(), asides(s))
-    let kinds: Map<str, Option<Aside>> = Map.new()
+    let kinds: std.BTreeMap<str, Option<Aside>> = std.BTreeMap.new()
     for id in run.questions.keys_view() { kinds.insert(id.clone(), aside.of(run.questions.lookup(id) ?? "")) }
-    let counted: Vec<Row> = [r.clone() for r in rows if (kinds.lookup(r.key.question) ?? .None) is .None]
+    let counted: Vec<Row> = [r.clone() for r in rows if (kinds.get_cloned(r.key.question) ?? .None) is .None]
     let times_named: u64 = 0
     for r in counted { times_named += r.answer.names.len() }
 
     let engines: Vec<core.sources.Engine> = []
     for k in keys_in(run.asks) { if !engines.contains(k.engine) { engines.push(k.engine) } }
-    let cells: Map<str, Vec<Row>> = Map.new()
-    for r in rows { cells.push_entry("${id_of(r.key.engine)}/${r.key.question}", r.clone()) }
+    let cells: std.BTreeMap<str, Vec<Row>> = std.BTreeMap.new()
+    for r in rows { push_tree(mut cells, "${id_of(r.key.engine)}/${r.key.question}", r.clone()) }
     let repeated = Repeated { of: 0, mixed: 0 }
-    for name in cells.keys_view() {
-        let of = cells.lookup(name) ?? []
-        if of.len() < 2 || !((kinds.lookup(of[0].key.question) ?? .None) is .None) { continue }
+    for name in cells.keys_cloned() {
+        let of = cells.get_cloned(name) ?? []
+        if of.len() < 2 || !((kinds.get_cloned(of[0].key.question) ?? .None) is .None) { continue }
         repeated.of += 1
         let first = of[0].answer.names_brand(s.brand.name)
         if of.any({ r => r.answer.names_brand(s.brand.name) != first }) { repeated.mixed += 1 }
     }
 
-    let (untracked, asked): (Vec<Untracked>, Map<str, Vec<str>>) = ([], Map.new())
+    let (untracked, asked): (Vec<Untracked>, std.BTreeMap<str, Vec<str>>) = ([], std.BTreeMap.new())
     let followed = [b.name.clone() for b in s.everyone()]
-    for r in counted { if r.answer.judged is .Some(j) { for seen in j.recommended { if !followed.contains(seen.name) { asked.push_entry(seen.name.clone(), r.key.question.clone()) } } } }
-    for name in asked.keys_view() {
-        let of = asked.lookup(name) ?? []
+    for r in counted { if r.answer.judged is .Some(j) { for seen in j.recommended { if !followed.contains(seen.name) { push_tree(mut asked, seen.name.clone(), r.key.question.clone()) } } } }
+    for name in asked.keys_cloned() {
+        let of = asked.get_cloned(name) ?? []
         let once: Vec<str> = []
         for q in of { if !once.contains(q) { once.push(q.clone()) } }
         untracked.push(.{ name: name.clone(), answers: of.len(), questions: once.len() })
@@ -226,11 +233,11 @@ pub fn score_of(run: Run, s: Setup) -> Score needs { ground.text.Icu } {
     for id in run.questions.keys_view() {
         let q: Option<Question> = .None
         for one in s.questions { if one.id == id { q = .Some(one.clone()) } }
-        let of: Vec<Cell> = [cell(run, engine, cells.lookup("${id_of(engine)}/$id") ?? [], s.brand, id) for engine in engines]
+        let of: Vec<Cell> = [cell(run, engine, cells.get_cloned("${id_of(engine)}/$id") ?? [], s.brand, id) for engine in engines]
         let (stage, buyer, top): (Stage, str, bool) = if q is .Some(one) { (one.stage, one.buyer.clone(), one.top) } else { (.Learn, "a buyer", false) }
-        questions.push(.{ id: id.clone(), text: run.questions.lookup(id) ?? "", stage, buyer, top, not_counted: kinds.lookup(id) ?? .None, cells: of })
+        questions.push(.{ id: id.clone(), text: run.questions.lookup(id) ?? "", stage, buyer, top, not_counted: kinds.get_cloned(id) ?? .None, cells: of })
     }
-    let not_about_us: Vec<Row> = [r.clone() for r in rows if (kinds.lookup(r.key.question) ?? .None) != .Some(.You)]
+    let not_about_us: Vec<Row> = [r.clone() for r in rows if (kinds.get_cloned(r.key.question) ?? .None) != .Some(.You)]
     .{
         id: run.id.clone(), asked: run.asks.len(), answered: rows.len(), silent, failed, counted: counted.len(), read
         you: standing(counted, s.brand, times_named), competitors, engines: on_engines, untracked, wrong, repeated

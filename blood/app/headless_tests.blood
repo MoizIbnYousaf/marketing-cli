@@ -214,6 +214,12 @@ test "Linux capture flags validate the scale, frame limit and source of input" {
     assert (try started_with(["--frames", "zero"])) is .Err(_)
     assert (try started_with(["--frames", "0"])) is .Err(_)
     assert (try started_with(["--asked", "--headless-render", "out.png"])) is .Err(_)
+    // --tui stays silently accepted for backward compatibility, but is omitted from help() and errors.
+    let tui = started_with(["--tui"])?
+    assert tui.is_rex && tui.text_only
+    let conflict = try started_with(["--rex", "--asked"])
+    assert conflict is .Err(r) && r.message == "Use one display at a time. --rex needs the terminal"
+    assert !help().contains("--tui") && help().contains("auto-falls back to text")
 }
 
 test "a resize already in points does not feed the same event back forever" {

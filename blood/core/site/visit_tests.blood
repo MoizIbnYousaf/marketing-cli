@@ -1,0 +1,74 @@
+namespace core.site.visit
+
+shareable service Seen {
+    fn push(line: str)
+    fn all() -> Vec<str>
+}
+layer Seen.Kept: Seen {
+    let items: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn push(line: str) { std.sync.Mutex.with(items, { mut v => v.push(line.clone()) }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(items, { v => v.clone() }) }
+}
+layer Line.Record: core.calls.Line needs { Seen } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        Seen.push("${r.url} [${r.leads ?? ""}]")
+        ground.web.Answer { status: 200, headers: [("content-type", "text/html")], body: std.bytes.of_str("<p>ok</p>") }
+    }
+}
+layer Names: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        match host {
+            "public.example" => ["203.0.113.7", "2606:4700::7"]
+            "empty.example" => []
+            "nat64.example" => ["64:ff9b::127.0.0.1"]
+            "siit.example" => ["::ffff:0:127.0.0.1"]
+            "compat.example" => ["::7f00:1"]
+            "multicast.example" => ["ff02::1"]
+            "discard.example" => ["100::1"]
+            "meta-v6.example" => ["::ffff:169.254.169.254"]
+            _ => fail .NotFound { host: host.clone() }
+        }
+    }
+}
+layer Computer = { std.os.Libc, std.sys.Host, ground.text.Icu }
+
+test "visitor fails closed on dns errors and empty results, and pins validated ips in leads" {
+    provide { Computer } { provide { std.sys.Clock.Test, Names, Seen.Kept, core.sources.Settings.Of([]) } { provide { Line.Record } {
+        let v = visitor(.None)
+        // DNS failure and empty resolution both fail closed without calling Line.ask.
+        for bad in ["https://missing.example/", "https://empty.example/"] {
+            let r = v.visit(bad)
+            assert r.status == 0 && (r.say ?? "").contains("Nobody knows where")
+        }
+        // Special IPv6 ranges (NAT64, SIIT, IPv4-compatible, multicast, discard, IPv4-mapped metadata) fail closed.
+        for (url, expected) in [
+            ("https://nat64.example/", "private or local"), ("https://siit.example/", "private or local"), ("https://compat.example/", "private or local")
+            ("https://multicast.example/", "private or local"), ("https://discard.example/", "private or local"), ("https://meta-v6.example/", "of the hosting itself")
+        ] {
+            let r = v.visit(url)
+            assert r.status == 0 && (r.say ?? "").contains(expected)
+        }
+        assert Seen.all().is_empty()
+
+        // Valid public hostname pins all resolved IPs in r.leads (default HTTPS, HTTP, and explicit port).
+        assert v.visit("https://public.example/a").status == 200
+        assert v.visit("http://public.example/b").status == 200
+        assert v.visit("https://public.example:8443/c").status == 200
+        // Public IP literal does not require DNS resolution or leads pinning.
+        assert v.visit("https://93.184.216.34/d").status == 200
+        // Own local host is allowed even when DNS fails, while another port fails closed.
+        let own = visitor(.Some("localhost:3000"))
+        assert own.visit("http://localhost:3000/").status == 200
+        assert own.visit("http://localhost:3001/").status == 0
+        // Metadata stays blocked even when named as own.
+        let meta_own = visitor(.Some("meta-v6.example"))
+        assert meta_own.visit("https://meta-v6.example/").status == 0
+        assert Seen.all() == [
+            "https://public.example/a [public.example:443:203.0.113.7,[2606:4700::7]]"
+            "http://public.example/b [public.example:80:203.0.113.7,[2606:4700::7]]"
+            "https://public.example:8443/c [public.example:8443:203.0.113.7,[2606:4700::7]]"
+            "https://93.184.216.34/d []"
+            "http://localhost:3000/ []"
+        ].to_vec()
+    } } }
+}

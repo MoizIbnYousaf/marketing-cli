@@ -73,13 +73,13 @@ It names the skill and the part of it to read, the command, the place in Studio,
 
 ## Studio
 
-Studio is the window on all of it. It runs on your computer, in your browser:
+Studio is the window on all of it. It runs natively on your computer: as a native macOS desktop window, or as a full-pixel terminal pane inside Rex and on Linux:
 
 ```bash
 mktg studio
 ```
 
-This opens `http://localhost:3001`, and Ctrl+C stops it. When your agent opens it, it runs on behind and takes the next free port if 3001 is taken. `mktg studio --close` closes that one, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
+In a terminal without Kitty graphics, terminal Studio automatically falls back to its built-in text reader. Ctrl+C stops a foreground session. Studio's local HTTP API listens on `http://127.0.0.1:3001` (when an agent opens it behind the command, it takes the next free port if 3001 is taken). Check `GET /api/health` for readiness; native-only builds without a separate web UI bundle return HTTP `503` on `GET /` while native and terminal Studio run normally. `mktg studio --close` closes a background Studio, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
 
 <table>
 <tr>
@@ -208,10 +208,10 @@ marketing-cli posts by itself, with your own accounts and no service in between.
 mktg accounts connect bluesky  # what you press, and what comes after it
 mktg accounts                  # what is connected
 mktg outbox                    # what waits, what went out, what needs you
-mktg outbox timer on           # on a Mac: post while Studio is closed
+mktg outbox timer on           # on macOS (launchd): post while Studio is closed
 ```
 
-- **Your computer does the sending**, so it has to be awake. A post up to three hours late still goes. After that it waits for your yes.
+- **Your computer does the sending**, so it has to be awake. On macOS, `mktg outbox timer on` configures a `launchd` timer; on Linux, that command exits `4` (`TIMER_FAILED`), so schedule `mktg outbox run --timer --json` every minute via `cron` or a `systemd --user` timer instead. A post up to three hours late still goes. After that it waits for your yes.
 - **Nothing goes out twice.** Before a request leaves, the post is marked as being sent. When a platform gives no clear answer, or the computer stops in the middle, the post is sent again only where the platform recognises a repeat. Everywhere else it waits until you have looked there. Outbox state transitions and locks live in [`blood/core/send/outbox.blood`](blood/core/send/outbox.blood).
 - **You never make an app or copy a key** for X, LinkedIn, Threads or Instagram. There you press Post yourself, because these places let no small program post for you without an app of your own. Those who have one use `mktg accounts add <place> --with-key`.
 - **A sign-in that ends loses no post.** You hear of it a week before, with the one press that keeps it going. If it has ended, the post waits, and goes out after that press.
@@ -413,27 +413,31 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 `blood pkg fetch` fetches the workspace packages pinned in `blood/workspace.blood` before the first check or build. `./blood/check.sh` runs `blood check`, `./blood/lint.sh`, `blood test`, and builds `blood/bin/mktg`, `blood/bin/mktg-studio` (symlink to `mktg`), and `blood/bin/studio`.
 
+- **PATH check (Linux and local installs):** Keep `$HOME/.local/bin` first on `PATH` and verify both `command -v mktg` and `mktg --version --json` so an older global npm shim does not shadow a newly built native binary.
+- **Direct Linux builds and offline renderer cache:** When invoking `blood` directly on Linux outside `./blood/check.sh`, source `. ./linux-env.sh` inside `blood/` first so desktop headers do not break headerless compilation. Run `./blood/prepare-renderer.sh` once while online to cache static headless Cairo/Pango; subsequent builds then work offline with `STUDIO_OFFLINE=1 ./blood/check.sh` and link without X11, Wayland, or GPU libraries (`ldd blood/bin/studio`).
+- **Embedded asset cache:** After editing any embedded pack (`blood/mktg/inside.pack`, `blood/mktg/package.pack`, `blood/server/api.pack`) or `blood/server/in-page.js`, run `sh blood/pack-stamps.sh --write` before `./blood/check.sh` so Blood 0.0.19's C object cache rebuilds with the updated bytes.
+
 ```bash
-./blood/bin/mktg --version
+./blood/bin/mktg --version --json
 ./blood/bin/mktg doctor --json
 ```
 
-The first line prints `mktg v0.11.0`.
+The first line reports `0.11.0`.
 
 ```bash
 ./blood/bin/mktg studio --no-open
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
+Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. Native-only builds return HTTP `200` on `/api/health` and `503` on `GET /` (no separate web SPA bundle); if you override `MKTG_CLI_ROOT`, point it to a package directory containing `skills-manifest.json`. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
 
 ## Architecture
 
 Three things work together: the **skills** (words, read by the agent), the **command** `mktg` (rules and records, the same answer every time) and **Studio** (the person's window). The agent thinks. The command remembers, checks and sends. They meet in files in the project's folder, so any agent, in any app, on any day finds the same state.
 
 ```text
-  You ──────────────► Studio (native window or browser)    Your agent app
-                      http://localhost:3001                Claude Code, Codex, Cursor ...
+  You ──────────────► Studio (native window or terminal pane)  Your agent app
+                      127.0.0.1:3001 (/api/health)             Claude Code, Codex, Cursor ...
                             │     ▲                           │ reads skills/<name>/SKILL.md
               /api, a cookie│     │live events                │
                             ▼     │                           ▼
@@ -468,7 +472,7 @@ Three things work together: the **skills** (words, read by the agent), the **com
 
 ### What happens when Studio opens
 
-1. `mktg studio` (or invoking the binary via its `mktg-studio` symlink) starts the native Studio server and opens the window or browser.
+1. `mktg studio` (or invoking the binary via its `mktg-studio` symlink) starts the native Studio server and opens the native window or full-pixel terminal pane.
 2. It checks whether the port is free and binds on `127.0.0.1`. When the port is taken, the command says so and ends with `3` before anything touches a post. For an agent it takes the next free port and starts Studio behind the command. Either way the port is written down in `~/.mktg/.runtime/`, so that `mktg` finds the Studio of each project.
 3. It makes or reads the token in `~/.mktg/.runtime/studio-token` (readable by you only), opens the SQLite database through `blood/ground/`, and runs its own background loops: sending posts whose time has come, watching the files an agent writes, and marking runs that an agent left behind.
 4. A request passes four checks: is the `Host` one of Studio's own names, does it carry the token or the page's cookie, does a change come from Studio's own page, and are there too many. Then the route checks the body.
@@ -700,7 +704,11 @@ export PATH="$HOME/.blood/bin:$PATH"
 ./blood/check.sh quick             # blood check, ./blood/lint.sh, and full blood test suite
 ./blood/check.sh                   # also builds blood/bin/mktg, mktg-studio, and studio
 cd blood && blood test core        # one package (file or test name also works)
+node scripts/smoke-linux.mjs       # end-to-end native CLI and Studio smoke test in an isolated HOME
+node scripts/smoke-linux.mjs --cli # same smoke test launching Studio via `mktg studio`
 ```
+
+When running smoke tests inside a Linux container, pass `--init` (or another PID 1 child reaper) so background child processes and browser openers are reaped cleanly.
 
 Brand file and store unit tests live beside their modules in `blood/` (for example [`blood/core/files/brand_tests.blood`](blood/core/files/brand_tests.blood) and [`blood/core/send/connect_tests.blood`](blood/core/send/connect_tests.blood)).
 
@@ -747,15 +755,15 @@ Before you tag, do what no script does for you:
 git push origin main --follow-tags
 ```
 
-The tag starts [`release.yml`](.github/workflows/release.yml). It checks that the tag is the version, runs the tests, builds, and stages the package on npm with GitHub's own identity. No npm token is stored anywhere. Then it makes the GitHub release.
+The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml). It verifies that the tag matches `package.json`, runs all repository hygiene and manifest guards, builds and tests native Blood binaries across the 3-target matrix (`darwin-arm64`, `linux-x64`, `linux-arm64`, installing Linux `apt` dependencies on Linux runners and failing fast if the `blood` toolchain is unavailable so an empty GitHub Release is never published), packages per-target `.tar.gz` archives with a combined `SHA256SUMS.txt` (`fail_on_unmatched_files: true`), and creates the GitHub release.
+
+Multi-arch npm staging (`@marketing-cli/{darwin-arm64,linux-x64,linux-arm64}` plus `marketing-cli` via `bin/mktg.cjs`) runs only when all three platform packages are built and wired in `package.json#optionalDependencies` (see [`docs/PACKAGING.md`](docs/PACKAGING.md)). `package.json#prepublishOnly` runs `node scripts/verify-bundle.mjs` (not `./blood/check.sh`) so publishing from a single workstation cannot accidentally ship a single-architecture binary under the global `marketing-cli` package.
 
 ```bash
 npm stage approve <stage-id>
 ```
 
-The package can be installed only after this, or after the same approval on npmjs.com under Staged Packages. Do it at once: the plugin already comes from `main` and asks for this version of `mktg`.
-
-To publish from your own computer instead, `mktg release patch --confirm` checks your npm sign-in first and asks for your yes.
+Once staged on npm, the package becomes installable only after this approval (or approving under Staged Packages on npmjs.com). Do it promptly so the plugin on `main` and the published `mktg` version stay aligned.
 
 **Going back.** A staged version can be refused on npmjs.com before it is approved. `npm view marketing-cli version` says what is live, `npm pack --dry-run` what would be in the package. When `mktg release` stops after its commit, it exits with `4` and `recovery` names the steps.
 
@@ -765,7 +773,11 @@ To publish from your own computer instead, `mktg release patch --confirm` checks
 
 **`Marketing Studio did not open` (exit `3`).** It says why, and the line below names a command that gets past it. When this project's Studio is open already, that is `mktg studio --close`. When another program has the port, it is `STUDIO_PORT=` with a free one. `lsof -i:3001` says which program that is.
 
-**`mktg studio` cannot find Studio (exit `3`).** The package is not complete. `npm i -g marketing-cli@latest`.
+**`mktg studio` cannot find Studio (exit `3`).** The native binary for this OS/architecture is missing or mismatched. Install a verified release archive ([`docs/PACKAGING.md`](docs/PACKAGING.md)), run `./blood/check.sh` (or `scripts/install-linux.sh` on Linux), or reinstall with `npm i -g marketing-cli@latest`.
+
+**`mktg outbox timer on` exits `4` (`TIMER_FAILED`) on Linux.** The built-in timer uses macOS `launchd`. On Linux, schedule `mktg outbox run --timer --json` every minute with `cron` or a `systemd --user` timer.
+
+**Studio listeners fall back to 1-second polling (`~/.mktg/.runtime` permissions).** If `~/.mktg/.runtime` has permissions looser than `0700` (such as `0755`), Studio refuses the Unix notification socket. Fix with `chmod 700 ~/.mktg/.runtime` and restart Studio.
 
 **`NEEDS_YES` (exit `2`).** Something would go out or cost money and there is no yes for exactly that. The answer has what to show and what to run afterwards. [How a yes works](#your-yes).
 

@@ -91,13 +91,8 @@ priv fn country_name(code: str) -> str needs { ground.text.Icu } {
     let known = if name == "" { code.clone() } else { name }
     if ground.rx.of(r"^(?:United|Netherlands|Philippines)", "").test(known) { "the $known" } else { known }
 }
-/// The value that comes most often, with how often. The first of two that come as often.
-priv fn most_often(values: [str]) -> Option<(str, f64)> {
-    let times: Map<str, f64> = Map.new()
-    for v in values { times.insert(v.clone(), (times.lookup(v) ?? 0.0) + 1.0) }
-    top(times)
-}
-priv fn top(times: Map<str, f64>) -> Option<(str, f64)> {
+/// The value with the highest count. The first of two that come as often.
+priv fn top(times: ground.by_name.ByName<f64>) -> Option<(str, f64)> {
     let best: Option<(str, f64)> = .None
     for (value, n) in times.entries() { if best is .Some((_, known)) && known >= n { continue }; best = .Some((value.clone(), n)) }
     best
@@ -105,7 +100,11 @@ priv fn top(times: Map<str, f64>) -> Option<(str, f64)> {
 priv fn once(all: [str]) -> Vec<str> { let out: Vec<str> = []; for s in all { if !out.contains(s) { out.push(s.clone()) } }; out }
 priv fn joined(all: [str], most: u64) -> str { let shown: Vec<str> = [all[i].clone() for i in 0..std.num.min(all.len(), most)]; std.text.join(shown, ", ") }
 /// With a capital, for a name in small letters.
-pub fn capital(name: str) -> str { let begin = name[0..std.num.min(1, name.len())].clone(); let rest = name[begin.len()..name.len()].clone(); "${std.text.ascii_upper_str(begin)}$rest" }
+pub fn capital(name: str) -> str {
+    if name == "" { return "" }
+    let end = std.text.decode_char(name, 0).len
+    "${std.text.ascii_upper_str(name[0..end].clone())}${name[end..name.len()]}"
+}
 priv fn left_out(doubt: str) -> Read { Read { doubt: .Some(doubt.clone()) } }
 
 /// Small letters and numbers only, however they are written.

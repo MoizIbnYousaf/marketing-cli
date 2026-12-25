@@ -73,7 +73,7 @@ pub fn rex_status(state: str, pending: u64, activity: str = "") -> str {
 pub fn Studio.rex_status(s: Studio) -> (str, u64) {
     let pending = count_in(s.home.posts, .NeedsYou, s.clock.now)
     if pending > 0 { return ("blocked", pending) }
-    if s.home.cmo() is .Some(cmo) && cmo.state == "working" { return ("working", 0) }
+    if s.home.lead is .Some(lead) && lead.cmo is .Some(cmo) && cmo.state == "working" { return ("working", 0) }
     ("idle", 0)
 }
 

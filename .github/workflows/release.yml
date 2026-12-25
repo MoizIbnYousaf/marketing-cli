@@ -1,27 +1,20 @@
 name: Release
 
-# Builds native Blood artifacts (when the Blood toolchain is present on the
-# runner), stages the tagged version on npm via trusted publishing, and creates
-# the GitHub release.
+# Builds verified multi-arch native Blood release archives (darwin-arm64,
+# linux-x64, linux-arm64), publishes a single GitHub Release with combined
+# SHA256SUMS.txt, and stages multi-arch npm packages via trusted publishing
+# only when all platform packages are built and wired in package.json.
 #
 # No npm token is stored in this repository. The publish step uses npm trusted
 # publishing: GitHub proves to npm which repository and workflow is running,
 # and npm issues a short-lived credential for this one job.
 #
-# The version is STAGED, not published outright: it becomes installable only
-# after a maintainer approves it on npmjs.com (package page, "Staged Packages"
-# tab) or with `npm stage approve <stage-id>`. Approval requires 2FA.
+# Versions are STAGED, not published outright: they become installable only
+# after a maintainer approves them on npmjs.com ("Staged Packages" tab) or
+# with `npm stage approve <stage-id>`. Approval requires 2FA.
 #
-# One-time setup, on npmjs.com > marketing-cli > Settings > Trusted publishing:
-#   provider: GitHub Actions     user: MoizIbnYousaf
-#   repository: marketing-cli    workflow filename: release.yml
-# A new trusted-publisher entry expires unless its first publish succeeds
-# within 2 days, so create it shortly before a release.
-#
-# The job is safe to run again for a tag whose version is already LIVE on npm:
-# the publish is skipped and the GitHub release step updates the existing
-# release. A version that is staged but not yet approved is not visible to that
-# check, so approve or reject any staged version before re-running.
+# See docs/PACKAGING.md for the target matrix, archive layout, and multi-arch
+# npm package specification.
 
 on:
   push:
@@ -37,9 +30,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Verify, stage on npm, and create the GitHub release
+  verify:
+    name: Verify tag, hygiene, and manifests
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
 
     steps:
       - uses: actions/checkout@v4
@@ -49,16 +44,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Tag must match package.json
+        id: tag
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version $VERSION"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Run release hygiene and manifest guards
         run: |
@@ -70,28 +65,85 @@ jobs:
           node scripts/verify-bundle.mjs --source-only
           bun scripts/check-brand-io.ts
           sh blood/pack-stamps.sh
+          sh -n scripts/install-linux.sh
+          node --check bin/mktg.cjs scripts/postinstall.cjs scripts/verify-bundle.mjs rex/mktg-radar-open
 
-      - name: Detect Blood toolchain
-        id: blood
+  build:
+    name: Build native Blood release (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-15
+            platform: darwin
+            cpu: arm64
+          - target: linux-x64
+            os: ubuntu-latest
+            platform: linux
+            cpu: x64
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            cpu: arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
         run: |
-          if command -v blood >/dev/null 2>&1; then
-            blood --version
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Blood toolchain not installed on this runner; skipping native build and npm staging (see docs/PACKAGING.md)."
-            echo "available=false" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config curl meson ninja-build xz-utils g++ \
+            liblitehtml-dev libgumbo-dev libjson-c-dev libpixman-1-dev \
+            libnanosvg-dev libssl-dev libsqlite3-dev libcurl4-openssl-dev \
+            libicu-dev libbrotli-dev zlib1g-dev libcairo2-dev libpango1.0-dev \
+            libfreetype6-dev libfontconfig1-dev libharfbuzz-dev libpng-dev \
+            libwebp-dev libjpeg-dev fonts-dejavu-core
+
+      - name: Require Blood 0.0.19 toolchain
+        run: |
+          for dir in "$HOME/.blood/bin" "$HOME/.local/blood"; do
+            if [ -x "$dir/blood" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+              export PATH="$dir:$PATH"
+            fi
+          done
+          if ! command -v blood >/dev/null 2>&1; then
+            echo "::error::Blood 0.0.19 toolchain not found on ${{ matrix.os }} (${{ matrix.target }}). Refusing to create an incomplete or empty GitHub Release (see docs/PACKAGING.md)."
+            exit 1
           fi
+          blood --version
 
       - name: Build native Blood binaries and verify full bundle
-        if: steps.blood.outputs.available == 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
+          if [ "$PLATFORM" = "linux" ]; then
+            export BLOOD_CC="$(command -v clang)"
+          fi
+          if [ "$TARGET" = "linux-arm64" ]; then
+            export BLOOD_CPU=generic
+          fi
           (cd blood && blood pkg fetch && ./check.sh)
           node scripts/verify-bundle.mjs
+          node bin/mktg.cjs --version --json
 
-      - name: Package Linux native release archive
-        if: steps.blood.outputs.available == 'true'
+      - name: Package release archive and platform npm package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          CPU: ${{ matrix.cpu }}
         run: |
-          TARGET="linux-x64"
           STAGE="marketing-cli-v${VERSION}-${TARGET}"
           mkdir -p "release-assets/${STAGE}/bin"
           cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "release-assets/${STAGE}/bin/"
@@ -99,29 +151,85 @@ jobs:
           cp skills-manifest.json catalogs-manifest.json plugin.json package.json LICENSE PRIVACY.md THIRD_PARTY_NOTICES.md "release-assets/${STAGE}/"
           tar -C release-assets -czf "release-assets/${STAGE}.tar.gz" "${STAGE}"
           rm -rf "release-assets/${STAGE}"
-          (cd release-assets && sha256sum "${STAGE}.tar.gz" > SHA256SUMS.txt)
 
-      - name: Is this version already on npm?
-        id: registry
+          PKG_DIR="platform-packages/${TARGET}"
+          mkdir -p "${PKG_DIR}/bin"
+          cp -P blood/bin/mktg blood/bin/mktg-studio blood/bin/studio "${PKG_DIR}/bin/"
+          cp LICENSE "${PKG_DIR}/"
+          PKG_DIR="${PKG_DIR}" node -e '
+            const fs = require("node:fs");
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const manifest = {
+              name: `@marketing-cli/${process.env.TARGET}`,
+              version: process.env.VERSION,
+              description: `Native Blood binaries for marketing-cli (${process.env.TARGET}).`,
+              os: [process.env.PLATFORM],
+              cpu: [process.env.CPU],
+              files: ["bin", "LICENSE"],
+              license: rootPkg.license,
+              author: rootPkg.author,
+              repository: rootPkg.repository,
+              homepage: rootPkg.homepage,
+              bugs: rootPkg.bugs,
+            };
+            fs.writeFileSync(`${process.env.PKG_DIR}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
+          '
+          tar -C platform-packages -czf "platform-packages/platform-pkg-${TARGET}.tar.gz" "${TARGET}"
+          rm -rf "${PKG_DIR}"
+
+      - name: Upload release archive (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-${{ matrix.target }}
+          path: release-assets/*.tar.gz
+          if-no-files-found: error
+
+      - name: Upload platform npm package (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-pkg-${{ matrix.target }}
+          path: platform-packages/platform-pkg-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release and stage multi-arch npm
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download all target release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify archives and aggregate SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          if [ -n "$(npm view "marketing-cli@$VERSION" version 2>/dev/null)" ]; then
-            echo "marketing-cli@$VERSION is already on npm; skipping the publish step."
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Staged trusted publishing needs npm 11.15.0 or later and Node 22.14.0
-      # or later. The npm bundled with the runner's Node may be older.
-      - name: Use an npm that supports staged trusted publishing
-        if: steps.registry.outputs.published == 'false' && steps.blood.outputs.available == 'true'
-        run: |
-          npm install -g "npm@^11.15.0"
-          npm --version
-
-      - name: Stage on npm
-        if: steps.registry.outputs.published == 'false' && steps.blood.outputs.available == 'true'
-        run: npm stage publish
+          for target in darwin-arm64 linux-x64 linux-arm64; do
+            archive="release-assets/marketing-cli-v${VERSION}-${target}.tar.gz"
+            if [ ! -s "$archive" ]; then
+              echo "::error::Missing or empty release archive: $archive"
+              exit 1
+            fi
+          done
+          (
+            cd release-assets
+            LC_ALL=C sha256sum \
+              "marketing-cli-v${VERSION}-darwin-arm64.tar.gz" \
+              "marketing-cli-v${VERSION}-linux-arm64.tar.gz" \
+              "marketing-cli-v${VERSION}-linux-x64.tar.gz" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -130,4 +238,72 @@ jobs:
           files: |
             release-assets/*.tar.gz
             release-assets/SHA256SUMS.txt
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
+
+      - name: Download platform npm packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: platform-pkg-*
+          path: platform-packages
+          merge-multiple: true
+
+      - name: Extract platform npm packages and check multi-arch npm readiness
+        id: npm_ready
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          for target in darwin-arm64 linux-x64 linux-arm64; do
+            tarball="platform-packages/platform-pkg-${target}.tar.gz"
+            if [ -s "$tarball" ]; then
+              tar -C platform-packages -xzf "$tarball"
+            fi
+          done
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version = process.env.VERSION;
+            const targets = ["darwin-arm64", "linux-x64", "linux-arm64"];
+            const opt = pkg.optionalDependencies || {};
+            const missingOpt = targets.filter((t) => opt[`@marketing-cli/${t}`] !== version);
+            const missingBins = targets.filter(
+              (t) => !fs.existsSync(`platform-packages/${t}/bin/mktg`) ||
+                     !fs.existsSync(`platform-packages/${t}/package.json`),
+            );
+            const bundlesSingleArch = Array.isArray(pkg.files) && pkg.files.includes("blood/bin");
+            if (missingOpt.length || missingBins.length || bundlesSingleArch) {
+              console.log("Skipping npm staging until multi-arch platform packages are wired in package.json (see docs/PACKAGING.md):");
+              if (missingOpt.length) console.log("  missing optionalDependencies:", missingOpt.join(", "));
+              if (missingBins.length) console.log("  missing platform package artifacts:", missingBins.join(", "));
+              if (bundlesSingleArch) console.log("  package.json#files still includes local blood/bin");
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "ready=false\n");
+            } else {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "ready=true\n");
+            }
+          '
+
+      # Staged trusted publishing needs npm 11.15.0 or later and Node 22.14.0
+      # or later. The npm bundled with the runner's Node may be older.
+      - name: Use an npm that supports staged trusted publishing
+        if: steps.npm_ready.outputs.ready == 'true'
+        run: |
+          npm install -g "npm@^11.15.0"
+          npm --version
+
+      - name: Stage multi-arch platform packages and root marketing-cli on npm
+        if: steps.npm_ready.outputs.ready == 'true'
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          for target in darwin-arm64 linux-x64 linux-arm64; do
+            pkg_name="@marketing-cli/${target}"
+            if [ -n "$(npm view "${pkg_name}@${VERSION}" version 2>/dev/null)" ]; then
+              echo "${pkg_name}@${VERSION} is already on npm; skipping."
+            else
+              (cd "platform-packages/${target}" && npm stage publish --access public)
+            fi
+          done
+          if [ -n "$(npm view "marketing-cli@${VERSION}" version 2>/dev/null)" ]; then
+            echo "marketing-cli@${VERSION} is already on npm; skipping."
+          else
+            npm stage publish
+          fi

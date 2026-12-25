@@ -193,10 +193,16 @@ pub struct MacRexPane {
 
 pub fn MacRexPane.report(mut p: MacRexPane, s: Studio) -> bool needs { RexSurface } {
     let (status, count) = s.rex_status()
-    let activity = if s.home.cmo() is .Some(cmo) { cmo.state.clone() } else { "" }
-    if status != p.status || count != p.count || activity != p.activity {
-        if !RexSurface.set_status(status, count, activity) { return false }
-        p.activity = activity
+    if s.home.lead is .Some(lead) && lead.cmo is .Some(cmo) {
+        if status != p.status || count != p.count || cmo.state != p.activity {
+            if !RexSurface.set_status(status, count, cmo.state) { return false }
+            p.activity = cmo.state.clone()
+            p.status = status
+            p.count = count
+        }
+    } else if status != p.status || count != p.count || !p.activity.is_empty() {
+        if !RexSurface.set_status(status, count, "") { return false }
+        p.activity = ""
         p.status = status
         p.count = count
     }

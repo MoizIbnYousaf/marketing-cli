@@ -47,8 +47,6 @@ pub struct Visitor {
     priv stopped: Option<str> = .None
 }
 pub fn visitor(own: Option<str>) -> Visitor { Visitor { own: own.clone(), until: std.u64.MAX } }
-/// One that waits this long between two requests.
-pub fn visitor_every(ms: u64) -> Visitor { Visitor { own: .None, until: std.u64.MAX, gap: ms } }
 /// One that has this long for everything.
 pub fn visitor_for(own: Option<str>, ms: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: own.clone(), until: now() + ms } }
 /// Both: this long for everything, and this long between two requests.
@@ -81,7 +79,12 @@ priv fn Visitor.ask(mut v: Visitor, address: str, reader: str) -> Visit needs { 
     let got = Visit { address: address.clone() }
     if made_up(address, mut got) { return got }
     let made = stand_in(address)
-    if made is .None && v.may_not(address) is .Some(no) { got.say = .Some(no); return got }
+    let leads: Option<str> = if made is .None {
+        match v.check(address) {
+            .Ok(pinned) => pinned
+            .Err(no) => { got.say = .Some(no); return got }
+        }
+    } else { .None }
     let to = made ?? address.clone()
     let start = now()
     if !is_loopback(to) {
@@ -91,7 +94,7 @@ priv fn Visitor.ask(mut v: Visitor, address: str, reader: str) -> Visit needs { 
     v.next = start + v.gap
     let patience = std.num.min(PATIENCE_MS, v.left())
     if patience == 0 { got.say = .Some(NO_TIME); return got }
-    let r = ground.web.Request { url: to, headers: ["User-Agent: $reader", "Accept: $ACCEPT"], timeout_ms: patience, max_bytes: MOST_BYTES, cut: true }
+    let r = ground.web.Request { url: to, headers: ["User-Agent: $reader", "Accept: $ACCEPT"], timeout_ms: patience, max_bytes: MOST_BYTES, leads, cut: true }
     let a = match (try core.calls.Line.ask(r)) {
         .Ok(ans) => ans
         .Err(ground.web.Error.NoAnswer { timeout, .. }) => { got.say = .Some(if timeout { "It did not answer in ${(patience + 999) / 1_000} seconds" } else { UNREACHED.clone() }); return got }
@@ -135,16 +138,33 @@ priv fn is_loopback(address: str) -> bool {
     u.host == "localhost" || u.host.ends_with(".localhost") || u.host == "[::1]" || (u.host.starts_with("127.") && ground.text.is_digits(u.host.replace(".", "")))
 }
 
-/// Why an address may not be asked for.
-priv fn Visitor.may_not(v: Visitor, address: str) -> Option<str> needs { std.sys.Dns } {
-    let .Some(u) = core.site.address.read(address) else { return .Some("That is no address on the web") }
+/// Where clouds keep the keys of a server. Never somebody's site, whatever name leads there.
+priv fn is_metadata(host: str) -> bool {
+    let h = std.text.ascii_lower_str(host.replace("[", "").replace("]", ""))
+    h.starts_with("169.254.") || h.starts_with("metadata.goog") || h.starts_with("::ffff:169.254.") || h.starts_with("::ffff:a9fe:")
+}
+
+/// Why an address may not be asked for, or where the name leads so it is looked up no second time.
+priv fn Visitor.check(v: Visitor, address: str) -> Result<Option<str>, str> needs { std.sys.Dns } {
+    let .Some(u) = core.site.address.read(address) else { return .Err("That is no address on the web") }
     let place = core.site.address.place(u)
-    let numbers: Vec<str> = (try std.sys.Dns.resolve(u.host)).ok() ?? []
-    // Where clouds keep the keys of a server. Never somebody's site, whatever name leads there.
-    if u.host.starts_with("169.254.") || u.host.starts_with("metadata.goog") || numbers.any({ n => n.starts_with("169.254.") }) { return .Some("$place is an address of the hosting itself, not a site") }
-    if v.own is .Some(own) && own == place { return .None }
-    let is_open = (try core.public.url(address)).is_ok() && !numbers.any({ n => core.public.is_private(n) })
-    if is_open { .None } else { .Some("$place is a private or local address") }
+    let host = u.host.replace("[", "").replace("]", "")
+    let is_ip = host.contains(":") || ground.rx.of(r"^\d+(?:\.\d+){3}$", "").test(host)
+    if is_metadata(u.host) { return .Err("$place is an address of the hosting itself, not a site") }
+    if v.own is .Some(own) && own == place {
+        // The person named this local address as theirs, so a DNS miss is allowed here; cloud metadata is still refused.
+        let numbers: Vec<str> = if is_ip { [] } else { (try std.sys.Dns.resolve(host)).ok() ?? [] }
+        if numbers.any({ n => is_metadata(n) }) { return .Err("$place is an address of the hosting itself, not a site") }
+        return .Ok(.None)
+    }
+    if (try core.public.url(address)).is_err() { return .Err("$place is a private or local address") }
+    if is_ip { return .Ok(.None) }
+    let numbers = std.sys.Dns.resolve(host) catch { _ => return .Err("Nobody knows where $host is") }
+    if numbers.is_empty() { return .Err("Nobody knows where $host is") }
+    if numbers.any({ n => is_metadata(n) }) { return .Err("$place is an address of the hosting itself, not a site") }
+    if numbers.any({ n => core.public.is_private(n) }) { return .Err("$place is a private or local address") }
+    let port: u16 = u.port ?? (if u.scheme == "https" { 443 } else { 80 })
+    .Ok(.Some("$host:$port:${std.text.join([if a.contains(":") { "[$a]" } else { a.clone() } for a in numbers], ",")}"))
 }
 
 /// Tests can bring the whole internet along in one file, and then nothing leaves this computer:

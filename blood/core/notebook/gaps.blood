@@ -58,7 +58,7 @@ priv fn no_address(name: str, today: str) -> Found {
 const NO_CHANGE: str = "Your site does not let you change"
 
 priv fn dead_links(w: core.site.walk.Walk, faults: [core.seo.Finding], can_change: bool, today: str) -> Option<Found> {
-    let gone: Set<str> = Set.new()
+    let gone: std.BTreeSet<str> = std.BTreeSet.new()
     for s in w.seen { if s.status is 404 | 410 { let _ = gone.insert(s.address.clone()) } }
     // Each with the page that it stands on.
     let dead: Vec<(str, str)> = []
@@ -91,19 +91,19 @@ priv fn dead_links(w: core.site.walk.Walk, faults: [core.seo.Finding], can_chang
 
 const FEWEST_WITH_ONE_NAME: u64 = 3
 priv fn one_name(w: core.site.walk.Walk, faults: [core.seo.Finding], can_change: bool, today: str) -> Option<Found> {
-    let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let groups: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
     let next = ground.rx.of(r"\/page\/\d+\/?$", "")
     for s in w.seen {
         let .Some(p) = s.page else { continue }
         let path = path_in(s.address)
         // The second page of a list, and one page asked for in two ways, are rightly called the same.
         if !is_named(s.address) || next.test(path) || !faults.any({ f => f.id == "same-title" && f.address == s.address }) { continue }
-        let all = groups.get_cloned(p.title) ?? []
+        let all = groups.lookup(p.title) ?? []
         if !all.view_of().any({ a => path_in(a) == path }) { all.push(s.address.clone()) }
         groups.insert(p.title.clone(), all)
     }
     let (title, pages): (str, Vec<str>) = ("", [])
-    groups.for_each({ t, all => if all.len() > pages.len() { title = t.clone(); pages = all.clone() } })
+    for (t, all) in groups.entries() { if all.len() > pages.len() { title = t.clone(); pages = all.clone() } }
     let n = pages.len()
     if n < FEWEST_WITH_ONE_NAME { return .None }
     let many = core.numbers.in_words(n)

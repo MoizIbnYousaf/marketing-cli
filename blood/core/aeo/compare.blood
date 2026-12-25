@@ -85,11 +85,11 @@ priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comp
     let (before, us) = (runs[i].clone(), s.brand.name.clone())
     let (from, to) = (before.day(), now.day())
 
-    let (was, uses): (Vec<str>, Map<str, u64>) = ([], Map.new())
-    for p in all { for page in p.before.sources { was.push(page.url.clone()) } }
-    for p in all { for page in p.now.sources { if !was.contains(page.url) { uses.insert(page.url.clone(), (uses.lookup(page.url) ?? 0) + 1) } } }
-    let fresh: Vec<FreshPage> = [.{ url: url.clone(), answers: uses.lookup(url) ?? 0 } for url in uses.keys_view()]
-    let places = alphabet(uses.keys())
+    let (was, uses): (std.BTreeSet<str>, std.BTreeMap<str, u64>) = (std.BTreeSet.new(), std.BTreeMap.new())
+    for p in all { for page in p.before.sources { let _ = was.insert(page.url.clone()) } }
+    for p in all { for page in p.now.sources { if !was.contains(page.url) { uses.insert(page.url.clone(), (uses.get_cloned(page.url) ?? 0) + 1) } } }
+    let fresh: Vec<FreshPage> = [.{ url: url.clone(), answers: uses.get_cloned(url) ?? 0 } for url in uses.keys_cloned()]
+    let places = alphabet(uses.keys_cloned())
     fresh.sort_by({ a, b => more_first(a.answers, b.answers, places, a.url, b.url) })
 
     let engines: Vec<EngineChange> = []

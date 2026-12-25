@@ -125,7 +125,7 @@ pub fn folder() -> str needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs 
 /// to no other file.
 pub fn is_picture(name: str) -> bool {
     let kind = std.path.extension(name) ?? ""
-    name.len() == 65 + kind.len() && std.enc.is_lower_hex(name[0..64]) && (kind == "png" || kind == "jpg" || kind == "webp" || kind == "gif")
+    (kind == "png" || kind == "jpg" || kind == "webp" || kind == "gif") && name.len() == 65 + kind.len() && name.byte(64) == '.' && std.enc.is_lower_hex(name[0..64])
 }
 
 fn names_in(json: Option<str>) -> Vec<str> {

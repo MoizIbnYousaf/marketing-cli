@@ -38,12 +38,14 @@ priv fn listen(folder: str, project: str) needs { Beside, std.sys.Unix } fails {
     // Another thread may ring at any moment, so this end stays open for as long as the program runs.
     server.live.Audience.rings_at(std.os.into_raw(move theirs))
     let p = std.sys.Poll.open()?
+    // Poller teardown on exit frees its fd; any close error is unrecoverable at shutdown.
     defer std.sys.Poll.close(mut p) ?? ()
     std.sys.Poll.register(mut p, bell, std.sys.Token { raw: bell.to_u64() }, std.sys.Interest.of(.Readable))?
     let watched: Vec<i32> = []
     while !std.tasks.scope_cancelled() {
         let now = hub.fds()
         for fd in now { if !watched.contains(fd) { std.sys.Poll.register(mut p, fd, std.sys.Token { raw: fd.to_u64() }, std.sys.Interest.of(.Readable))? } }
+        // Already-closed or removed fds can fail deregistration right before hub.reap() closes them; safe to ignore.
         for fd in watched { if !now.contains(fd) { std.sys.Poll.deregister(mut p, fd) ?? () } }
         watched = now
         // Only now nothing watches those that went.
@@ -69,6 +71,7 @@ fn ring(at: i32) needs { std.sys.Net } {
 priv fn has_rung(bell: i32) -> bool needs { std.sys.Net } {
     let f = std.os.from_raw(bell)
     let came = std.bytes.Bytes.new()
+    // Non-blocking drain of the wakeup socket; WouldBlock or EOF simply means nothing more is queued.
     let _all = (try std.sys.Net.recv_upto(f, mut came, 65_536)).ok()
     let _ = std.os.into_raw(move f)
     came.len() > 0

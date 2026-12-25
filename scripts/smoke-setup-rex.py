@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "rex"
 FILES = ("mktg.lua", "mktg_radar.lua", "mktg-radar", "mktg-radar-open")
 ACTIONS = {"mktg_studio_radar", "mktg_studio_pane", "mktg_studio_beside",
-           "mktg_studio_tui", "mktg_cmo_feedback"}
+           "mktg_cmo_feedback"}
 HOST = """if rex.plugin then
   rex.plugin{name="com.moiz.mktg", module="custom_radar"}
 end
