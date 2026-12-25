@@ -1,0 +1,40 @@
+namespace core.pictures
+
+/// `n` in `len` bytes, the big end first or last.
+priv fn put(mut b: std.bytes.Bytes, n: u64, len: u64, big_first: bool) { for i in 0..len { b.push_byte(((n >> (8 * (if big_first { len - 1 - i } else { i }))) & 0xff).to_u8()) } }
+
+/// The first lines of a picture of each kind.
+priv fn made(kind: u64, w: u64, h: u64, padding: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    match kind {
+        0 => { b.push_byte(137); b.push_str("PNG\r\n\u{1a}\n"); put(mut b, 13, 4, true); b.push_str("IHDR"); put(mut b, w, 4, true); put(mut b, h, 4, true) }
+        1 => { b.push_str("GIF89a"); put(mut b, w, 2, false); put(mut b, h, 2, false) }
+        2 => { b.push_str("RIFF----WEBPVP8X"); put(mut b, 10, 4, false); put(mut b, 0, 4, false); put(mut b, w - 1, 3, false); put(mut b, h - 1, 3, false) }
+        3 => { b.push_str("RIFF----WEBPVP8 "); put(mut b, 10, 4, false); put(mut b, 0x2a019d000000, 6, false); put(mut b, w | 0x4000, 2, false); put(mut b, h, 2, false) }
+        4 => { b.push_str("RIFF----WEBPVP8L"); put(mut b, 10, 4, false); b.push_byte(47); put(mut b, w - 1 | (h - 1) << 14, 4, false); put(mut b, 0, 5, false) }
+        _ => {
+            put(mut b, 0xffd8ffe1, 4, true); put(mut b, padding + 2, 2, true)
+            for _i in 0..padding { b.push_byte(0xff) }
+            put(mut b, 0xffffc40002ffc2, 7, true); put(mut b, 17, 2, true); b.push_byte(8); put(mut b, h, 2, true); put(mut b, w, 2, true)
+        }
+    }
+    b
+}
+
+test "a picture says how large it is, whatever its kind, and one that ends early says nothing" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/picture"
+        verify.property(seed: 41, trials: 300) { mut t =>
+            let (kind, w, h) = (t.pick(6), 1 + t.pick(16_383), 1 + t.pick(16_383))
+            let b = made(kind, w, h, t.pick(3_000))
+            let is_whole = t.pick(2) == 0
+            let n = if is_whole { b.len() } else { t.pick(b.len()) }
+            if (try std.sys.Fs.write(path, b.view_range(0, n).to_vec())) is .Err(_) { return false }
+            let s = size_of(path)
+            if is_whole { s == .Some(Size { width: w, height: h }) } else { s is .None || s == .Some(Size { width: w, height: h }) }
+        }
+        assert size_of(tmp.path()) is .None && size_of("${tmp.path()}/none") is .None
+    }
+}

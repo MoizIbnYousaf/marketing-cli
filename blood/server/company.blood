@@ -1,0 +1,50 @@
+/// The name of the company and its picture, for every place that greets it or signs for it. Both come from
+/// the brand as the set-up read it. Until then it is the project's name, and a picture that lies where icons lie.
+namespace server.company
+
+pub bundle Reads = { core.Place, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs }
+
+/// `logo`: a [[Picture]] or [[Letters]].
+@derive(std.Json)
+pub struct Company { pub name: str, pub logo: std.json.Value }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Picture { kind: str = "image", path: str, url: str, content_type: str }
+@derive(std.Json)
+struct Letters { kind: str = "initials", initials: str }
+
+const PICTURES: [str; 5] = ["png", "jpg", "jpeg", "webp", "svg"]
+const ICONS: [str; 8] = ["public/favicon.ico", "public/favicon.png", "public/icon.png", "app/favicon.ico", "app/icon.png", "src/app/favicon.ico", "src/app/icon.png", "favicon.ico"]
+
+/// It always answers: where a file cannot be read, the next place counts, as when it says nothing.
+pub fn read() -> Company needs { Reads } {
+    let root = core.Place.root()
+    let start = core.disk.json_or_null("$root/${core.start.FILE}")
+    let facts = core.shape.child(core.shape.child(start, "read"), "facts")
+    let name = said(core.lines.of(server.brand_files.words("positioning.md") ?? ""), ["name", "product", "product name"])
+        ?? core.shape.text(core.shape.child(start, "yours"), "name") ?? core.shape.text(core.shape.child(facts, "name"), "value") ?? core.assess.name(root)
+    let places: Vec<str> = []
+    if said(core.lines.of(server.brand_files.words("creative-kit.md") ?? ""), ["icon"]) is .Some(i) { places.push(i) }
+    else if core.shape.text(core.shape.child(facts, "icon"), "file") is .Some(i) { places.push(i) }
+    for at in ["brand/logo", "brand/assets/logo", "public/logo"] { for kind in PICTURES { places.push("$at.$kind") } }
+    for at in ICONS { places.push(at.clone()) }
+    for file in places {
+        let at = core.inside.find(root, file) catch { core.inside.No { .. } => continue }
+        if !core.disk.is_file(at.full) { continue }
+        let url = "/api/assets/file?path=${core.content.encoded(at.rel)}"
+        return Company { name, logo: ground.js.of(Picture { path: at.rel.clone(), url, content_type: core.content.mime(at.rel) }) }
+    }
+    Company { name: name.clone(), logo: ground.js.of(Letters { initials: initials(name) }) }
+}
+
+priv fn said(lines: Vec<core.lines.Line>, labels: [str]) -> Option<str> {
+    if core.lines.labelled(lines, labels) is .Some(l) && l.text != "" { .Some(l.text.clone()) } else { .None }
+}
+
+/// Two letters for a company without a picture.
+priv fn initials(name: str) -> str {
+    let words: Vec<str> = []
+    for w in ground.rx.of("[\\s_-]+", "").split(name) { if w != "" { words.push(w.clone()) } }
+    let letters = if words.len() > 1 { "${ground.text.first_units(words[0], 1)}${ground.text.first_units(words[1], 1)}" } else { ground.text.first_units(words.get_cloned(0) ?? "MK", 2) }
+    std.text.ascii_upper_str(letters)
+}

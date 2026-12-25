@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brand playground</title>
+<!-- The one part to fill in. Colors as #RRGGBB. Leave out what the brand does not have. -->
+<script type="application/json" id="brand">
+{
+  "name": "Harbor Coffee",
+  "logo": "",
+  "colors": { "primary": "#0B5D4E", "secondary": "#1F8A70", "accent": "#F2A541", "background": "#FFFFFF", "text": "#14201D" },
+  "fonts": { "headings": "Bricolage Grotesque", "body": "Inter" },
+  "fontFiles": {},
+  "radius": 10,
+  "headline": "Beans roasted on Tuesday, at your door on Thursday",
+  "line": "Fresh coffee for people who drink it every day.",
+  "button": "Choose your beans",
+  "voice": ["Plain and warm", "Says the day, the price and the place", "Never says: premium, artisanal"],
+  "assumed": []
+}
+</script>
+<style>
+  :root { color-scheme: light dark; --page: #fff; --panel: #fff; --edge: #e4e4e7; --ink: #18181b; --soft: #63636b; --bad: #b42318; --good: #18794e; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0b0b0c; --panel: #131315; --edge: #2a2a2e; --ink: #f4f4f5; --soft: #a1a1aa; --bad: #ff8a80; --good: #6fd3a3; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+  .app { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 100vh; }
+  aside { border-right: 1px solid var(--edge); padding: 20px; background: var(--panel); }
+  @media (min-width: 860px) { aside { position: sticky; top: 0; height: 100vh; overflow: auto; } }
+  @media (max-width: 859px) { .app { grid-template: auto 1fr / minmax(0, 1fr); } aside { border-right: 0; border-bottom: 1px solid var(--edge); } }
+  main { padding: 28px; display: grid; gap: 36px; align-content: start; }
+  h1 { font-size: 16px; margin: 0 0 16px; } h2 { font-size: 13px; font-weight: 600; margin: 0 0 12px; color: var(--soft); }
+  label { display: grid; gap: 4px; margin: 0 0 12px; color: var(--soft); }
+  label.row { grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; }
+  input, select, button { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--edge); border-radius: 8px; padding: 7px 9px; min-width: 0; }
+  input[type=color] { width: 40px; height: 32px; padding: 2px; } input[type=range] { padding: 0; }
+  input.hex { width: 88px; font-family: ui-monospace, monospace; }
+  button { cursor: pointer; } button.main { background: var(--ink); color: var(--page); border-color: var(--ink); }
+  :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+  .note { color: var(--soft); margin: 12px 0 0; } .note:empty { display: none; }
+  .site { background: var(--b-background); color: var(--b-text); border: 1px solid var(--edge); padding: clamp(20px, 5vw, 56px); border-radius: 12px; }
+  .site .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; font: 600 18px var(--b-headings); }
+  .site img, .card img { max-height: 1.9em; max-width: 240px; }
+  .site h3 { font: 700 clamp(28px, 4.4vw, 54px)/1.08 var(--b-headings); margin: 0 0 16px; max-width: 16ch; text-wrap: balance; }
+  .site p { font: 18px/1.55 var(--b-body); margin: 0 0 24px; max-width: 48ch; }
+  .site .cta { display: inline-block; font: 600 16px var(--b-body); background: var(--b-primary); color: var(--b-on-primary); padding: 12px 20px; border-radius: var(--b-radius); }
+  .site .link { font: 600 16px var(--b-body); color: var(--b-secondary); margin-left: 18px; }
+  .site .tag { font: 600 13px var(--b-body); background: var(--b-accent); color: var(--b-on-accent); padding: 4px 10px; border-radius: var(--b-radius); }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+  .swatches div div { height: 84px; border: 1px solid var(--edge); border-radius: 10px; margin-bottom: 6px; }
+  .swatches span { font-family: ui-monospace, monospace; color: var(--soft); }
+  .type p { margin: 0 0 8px; overflow-wrap: anywhere; }
+  .cards { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .cards figure { margin: 0; } .cards figcaption { color: var(--soft); margin-top: 6px; }
+  .frame { overflow: hidden; border: 1px solid var(--edge); }
+  .card { transform-origin: 0 0; display: flex; flex-direction: column; justify-content: space-between; padding: 80px; }
+  .card strong { font: 700 84px/1.05 var(--b-headings); text-wrap: balance; max-width: 13ch; }
+  .card p { font: 34px/1.4 var(--b-body); margin: 28px 0 0; max-width: 30ch; }
+  .card .who { font: 600 32px var(--b-headings); }
+  .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .checks b { display: inline-block; min-width: 76px; } .checks .bad b { color: var(--bad); } .checks .good b { color: var(--good); }
+  pre { margin: 0; padding: 14px; border: 1px solid var(--edge); border-radius: 10px; overflow: auto; font: 13px/1.5 ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1 id="title"></h1>
+    <div id="controls"></div>
+    <div class="buttons"><button class="main" id="copy">Copy changes</button><button id="reset">Start again</button></div>
+    <p class="note" id="said" role="status">Copy your changes and paste them into the chat. Nothing is saved from here.</p>
+    <p class="note" id="assumed"></p>
+  </aside>
+  <main>
+    <section><h2>On a website</h2><div class="site"><div class="top"><span class="who"></span><span class="tag">New</span></div><h3 data-say="headline"></h3><p data-say="line"></p><span class="cta" data-say="button"></span><span class="link">See prices</span></div></section>
+    <section><h2>Can everybody read it?</h2><ul class="checks" id="checks"></ul></section>
+    <section><h2>Posts and link previews, in their real shapes</h2><div class="cards" id="cards"></div></section>
+    <section><h2>Colors</h2><div class="swatches" id="swatches"></div></section>
+    <section class="type"><h2>Type</h2><div id="type"></div></section>
+    <section id="voice"><h2>Voice</h2><ul></ul></section>
+    <section><h2>Your changes</h2><pre id="out"></pre></section>
+  </main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const saved = JSON.parse($("brand").textContent);
+const COLORS = { primary: "Main color", secondary: "Second color", accent: "Accent", background: "Background", text: "Text" };
+const FONTS = ["Bricolage Grotesque", "DM Sans", "Geist", "IBM Plex Sans", "Inter", "Instrument Serif", "Lora", "Manrope", "Newsreader", "Outfit", "Plus Jakarta Sans", "Source Sans 3", "Source Serif 4", "Space Grotesk", "Syne", "Work Sans"];
+const SHAPES = [["X post", 1200, 675], ["Link preview", 1200, 630], ["Instagram post", 1080, 1350], ["Story", 1080, 1920]];
+saved.colors = { primary: "#3F3F46", secondary: "#52525B", accent: "#A1A1AA", background: "#FFFFFF", text: "#18181B", ...saved.colors };
+saved.fonts = { headings: "Inter", body: "Inter", ...saved.fonts };
+saved.radius ??= 8; saved.headline ||= saved.name; saved.button ||= "Find out more"; saved.card ??= "primary"; saved.fontFiles ??= {};
+let now = structuredClone(saved);
+
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const light = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+const on = (hex) => contrast("#FFFFFF", hex) >= contrast("#111111", hex) ? "#FFFFFF" : "#111111";
+// A long word sets the size, so that no headline is cut at the edge of a post.
+const headlineSize = (words, width) => Math.min(84, Math.floor((width - 160) / (0.62 * Math.max(...words.split(/\s+/).map((w) => w.length), 1))));
+const family = (name) => `"${name.replace(/["\\]/g, "")}", system-ui, sans-serif`;
+
+const asked = new Set();
+function loadFont(name) {
+  if (!name || asked.has(name)) return;
+  asked.add(name);
+  const file = saved.fontFiles[name];
+  if (file) document.head.append(el("style", { textContent: `@font-face { font-family: ${JSON.stringify(name)}; src: url(${JSON.stringify(file)}); }` }));
+  else document.head.append(el("link", { rel: "stylesheet", href: `https://fonts.googleapis.com/css2?family=${encodeURIComponent(name).replace(/%20/g, "+")}:wght@400;600;700&display=swap`,
+    onerror() { this.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(name).replace(/%20/g, "+")}&display=swap`; this.onerror = () => { $("said").textContent = `"${name}" could not be loaded, so the page shows the font of this computer instead.`; }; } }));
+}
+
+function controls() {
+  const box = $("controls"); box.replaceChildren();
+  for (const [key, label] of Object.entries(COLORS)) {
+    const pick = el("input", { type: "color", value: now.colors[key] });
+    const hex = el("input", { className: "hex", value: now.colors[key].toUpperCase(), ariaLabel: `${label} as a code`, maxLength: 7 });
+    const set = (v) => { now.colors[key] = v.toUpperCase(); pick.value = v; hex.value = v.toUpperCase(); draw(); };
+    pick.oninput = () => set(pick.value);
+    hex.oninput = () => { if (/^#[0-9a-f]{6}$/i.test(hex.value)) set(hex.value); };
+    box.append(el("label", { className: "row" }, label, hex, pick));
+  }
+  box.append(el("datalist", { id: "fonts" }, ...FONTS.map((f) => el("option", { value: f }))));
+  for (const [key, label] of [["headings", "Font for headings"], ["body", "Font for text"]]) {
+    const i = el("input", { value: now.fonts[key] }); i.setAttribute("list", "fonts");
+    i.onchange = () => { now.fonts[key] = i.value.trim() || saved.fonts[key]; i.value = now.fonts[key]; draw(); };
+    box.append(el("label", {}, label, i));
+  }
+  const range = el("input", { type: "range", min: 0, max: 32, value: now.radius }); range.oninput = () => { now.radius = Number(range.value); draw(); };
+  const card = el("select", {}, ...[["primary", "Main color"], ["background", "Background"], ["text", "Text color"]].map(([value, text]) => el("option", { value, textContent: text }))); card.value = now.card; card.onchange = () => { now.card = card.value; draw(); };
+  const words = el("input", { value: now.headline ?? "" }); words.oninput = () => { now.headline = words.value; draw(); };
+  box.append(el("label", {}, "Round corners", range), el("label", {}, "Posts stand on", card), el("label", {}, "Headline to try", words));
+}
+
+function who(node) {
+  const logo = now.logo && el("img", { src: now.logo, alt: now.name, onerror() { this.replaceWith(now.name); } });
+  node.replaceChildren(logo || now.name);
+}
+
+function draw() {
+  const c = now.colors, root = document.documentElement.style;
+  for (const [k, v] of Object.entries({ ...c, "on-primary": on(c.primary), "on-accent": on(c.accent), headings: family(now.fonts.headings), body: family(now.fonts.body), radius: `${now.radius}px` })) root.setProperty(`--b-${k}`, v);
+  loadFont(now.fonts.headings); loadFont(now.fonts.body);
+  document.querySelectorAll("[data-say]").forEach((n) => { n.textContent = now[n.dataset.say] ?? ""; });
+  who(document.querySelector(".site .who"));
+
+  $("cards").replaceChildren(...SHAPES.map(([name, w, h]) => {
+    const scale = 230 / Math.max(w, h * 0.62), ground = c[now.card], ink = now.card === "background" ? c.text : on(ground);
+    const label = el("span", { className: "who" }); who(label);
+    const inner = el("div", { className: "card" }, label, el("div", {}, el("strong", { textContent: now.headline ?? "", style: `display:block;font-size:${headlineSize(now.headline ?? "", w)}px` }), el("p", { textContent: now.line ?? "" })));
+    Object.assign(inner.style, { width: `${w}px`, height: `${h}px`, background: ground, color: ink, transform: `scale(${scale})` });
+    const frame = el("div", { className: "frame" }, inner); Object.assign(frame.style, { width: `${w * scale}px`, height: `${h * scale}px` });
+    return el("figure", {}, frame, el("figcaption", { textContent: `${name}, ${w} x ${h}` }));
+  }));
+
+  const checks = [["Text on the background", c.text, c.background, 4.5], ["Words on the main button", on(c.primary), c.primary, 4.5], ["Links on the background", c.secondary, c.background, 4.5], ["Words on the accent", on(c.accent), c.accent, 4.5], ["Main color seen against the background", c.primary, c.background, 3]];
+  $("checks").replaceChildren(...checks.map(([what, a, b, need]) => { const r = contrast(a, b), good = r >= need; return el("li", { className: good ? "good" : "bad" }, el("b", { textContent: good ? "Good" : "Too weak" }), `${what}: ${(Math.floor(r * 10) / 10).toFixed(1)} to 1, needs ${need}`); }));
+
+  $("swatches").replaceChildren(...Object.entries(COLORS).map(([k, label]) => { const s = el("div"); s.style.background = c[k]; return el("div", {}, s, label, el("br"), el("span", { textContent: c[k] })); }));
+  $("type").replaceChildren(...[["headings", 700, 44], ["headings", 700, 28], ["body", 400, 18], ["body", 400, 14]].map(([k, weight, size]) => { const p = el("p", { textContent: size > 20 ? now.headline || now.name : `${now.line ?? ""} 0123456789 $12.50` }); p.style.font = `${weight} ${size}px/1.3 ${family(now.fonts[k])}`; return p; }));
+  $("out").textContent = JSON.stringify(changes(), null, 2);
+}
+
+function changes() {
+  const out = {};
+  for (const part of ["colors", "fonts"]) for (const [k, v] of Object.entries(now[part])) if (v.toUpperCase() !== (saved[part][k] ?? "").toUpperCase()) (out[part] ??= {})[k] = v;
+  if (now.radius !== saved.radius) out.radius = now.radius;
+  if (now.card !== saved.card) out.postsStandOn = now.card;
+  return Object.keys(out).length ? out : { changes: "none, keep it as it is" };
+}
+
+$("copy").onclick = async () => {
+  let copied = true;
+  // Inside Studio only the older way to copy works.
+  try { await navigator.clipboard.writeText($("out").textContent); } catch { getSelection().selectAllChildren($("out")); copied = document.execCommand("copy"); }
+  $("said").textContent = copied ? "Copied. Paste it into the chat." : "Your changes are marked at the bottom of the page. Copy them from there.";
+  $("said").scrollIntoView({ block: "nearest" });
+};
+$("reset").onclick = () => { now = structuredClone(saved); controls(); draw(); };
+$("title").textContent = saved.name; document.title = `${saved.name}: brand playground`;
+$("assumed").textContent = saved.assumed?.length ? `Not in the brand files, so I assumed: ${saved.assumed.join(", ")}.` : "";
+if (saved.voice?.length) document.querySelector("#voice ul").replaceChildren(...saved.voice.map((v) => el("li", { textContent: v }))); else $("voice").remove();
+controls(); draw();
+</script>
+</body>
+</html>

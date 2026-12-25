@@ -1,0 +1,136 @@
+/// The person's hand: whatever they decide goes through here and nowhere else. The screens only say
+/// what was decided. Who keeps it is up to the maker of `Hand`, and no screen knows which one it is.
+namespace studio
+
+/// Something about a post on one platform: the account it goes out as, or the moment of a try they saw.
+@derive(Eq)
+pub struct On { platform: str, what: Option<str> }
+
+@derive(Eq)
+pub enum Decision {
+    /// Yes to the post as they saw it: its revision, and the account on each platform.
+    /// `as_it_is`: without the change they asked for, which nobody has made yet.
+    Approve { post: u64, rev: u64, goes_out: Vec<On>, as_it_is: bool }
+    /// `not_out`: where they looked and did not find it.
+    Skip { post: u64, not_out: Vec<On> }
+    Undo { post: u64 }
+    Edit { post: u64, platform: str, text: str, rev: u64 }
+    Reply { post: u64, text: str }
+    Move { post: u64, due_at: str }
+    /// They send it themselves, so its page there opens with the post in it. `outbox`: its name where it waits.
+    Open { post: u64, platform: str, outbox: str }
+    Browser { post: u64, platform: str, outbox: str }
+    /// It is out there: they looked, or sent it themselves. `url` is where, when they know.
+    Found { post: u64, platform: str, url: Option<str> }
+    Retry { post: u64, platform: str, not_out: Option<str>, as_it_is: bool }
+    /// Hands the role of the CMO on.
+    Give { to: str }
+    /// Says something to the CMO, or answers it.
+    Say { what: ToSay }
+    /// Asks the CMO for something that is no post yet.
+    Ask { what: ToAsk }
+    /// Whether posts wait for a yes before they go out on this platform.
+    Rule { platform: str, per_day: u64 }
+    /// The most a source of data may cost in a month, in its own unit.
+    Limit { source: str, most: f64 }
+    /// Keeps the key of a service on this computer. Without a value it is taken out.
+    Key { env: str, value: str }
+    /// Whether this computer posts while Studio is closed.
+    Timer { is_on: bool }
+    /// Who sends to a platform: a service, "direct" for this computer, or nobody.
+    Sender { platform: str, by: Option<str> }
+    /// The way back from what an agent did with a yes that it passed on. `line`: where Activity says it.
+    TakeBack { line: i64, action: str, input: str }
+    /// Signs in to a place, so posts go out there by themselves after a yes, and forgets that again.
+    Connect { place: str, how: SignInAs }
+    /// What its page gave them, and the lines of a key, each by its name.
+    Pasted { id: str, text: str }
+    ConnectBy { place: str, values: Vec<(str, str)> }
+    Disconnect { account: str }
+    /// How many posts would not go out then. Nothing is done yet.
+    WouldDisconnect { account: str }
+    /// An answer to a gap of the Notebook. `shown` is what the person read when they said yes.
+    AnswerGap { part: str, answer: GapAnswer, shown: str }
+    /// An answer to a move of the plan, with what should change in it.
+    AnswerMove { id: str, answer: MoveAnswer, words: str }
+    /// What they say to words that the CMO is not sure of: right, wrong, or their own.
+    Doubt { id: i64, answer: str, words: str }
+    /// They have read what the CMO changed there: in the plan, in the brand, or in `only` one part of it.
+    Seen { of: str, only: Option<str>, text: Option<str> }
+    /// They have this version of what was made before them.
+    MadeSeen { id: str, version: str }
+    /// A new post written directly by the person in Marketing Studio.
+    CreatePost { title: str, platform: str, text: str, due_at: Option<str> }
+    /// First-start guided set-up actions on Home.
+    SetupBegin { said: Option<str>, again: bool }
+    SetupAnswer { step: str, choice: str, shown: Option<str>, url: Option<str> }
+    SetupChange { input: str }
+    SetupOpen { id: str }
+    /// What the pages Search and AI answers decide.
+    Seo { what: SeoDo }
+    Aeo { what: AeoDo }
+    Leads { what: LeadsDecision }
+    Brand { what: BrandDecision }
+}
+
+/// What became of it.
+pub enum Word {
+    /// It is kept. `problem` says why it cannot go out like this all the same.
+    Kept { problem: Option<str> }
+    /// It is done, and this came back with it, as JSON: a price, or where a file is.
+    Data { body: str }
+    /// Its page there: what to press on it, where it is, and whether it stands open already.
+    Opened { words: str, link: Option<str>, is_open: bool }
+    /// It is kept: what comes next because of it, and the page that woke up.
+    Answered { say: str, woke: Option<str> }
+    /// It is not as they saw it any more, so nothing was changed.
+    Changed
+    /// This Studio takes it on its own page alone.
+    OnPage
+    /// It is done, and this is what came of it.
+    Said { what: str }
+    /// What it would cost. Nothing is done yet.
+    Priced { list: PriceList }
+    No { why: str }
+}
+
+pub service Hand {
+    /// Nothing, when a service outside has to be asked first. Then the word comes with `late`.
+    fn decide(what: Decision) -> Option<Word>
+    fn late() -> Vec<(Decision, Word)>
+}
+
+/// The post it is about.
+pub fn Decision.post(d: Decision) -> Option<u64> {
+    match d {
+        .Approve { post, .. } | .Skip { post, .. } | .Undo { post } | .Edit { post, .. } | .Reply { post, .. }
+            | .Move { post, .. } | .Open { post, .. } | .Browser { post, .. } | .Found { post, .. } | .Retry { post, .. } => .Some(post)
+        .Give { .. } | .Say { .. } | .Ask { .. } | .Rule { .. } | .Limit { .. } | .Key { .. } | .Timer { .. } | .Sender { .. } | .TakeBack { .. } | .Connect { .. } | .Pasted { .. } | .ConnectBy { .. } | .Disconnect { .. } | .WouldDisconnect { .. }
+            | .AnswerGap { .. } | .AnswerMove { .. } | .Doubt { .. } | .Seen { .. } | .MadeSeen { .. } | .CreatePost { .. } | .SetupBegin { .. } | .SetupAnswer { .. } | .SetupChange { .. } | .SetupOpen { .. } | .Seo { .. } | .Aeo { .. } | .Leads { .. } | .Brand { .. } => .None
+    }
+}
+
+/// A decision on its way. `before` is the post as it was, for when it is not kept.
+pub struct Decided { what: Decision, before: Option<Post> }
+
+/// Whether the person has decided this, and nobody has said yet what became of it.
+pub fn Studio.is_on_its_way(s: Studio, what: Decision) -> bool { s.is_doing({ d => d == what }) || (what is .Brand { what: one } && s.brand.next.contains(one)) }
+/// Whether something like this is on its way.
+pub fn Studio.is_doing(s: Studio, same: |Decision| -> bool) -> bool { s.decided.any({ d => same(d.what) }) || s.waiting.any({ d => same(d.what) }) }
+
+pub fn Studio.decide(mut s: Studio, move what: Decision, move before: Option<Post>) { s.decided.push(Decided { what: move what, before: move before }) }
+
+/// Gives on what was decided, and takes in what became of it, also of earlier ones. True when there was any.
+pub fn Studio.hand_over(mut s: Studio) needs { Hand } {
+    while !s.decided.is_empty() {
+        for one in std.mem.replace(mut s.decided, []) {
+            if Hand.decide(one.what) is .Some(word) { s.did(one.what, word, one.before) }
+            else { s.waiting.push(Decided { what: one.what.clone(), before: one.before.clone() }) }
+        }
+    }
+    for (what, word) in Hand.late() {
+        let before: Option<Post> = .None
+        if s.waiting.find_index({ w => w.what == what }) is .Some(at) { if (try s.waiting.remove(at)).ok() is .Some(w) { before = w.before.clone() } }
+        s.did(what, word, before)
+    }
+}

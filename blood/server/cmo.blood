@@ -1,0 +1,37 @@
+/// Who runs the marketing: `/api/cmo`. An agent that was replaced may still take the role back, or leave,
+/// so only the brief asks whether it has to stop.
+namespace server.cmo
+
+/// A call or line can stay open while its owner works. Presence can also stay
+/// "listening" between calls. Report the connection only on this live status read.
+priv fn status() -> std.json.Value needs { core.World } fails { core.Refusal } {
+    let role = core.agents.cmo()?
+    let connected = role.cmo is .Some(lead) && core.Live.waits(lead.agent)
+    core.shape.with(ground.js.of(role), "listenerConnected", .Bool { value: connected })
+}
+
+pub fn now(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(ground.js.compact(status()?))? }
+
+/// What an agent takes over. `mktg cmo brief` works it out, and says the same with Studio closed.
+pub fn brief(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg } fails { core.Refusal } {
+    if a.text("agent") is .Some(agent) { core.agents.stop_for(server.asked.signed(agent)?)? }
+    let read = server.command.Mktg.run(["cmo", "brief"], .None, 60_000).data()?
+    let who = std.json.object()
+    who.push("cmo", ground.js.of(core.agents.cmo()?.cmo))
+    who.push("before", ground.js.of(core.agents.before()?))
+    a.shown(ground.js.compact(core.shape.merged(who.finish(), read)))?
+}
+
+pub fn take(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = server.asked.signed(a.must("agent"))?
+    a.changed(200, std.json.encode(core.agents.take(agent, a.maybe("app"), a.maybe("because"), a.dry, a.maybe("doing"))?))?
+}
+pub fn give(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.only_the_person("hand the role to an agent", "An agent takes it with POST /api/cmo/take, or gives it up with POST /api/cmo/leave")?
+    let to = server.asked.signed(a.must("to"))?
+    a.changed(200, std.json.encode(core.agents.give(to, a.maybe("app"), a.ask(.None))?))?
+}
+pub fn leave(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = server.asked.signed(a.must("agent"))?
+    a.changed(200, std.json.encode(core.agents.leave(agent, a.dry)?))?
+}

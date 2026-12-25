@@ -1,0 +1,261 @@
+/// Words that go on over several lines, some of them loud, some of them to press.
+namespace studio
+
+/// What is drawn with a part: struck through as gone, or on a ground of its own with a line under it as new.
+@derive(Copy)
+pub enum Drawn { None, Went, Came { ground: ui.Color } }
+
+/// A part of a sentence. Its spaces stand in its text, and `after` is room it keeps behind it.
+/// `pt` is its size where that is not the size of the others, `under` the ink of the line under a link.
+pub struct Bit { text: str, ink: ui.Color, face: u8 = TEXT, pt: f32 = 0.0, msg: Option<Msg> = .None, under: Option<ui.Color> = .None, after: f32 = 0.0, mark: Drawn = .None }
+
+/// True for the last word of a part.
+priv fn Bit.ends(b: Bit, word: str) -> bool { b.after > 0.0 && b.text.ends_with(word) }
+
+/// Something is drawn with it that does not go on under the space beside it.
+priv fn Bit.is_drawn_on(b: Bit) -> bool { b.msg is .Some(_) || !(b.mark is .None) }
+
+/// Where lines end. `Full`: as late as they can. `Pretty`: the same, but the last one is never a word
+/// alone. `Even`: all about as long as each other.
+@derive(Copy, Eq)
+pub enum Ends { Full, Pretty, Even }
+
+/// Browsers leave a title of more lines as it is.
+const MOST_EVEN: u64 = 4
+
+/// A stretch of one part on one line.
+priv struct Stretch { bit: u64, text: str }
+
+/// What stays together on a line, how wide it is, and the space before it with the part it stands in.
+/// It can begin in one part and end in the next: "LinkedIn" and ",".
+priv struct Clump { parts: Vec<Stretch> = [], wide: f32 = 0.0, space: f32 = 0.0, space_of: u64 = 0 }
+
+/// The parts in lines no wider than `room`.
+priv fn lay(bits: Vec<Bit>, room: f32, ends: Ends = .Full, measure: |str, Bit| -> f32) -> Vec<Vec<Stretch>> {
+    let all = words_of(bits, room, measure)
+    let lines = filled(all, room)
+    let n = lines.len()
+    if n == 0 { return [[]] }
+    if ends == .Pretty && n > 1 {
+        let ((before, from), (_, to)) = (lines[n - 2], lines[n - 1])
+        let is_alone = !all[from + 1..to].any({ w => w.space > 0.0 })
+        if is_alone && from - before > 1 && all[from].space > 0.0 && wide_of(all[from - 1..to]) <= room {
+            lines[n - 2] = (before, from - 1)
+            lines[n - 1] = (from - 1, to)
+        }
+    }
+    if ends == .Even && n > 1 && n <= MOST_EVEN {
+        let (low, high) = (0.0f32, room)
+        while high - low > 0.25 {
+            let middle = (low + high) / 2.0
+            if filled(all, middle).len() <= n { high = middle } else { low = middle }
+        }
+        lines = filled(all, high)
+    }
+    [joined(all[from..to], bits) for (from, to) in lines]
+}
+
+/// The words of all parts. One that is wider than `room` is cut, so nothing stands out of its page.
+priv fn words_of(bits: Vec<Bit>, room: f32, measure: |str, Bit| -> f32) -> Vec<Clump> {
+    let out: Vec<Clump> = []
+    let open = Clump {}
+    let space_of: Option<u64> = .None
+    for i in 0..bits.len() {
+        let text = bits[i].text.replace("\n", " ").replace("\t", " ")
+        // What can be pressed is one thing with one name, so it does not break where it fits a line.
+        let pieces: Vec<str> = if bits[i].msg is .Some(_) && measure(text, bits[i]) <= room { [text] } else { text.split(" ") }
+        for n in 0..pieces.len() {
+            if n > 0 {
+                close(mut out, mut open, bits, room, measure)
+                space_of = .Some(i)
+            }
+            let parts: Vec<str> = if pieces[n].contains(" ") { [pieces[n].clone()] } else { at_hyphens(pieces[n]) }
+            for k in 0..parts.len() {
+                let part = parts[k].clone()
+                if part.is_empty() { continue }
+                if open.parts.len() == 0 {
+                    if space_of is .Some(of) && out.len() > 0 { open.space = measure(" ", bits[of]); open.space_of = of }
+                    space_of = .None
+                }
+                open.wide += measure(part, bits[i]) + (if bits[i].ends(part) { bits[i].after } else { 0.0 })
+                open.parts.push(Stretch { bit: i, text: part })
+                if k + 1 < parts.len() { close(mut out, mut open, bits, room, measure) }
+            }
+        }
+    }
+    close(mut out, mut open, bits, room, measure)
+    out
+}
+
+/// "check-in" can go on in the next line after its hyphen.
+priv fn at_hyphens(word: str) -> Vec<str> {
+    if !word.contains("-") { return [word.clone()] }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let held = std.bytes.of_str(word)
+    let bytes = held.view_of()
+    for i in 1..bytes.len() {
+        if bytes[i] != 45u8 || i + 1 >= bytes.len() { continue }
+        let next = bytes[i + 1]
+        if (next >= 65u8 && next <= 90u8) || (next >= 97u8 && next <= 122u8) { out.push(word[from..i + 1].clone()); from = i + 1 }
+    }
+    out.push(word[from..word.len()].clone())
+    out
+}
+
+priv fn close(mut out: Vec<Clump>, mut open: Clump, bits: Vec<Bit>, room: f32, measure: |str, Bit| -> f32) {
+    let word = std.mem.replace(mut open, Clump {})
+    if word.parts.len() == 0 { return }
+    if word.wide <= room { out.push(word); return }
+    let cut = Clump { space: word.space, space_of: word.space_of }
+    for part in word.parts {
+        let at: u64 = 0
+        while at < part.text.len() {
+            let to = std.text.next_grapheme(part.text, at)
+            let sign: str = part.text[at..to].clone()
+            let wide = measure(sign, bits[part.bit])
+            if cut.wide + wide > room && cut.parts.len() > 0 { out.push(std.mem.replace(mut cut, Clump {})) }
+            let n = cut.parts.len()
+            if n > 0 && cut.parts[n - 1].bit == part.bit { cut.parts[n - 1].text.push(sign) } else { cut.parts.push(Stretch { bit: part.bit, text: sign }) }
+            cut.wide += wide
+            at = to
+        }
+    }
+    out.push(cut)
+}
+
+/// Which words stand on each line when it takes as many as fit.
+priv fn filled(all: [Clump], room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, taken) = (0u64, 0.0f32)
+    for i in 0..all.len() {
+        if i > from && taken + all[i].space + all[i].wide > room {
+            out.push((from, i))
+            from = i
+        }
+        taken = if i == from { all[i].wide } else { taken + all[i].space + all[i].wide }
+    }
+    if from < all.len() { out.push((from, all.len())) }
+    out
+}
+
+priv fn wide_of(line: [Clump]) -> f32 {
+    let wide: f32 = 0.0
+    for i in 0..line.len() { wide += line[i].wide + (if i > 0 { line[i].space } else { 0.0 }) }
+    wide
+}
+
+/// The words of a line, in as few stretches as they make.
+priv fn joined(line: [Clump], bits: Vec<Bit>) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    for word in line {
+        if word.space > 0.0 && out.len() > 0 {
+            // The line under a link does not go on under the space beside it, and a space has the size of its part.
+            let last = out.len() - 1
+            let first = word.parts[0].bit
+            let was = out[last].bit
+            if was == first || (!bits[was].is_drawn_on() && (was == word.space_of || bits[was].pt == bits[first].pt)) { out[last].text.push(" ") }
+                else { out.push(Stretch { bit: word.space_of, text: " " }) }
+        }
+        for part in word.parts {
+            let n = out.len()
+            if n > 0 && out[n - 1].bit == part.bit && !(out[n - 1].text == " " && bits[part.bit].is_drawn_on()) { out[n - 1].text.push(part.text) }
+                else { out.push(part.clone()) }
+        }
+    }
+    out
+}
+
+/// The lines of the page of a post, which are read and not only looked at.
+pub const OPEN_LINE: f32 = 22.0
+
+/// Words of 14 point as somebody wrote them, with their own line ends, in such lines.
+pub fn open_words(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui.Color) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let lines = text.split("\n")
+        for i in 0..lines.len() {
+            if lines[i].trim().is_empty() { v.spacer("gap-$i", .Fill, .Fixed(OPEN_LINE)) }
+                else { flow(mut v, "line-$i", [Bit { text: lines[i].clone(), ink }], room, 14.0, OPEN_LINE) }
+        }
+    }
+}
+
+/// Words as somebody wrote them, with their own line ends, in lines no wider than `room`.
+pub fn text_lines(mut v: ui.View<Msg>, text: str, room: f32, pt: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\n") {
+        let lines = lay([Bit { text: part.clone(), ink: ui.Color.clear() }], room, .Full) { t, _ => v.measure_text(t, ui.Font.sized(pt, TEXT)) }
+        for one in lines { out.push(std.text.join([w.text.clone() for w in one], "")) }
+    }
+    out
+}
+
+/// `high` is the height of a line. Words without anything to press are read out as one text.
+pub fn flow(mut v: ui.View<Msg>, key: str, bits: Vec<Bit>, room: f32, pt: f32, high: f32, ends: Ends = .Full) {
+    let lines = lay(bits, room, ends) { t, bit => v.measure_text(t, bit.font(pt)) }
+    if lines.len() == 1 || bits.any({ b => b.is_drawn_on() }) { drawn_lines(mut v, key, lines, bits, pt, high); return }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(high * lines.len().to_f32()) }) { mut v =>
+        let unseen = v.style(ui.Style { font: bits[0].font(pt), color: .Some(ui.Color.clear()) })
+        v.text_box("whole", std.text.join([b.text.clone() for b in bits], ""), .Fill, .Fill, unseen)
+        drawn_lines(mut v, "lines", lines, bits, pt, high)
+        v.decorative()
+    }
+}
+
+priv fn Bit.font(b: Bit, pt: f32) -> ui.Font { ui.Font.sized(if b.pt > 0.0 { b.pt } else { pt }, b.face) }
+
+priv fn drawn_lines(mut v: ui.View<Msg>, key: str, lines: Vec<Vec<Stretch>>, bits: Vec<Bit>, pt: f32, high: f32) {
+    // Words of two sizes stand on one line.
+    let align: ui.Align = if bits.any({ b => b.pt > 0.0 }) { .Baseline } else { .Center }
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(high), align }) { mut v =>
+                for n in 0..lines[i].len() {
+                    let part = lines[i][n].clone()
+                    let bit = bits[part.bit].clone()
+                    let size = if bit.pt > 0.0 { bit.pt } else { pt }
+                    if bit.msg is .Some(msg) && part.text != " " { link_of(mut v, "part-$n", part.text, bit.face, size, bit.ink, msg.clone(), bit.under) }
+                        else if !(bit.mark is .None) && part.text != " " { marked(mut v, "part-$n", part.text, bit, size) }
+                        else { words(mut v, "part-$n", part.text, bit.face, size, bit.ink) }
+                    if bit.ends(part.text.trim()) { v.spacer("after-$n", .Fixed(bit.after), .Fill) }
+                }
+            }
+        }
+    }
+}
+
+/// Words that went or came. What a screen reader says of them is the word before them.
+priv fn marked(mut v: ui.View<Msg>, key: str, text: str, bit: Bit, pt: f32) {
+    let line = v.style(ui.Style { bg: .Some(bit.ink) })
+    let ground = if bit.mark is .Came { ground } { v.style(ui.Style { bg: .Some(ground), radius: 3.0 }) } else { v.style(ui.Style {}) }
+    v.stack(key, ui.Box { style: ground, w: .Hug, h: .Hug }) { mut v =>
+        v.describe(0u8, if bit.mark is .Went { "Gone: $text" } else { "New: $text" })
+        words(mut v, "is", text, bit.face, pt, bit.ink)
+        v.col("over", ui.Box { w: .Fill, h: .Fixed(pt + 3.0), justify: if bit.mark is .Went { .Center } else { .End } }) { mut v => v.rect("line", ui.Box { style: line, w: .Fill, h: .Fixed(1.0) }) }
+    }
+}
+
+/// Words with a line under them that can be pressed. The line has their ink, or `under`.
+pub fn link_of(mut v: ui.View<Msg>, key: str, name: str, face: u8, pt: f32, ink: ui.Color, move msg: Msg, under: Option<ui.Color> = .None) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, name)
+        words(mut v, "name", name, face, pt, ink)
+        v.col("under", ui.Box { w: .Fill, h: .Fixed(pt + 3.0), justify: .End }) { mut v =>
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(under ?? ink) }), w: .Fill, h: .Fixed(1.0) })
+        }
+    }
+}
+
+pub struct Press { name: str, msg: Msg }
+
+/// Words that may end in something to press.
+pub fn told(mut v: ui.View<Msg>, key: str, text: str, at_end: Option<Press>, room: f32, ink: ui.Color, look: Look) {
+    told_with(mut v, key, text, if at_end is .Some(press) { [press.clone()] } else { [] }, room, ink, look)
+}
+pub fn told_with(mut v: ui.View<Msg>, key: str, text: str, at_end: Vec<Press>, room: f32, ink: ui.Color, look: Look) {
+    if at_end.is_empty() { paragraph(mut v, key, text, ink); return }
+    let says: Vec<Bit> = [Bit { text: text.clone(), ink }]
+    for press in at_end { says.push(Bit { text: " ", ink }); says.push(Bit { text: press.name.clone(), ink: look.ink, msg: .Some(press.msg.clone()) }) }
+    flow(mut v, key, says, room, 14.0, LINE)
+}

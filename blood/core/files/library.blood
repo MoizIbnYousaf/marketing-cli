@@ -1,0 +1,106 @@
+/// What mktg knows how to do, read from where it is written: the skills and the pages in their folders.
+/// Nothing is listed here.
+namespace core.library
+
+const RULES: str = "skills/cmo/rules"
+pub fn is_playbook(s: core.pages.Section) -> bool { s.file == "$RULES/playbooks.md" }
+pub fn is_growth(s: core.pages.Section) -> bool { s.file == "$RULES/grow.md" }
+
+/// Every skill of the manifest with its pages. The file of a section is seen from the package, or whole for a skill that
+/// the project added.
+pub fn skills(r: core.skills.Registry, apps: core.skills.Finder, project: str) -> Vec<core.rank.Skill> needs { std.sys.Fs } {
+    // "For ad copy, see creative" says what the other one is for.
+    let elsewhere = ground.rx.of(r"(?:For|Distinct from)\b[^?]*?\bsee ([a-z][a-z-]+)(?: or ([a-z][a-z-]+))?[^.]*\.?", "g")
+    let its_see = ground.rx.of(",? see .*", "")
+    let led_by = ground.rx.of(r"^\*\*Trigger:\*\*.* Led by `([a-z-]+)`", "m")
+    let lent: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
+    // A recipe of the CMO is carried by another skill: what people say for the recipe leads there.
+    let led: ground.by_name.ByName<Vec<core.rank.Ask>> = ground.by_name.ByName.new()
+    let out: Vec<core.rank.Skill> = []
+    for i in 0..r.names.len() {
+        let name = r.names[i]
+        let asks: Vec<core.rank.Ask> = [core.rank.Ask { say: t.clone() } for t in core.shape.texts(r.entries[i], "triggers")]
+        for t in core.shape.texts(core.shape.child(r.entries[i], "routing"), "triggers") { asks.push(.{ say: t.clone() }) }
+        let about = ""
+        let sections: Vec<core.pages.Section> = []
+        let folder = apps.found_in(project, name, r.entries[i]).path
+        let shown = if apps.has_ours(name) { "skills/$name" } else { folder.clone() }
+        for page in pages(folder, "") {
+            let text = core.disk.text_or_none("$folder/$page") ?? ""
+            if page == "SKILL.md" && core.skill_file.head(text) is .Some(h) {
+                for f in elsewhere.all(h.description) {
+                    let whole = f.text(h.description, 0)
+                    let part = if its_see.first(whole, 0) is .Some(see) { whole.replace(see.text(whole, 0), "") } else { whole }
+                    for to in [f.text(h.description, 1), f.text(h.description, 2)] {
+                        if to == "" { continue }
+                        let all = lent.lookup(to) ?? []
+                        all.push(part.clone())
+                        lent.insert(to.clone(), all)
+                    }
+                }
+                about = elsewhere.replace_all(h.description, { _ => "" })
+            }
+            for s in core.pages.sections("$shown/$page", text) {
+                if s.asks.len() > 0 {
+                    let by = if led_by.first(s.text, 0) is .Some(f) { f.text(s.text, 1) } else { name.clone() }
+                    let all = led.lookup(by) ?? []
+                    for say in s.asks { all.push(.{ say: say.clone(), at: .Some((i, sections.len())) }) }
+                    led.insert(by, all)
+                }
+                sections.push(s.clone())
+            }
+        }
+        out.push(.{ name: name.clone(), asks, about, sections })
+    }
+    for s in mut out {
+        for a in led.lookup(s.name) ?? [] { s.asks.push(a.clone()) }
+        s.lent = std.text.join(lent.lookup(s.name) ?? [], ". ")
+    }
+    out
+}
+
+/// The markdown files of a folder and those below it.
+priv fn pages(folder: str, below: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in core.disk.names_or_none("$folder/$below") {
+        let page = "$below$name"
+        if core.disk.is_folder("$folder/$page") { for p in pages(folder, "$page/") { out.push(p.clone()) } } else if name.ends_with(".md") { out.push(page) }
+    }
+    out
+}
+
+// --- The outside tools
+
+/// `connected`: how to see that it is. `without`: what works without it.
+@derive(std.Json)
+pub struct Outside { pub name: str, @std.Json(rename: "for") pub about: str, pub connected: str, pub without: str }
+
+/// The one table that says which tools come first. The CMO reads the same. A command in it shows whether a
+/// tool is connected, and is not what to run.
+pub fn is_table(s: core.pages.Section) -> bool { s.file == "$RULES/ecosystem.md" && s.title == "Which tool to use" }
+
+/// Those that the skill works with. When the question is which tool to use, the one that sounds like it, or
+/// all of them.
+pub fn tools(request: str, skill: str, section: Option<core.pages.Section>, skills: [core.rank.Skill]) -> Vec<Outside> {
+    let rows: Vec<(Outside, str)> = []
+    for s in skills { for p in s.sections { if is_table(p) {
+        for line in p.text.split("\n") {
+            if !line.starts_with("| ") { continue }
+            let cells: Vec<str> = []
+            for c in line[1..line.len()].clone().split(" | ") { cells.push(ground.text.trim(ground.text.before(c.trim(), "|") ?? c)) }
+            rows.push((.{ name: cells[0].clone(), about: cells.get_cloned(1) ?? "", connected: cells.get_cloned(3) ?? "", without: cells.get_cloned(4) ?? "" }, cells.get_cloned(2) ?? ""))
+        }
+    } } }
+    if rows.len() == 0 { return [] }
+    if !(section is .Some(s) && is_table(s)) { return [rows[i].0.clone() for i in 1..rows.len() if rows[i].1.contains("`$skill`")] }
+    let words = core.ask.words(request)
+    let hits: Vec<u64> = []
+    let most: u64 = 0
+    for i in 1..rows.len() {
+        let lower = std.text.lower(rows[i].0.about)
+        let some: Vec<u64> = [w for w in 0..words.len() if words[w].count(lower) > 0]
+        hits.push(some.len())
+        most = std.num.max(most, some.len())
+    }
+    [rows[i].0.clone() for i in 1..rows.len() if hits[i - 1] == most]
+}

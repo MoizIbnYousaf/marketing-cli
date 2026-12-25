@@ -1,0 +1,16 @@
+namespace core.address
+
+test "nothing leads from somebody else's record into this computer or this house, however it is written" {
+    for url in [
+        "https://harbor.example/", "https://harbor.example:8443/a?b=1#c", "https://8.8.8.8/", "https://1.2.3/", "https://\u{e9}t\u{e9}.example/", "https://172.32.0.1/", "https://100.128.0.1/"
+    ] { assert (url.clone(), is_public(url)) == (url.clone(), true) }
+    for url in [
+        // Every way to write a number that a browser and curl understand.
+        "https://127.0.0.1/", "https://127.1/", "https://0x7f.0.0.1/", "https://0177.0.0.1/", "https://2130706433/", "https://127.0.0.1./", "https://1%32%37.0.0.1/", "https://\u{ff11}27.0.0.1/", "https://127\u{3002}0.0.1/"
+        "https://10.1/", "https://172.16.0.1/", "https://192.168.257/", "https://100.64.1.1/", "https://169.254.169.254/latest", "https://0.0.0.0/", "https://224.0.0.1/", "https://[::1]/", "https://[::ffff:127.0.0.1]/"
+        "https://localhost/", "https://LOCALHOST./", "https://a.LocalHost/", "https://printer.local./", "https://nas.lan/", "https://db.internal/", "https://metadata.google.internal/", "https://metadata.goog/"
+        // What is looked at has to be what is asked: curl takes the host after the @.
+        "https://harbor.example\\@127.0.0.1/", "https://harbor.example\\.evil.example/", "https://harbor.example\t.internal/", " https://harbor.example/", "https://harbor.example/\n", "https://harbor.example@127.0.0.1/", "https://me@harbor.example/"
+        "http://harbor.example/", "ftp://harbor.example/", "file:///etc/hosts", "//harbor.example/", "", "https://", "https://harbor.example/${"a".repeat(2048)}"
+    ] { assert (url.clone(), is_public(url)) == (url.clone(), false) }
+}

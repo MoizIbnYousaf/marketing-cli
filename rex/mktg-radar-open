@@ -1,0 +1,372 @@
+#!/usr/bin/env node
+'use strict';
+// Allowlist-only opener for Marketing Studio Radar actions in Rex.
+// Opens loopback Studio pages or fixed first-party social links in Terminal Browser.
+// No form submission and no URLs taken from untrusted content.
+
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { homedir, tmpdir } = require('node:os');
+const { join } = require('node:path');
+
+const SOCIAL_ALLOWLIST = Object.freeze({
+  x: 'https://x.com/home',
+  instagram: 'https://www.instagram.com/',
+  youtube: 'https://www.youtube.com/account',
+  linkedin: 'https://www.linkedin.com/feed/',
+});
+
+const STUDIO_PATHS = Object.freeze({
+  studio: '/',
+  review: '/posts',
+  accounts: '/accounts',
+});
+
+const MIRROR_PAGES = Object.freeze({
+  studio: '/',
+  review: '/review',
+  calendar: '/calendar',
+  results: '/results',
+  leads: '/leads',
+  made: '/made',
+  brand: '/brand',
+  accounts: '/accounts',
+});
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const SAFE_ID_RE = /^[A-Za-z0-9_.:-]+$/;
+const BLOCK_ID_RE = /^block:[a-f0-9-]+$/;
+const SESSION_ID_RE = /^session:[a-f0-9-]+$/;
+const AUTH_CHECKPOINT_PREFIXES = [
+  '/login',
+  '/checkpoint',
+  '/uas/login',
+  '/i/flow/login',
+  '/accounts/login',
+  '/signin',
+  '/servicelogin',
+];
+
+function normalizePath(pathname) {
+  if (typeof pathname !== 'string' || !pathname) return '/';
+  const clean = pathname.replace(/\/+$/, '');
+  return clean || '/';
+}
+
+function isAuthCheckpointPath(pathname) {
+  const lower = normalizePath(pathname).toLowerCase();
+  return AUTH_CHECKPOINT_PREFIXES.some((prefix) => lower === prefix || lower.startsWith(`${prefix}/`));
+}
+
+function tabMatchesTarget(tabUrl, targetUrl) {
+  try {
+    const u = new URL(tabUrl);
+    if (u.origin !== targetUrl.origin) return false;
+    if (normalizePath(u.pathname) === normalizePath(targetUrl.pathname)) {
+      // Studio loopback pages stay exact (no query/hash); social pages allow harmless feed query/hash.
+      return targetUrl.protocol === 'https:' || (!u.search && !u.hash);
+    }
+    // Preserve in-progress human login/checkpoint tabs on the same social origin (focus-only).
+    return targetUrl.protocol === 'https:' && isAuthCheckpointPath(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function findReusableTab(tabs, targetUrl) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  // Prefer an exact normalized path match; otherwise preserve an active login/checkpoint tab on the same origin.
+  const exact = list.find((t) => {
+    try {
+      const u = new URL(t.url);
+      if (u.origin !== targetUrl.origin) return false;
+      if (normalizePath(u.pathname) !== normalizePath(targetUrl.pathname)) return false;
+      return targetUrl.protocol === 'https:' || (!u.search && !u.hash);
+    } catch {
+      return false;
+    }
+  });
+  if (exact) return exact;
+  return list.find((t) => tabMatchesTarget(t.url, targetUrl)) || null;
+}
+
+function hasControlOrSpace(value) {
+  if (typeof value !== 'string') return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 32 || code === 127 || code === 92) return true;
+  }
+  return false;
+}
+
+function validatePort(portText) {
+  if (typeof portText !== 'string' || !/^[1-9][0-9]{0,4}$/.test(portText)) return false;
+  const n = Number(portText);
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+function validateStudioUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 2048 || hasControlOrSpace(rawUrl)) {
+    throw new Error('invalid studio URL');
+  }
+  const u = new URL(rawUrl);
+  if (
+    u.protocol !== 'http:' ||
+    !LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) ||
+    u.username ||
+    u.password ||
+    !validatePort(u.port) ||
+    (u.pathname !== '/' && u.pathname !== '') ||
+    u.search ||
+    u.hash
+  ) {
+    throw new Error('non-loopback studio URL');
+  }
+  return u;
+}
+
+function validateOpenerUrl(rawUrl, options = {}) {
+  const allowLocalHttp = Boolean(options.allowLocalHttp);
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl ||
+    rawUrl.length > 16384 ||
+    rawUrl.startsWith('-') ||
+    hasControlOrSpace(rawUrl)
+  ) {
+    throw new Error('invalid opener URL');
+  }
+  const u = new URL(rawUrl);
+  if (u.username || u.password) throw new Error('userinfo not allowed');
+  if (allowLocalHttp && u.protocol === 'http:') {
+    if (
+      !LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) ||
+      !validatePort(u.port) ||
+      !Object.values(STUDIO_PATHS).includes(u.pathname) ||
+      u.search ||
+      u.hash
+    ) {
+      throw new Error('non-allowlisted local URL');
+    }
+    return u;
+  }
+  if (u.protocol === 'https:') {
+    const allowed = Object.values(SOCIAL_ALLOWLIST);
+    if (!allowed.includes(u.href)) throw new Error('non-allowlisted HTTPS URL');
+    return u;
+  }
+  throw new Error('unsupported URL scheme');
+}
+
+function validateSafeToken(value, label) {
+  if (
+    typeof value !== 'string' ||
+    !value ||
+    value.length > 256 ||
+    value.startsWith('-') ||
+    !SAFE_ID_RE.test(value)
+  ) {
+    throw new Error(`invalid ${label}`);
+  }
+  return value;
+}
+
+function validateSocket(socket) {
+  if (typeof socket !== 'string' || !socket.startsWith('unix:///') || socket.length > 1024 || hasControlOrSpace(socket)) {
+    return null;
+  }
+  return socket;
+}
+
+function isExecutableFile(candidate) {
+  if (typeof candidate !== 'string' || !candidate || candidate.startsWith('-')) return false;
+  for (let i = 0; i < candidate.length; i += 1) {
+    const code = candidate.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findExecutable(override, envName, candidates, fallback, envMap = process.env) {
+  for (const candidate of [override, envName ? envMap[envName] : null, ...candidates]) {
+    if (!candidate) continue;
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return fallback;
+}
+
+function buildChildEnv({ home, anchor, session, mode, envMap = process.env }) {
+  const extraPaths = [
+    join(home, '.local/bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+  ];
+  const currentPath = envMap.PATH ? envMap.PATH.split(':') : [];
+  const mergedPath = [...new Set([...extraPaths, ...currentPath])].filter(Boolean).join(':');
+  const env = {
+    HOME: home,
+    USER: envMap.USER || '',
+    LOGNAME: envMap.LOGNAME || envMap.USER || '',
+    XDG_RUNTIME_DIR: envMap.MKTG_REX_RUNTIME || envMap.XDG_RUNTIME_DIR || tmpdir(),
+    PATH: mergedPath,
+    LANG: envMap.LANG || 'C.UTF-8',
+    TERM: envMap.TERM || 'xterm-256color',
+    SHELL: envMap.SHELL || '/bin/sh',
+    REX_BLOCK: anchor || '',
+  };
+  if (mode === 'mirror') {
+    const hostSocket = validateSocket(envMap.MKTG_REX_HOST_SOCKET);
+    if (hostSocket) env.REX_SERVER = hostSocket;
+    env.REX_AUTOSTART = '0';
+  } else if (envMap.REX_SERVER && !hasControlOrSpace(envMap.REX_SERVER)) {
+    env.REX_SERVER = envMap.REX_SERVER;
+  }
+  if (envMap.MKTG_PROJECT_ROOT && !envMap.MKTG_PROJECT_ROOT.includes('\0')) {
+    env.MKTG_PROJECT_ROOT = envMap.MKTG_PROJECT_ROOT;
+  }
+  if (validatePort(envMap.STUDIO_PORT)) env.STUDIO_PORT = envMap.STUDIO_PORT;
+  if (session && SESSION_ID_RE.test(session)) env.REX_SESSION = session;
+  return env;
+}
+
+function resolveUrlFor(action, fetchStudioDashboard) {
+  if (Object.hasOwn(STUDIO_PATHS, action)) {
+    const dashboard = fetchStudioDashboard();
+    const u = validateStudioUrl(dashboard);
+    return validateOpenerUrl(new URL(STUDIO_PATHS[action], u.origin).href, { allowLocalHttp: true });
+  }
+  if (!Object.hasOwn(SOCIAL_ALLOWLIST, action)) throw new Error('unknown action');
+  return validateOpenerUrl(SOCIAL_ALLOWLIST[action], { allowLocalHttp: false });
+}
+
+function runMain(argv = process.argv.slice(2), envMap = process.env) {
+  const home = homedir();
+  const [action, anchor, session, browser, mktgOverride, mode, cmo] = argv;
+  if (!BLOCK_ID_RE.test(anchor || '')) throw new Error('invalid anchor block');
+  if (mode && mode !== 'mirror') throw new Error('invalid mode');
+  if (browser) validateSafeToken(browser, 'browser');
+
+  const mktgBin = findExecutable(
+    mktgOverride,
+    'MKTG_BIN',
+    [
+      join(home, '.local/bin/mktg'),
+      '/opt/homebrew/bin/mktg',
+      '/usr/local/bin/mktg',
+    ],
+    'mktg',
+    envMap,
+  );
+  const tbBin = findExecutable(
+    null,
+    'MKTG_TERMINAL_BROWSER',
+    [
+      join(home, '.local/bin/terminal-browser'),
+      '/opt/homebrew/bin/terminal-browser',
+      '/usr/local/bin/terminal-browser',
+    ],
+    'terminal-browser',
+    envMap,
+  );
+  const env = buildChildEnv({ home, anchor, session, mode, envMap });
+
+  function command(program, args, timeout = 12500) {
+    const r = spawnSync(program, args, {
+      env,
+      timeout,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (r.status !== 0) throw new Error('command failed');
+    return r.stdout;
+  }
+
+  // Inside the compatibility bridge, Rex actions must run on the original
+  // host. The private server owns only the small cell surface.
+  function focusStudio() {
+    if (!Object.hasOwn(MIRROR_PAGES, action) && action !== 'cmo') return false;
+    if (!env.REX_SESSION) throw new Error('Missing session');
+    const rex = findExecutable(null, 'MKTG_REX_HOST_BIN', [], 'rex', envMap);
+    if (action === 'cmo') {
+      if (!BLOCK_ID_RE.test(cmo || '')) throw new Error('Missing agent pane');
+      command(rex, ['--autostart=false', 'api', 'call', 'session.focus_block',
+        JSON.stringify({ session_id: session, block_id: cmo })]);
+    } else {
+      command(rex, ['--autostart=false', 'do', '-s', session, '-b', anchor,
+        'mktg_studio_beside', '--args', JSON.stringify({ project: process.cwd(), page: MIRROR_PAGES[action] }), '--json']);
+    }
+    return true;
+  }
+
+  if (mode === 'mirror' && focusStudio()) return;
+  const allowLocalHttp = Object.hasOwn(STUDIO_PATHS, action);
+  const url = resolveUrlFor(action, () => {
+    const result = JSON.parse(command(mktgBin, ['studio', '--no-open', '--json']));
+    return result?.urls?.dashboard || result?.data?.urls?.dashboard;
+  });
+  validateOpenerUrl(url.href, { allowLocalHttp });
+
+  const all = JSON.parse(command(tbBin, ['ls', '--json'])).browsers || [];
+  const choices = all.filter((b) => b.inCurrentTab && (!browser || b.key === browser));
+  if (choices.length > 1 || (browser && !choices.length)) throw new Error('ambiguous browser');
+  if (!choices.length) {
+    command(tbBin, ['open', url.href, '--split', 'right', '--size', '0.61']);
+    return;
+  }
+  const b = choices[0];
+  const browserKey = validateSafeToken(String(b.key || ''), 'browser key');
+  const tab = findReusableTab(b.tabs, url);
+  if (!tab) {
+    command(tbBin, ['new-tab', '--browser', browserKey, url.href]);
+    return;
+  }
+  const tabId = validateSafeToken(String(tab.id ?? ''), 'tab id');
+  const target = ['action', '--browser', browserKey, '--tab', tabId];
+  try {
+    const active = JSON.parse(
+      command(tbBin, [...target, '--follow', '--', 'eval', 'location.origin+location.pathname']),
+    );
+    if (typeof active !== 'string' || !tabMatchesTarget(active, url)) throw new Error('tab mismatch');
+  } finally {
+    command(tbBin, [...target, 'done']);
+  }
+}
+
+if (require.main === module) {
+  try {
+    runMain();
+  } catch {
+    process.stderr.write('Unable to open the selected Marketing Studio tab.\n');
+    process.exitCode = 1;
+  }
+} else {
+  module.exports = {
+    SOCIAL_ALLOWLIST,
+    STUDIO_PATHS,
+    MIRROR_PAGES,
+    normalizePath,
+    isAuthCheckpointPath,
+    tabMatchesTarget,
+    findReusableTab,
+    validatePort,
+    validateStudioUrl,
+    validateOpenerUrl,
+    validateSafeToken,
+    validateSocket,
+    isExecutableFile,
+    findExecutable,
+    buildChildEnv,
+    resolveUrlFor,
+    runMain,
+  };
+}

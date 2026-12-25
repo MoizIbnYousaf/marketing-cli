@@ -1,0 +1,81 @@
+/// In whose name a version leaves: the line on the card, what the yes covers of it, and the last look
+/// right before the hand-over.
+namespace core.posts
+
+/// The word for one that the person sends, in [[SavedVersion.leaves_as]].
+const YOURS: str = "yours"
+/// The word for one that leaves once an account is there.
+const SIGN_IN: str = "sign-in"
+
+/// The account that was chosen for this post, by its name or its id.
+fn SavedVersion.asked_account(v: SavedVersion) -> Option<str> {
+    if v.options.get_view("account") is .Some(a) && a.as_str() is .Some(name) { .Some(name.clone()) } else { .None }
+}
+
+priv fn way_of(v: SavedVersion) -> core.Way needs { core.Ways } {
+    if is_place(v.platform) { core.Ways.way(v.platform, v.asked_account()) } else { .Unknown }
+}
+
+/// What a yes covers now beside the words: the id of an account, [[YOURS]] or [[SIGN_IN]]. `.None` when
+/// nobody can say, or something else sends it.
+fn SavedVersion.would_leave_as(v: SavedVersion, adapter: Option<str>) -> Option<str> needs { core.Ways } {
+    if adapter != .Some("direct") { return .None }
+    match way_of(v) {
+        .Unknown => .None
+        .ThePersonSends => .Some(YOURS)
+        .OnceConnected => .Some(SIGN_IN)
+        .As { id, .. } => .Some(id.clone())
+    }
+}
+
+/// The name of an account, and whether its sign-in has ended.
+fn account_name(platform: str, id: str) -> Option<(str, bool)> needs { core.Ways } {
+    if core.Ways.way(platform, .Some(id.clone())) is .As { id: now, name, ended } && now == id { return .Some((name.clone(), ended)) }
+    if core.Ways.last_name(id) is .Some(name) { .Some((name, false)) } else { .None }
+}
+
+priv fn sentence(way: Option<str>, platform: str) -> Option<str> needs { core.Ways } {
+    let .Some(as_id) = way else { return .None }
+    if as_id == YOURS { return .Some("You post it yourself") }
+    if as_id == SIGN_IN { return .Some("Goes out once ${called(platform)} is connected") }
+    let .Some((name, ended)) = account_name(platform, as_id) else { return .None }
+    .Some("Goes out as $name${if ended { ", once you sign in again" } else { "" }}")
+}
+
+/// The line on the card. `.None` when it is out, or nothing sends it.
+fn SavedVersion.goes_out(v: SavedVersion) -> Option<str> needs { core.Seal, core.Ways, ground.db.Db } fails { core.Refusal } {
+    let d = v.delivery
+    if d.state == .Sent || v.is_unsure() { return .None }
+    let by = if d.state == .Waiting || d.state == .HandedOver { d.adapter.clone() } else { core.rules.standing(v.platform)?.adapter }
+    let .Some(adapter) = by else { return .None }
+    if is_keeper(adapter) { return .None }
+    if adapter != "direct" { return .Some("Goes out through ${called(adapter)}") }
+    if d.state != .HandedOver {
+        let now = v.would_leave_as(.Some(adapter))
+        return sentence(if now is .Some(_) { now } else { v.leaves_as.clone() }, v.platform)
+    }
+    if d.needs == .Some(.Post) { return sentence(.Some(YOURS), v.platform) }
+    if v.leaves_as is .Some(id) && account_name(v.platform, id) is .Some(_) { return sentence(v.leaves_as, v.platform) }
+    // A yes for "once it is connected" names no account. It goes to the one that comes.
+    sentence(if d.needs == .Some(.Connect) { .Some(SIGN_IN) } else { v.would_leave_as(.Some(adapter)) }, v.platform)
+}
+
+/// The last look before the hand-over: the account for it, or why the yes does not cover how this one
+/// would leave now. It may turn into one the person sends, and "once it is connected" covers whichever
+/// account came.
+fn SavedVersion.last_look(v: SavedVersion) -> Result<core.Account, str> needs { core.Ways } {
+    let way = way_of(v)
+    if way is .ThePersonSends { return .Ok(.ThePersonSends) }
+    if v.leaves_as is .Some(was) && was != YOURS && was != SIGN_IN && core.Ways.way(v.platform, .Some(was.clone())) is .As { id, .. } && id == was {
+        return .Ok(.Id(was.clone()))
+    }
+    if way is .Unknown || v.leaves_as is .None || v.leaves_as == .Some(SIGN_IN) {
+        return .Ok(if way is .As { id, .. } { .Id(id.clone()) } else { .Asked(v.asked_account()) })
+    }
+    let was = v.leaves_as ?? ""
+    let before = if was == YOURS { "You were to post this one yourself" } else {
+        "This was to go out as ${if account_name(v.platform, was) is .Some((name, _)) { name } else { "another account" }}"
+    }
+    let now = sentence(v.would_leave_as(.Some("direct")), v.platform) ?? "Goes out another way"
+    .Err("$before. Now it ${now[0..1].lower()}${now[1..now.len()]}. Is that right?")
+}

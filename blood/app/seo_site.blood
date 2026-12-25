@@ -1,0 +1,193 @@
+/// The other sections of Search: the health of the site, who links to it, the others side by side,
+/// and which site it is.
+namespace studio
+
+const LEVELS: [(str, str); 3] = [("stops", "Fix first"), ("hurts", "Costs you visitors"), ("tidy", "Later")]
+/// A page under a fault.
+pub const PAGE_LINE: f32 = 32.6
+
+pub fn site_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let about: Vec<Bit> = [quiet(look, now.about())]
+    let again: Side = if now.checking is .Some(_) { .Nothing } else { .Do { act: s.check_site(if now.health is .Some(_) { "Check again" } else { "Check your site" }, false) } }
+    let Option.Some(health) = now.health else {
+        top_with(mut v, look, about, "Not checked yet", [quiet(look, "Studio reads your pages the way Google does and says what is wrong with each. It is free.")], again, room)
+        seo_goes_on(s, mut v, now, room)
+        return
+    }
+    let n = health.faults.len()
+    top_with(mut v, look, about, if n == 0 { "Nothing is wrong" } else { "${many(n, "thing")} to fix" }, [quiet(look, health.said(s.clock))], again, room)
+    seo_goes_on(s, mut v, now, room)
+    part(mut v, look, "faults", "", [], .Nothing, room) { mut v =>
+        for (id, name) in LEVELS {
+            let here = [i for i in 0..n if health.faults[i].level == id]
+            if here.is_empty() { continue }
+            in_column(mut v, id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                level(mut v, look, "level", name, 16.0, id == "stops")
+                up_to_many(s, mut v, "faults-$id", here.len()) { mut v, i => a_fault(s, mut v, now, health.faults[here[i]], room) }
+            }
+        }
+    }
+}
+
+/// "112 of 120 pages had no problems on 21 December. 3 fixed and 1 new since 14 December."
+priv fn Health.said(h: Health, clock: Clock) -> str {
+    let out = "${much(h.fine)} of ${of_many(h.read, "page", "pages")} had no problems on ${clock.said_day(h.at)}."
+    if h.before is .Some(before) { out.push(" ${much(before.fixed)} fixed and ${much(before.fresh)} new since ${clock.said_day(before.at)}.") }
+    if h.closed > 0.0 { out.push(" ${of_many(h.closed, "page", "pages")} closed to search engines, so not read.") }
+    if h.stopped is .Some(why) { out.push(" It ended early: ${ended(why)}") }
+    out
+}
+
+priv fn a_fault(s: Studio, mut v: ui.View<Msg>, now: Seo, fault: Fault, room: f32) {
+    let look = s.look
+    let state = now.in_plan.lookup("fault/${fault.id}")
+    fold(s, mut v, "fault-${fault.id}", fault.what, if state is .Some(is) { state_says(is) } else { many(fault.pages.len(), "page") }, room) { mut v =>
+        paragraph(mut v, "why", fault.why, look.ink)
+        flow(mut v, "fix", [Bit { text: "The fix. ", ink: look.ink, face: STRONG }, Bit { text: fault.fix.clone(), ink: look.ink }], room, 14.0, LINE)
+        if fault.pages.len() > 0 {
+            rows_apart(s, mut v, "pages-${fault.id}", fault.pages.len(), 5, PAGE_LINE, 10.0) { mut v, i =>
+                let one = fault.pages[i]
+                let more = fitted(mut v, one.more ?? "", room * 0.6, TEXT, 13.0)
+                in_column(mut v, "page-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(PAGE_LINE - 1.0), gap: 16.0, align: .Center }) { mut v =>
+                        away(mut v, "name", path_of(one.address), one.address, room - 16.0 - v.measure_text(more, ui.Font.sized(13.0, TEXT)), TEXT, 14.0, look.ink)
+                        v.space()
+                        if !more.is_empty() { words(mut v, "more", more, TEXT, 13.0, look.ink_3) }
+                    }
+                    line(mut v, "under", look)
+                }
+            }
+        }
+        plan_it(s, mut v, plan_text(fix_fault(fault.what), "seo"), state, false)
+    }
+}
+
+pub fn links_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let (name, note) = if now.links is .Some(links) { ("${of_many(links.sites, "site", "sites")} ${if links.sites == 1.0 { "links" } else { "link" }} to you", links.said(now.links_before, s.clock)) }
+        else { ("Who links to you", "Google trusts a site more when others link to it.") }
+    let look_up = Act { key: "look", name: while_busy(s.is_seo(.CheckLinks), if now.links is .Some(_) { "Look again" } else { "Look it up" }), msg: .Seo { what: .CheckLinks } }
+    top_with(mut v, look, [quiet(look, now.about())], name, [quiet(look, note)], .Buy { price: now.prices.links.clone(), act: look_up }, room)
+    seo_goes_on(s, mut v, now, room)
+    let Option.Some(links) = now.links else { return }
+    if links.rows.len() == 0 { return }
+    part(mut v, look, "from", "", [], .Nothing, room) { mut v =>
+        many_rows(s, mut v, "seo-links", links.rows.len(), 10, TWO_LINES) { mut v, i =>
+            let one = links.rows[i]
+            let counts = match one.follow { .None => "", .Some(does) => if does { "Counts" } else { "Does not count" } }
+            row(mut v, look, "link-$i") { mut v =>
+                let aside = if counts.is_empty() { 0.0 } else { row_gap(v) + v.measure_text(counts, ui.Font.sized(13.0, TEXT)) }
+                named_away(mut v, look, LeadsTo { name: host(one.from), to: one.from.clone() }, LeadsTo { name: "${if one.words is .Some(said) && !said.is_empty() { "\"$said\" " } else { "" }}to ${path_of(one.to)}" }, room - aside)
+                if !counts.is_empty() { words(mut v, "counts", counts, TEXT, 13.0, look.ink_3) }
+            }
+        }
+    }
+}
+
+/// "With 1,204 links, 21 December. 3 more than on 14 November."
+priv fn LinksIn.said(l: LinksIn, before: Option<LinksBefore>, clock: Clock) -> str {
+    let out = "With ${of_many(l.links, "link", "links")}, ${clock.said_day(l.at)}."
+    if before is .Some(then) {
+        let more = l.sites - then.sites
+        out.push(" ${if more == 0.0 { "As many as" } else { "${much(std.f64.abs(more))} ${if more > 0.0 { "more" } else { "fewer" }} than" }} on ${clock.said_day(then.at)}.")
+    }
+    if l.broken is .Some(n) && n > 0.0 { out.push(" ${of_many(n, "link", "links")} no longer ${if n == 1.0 { "works: point it" } else { "work: point them" }} to a page that does.") }
+    out
+}
+
+pub fn others_part(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    let note = if now.sides is .Some(sides) { "Estimates from ${sides.source}, ${s.clock.said_day(sides.at)}." } else { "Add sites in the same business, and see who is found for more." }
+    let side: Side = if now.others.len() == 0 { .Nothing } else { .Buy { price: now.prices.others.clone(), act: Act { key: "compare", name: while_busy(s.is_seo(.CheckOthers), "Compare"), msg: .Seo { what: .CheckOthers } } } }
+    top_with(mut v, look, [quiet(look, now.about())], "Side by side", [quiet(look, note)], side, room)
+    seo_goes_on(s, mut v, now, room)
+    part(mut v, look, "beside", "", [], .Nothing, room) { mut v =>
+        if now.others.len() > 0 {
+            if now.sides is .Some(sides) { compared(s, mut v, now, sides, room) } else {
+                many_rows(s, mut v, "seo-others", now.others.len(), FIRST, ROW) { mut v, i =>
+                    row(mut v, look, now.others[i]) { mut v =>
+                        named(mut v, look, now.others[i], "", room - 32.0 - row_gap(v))
+                        more_button(mut v, look, "beside", now.others[i])
+                    }
+                }
+            }
+        }
+        line_to_send(s, mut v, Typing { what: BESIDE_FIELD, hint: "Such as other.com" }, "Add", false)
+    }
+}
+
+/// What is known of a site, or that nothing is.
+priv fn Sides.row(sides: Sides, site: str) -> SideRow { if sides.rows.find_index({ r => r.site == site }) is .Some(at) { sides.rows[at].clone() } else { SideRow { site: site.clone(), found: .None, visits: .None, links: .None } } }
+
+/// The person's own site first, then the others, each with what a source guesses.
+priv fn compared(s: Studio, mut v: ui.View<Msg>, now: Seo, sides: Sides, room: f32) {
+    let look = s.look
+    let mine = host(now.site ?? "")
+    let all: Vec<SideRow> = [sides.row(mine)]
+    // More than a person compares would not be read.
+    for i in 0..std.num.min(now.others.len(), MANY) { all.push(sides.row(now.others[i])) }
+    let known = [[r.found.map({ move n => much(n) }), r.visits.map({ move n => much(n) }), r.links.map({ move n => much(n) })] for r in all]
+    let is_small = v.vp().w <= SMALL
+    let gap: f32 = if is_small { 10.0 } else { 16.0 }
+    // Each column is as wide as its widest words, and what is left goes to all of them. In a small
+    // window it goes to the names, and a column of numbers is no wider than its widest word.
+    let wide: Vec<f32> = [v.measure_text("Site", ui.Font.sized(13.0, TEXT))]
+    for r in all { wide[0] = std.f32.max(wide[0], v.measure_text(if r.site == mine { "You" } else { r.site }, ui.Font.sized(14.0, TEXT))) }
+    for n in 0..HEADS.len() {
+        let most = widest(mut v, HEADS[n], is_small, TEXT, 13.0)
+        for i in 0..all.len() { most = std.f32.max(most, widest(mut v, known[i][n] ?? "Not known", is_small, if i == 0 { STRONG } else { TEXT }, 14.0)) }
+        wide.push(gap + std.f32.ceil(most))
+    }
+    let (left, numbers) = (room - 32.0, wide[1] + wide[2] + wide[3])
+    if is_small || wide[0] + numbers > left { wide[0] = std.f32.max(left - numbers, 60.0) }
+        else { let share = left / (wide[0] + numbers); for one in mut wide { one = one * share } }
+    in_column(mut v, "table", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        in_row(mut v, "heads", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
+            in_row(mut v, "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => words(mut v, "is", "Site", TEXT, 13.0, look.ink_3) }
+            for n in 0..HEADS.len() { cell(mut v, HEADS[n], HEADS[n], wide[n + 1], gap, TEXT, 13.0, look.ink_3) }
+        }
+        line(mut v, "under", look)
+        for i in 0..all.len() {
+            let face = if i == 0 { STRONG } else { TEXT }
+            in_row(mut v, "site-$i", ui.Box { w: .Fill, h: .Hug, min_h: LINE + 18.0, align: .Center }) { mut v =>
+                in_row(mut v, "site", ui.Box { w: .Fixed(wide[0]), h: .Hug }) { mut v => cut(mut v, "is", if i == 0 { "You" } else { all[i].site }, wide[0], face, 14.0, look.ink) }
+                for n in 0..HEADS.len() { cell(mut v, HEADS[n], known[i][n] ?? "Not known", wide[n + 1], gap, face, 14.0, if known[i][n] is .Some(_) { look.ink } else { look.ink_3 }) }
+                if i > 0 { more_button(mut v, look, "beside", all[i].site) }
+            }
+            line(mut v, "under-$i", look)
+        }
+    }
+}
+/// The words, or the widest of them.
+priv fn widest(mut v: ui.View<Msg>, text: str, is_word: bool, face: u8, pt: f32) -> f32 {
+    if !is_word { return v.measure_text(text, ui.Font.sized(pt, face)) }
+    let most: f32 = 0.0
+    for word in text.split(" ") { most = std.f32.max(most, v.measure_text(word, ui.Font.sized(pt, face))) }
+    most
+}
+/// Words at the right of a column, on as many lines as they need.
+priv fn cell(mut v: ui.View<Msg>, key: str, text: str, wide: f32, gap: f32, face: u8, pt: f32, ink: ui.Color) {
+    let lines = said_lines(text, [], wide - gap + 0.5, .None) { t, _ => v.measure_text(t, ui.Font.sized(pt, face)) }
+    in_column(mut v, key, ui.Box { w: .Fixed(wide), h: .Hug, align: .End, pad: ui.Insets.xy(0.0, if lines.len() > 1 { 9.0 } else { 0.0 }) }) { mut v =>
+        for i in 0..lines.len() { in_row(mut v, "line-$i", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => for one in lines[i] { words(mut v, "is", one.text, face, pt, ink) } } }
+    }
+}
+const HEADS: [str; 3] = ["Searches", "Visits a month", "Sites that link"]
+/// A row with nothing but a name.
+const ROW: f32 = 52.0
+
+pub fn seo_setup(s: Studio, mut v: ui.View<Msg>, now: Seo, room: f32) {
+    let look = s.look
+    top_with(mut v, look, [], "Setup", [], .Nothing, room)
+    seo_goes_on(s, mut v, now, room)
+    part(mut v, look, "site", "Your site", [], .Nothing, room) { mut v => line_to_send(s, mut v, Typing { what: SITE_FIELD, hint: "example.com", now: host(now.site ?? "") }, "Change", false) }
+    part(mut v, look, "country", "Where people search from", [quiet(look, "Google shows other results in each country.")], .Nothing, room) { mut v =>
+        let widest: f32 = 0.0
+        for code in now.countries { widest = std.f32.max(widest, v.measure_text(country_name(code), ui.Font.sized(14.0, TEXT))) }
+        select(mut v, look, "Country", country_name(now.country), "country", widest)
+    }
+    let places = if now.searches.len() == 0 { "" } else if now.prices.places.can { " Looking up your places costs money each time. ${ended(now.prices.places.say)}" } else { " Your places wait for a source." }
+    part(mut v, look, "weekly", "Look again each week", [quiet(look, "While Studio is open. Your site is read for free.$places")], .Turn { name: "Look again each week", is_on: now.weekly, msg: .Seo { what: .Weekly { is_on: !now.weekly } } }, room) { _ => }
+    part(mut v, look, "sources", "Sources", [quiet(look, "Where the numbers come from, and what they may cost in a month. "), link_to(look, "Open Sources", "/sources")], .Nothing, room) { _ => }
+}

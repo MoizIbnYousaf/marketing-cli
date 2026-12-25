@@ -1,0 +1,197 @@
+/// One picture as a small page. Every word is escaped, nothing is fetched, and the page may run no script. It is measured
+/// from outside (core/page/measure.js), which makes the words smaller until they fit.
+namespace core.picture
+
+/// How wide and how high.
+pub fn size(shape: str) -> (u64, u64) { match shape { "square" => (1080, 1080), "wide" => (1200, 675), _ => (1080, 1350) } }
+
+priv fn esc(s: str) -> str { s.replace("&", "&#38;").replace("<", "&#60;").replace(">", "&#62;").replace("\"", "&#34;").replace("'", "&#39;") }
+/// Typed quotes become set ones. A mark after a number stays: 6'2" is a length.
+priv fn set(s: str) -> str {
+    let double = ground.rx.of(r#"(^|[\s([*])"([^"]+)""#, "g").replace_all(s, { f => "${f.text(s, 1)}\u{201c}${f.text(s, 2)}\u{201d}" })
+    let opened = ground.rx.of("(^|[\\s([*\u{201c}])'(?=\\S)", "g").replace_all(double, { f => "${f.text(double, 1)}\u{2018}" })
+    esc(ground.rx.of(r"(?<!\d)'|'(?=\p{L})", "gu").replace_all(opened, { _ => "\u{2019}" }))
+}
+priv fn said(s: str) -> str { let text = set(s); ground.rx.of(r"\*([^*]+)\*", "g").replace_all(text, { f => "<em>${f.text(text, 1)}</em>" }) }
+
+@derive(std.Copy)
+struct Box { top: f64, right: f64, bottom: f64, left: f64 }
+/// `foot`: how far from the top and the sides the name stands. `on_fill`: it stands on the filled part.
+struct Plan { drawing: str, text: Box, foot: Box, on_fill: bool }
+
+priv fn n(x: f64) -> str { ground.js.float_text(x) }
+priv fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+priv fn rect(x: f64, y: f64, width: f64, height: f64, fill: str) -> str { "<rect x=\"${n(x)}\" y=\"${n(y)}\" width=\"${n(width)}\" height=\"${n(height)}\" fill=\"$fill\"/>" }
+priv fn pick<T>(first: bool, move a: T, move b: T) -> T { if first { a } else { b } }
+
+/// The sizes of one shape: its sides, its margin and how high its foot is.
+@derive(std.Copy)
+struct Sheet { w: f64, h: f64, pad: f64, foot: f64, wide: bool, tall: bool }
+priv fn sheet(shape: str) -> Sheet {
+    let ((w, h), wide) = (size(shape), shape == "wide")
+    Sheet { w: w.to_f64(), h: h.to_f64(), pad: pick(wide, 64.0, 84.0), foot: pick(wide, 56.0, 64.0), wide, tall: shape == "tall" }
+}
+
+/// `quiet`: the words need the room, so the motif stays small.
+priv fn Look.plan(l: Look, c: Paints, s: Sheet, quiet: bool) -> Plan {
+    let base = Plan {
+        drawing: "", text: Box { top: s.pad, right: s.pad, bottom: s.pad + s.foot + pick(s.wide, 48.0, 52.0), left: s.pad }
+        foot: Box { top: s.h - s.pad - s.foot, right: s.pad, bottom: s.pad, left: s.pad }, on_fill: false
+    }
+    match l.motif { "rules" => rules(base, c, s), "blocks" => blocks(base, c, s, quiet), "grid" => grid(base, c, s, quiet, l.name), _ => arcs(base, c, s, quiet) }
+}
+
+priv fn rules(base: Plan, c: Paints, s: Sheet) -> Plan {
+    let y = s.h - s.pad - s.foot - pick(s.wide, 24.0, 36.0)
+    let drawing = "${rect(s.pad, s.pad, pick(s.wide, 84.0, 108.0), 12.0, c.pop)}${rect(s.pad, s.pad + 12.0, s.w - s.pad * 2.0, 2.0, c.ink)}${rect(s.pad, y, s.w - s.pad * 2.0, 2.0, c.line)}"
+    Plan { drawing, text: Box { top: s.pad + pick(s.wide, 38.0, 52.0), bottom: s.h - y + pick(s.wide, 20.0, 32.0), ..base.text }, ..base.clone() }
+}
+
+priv fn blocks(base: Plan, c: Paints, s: Sheet, quiet: bool) -> Plan {
+    if s.wide && !quiet {
+        let x = round(s.w * 0.74)
+        let unit = round((s.w - x) / 2.0)
+        let right = s.w - x + 48.0
+        let drawing = "${rect(x, 0.0, s.w - x, s.h, c.fill)}${rect(x, s.h - unit, unit, unit, c.second)}${rect(x + unit, s.h - unit * 2.0, s.w - x - unit, unit, c.on_fill)}"
+        return Plan { drawing, text: Box { right, ..base.text }, foot: Box { right, ..base.foot }, ..base.clone() }
+    }
+    let band = if quiet { s.pad + s.foot + pick(s.wide, 4.0, 28.0) } else { round(s.h * pick(s.tall, 0.25, 0.24)) }
+    let unit = round(band / 2.0)
+    let steps = if quiet { "" } else { "${rect(s.w - unit, s.h - band, unit, unit, c.second)}${rect(s.w - unit * 2.0, s.h - unit, unit, unit, c.on_fill)}" }
+    Plan {
+        drawing: "${rect(0.0, s.h - band, s.w, band, c.fill)}$steps", text: Box { bottom: band + pick(s.wide, 28.0, 48.0), ..base.text }
+        foot: Box { top: s.h - round((band + s.foot) / 2.0), right: if quiet { s.pad } else { unit * 2.0 + 40.0 }, bottom: 0.0, left: s.pad }, on_fill: true
+    }
+}
+
+/// The same app always gets the same pattern: it comes from the name.
+@derive(Copy)
+struct Dice { seed: u64 }
+/// The first of the one or two pieces of 16 bits that a letter is made of.
+priv fn first_half(c: u64) -> u64 { if c < 0x10000 { c } else { 0xd800 + ((c - 0x10000) >> 10) } }
+priv fn dice(name: str) -> Dice {
+    let seed: u64 = 7
+    for c in name.chars() { seed = (seed * 31 + first_half(c.to_u64())) & 0xffffffff }
+    Dice { seed }
+}
+priv fn Dice.next(mut d: Dice) -> f64 { d.seed = (d.seed * 1_664_525 + 1_013_904_223) & 0xffffffff; d.seed.to_f64() / 4_294_967_296.0 }
+
+priv fn grid(base: Plan, c: Paints, s: Sheet, quiet: bool, name: str) -> Plan {
+    // Divides both sides evenly, so cells end exactly at the edge.
+    let unit = pick(s.wide, 37.5, 54.0)
+    let (across, down) = (round(s.w / unit), round(s.h / unit))
+    let lines = ""
+    for i in 1..across.to_u64() { lines.push(rect(i.to_f64() * unit, 0.0, 1.0, s.h, c.line)) }
+    for i in 1..down.to_u64() { lines.push(rect(0.0, i.to_f64() * unit, s.w, 1.0, c.line)) }
+    let d = dice(name)
+    let (cols, rows): (f64, f64) = if quiet { (5.0, 2.0) } else if s.wide { (7.0, 9.0) } else { (8.0, 5.0) }
+    let (ox, oy) = (across - cols, if quiet { 0.0 } else { down - rows })
+    let cells = ""
+    for row in 0..rows.to_u64() { for col in 0..cols.to_u64() {
+        let (x, y) = (col.to_f64(), row.to_f64())
+        let near = if quiet { (x + rows - y) / (cols + rows - 1.0) } else { (x + y + 2.0) / (cols + rows) }
+        if d.next() < (if quiet { std.f64.pow(near, 1.6) } else { near * near * 1.05 }) {
+            cells.push(rect((ox + x) * unit, (oy + y) * unit, unit + 1.0, unit + 1.0, if d.next() < 0.24 { c.second } else { c.fill }))
+        }
+    } }
+    let beside = s.w - ox * unit + 24.0
+    let text = if quiet { Box { top: s.pad + unit * 2.0, ..base.text } } else if s.wide { Box { right: beside, ..base.text } } else { Box { bottom: std.f64.max(base.text.bottom, s.h - oy * unit + 20.0), ..base.text } }
+    Plan { drawing: "<g opacity=\".42\">$lines</g>$cells", text, foot: Box { right: if quiet { s.pad } else { beside }, ..base.foot }, ..base.clone() }
+}
+
+priv fn arcs(base: Plan, c: Paints, s: Sheet, quiet: bool) -> Plan {
+    let r = round(std.f64.min(s.w, s.h) * (if quiet { 0.17 } else { pick(s.wide, 0.72, 0.42) }))
+    let cy = if quiet { 0.0 } else { s.h }
+    let drawing = ""
+    for (radius, fill) in [(r, c.fill.clone()), (round(r * 0.7), c.second.clone()), (round(r * 0.4), c.ground.clone())] { drawing.push("<circle cx=\"${n(s.w)}\" cy=\"${n(cy)}\" r=\"${n(radius)}\" fill=\"$fill\"/>") }
+    let text = if quiet { Box { top: s.pad + pick(s.wide, 0.0, 20.0), ..base.text } } else if s.wide { Box { right: r + 20.0, ..base.text } } else { Box { bottom: r + 24.0, ..base.text } }
+    Plan { drawing, text, foot: Box { right: if quiet { s.pad } else { r + 28.0 }, ..base.foot }, ..base.clone() }
+}
+
+priv fn Face.css(f: Face) -> str { if f.family is .Some(own) { "\"$own\", ${f.letters.stack()}" } else { f.letters.stack() } }
+
+/// The weight of the headings, one that their own file really has.
+priv fn Look.weight(l: Look) -> str {
+    let own = [f.weight.clone() for f in l.fonts if l.headings.family is .Some(h) && std.text.ascii_lower_str(f.family) == std.text.ascii_lower_str(h)]
+    let want: u64 = l.headings.letters.pick<u64>(540, 680, 560, 720)
+    let heaviest: u64 = 0
+    for w in own {
+        let ends = w.split(" ")
+        if ends.len() == 2 { return "${std.num.min(std.num.max(want, ground.text.count(ends[0]) ?? 0), ground.text.count(ends[1]) ?? want)}" }
+        heaviest = std.num.max(heaviest, ground.text.count(w) ?? 0)
+    }
+    if heaviest > 0 { "$heaviest" } else { l.headings.letters.pick("500", "700", "600", "700").clone() }
+}
+
+priv fn is_dark_ground(c: Paints) -> bool { let g = core.colour.rgb(c.ground); c.ink != "#161616" && g.r + g.g + g.b < 300.0 / 255.0 }
+
+/// `image`: a picture of the app, as an address that holds all of it.
+fn page(l: Look, o: Order, shape: str, image: Option<str>) -> str {
+    let (s, c) = (sheet(shape), l.paints(o.ground))
+    let wide = s.wide
+    let p = l.plan(c, s, o.layout is "steps" | "compare" | "picture")
+    let share = match o.layout { "statement" => pick(wide, 0.082, 0.122), "fact" => pick(wide, 0.044, 0.066), "steps" => pick(wide, 0.06, 0.1), _ => pick(wide, 0.052, 0.082) }
+    let big = n(round(s.w * share))
+    let (room_w, room_h) = (s.w - p.text.left - p.text.right, s.h - p.text.top - p.text.bottom)
+    let tight = l.headings.letters.pick("-0.018em", "-0.035em", "-0.045em", "-0.02em")
+    let (heavy, head) = (l.weight(), l.headings.css())
+    let is_wordmark = l.logo is .Some(g) && g.wordmark
+    let mark = if l.logo is .None { 0.0 } else { round(s.foot * pick(is_wordmark, 0.82, 1.0)) }
+    let faces = std.text.join(["@font-face{font-family:\"${f.family}\";font-weight:${f.weight};src:url(${f.url})}" for f in l.fonts], "\n")
+    let shot = if wide { "max(${n(round(room_h * 0.72))}px,min(${n(round(room_w * 0.58))}px,calc(${n(room_h)}px * var(--ratio))))" } else { "min(${n(round(room_w * 0.46))}px,calc(${n(room_h)}px * var(--ratio)))" }
+    let css = """
+$faces
+*{box-sizing:border-box;margin:0;padding:0}
+html{--s:1;--f:1;-webkit-font-smoothing:antialiased;font-synthesis:none;text-rendering:geometricPrecision}
+body{position:relative;width:${n(s.w)}px;height:${n(s.h)}px;overflow:hidden;background:${c.ground};color:${c.ink};font:400 34px/1.38 ${l.body.css()}}
+.drawing{position:absolute;inset:0}
+.body{position:absolute;top:${n(p.text.top)}px;right:${n(p.text.right)}px;bottom:${n(p.text.bottom)}px;left:${n(p.text.left)}px;display:flex;flex-direction:column}
+.kicker{font-size:max(30px,calc(${pick(wide, "32", "38")}px * var(--s)));line-height:1.25;color:${c.soft};margin-bottom:calc(${pick(wide, "18", "28")}px * var(--s));font-weight:500;flex:none}
+h1{font:$heavy calc(${big}px * var(--s))/${pick(l.headings.letters == .Serif, "1.06", "1.03")} $head;letter-spacing:$tight;text-wrap:balance;flex:none}
+h1 em{font-style:normal;color:${c.pop}}
+.more{font-size:max(31px,calc(${pick(wide, "34", "42")}px * var(--s)));line-height:1.36;color:${c.soft};margin-top:calc(${pick(wide, "20", "34")}px * var(--s));max-width:26em;text-wrap:pretty;flex:none}
+.steps{list-style:none;margin-top:auto;flex:none}
+.steps li{display:grid;grid-template-columns:${pick(wide, "78", "104")}px 1fr;align-items:baseline;border-top:2px solid ${c.line};padding:calc(${pick(wide, "15", "28")}px * var(--s)) 0;font-size:max(31px,calc(${pick(wide, "36", "46")}px * var(--s)));line-height:1.26}
+.steps b{font:$heavy 1.12em/1 $head;color:${c.pop};letter-spacing:$tight}
+.pair{display:grid;grid-template-${pick(s.tall, "rows", "columns")}:1fr 1fr;gap:${pick(wide, "20", "24")}px;flex:1;min-height:0;margin-top:calc(${pick(wide, "26", "40")}px * var(--s))}
+.pair div{min-width:0;min-height:0;padding:${pick(wide, "24px 28px", "36px 38px")};border:2px solid ${c.line};border-radius:${match l.motif { "arcs" => "32", "blocks" => "4", _ => "0" }}px;font-size:max(31px,calc(${pick(wide, "38", "52")}px * var(--s)));line-height:1.26}
+.pair .now{background:${c.fill};border-color:${c.fill};color:${c.on_fill}}
+.pair b{display:block;font:$heavy .82em/1.2 $head;margin-bottom:.7em;color:${c.soft}}
+.pair .now b{color:inherit}
+.figure{font:$heavy calc(${n(round(s.w * pick(wide, 0.2, 0.3)))}px * var(--s))/.92 $head;letter-spacing:-0.045em;color:${c.pop};margin:auto 0 calc(${pick(wide, "18", "34")}px * var(--s));white-space:nowrap;flex:none}
+.shot{display:block;object-fit:cover;object-position:top;border-radius:${pick(l.motif == "arcs", "28", "14")}px;border:2px solid ${c.line};background:#fff;box-shadow:0 24px 60px rgba(0,0,0,${pick(is_dark_ground(c), ".4", ".14")})}
+.below .shot{width:100%;min-height:${n(round(room_h * 0.42))}px;flex:0 1 calc(${n(room_w)}px / var(--ratio));margin-top:calc(44px * var(--s))}
+.beside{--shot:$shot;padding-right:calc(var(--shot) + ${pick(wide, "56", "48")}px);justify-content:center}
+.beside .shot{position:absolute;right:0;top:50%;transform:translateY(-50%);width:var(--shot);height:min(100%,calc(var(--shot) / var(--ratio)))}
+.middle{margin:auto 0}
+.foot{position:absolute;top:${n(p.foot.top)}px;left:${n(p.foot.left)}px;right:${n(p.foot.right)}px;height:${n(s.foot)}px;display:flex;align-items:center;gap:${pick(wide, "16", "20")}px;color:${if p.on_fill { c.on_fill.clone() } else { c.ink.clone() }};font-size:calc(${pick(wide, "30", "34")}px * var(--f));line-height:1.1;white-space:nowrap}
+.foot b{font:$heavy calc(${pick(wide, "34", "40")}px * var(--f))/1.1 $head;letter-spacing:${pick(l.headings.letters == .Sans, "-0.02em", "0")}}
+.foot span{margin-left:auto;color:${if p.on_fill { c.on_fill.clone() } else { c.soft.clone() }}}
+.mark{height:${n(mark)}px;width:auto;display:block;flex:none}
+.plate{height:${n(round(mark * 1.24))}px;background:${l.paper};padding:${n(round(mark * 0.17))}px ${n(round(mark * pick(is_wordmark, 0.3, 0.17)))}px;border-radius:${n(round(mark * 0.2))}px;outline:2px solid ${c.line}}
+"""
+    let headline = "<h1 data-t>${said(o.text)}</h1>"
+    let more = if o.more is .Some(m) { "<p class=\"more\" data-t>${said(m)}</p>" } else { "" }
+    let steps = ""
+    for i in 0..o.steps.len() { steps.push("<li><b>${i + 1}</b><span data-t>${set(o.steps[i])}</span></li>") }
+    let middle = match o.layout {
+        "steps" => "$headline<ol class=\"steps\">$steps</ol>"
+        "compare" => "$headline<div class=\"pair\">${panel(o.left, "then")}${panel(o.right, "now")}</div>"
+        "fact" => "<p class=\"figure\" data-t>${set(o.figure ?? "")}</p>$headline$more"
+        "picture" => "$headline$more<img class=\"shot\" src=\"${image ?? ""}\" alt=\"\">"
+        _ => "$headline$more"
+    }
+    let kicker = if o.kicker is .Some(k) { "<p class=\"kicker\" data-t>${set(k)}</p>" } else { "" }
+    let logo = if l.logo is .Some(g) { "<img class=\"mark\" src=\"${g.url}\" alt=\"\"${if g.wordmark { " data-word=\"1\"" } else { "" }}>" } else { "" }
+    let name = if is_wordmark { "" } else { "<b data-foot>${esc(l.name)}</b>" }
+    let address = if l.address is .Some(a) && ground.text.units(a) <= 32 { "<span data-foot data-address>${esc(a)}</span>" } else { "" }
+    let (w, h) = (n(s.w), n(s.h))
+    """
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:;font-src data:"><style>$css</style></head><body>
+<svg class="drawing" width="$w" height="$h" viewBox="0 0 $w $h" aria-hidden="true">${p.drawing}</svg>
+<main class="body">$kicker$middle</main>
+<footer class="foot" data-name="${esc(l.name)}" data-ground="${if p.on_fill { c.fill.clone() } else { c.ground.clone() }}">$logo$name$address</footer>
+</body></html>
+"""
+}
+priv fn panel(side: Option<Side>, name: str) -> str { if side is .Some(s) { "<div class=\"$name\" data-t data-box><b data-t>${set(s.label)}</b><p data-t>${set(s.text)}</p></div>" } else { "" } }

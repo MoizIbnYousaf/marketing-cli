@@ -1,0 +1,240 @@
+/// The one voice a brand speaks with, and texts spoken in it. It is kept in `brand/spoken-voice.json`, so a voice is
+/// picked once and every recording uses it.
+namespace core.voice
+
+pub const FILE: str = "brand/spoken-voice.json"
+/// The one limit: using more characters than this in one go needs the person's yes.
+pub const ASK_ABOVE: f64 = 5_000.0
+/// The model a brand starts with. ElevenLabs calls it its best one (docs, 22 December 2026).
+pub const USUAL_MODEL: str = "eleven_v4"
+/// A model may take 100,000 characters at once, but that answer is 100 MB and no connection waits for it.
+const LONGEST_PART: u64 = 10_000
+
+/// Ours, ElevenLabs' name for it, and the range it takes.
+pub const SETTINGS: [(str, str, f64, f64); 4] = [("speed", "speed", 0.7, 1.2), ("stability", "stability", 0.0, 1.0), ("similarity", "similarity_boost", 0.0, 1.0), ("style", "style", 0.0, 1.0)]
+
+/// Only what the person chose. ElevenLabs decides the rest.
+@derive(std.Copy, std.Json)
+pub struct Settings {
+    @std.Json(omit_empty) pub speed: Option<f64>
+    @std.Json(omit_empty) pub stability: Option<f64>
+    @std.Json(omit_empty) pub similarity: Option<f64>
+    @std.Json(omit_empty) pub style: Option<f64>
+}
+@derive(std.Json)
+pub struct Brand { pub id: str, pub name: str, pub model: str, pub settings: Settings }
+
+pub fn settings(said: |str| -> Option<str> from { said }) -> Settings fails { core.Refusal } {
+    let all: Vec<Option<f64>> = []
+    for (name, _, min, max) in SETTINGS {
+        let n: Option<f64> = .None
+        if said(name) is .Some(text) {
+            n = ground.text.number(ground.text.trim(text))
+            if !(n is .Some(x) && x >= min && x <= max) { fail core.invalid("The $name must be a number from ${ground.js.float_text(min)} to ${ground.js.float_text(max)}, not ${std.json.encode(text.clone())}.", []) }
+        }
+        all.push(n)
+    }
+    Settings { speed: all[0], stability: all[1], similarity: all[2], style: all[3] }
+}
+/// Under ElevenLabs' names, or under ours.
+priv fn Settings.chosen(s: Settings, ours: bool) -> Vec<(str, f64)> {
+    let all = [s.speed, s.stability, s.similarity, s.style]
+    let out: Vec<(str, f64)> = []
+    for i in 0..4 { if all[i] is .Some(n) { out.push((if ours { SETTINGS[i].0.clone() } else { SETTINGS[i].1.clone() }, n)) } }
+    out
+}
+/// "Calm Sarah, eleven_v4, speed 1.1"
+pub fn Brand.words(b: Brand) -> str {
+    let out = "${b.name}, ${b.model}"
+    for (name, n) in b.settings.chosen(true) { out.push(", $name ${ground.js.float_text(n)}") }
+    out
+}
+
+/// `.None` when the brand has no voice yet.
+pub fn of(root: str) -> Option<Brand> needs { std.sys.Fs } fails { core.Refusal } {
+    let path = ground.inside.path(root, FILE) catch { ground.inside.Outside { why } => fail core.invalid("$FILE: $why", []) }
+    let .Some(text) = (ground.files.read(path) catch { std.sys.IoError { .. } => fail damaged() }) else { return .None }
+    let v = ground.js.or_null(text)
+    let settings = settings({ name => core.calls.field(v, ["settings", name.clone()]) }) catch { core.Refusal { .. } => fail damaged() }
+    let b = Brand { id: core.calls.field(v, ["id"]) ?? "", name: core.calls.field(v, ["name"]) ?? "", model: core.calls.field(v, ["model"]) ?? "", settings }
+    if b.id == "" || b.name == "" || b.model == "" { fail damaged() }
+    .Some(b)
+}
+priv fn damaged() -> core.Refusal { core.Refusal { code: "BRAND_VOICE_UNREADABLE", exit: 1, message: "$FILE cannot be read as a voice.", fixes: ["Choose the voice again: mktg voice use <voice id> --confirm"] } }
+
+pub fn Brand.save(b: Brand, root: str) needs { std.sys.Fs } fails { core.Refusal } { core.project.write_json(root, FILE, ground.js.compact(ground.js.of(b.clone())))? }
+
+/// The model, once it is sure that it can speak with these settings.
+pub fn model_for(model: str, settings: Settings, all: [core.elevenlabs.Model]) -> core.elevenlabs.Model fails { core.Refusal } {
+    for m in all {
+        if m.id != model { continue }
+        if settings.style is .Some(_) && !m.has_style { fail core.invalid("$model has no style setting. Leave out --style, or choose another model.", []) }
+        // ElevenLabs lists no such field for speed. Its page on v4 says so in words.
+        if settings.speed is .Some(_) && model.starts_with("eleven_v4") {
+            fail core.invalid("$model has no speed setting. Leave out --speed, or choose another model.", ["mktg voice use <voice id> --model eleven_multilingual_v2 --speed 1.1"])
+        }
+        return m.clone()
+    }
+    fail core.invalid("This account cannot speak with the model ${std.json.encode(model.clone())}.", ["Models: ${std.text.join([m.id.clone() for m in all], ", ")}"])
+}
+
+// --- What it takes
+
+/// The parts of the text, each as long as fits, cut between sentences. Together they are the text.
+pub fn parts_of(text: str, longest: u64) -> Vec<str> needs { ground.cmem.CMemory, ground.text.Icu } {
+    let (out, part): (Vec<str>, str) = ([], "")
+    let most = std.num.max(longest, 2)
+    for sentence in ground.text.sentences(text) {
+        if part != "" && ground.text.units(part) + ground.text.units(sentence) > most { out.push(part.clone()); part = "" }
+        part.push(sentence)
+        // One sentence that is too long by itself is cut after a word.
+        while ground.text.units(part) > most {
+            let head = ground.text.first_units(part, most)
+            let space = head.rfind(" ") ?? 0
+            let cut = if space > 0 { space + 1 } else { head.len() }
+            out.push(part[0..cut].clone())
+            part = part[cut..part.len()].clone()
+        }
+    }
+    if part != "" { out.push(part) }
+    out
+}
+
+/// `characters`: in the text. `uses`: characters of the month that it is expected to use, since a model can charge more
+/// or less than one for one. `paid`: how many of the parts an earlier run paid for and left here.
+pub struct Plan { pub brand: Brand, pub parts: Vec<str>, pub characters: u64, pub uses: f64, pub account: core.elevenlabs.Account, pub paid: u64, priv kept: str }
+
+pub bundle Makes = { core.elevenlabs.Reach, ground.cmem.CMemory, ground.files.Turns }
+
+pub fn planned(root: str, brand: Brand, text: str) -> Plan needs { Makes } fails { core.Refusal } {
+    let account = core.elevenlabs.account()?
+    let model = model_for(brand.model, brand.settings, core.elevenlabs.models()?)?
+    let parts = parts_of(text, std.num.min(model.longest, LONGEST_PART))
+    let kept = kept_at(root, brand, parts)
+    let (characters, rest, paid): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..parts.len() {
+        let n: u64 = 0
+        for _ in parts[i].chars() { n += 1 }
+        characters += n
+        if note(kept, i) is .Some(_) { paid += 1 } else { rest += n }
+    }
+    Plan { brand: brand.clone(), parts, characters, uses: std.f64.ceil(rest.to_f64() * model.rate), account, paid, kept }
+}
+
+// --- What is paid for
+
+/// What one request brought, beside its audio. It is written last: without it the part was never paid for.
+@derive(std.Json)
+struct Note { captions: Vec<core.captions.Segment>, request: Option<str>, at: i64 }
+
+/// Every part stays on this computer until the whole is in its place, so a run that stopped halfway is taken up again
+/// and nothing is paid for twice. The name follows from the voice, its settings and every word.
+priv fn kept_at(root: str, brand: Brand, parts: [str]) -> str needs { ground.hash.CommonCrypto, std.sys.Env } {
+    let all: Vec<str> = [root.clone(), std.json.encode(brand)]
+    for p in parts { all.push(p.clone()) }
+    std.path.join(std.sys.temp_dir(), "mktg-voice-${ground.hash.sha256(std.bytes.of_str(std.json.encode(all)))[0..32]}")
+}
+priv fn note(kept: str, i: u64) -> Option<Note> needs { std.sys.Fs } { ground.js.decoded<Note>(core.disk.text_or_none("$kept/$i.json") ?? return .None) }
+
+/// Nobody else on this computer reads it. Only the owner of a folder can close it, so one that somebody else put there
+/// is refused.
+priv fn is_ours(folder: str) -> bool needs { std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.lstat(folder)?.kind is .Dir) { return false }
+        let fd = std.sys.Fs.open(folder, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0o700)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+// --- Making it
+
+@derive(std.Copy)
+pub struct Made { pub seconds: f64, pub used: Option<f64> }
+
+/// Stage directions and markup are not spoken, so they are not in the captions.
+priv fn spoken_only(timings: [core.captions.Segment]) -> Vec<core.captions.Segment> {
+    let out: Vec<core.captions.Segment> = []
+    let i: u64 = 0
+    while i < timings.len() {
+        let end = match timings[i].text { "[" => "]", "<" => ">", _ => "" }
+        let to = i
+        if end != "" { to += 1; while to < timings.len() && timings[to].text != end { to += 1 } }
+        if to > i && to < timings.len() { i = to + 1 } else { out.push(timings[i].clone()); i += 1 }
+    }
+    out
+}
+
+/// Asks for every part that is not paid for yet, and puts one MP3 in its place, with its captions where `srt` says.
+pub fn Plan.made(p: Plan, mp3: str, srt: Option<str>) -> Made needs { Makes } fails { core.Refusal } {
+    let folder = std.path.parent(mp3) ?? "."
+    // Before anything is spent: a folder that cannot be made is known now.
+    try { ground.files.make_folder(folder, 0o777)?; ground.files.make_folder(p.kept, 0o700)? } catch { std.sys.IoError { kind, path } => fail core.io(path, core.disk.why(kind)) }
+    if !is_ours(p.kept) { fail core.io(p.kept, "somebody else made this folder. Remove it, and run this again") }
+    let turn = core.turns.hold("${p.kept}/all", 0) catch { _ => fail core.conflict("Another run is having this spoken right now.", "Wait for it. It writes the file") }
+    let made = try p.put_together(folder, mp3, srt)
+    // What nobody paid for needs no folder either.
+    if made.is_ok() || note(p.kept, 0) is .None { std.sys.Fs.remove_tree(p.kept) ?? () }
+    turn.release()
+    made?
+}
+
+priv fn Plan.put_together(p: Plan, folder: str, mp3: str, srt: Option<str>) -> Made needs { Makes } fails { core.Refusal } {
+    let captions: Vec<core.captions.Segment> = []
+    let requests: Vec<str> = []
+    let (seconds, used): (f64, Option<f64>) = (0.0, .Some(0.0))
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    for i in 0..p.parts.len() {
+        let one = if note(p.kept, i) is .Some(n) { n } else {
+            // Each part names the three before it, so the voice carries on. Eleven v3 does not take them.
+            let before = if p.brand.model == "eleven_v3" { [] } else { requests[std.u64.saturating_sub(requests.len(), 3)..].to_vec() }
+            let (n, cost) = p.asked(i, before) catch { r => fail if i == 0 { r.clone() } else { halfway(r, i, p.parts.len()) } }
+            used = if used is .Some(u) && cost is .Some(c) { .Some(u + c) } else { .None }
+            n
+        }
+        // ElevenLabs knows a request for two hours.
+        if one.request is .Some(id) && now - one.at < 7_000 { requests.push(id.clone()) }
+        for c in one.captions { captions.push(.{ start: seconds + c.start, end: seconds + c.end, text: c.text.clone() }) }
+        seconds += core.elevenlabs.seconds_of(core.disk.size("${p.kept}/$i.mp3") ?? 0)
+    }
+    try {
+        ground.files.folder_for(folder, ".mktg-voice-", { work =>
+            let ready: Vec<(str, str)> = [("$work/mp3", mp3.clone())]
+            joined(["${p.kept}/$i.mp3" for i in 0..p.parts.len()], ready[0].0)?
+            if srt is .Some(to) { ready.push(("$work/srt", to.clone())); ground.files.write_whole("$work/srt", core.captions.srt(captions))? }
+            ground.files.move_in(ready)?
+        })?
+    } catch { std.sys.IoError { kind, path } => fail core.io(path, "${core.disk.why(kind)}. ElevenLabs has charged for the audio. It is kept on this computer: run the same again and it costs nothing") }
+    Made { seconds: std.f64.round(seconds * 10.0) / 10.0, used }
+}
+
+priv fn halfway(r: core.Refusal, i: u64, all: u64) -> core.Refusal {
+    let out = r.clone()
+    out.message = "${ground.text.without_end(r.message, ".")}. This was part ${i + 1} of $all. ElevenLabs charged for the parts before it, and no file was written. They are kept on this computer: run the same again and only the rest is paid for."
+    out
+}
+
+/// One request, and what it brought is on the disk before this returns.
+priv fn Plan.asked(p: Plan, i: u64, before: Vec<str>) -> (Note, Option<f64>) needs { Makes } fails { core.Refusal } {
+    let s = core.elevenlabs.speak(p.brand.id, p.brand.model, p.brand.settings.chosen(false), p.parts[i], before)?
+    let n = Note { captions: core.captions.of(spoken_only(s.timings)), request: s.request.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }
+    try { std.sys.Fs.write_atomic("${p.kept}/$i.mp3", s.audio)?; std.sys.Fs.write_atomic("${p.kept}/$i.json", std.bytes.of_str(std.json.encode(n)))? } catch {
+        std.sys.IoError { kind, path } => fail core.io(path, "${core.disk.why(kind)}. ElevenLabs has charged for this part")
+    }
+    (n, s.used)
+}
+
+/// One file from many, piece by piece.
+priv fn joined(files: Vec<str>, to: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.AtomicFile.create(to, 0o666)?
+    let done = try {
+        for f in files {
+            let from = ground.files.open(f)? ?? fail std.sys.IoError { kind: .NotFound, path: f.clone() }
+            defer from.close()
+            from.between(0, from.there.len, { piece => out.write_all(piece)? })?
+        }
+    }
+    if done.is_err() { out.abort() } else { out.commit_durable(.Stable)? }
+    done?
+}

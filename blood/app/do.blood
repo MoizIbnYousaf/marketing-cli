@@ -1,0 +1,53 @@
+/// What saves something or costs money: a button that waits for its answer, and one that takes a
+/// second press because what it does is gone afterwards.
+namespace studio
+
+/// A second press on something that is on its way does nothing.
+pub fn Studio.do_once(mut s: Studio, what: Decision) {
+    s.sure = .None
+    if s.is_on_its_way(what) { return }
+    if what is .Brand { what: one } { s.decide_brand(one) } else { s.decide(what.clone(), .None) }
+}
+
+/// What a button is called now, and what it does.
+priv fn Studio.act_for(s: Studio, name: str, what: Decision) -> (str, Msg) { (while_busy(s.is_on_its_way(what), name), .Decide { what: what.clone() }) }
+
+pub fn do_button(s: Studio, mut v: ui.View<Msg>, key: str, name: str, is_go: bool, what: Decision) { button(mut v, s.look, s.do_act(key, name, is_go, what)) }
+
+pub fn Studio.do_act(s: Studio, key: str, name: str, is_go: bool, what: Decision) -> Act {
+    let (now, msg) = s.act_for(name, what)
+    Act { key: key.clone(), name: now, msg, is_go }
+}
+
+pub fn do_link(s: Studio, mut v: ui.View<Msg>, key: str, name: str, what: Decision) {
+    let (now, msg) = s.act_for(name, what)
+    link_of(mut v, key, now, TEXT, 13.0, s.look.ink_2, msg)
+}
+
+/// Whether they were asked if they are sure about this.
+pub fn Studio.is_sure(s: Studio, key: str) -> bool { if s.sure is .Some(sure) { sure == key } else { false } }
+
+/// The first press asks whether they are sure, in the words of `yes`. Any other press forgets that.
+pub fn Studio.asks_first(s: Studio, key: str, name: str, yes: str, what: Decision) -> (str, Msg) {
+    if s.is_sure(key) { s.act_for(yes, what) } else if s.is_on_its_way(what) { s.act_for(name, what) } else { (name.clone(), .Sure { what: key.clone() }) }
+}
+
+pub fn sure_button(s: Studio, mut v: ui.View<Msg>, key: str, name: str, yes: str, what: Decision) {
+    let (now, msg) = s.asks_first(key, name, yes, what)
+    button(mut v, s.look, Act { key: key.clone(), name: now, msg })
+}
+
+/// So little cannot be seen, and the hand and the keyboard still find it.
+const UNSEEN: f32 = 0.0001
+
+/// A link that asks first. Not shown, it comes into sight as soon as somebody is at it.
+pub fn sure_link(s: Studio, mut v: ui.View<Msg>, key: str, name: str, yes: str, is_shown: bool, what: Decision) {
+    let (now, msg) = s.asks_first(key, name, yes, what)
+    let ink = s.look.ink_2
+    let seen = v.style(ui.Style { opacity: if is_shown || s.is_sure(key) { 1.0 } else { UNSEEN }, hover_opacity: .Some(1.0) })
+    v.stack(key, ui.Box { style: seen, w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(msg)
+        words(mut v, "name", now, TEXT, 13.0, ink)
+        v.col("under", ui.Box { w: .Fill, h: .Fixed(16.0), justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(ink) }), w: .Fill, h: .Fixed(1.0) }) }
+    }
+}

@@ -1,0 +1,108 @@
+/// Which flags a command takes. Any other is refused, so a typing error such as `--dryrun` never runs
+/// the real thing.
+namespace mktg.flags
+
+const SHARED: [str; 11] = ["--json", "--pretty", "--format", "--dry-run", "--fields", "--cwd", "--input", "--help", "-h", "--version", "-v"]
+
+pub fn shared() -> str {
+    let all: Vec<str> = []
+    for s in SHARED { all.push(s.clone()) }
+    std.text.join(all, ", ")
+}
+
+pub struct Trouble { pub unknown: Vec<str> = [], pub misused: Vec<str> = [], pub hints: Vec<str> = [] }
+
+struct Declared { name: str, value: bool, bare: bool, description: str }
+
+/// Flags before any command that nobody knows.
+pub fn unknown_at_the_start(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in args { if a.starts_with("-") && !SHARED.any({ s => s == name_of(a) }) { out.push(a.clone()) } }
+    out
+}
+
+pub fn check(command: std.json.Value, args: [str]) -> Trouble {
+    let t = Trouble {}
+    if core.shape.yes(command, "passthroughFlags") { return t }
+    let declared = declared(command, args)
+    let known: Vec<str> = []
+    for s in SHARED { known.push(s.clone()) }
+    for d in declared { known.push(d.name.clone()) }
+    for i in 0..args.len() {
+        let arg = args[i]
+        if arg == "--" { break }
+        if !arg.starts_with("--") {
+            // `-5` and a bare `-` are values.
+            if arg.len() > 1 && arg.byte(0) == '-' && is_letter(arg.byte(1)) && !["-h", "-v", "-y"].any({ s => s == arg }) { t.unknown.push(arg.clone()) }
+            continue
+        }
+        let name = name_of(arg)
+        if !known.contains(name) {
+            t.unknown.push(name.clone())
+            if closest(name, known) is .Some(k) { t.hints.push("Did you mean $k?") }
+            continue
+        }
+        let takes: Option<Declared> = (declared.find { d => d.name == name && d.value })
+        match takes {
+            .Some(d) => {
+                let nothing = arg == "$name=" || (arg == name && (i + 1 == args.len() || known.contains(args[i + 1])))
+                if nothing && !declared.any({ o => o.name == name && o.bare }) {
+                    t.misused.push("$name needs a value")
+                    let first = declared.find { o => o.name == name }
+                    t.hints.push("$name: ${if first is .Some(f) { f.description } else { d.description }}")
+                }
+            }
+            .None => if arg != name { t.misused.push("$name is a switch and takes no value") }
+        }
+    }
+    t
+}
+
+/// Its own flags and those of the subcommand that is named, or of all of them when none is.
+priv fn declared(command: std.json.Value, args: [str]) -> Vec<Declared> {
+    let from: Vec<std.json.Value> = [command.clone()]
+    let subs = core.shape.list(command, "subcommands")
+    let named: Option<std.json.Value> = if args.len() > 0 { mktg.inside.subcommand(command, args[0]) } else { .None }
+    match named { .Some(s) => from.push(s), .None => for s in subs { from.push(s.clone()) } }
+    let out: Vec<Declared> = []
+    for one in from {
+        for f in core.shape.list(one, "flags") {
+            let name = core.shape.said(f, "name")
+            out.push(Declared {
+                name: if name.starts_with("--") { name } else { "--$name" }, value: core.shape.said(f, "type") != "boolean"
+                bare: core.shape.yes(f, "bare"), description: core.shape.said(f, "description")
+            })
+        }
+    }
+    out
+}
+
+priv fn name_of(arg: str) -> str { if ground.text.place(arg, "=") is .Some(eq) { arg[0..eq].clone() } else { arg.clone() } }
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn closest(name: str, known: Vec<str>) -> Option<str> {
+    let best: u64 = 4
+    let found: Option<str> = .None
+    for k in known {
+        if !k.starts_with("--") { continue }
+        let d = distance(name, k)
+        if d < best { best = d; found = .Some(k.clone()) }
+    }
+    found
+}
+
+/// How many letters to change, add or take away.
+fn distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0..b.len() + 1 { row.push(j) }
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            row[j + 1] = std.num.min(std.num.min(above + 1, row[j] + 1), corner + if a.byte(i) == b.byte(j) { 0 } else { 1 })
+            corner = above
+        }
+    }
+    row[b.len()]
+}

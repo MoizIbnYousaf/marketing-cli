@@ -1,0 +1,314 @@
+/// The words of an answer without the marks of markdown, and where a followed brand is named in them.
+/// The same as `plainText` and `spellings` in `src/core/aeo/text.ts`, which count the places.
+namespace studio
+
+priv fn is_space(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || c == 0xA0 || c == 0x2028 || c == 0x2029 || c == 0xFEFF || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0x1680 }
+
+/// For each byte of a text, where the next "]" stands, the next ")", and what ends an address.
+/// Looked up once, so that an answer of a hundred thousand brackets takes no longer than any other.
+priv struct Ahead { close: Vec<u64>, end: Vec<u64>, stop: Vec<u64>, words: Vec<u64> }
+
+/// `words` is where the words of a link end that go on from there: at a "]" that belongs to no "[" behind it.
+priv fn look_ahead(text: str) -> Ahead {
+    let n = text.len()
+    // Two more places than bytes, so that nobody has to ask first whether something is left.
+    let none = [n for _ in 0..n + 3]
+    let far = Ahead { close: none.clone(), end: none.clone(), stop: none.clone(), words: none }
+    for back in 0..n {
+        let i = n - 1 - back
+        let b = text.byte(i)
+        far.close[i] = if b == ']' { i } else { far.close[i + 1] }
+        far.end[i] = if b == ')' { i } else { far.end[i + 1] }
+        far.stop[i] = if b == ')' || std.text.is_ascii_space(b) { i } else { far.stop[i + 1] }
+        far.words[i] = if b == ']' { i } else if b == '[' { far.words[std.num.min(far.close[i + 1] + 1, n)] } else { far.words[i + 1] }
+    }
+    far
+}
+
+/// What the mark at `at` belongs to, if it is a link: its words, its address, and where it ends.
+priv struct LinkAt { words: str, url: str, end: u64 }
+
+/// "[words](https://…)". The words can hold one more pair of brackets.
+priv fn link_at(text: str, far: Ahead, at: u64) -> Option<LinkAt> {
+    let end = far.words[at + 1]
+    let from = end + 2
+    if from >= text.len() || text.byte(end + 1) != '(' { return .None }
+    let rest = text[from..text.len()]
+    let scheme: u64 = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { return .None }
+    let to = far.stop[from]
+    let close = far.end[to]
+    if to == from + scheme || close == text.len() { return .None }
+    .Some(LinkAt { words: text[at + 1..end].clone(), url: text[from..to].clone(), end: close + 1 })
+}
+
+priv fn without_pictures(text: str) -> str {
+    if !text.contains("![") || !text.contains("](") { return text.clone() }
+    let far = look_ahead(text)
+    let n = text.len()
+    let out = ""
+    let (from, at) = (0u64, 0u64)
+    while at < n {
+        // "![words](address)", which is no word at all.
+        let end = if text.byte(at) == '!' && at + 1 < n && text.byte(at + 1) == '[' { far.close[at + 2] } else { n }
+        let to = if end + 1 < n && text.byte(end + 1) == '(' { far.stop[end + 2] } else { n }
+        if to < n && text.byte(to) == ')' { out.push(text[from..at]); from = to + 1; at = to + 1 } else { at += 1 }
+    }
+    out.push(text[from..n])
+    out
+}
+
+/// Where the letter that ends at `to` begins.
+priv fn letter_before(text: str, to: u64) -> u64 {
+    let at = to - 1
+    while at > 0 && text.byte(at) & 0xC0 == 0x80 { at -= 1 }
+    at
+}
+
+/// Whether the words between these places belong to a sentence or begin a point of a list. The mark of a source does neither.
+/// `from` is the first word of the line, or behind `to` when there is none.
+priv fn is_in_sentence(text: str, from: u64, to: u64) -> bool {
+    let end = to
+    let last: std.text.Char = 32
+    while end > from {
+        let at = letter_before(text, end)
+        last = std.text.decode_char(text, at).c
+        if !is_space(last) { break }
+        end = at
+    }
+    if end <= from { return false }
+    if last == 44 || std.text.is_alphanumeric(last) { return true }
+    if end == from + 1 && (last == '-' || last == '*' || last == '+') { return true }
+    // "3." and "3\)"
+    if last != '.' && last != ')' { return false }
+    let digits = end - 1
+    if digits > from && text.byte(digits - 1) == '\\' { digits -= 1 }
+    let at = digits
+    while at > from && std.text.is_ascii_digit(text.byte(at - 1)) { at -= 1 }
+    at == from && digits > from
+}
+
+priv fn ends_trimmed(line: str) -> str {
+    let (end, at) = (0u64, 0u64)
+    for c in line.chars() {
+        at += std.text.from_scalar(c).len()
+        if !is_space(c) { end = at }
+    }
+    line[0..end].clone()
+}
+
+/// A number is the mark of a source, and so is the name of its site outside a sentence.
+priv fn is_mark(said: str, url: str, in_sentence: bool) -> bool {
+    let bare = if said.starts_with("[") { said[1..said.len()].clone() } else { said.clone() }
+    if bare.ends_with("]") { bare = bare[0..bare.len() - 1].clone() }
+    let label = std.text.lower(trimmed(bare))
+    if !label.is_empty() && std.bytes.of_str(label).all({ b => std.text.is_ascii_digit(b) }) { return true }
+    !in_sentence && host_of(label) == host_of(url)
+}
+
+priv fn bare_of(address: str) -> str {
+    let said = std.text.lower(trimmed(address))
+    let scheme: u64 = 0
+    while scheme < said.len() && (std.text.is_ascii_alnum(said.byte(scheme)) || said.byte(scheme) == '+' || said.byte(scheme) == '.' || said.byte(scheme) == '-') { scheme += 1 }
+    if scheme > 0 && !std.text.is_ascii_digit(said.byte(0)) && std.text.is_ascii_alnum(said.byte(0)) && said[scheme..said.len()].starts_with("://") { said = said[scheme + 3..said.len()].clone() }
+    let first = said.splitn("/", 2)[0].clone()
+    if (try first.find("@")).ok() is .Some(at) { said = said[at + 1..said.len()].clone() }
+    said
+}
+/// The site of an address, without what stands before and after it.
+priv fn host_of(address: str) -> str {
+    let said = bare_of(address)
+    let end: u64 = 0
+    while end < said.len() && !(said.byte(end) == '/' || said.byte(end) == '?' || said.byte(end) == '#' || said.byte(end) == ':') { end += 1 }
+    let name = said[0..end].clone()
+    if name.starts_with("www.") { name = name[4..name.len()].clone() }
+    if name.ends_with(".") { name[0..name.len() - 1].clone() } else { name }
+}
+
+/// Many people have a part of these, and the path says whose it is.
+const SHARED: [str; 10] = ["github.com", "gitlab.com", "npmjs.com", "huggingface.co", "instagram.com", "facebook.com", "linkedin.com", "tiktok.com", "youtube.com", "etsy.com"]
+priv fn home_of(address: str) -> str {
+    let host = host_of(address)
+    if !SHARED.any({ s => s == host }) { return host }
+    let parts = bare_of(address).splitn("?", 2)[0].splitn("#", 2)[0].split("/")
+    let out: Vec<str> = [host.clone()]
+    for i in 1..parts.len() { if !parts[i].is_empty() { out.push(parts[i].clone()) } }
+    std.text.join(out, "/")
+}
+
+/// Every way a brand is written. One called acme.com is written "Acme" too.
+pub fn BrandName.spellings(b: BrandName) -> Vec<str> {
+    let site = home_of(b.domain)
+    let all: Vec<str> = [b.name.clone()]
+    for one in b.aliases { all.push(one.clone()) }
+    all.push(site.clone())
+    if b.name.contains(".") && !site.contains("/") && host_of(b.name) == site { all.push(site.splitn(".", 2)[0].clone()) }
+    [trimmed(one) for one in all if units(trimmed(one)) > 1]
+}
+
+/// Without the room at both ends, as a browser trims it.
+pub fn trimmed(text: str) -> str { ends_trimmed(text[room_to(text, 0)..text.len()].clone()) }
+
+pub fn plain_text(markdown: str) -> str {
+    let text = without_pictures(markdown)
+    if !text.contains("](") { return in_words(text) }
+    let far = look_ahead(text)
+    let said = ""
+    // The first word of the line, once somebody has asked for it.
+    let word: Option<u64> = .None
+    let (from, at, line_from) = (0u64, 0u64, 0u64)
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '\n' { line_from = at + 1; word = .None }
+        if b == '[' && link_at(text, far, at) is .Some(link) {
+            said.push(text[from..at])
+            let first = word ?? room_to(text, line_from)
+            word = .Some(first)
+            if !is_mark(link.words, link.url, is_in_sentence(text, first, at)) { said.push(link.words) }
+            for i in at..link.end { if text.byte(i) == '\n' { line_from = i + 1; word = .None } }
+            from = link.end
+            at = link.end
+        } else { at += 1 }
+    }
+    said.push(text[from..text.len()])
+    in_words(said)
+}
+
+/// The passes after the links, in the order of today's Studio.
+priv fn in_words(said: str) -> str { few_ends(without_escapes(without_points(without_heads(without_pairs(said))))) }
+
+/// Without "**", "__" and "`". What is left after one goes is looked at no more.
+priv fn without_pairs(text: str) -> str {
+    let out = ""
+    let (from, at) = (0u64, 0u64)
+    while at < text.len() {
+        let b = text.byte(at)
+        let long: u64 = if b == '`' { 1 } else if (b == '*' || b == '_') && at + 1 < text.len() && text.byte(at + 1) == b { 2 } else { 0 }
+        if long > 0 { out.push(text[from..at]); from = at + long }
+        at += std.num.max(long, 1)
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Where the room that begins at `at` ends. The ends of lines are room too.
+priv fn room_to(text: str, at: u64) -> u64 {
+    let to = at
+    while to < text.len() {
+        let next = std.text.decode_char(text, to)
+        if !is_space(next.c) { break }
+        to += next.len
+    }
+    to
+}
+priv fn begins_line(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let b = text.byte(at - 1)
+    // U+2028 and U+2029 end a line too.
+    b == '\n' || b == '\r' || (at >= 3 && text.byte(at - 3) == 0xE2 && text.byte(at - 2) == 0x80 && (b == 0xA8 || b == 0xA9))
+}
+
+/// Without the "## " a line begins with, and the room behind it.
+priv fn without_heads(text: str) -> str {
+    if !text.contains("#") { return text.clone() }
+    let out = ""
+    let (from, at) = (0u64, 0u64)
+    while at < text.len() {
+        if text.byte(at) == '#' && begins_line(text, at) {
+            let to = at
+            while to < text.len() && text.byte(to) == '#' && to < at + 6 { to += 1 }
+            let end = room_to(text, to)
+            if end > to { out.push(text[from..at]); from = end; at = end; continue }
+        }
+        at += 1
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Without the "- " a line begins with. The room before it stays.
+priv fn without_points(text: str) -> str {
+    let out = ""
+    let (from, at) = (0u64, 0u64)
+    while at < text.len() {
+        if begins_line(text, at) {
+            let mark = room_to(text, at)
+            if mark < text.len() && (text.byte(mark) == '*' || text.byte(mark) == '+' || text.byte(mark) == '-') {
+                let end = room_to(text, mark + 1)
+                if end > mark + 1 { out.push(text[from..mark]); from = end; at = end; continue }
+            }
+            // From within this room it is the same place again.
+            if mark > at { at = mark; continue }
+        }
+        at += 1
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// What a "\" holds back is said, without the "\".
+priv fn without_escapes(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let out = ""
+    let (from, i) = (0u64, 0u64)
+    while i + 1 < text.len() {
+        if text.byte(i) == '\\' && "\\`*_{}[]()#+-.!|>~".contains(std.text.from_scalar(text.byte(i + 1).to_u32())) { out.push(text[from..i]); from = i + 1; i += 2 } else { i += 1 }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Three ends of lines or more, with room between them, are two.
+priv fn few_ends(text: str) -> str {
+    let out = ""
+    let (from, at) = (0u64, 0u64)
+    while at < text.len() {
+        let (n, end, to) = (0u64, at, at)
+        while to < text.len() && (text.byte(to) == ' ' || text.byte(to) == '\t' || text.byte(to) == '\n') {
+            if text.byte(to) == '\n' { n += 1; end = to + 1 }
+            to += 1
+        }
+        if n >= 3 { out.push(text[from..at]); out.push("\n\n"); from = end }
+        at = std.num.max(to, at + 1)
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Where a brand is named: from one byte to another, and whether it is the person's own.
+@derive(Copy)
+pub struct Named { from: u64, to: u64, is_mine: bool }
+
+/// The first place each followed brand is named. The first of `brands` is the person's.
+pub fn named_in(text: str, names: Vec<Name>, brands: Vec<BrandName>) -> Vec<Named> {
+    let sorted = [Name { name: n.name.clone(), at: n.at } for n in names if n.at >= 0.0]
+    sorted.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    let out: Vec<Named> = []
+    let (byte, unit) = (0u64, 0.0f64)
+    for seen in sorted {
+        while byte < text.len() && unit < seen.at {
+            let next = std.text.decode_char(text, byte)
+            unit += if next.c > 0xFFFF { 2.0 } else { 1.0 }
+            byte += next.len
+        }
+        if unit != seen.at { continue }
+        let end = byte
+        for b in brands {
+            if b.name != seen.name { continue }
+            for way in b.spellings() { let to = letters_on(text, byte, units(way)); if to > end && std.text.lower(text[byte..to].clone()) == std.text.lower(way) { end = to } }
+        }
+        let is_free = if out.len() > 0 { byte >= out[out.len() - 1].to } else { true }
+        if end > byte && is_free { out.push(Named { from: byte, to: end, is_mine: brands.len() > 0 && seen.name == brands[0].name }) }
+    }
+    out
+}
+
+/// The byte so many letters of a browser after `from`.
+priv fn letters_on(text: str, from: u64, n: u64) -> u64 {
+    let (byte, left) = (from, n)
+    while byte < text.len() && left > 0 {
+        let next = std.text.decode_char(text, byte)
+        left = std.u64.saturating_sub(left, if next.c > 0xFFFF { 2 } else { 1 })
+        byte += next.len
+    }
+    byte
+}

@@ -4,6 +4,8 @@ Use this for sales-assisted demo requests. Capture discovery and buying intent s
 
 ## Ask on the demo form
 
+**Trigger:** "how did people hear about us"
+
 Use one open-text field: **"How did you first hear about us?"** Avoid a dropdown of your channel names: a buyer may remember a person, a specific post, or a podcast you would otherwise miss. Keep the field short and do not require an essay.
 
 Choose whether it is required deliberately:

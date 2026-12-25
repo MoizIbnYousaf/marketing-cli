@@ -1,0 +1,73 @@
+namespace ground.door
+
+fn said(r: Option<Request>) -> str { if r is .Some(q) { "${q.method} ${q.target} ${q.host}" } else { "nothing" } }
+
+test "a request is its first line and its one host" {
+    assert said(request_of("GET /signed-in?code=a HTTP/1.1\r\nHost: 127.0.0.1:4910\r\nAccept: */*")) == "GET /signed-in?code=a 127.0.0.1:4910"
+    assert said(request_of("POST / HTTP/1.0\r\nhOsT:  localhost  ")) == "POST / localhost"
+    // Two hosts are none: nobody knows which one the browser meant.
+    assert said(request_of("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: evil.example")) == "GET / "
+    assert said(request_of("GET / HTTP/1.1")) == "GET / "
+    for odd in ["", "GET", "GET /", "GET / HTTP/2", " / HTTP/1.1", "GET  HTTP/1.1", "GET / HTTP/1.1\r\nno colon", "\u{16}\u{3}\u{1}\u{2}"] { assert said(request_of(odd)) == "nothing" }
+}
+
+bundle Out = { Opening, std.os.Libc }
+
+/// One side of a call, by its number, so that a test may drop it. -1: nobody was there.
+fn caller(port: u16, text: str) -> i32 needs { Out } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2, nsec: 0 })) catch { std.sys.IoError { .. } => return -1 }
+    let sent = try std.sys.Net.send(fd, text)
+    let raw = std.os.into_raw(move fd)
+    assert sent is .Ok(_)
+    raw
+}
+fn answer_of(raw: i32) -> str needs { Out } {
+    let fd = std.os.from_raw(raw)
+    let got = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut got, 4_096) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    std.sys.Net.close_quiet(move fd)
+    std.text.from_utf8_lossy(got.view_of())
+}
+/// Three turns, and what was asked in them.
+fn asked_in(mut d: Door, status: u16) -> Vec<str> needs { Out } {
+    let asked: Vec<str> = []
+    for _ in 0..3 { d.turn(100, { r => asked.push(r.target.clone()); Page { status, html: "for ${r.target}" } }) }
+    asked
+}
+
+test "a caller that says nothing holds nobody up, and one in pieces is heard" {
+    provide { std.os.Libc, std.sys.Host } {
+        let .Some(d) = move open(0) else { assert false; return }
+        let port = d.port()
+        let silent = caller(port, "")
+        let slow = caller(port, "GET /slow HT")
+        let quick = caller(port, "GET /quick HTTP/1.1\r\nHost: here\r\n\r\n")
+        assert asked_in(mut d, 200) == ["/quick"].to_vec()
+        let first = answer_of(quick)
+        assert first.starts_with("HTTP/1.1 200 OK\r\n") && first.ends_with("\r\n\r\nfor /quick") && first.contains("default-src 'none'")
+        let fd = std.os.from_raw(slow)
+        let rest = try std.sys.Net.send(fd, "TP/1.1\r\n\r\n")
+        let _ = std.os.into_raw(move fd)
+        assert rest is .Ok(_)
+        assert asked_in(mut d, 404) == ["/slow"].to_vec()
+        assert answer_of(slow).starts_with("HTTP/1.1 404 Not Found\r\n")
+        // Nobody else gets the port while it is open, and it is free the moment after.
+        assert !(is_free(port))
+        d.close()
+        assert answer_of(silent) == ""
+        assert is_free(port)
+    }
+}
+
+test "what is no request, is too long or leaves is let go" {
+    provide { std.os.Libc, std.sys.Host } {
+        let .Some(d) = move open(0) else { assert false; return }
+        let odd = caller(d.port(), "\u{16}\u{3}\u{1}\r\n\r\n")
+        let long = caller(d.port(), "GET /${"a".repeat(17_000)}")
+        std.sys.Net.close_quiet(std.os.from_raw(caller(d.port(), "GET / HTTP/1.1\r\n")))
+        assert asked_in(mut d, 200).is_empty()
+        assert d.callers.is_empty()
+        assert answer_of(odd) == "" && answer_of(long) == ""
+        d.close()
+    }
+}

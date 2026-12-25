@@ -1,0 +1,174 @@
+/// Go or no-go for releasing marketing-cli itself: each check, what it found, and the verdict over all.
+namespace core.ship
+
+pub bundle Looking = { core.suites.Running }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Found { Pass, Warn, Fail, Skipped, NotRun }
+
+/// `blocking`: when it fails, nothing is released.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Check {
+    pub name: str, category: str, pub verdict: Found, pub detail: str, @std.Json(omit_empty) evidence: Option<str> = .None, @std.Json(omit_empty) skip_reason: Option<str> = .None
+    pub blocking: bool, duration_ms: u64 = 0
+}
+priv fn Check.found(mut c: Check, verdict: Found, detail: str, evidence: Option<str>) { c.verdict = verdict; c.detail = detail.clone(); c.evidence = evidence.clone() }
+
+/// `about`: what holds when it passes.
+const CHECKS: [(str, str, bool, str); 8] = [
+    ("marketing-cli-clean", "repo", true, "marketing-cli working tree has no uncommitted changes")
+    ("mktg-studio-clean", "repo", true, "mktg-studio working tree has no uncommitted changes")
+    ("marketing-cli-typecheck", "tests", true, "marketing-cli passes bun x tsc --noEmit")
+    ("mktg-studio-typecheck", "tests", true, "mktg-studio passes bun x tsc --noEmit")
+    ("mktg-doctor", "tools", false, "mktg doctor reports no failing checks")
+    ("mktg-verify", "tests", true, "mktg verify --fail-fast passes (consumed from cached summary or fresh)")
+    ("version-tag-consistency", "versions", false, "marketing-cli package.json version matches latest git tag")
+    ("studio-health", "runtime", false, "studio /api/health responds 200 (when running)")
+]
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Summary { total: u64, passed: u64, warned: u64, failed: u64, skipped: u64, not_run: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Commits { marketing_cli: Option<str>, mktg_studio: Option<str> }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Verdict { Pass, Warn, Block, NotRun }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub verdict: Verdict, icon: str, timestamp: str, mktgmono_root: str, pub checks: Vec<Check>, pub blockers: Vec<str>, pub warnings: Vec<str>, summary: Summary, commits: Commits
+    duration_ms: u64, summary_path: str, mode: str
+}
+
+/// `fresh`: the suites run now. Otherwise the last report of [[core.suites.verify]] counts when there is one.
+pub struct How { pub skip: Vec<str> = [], pub dry: bool = false, pub verbose: bool = false, pub fresh: bool = false }
+pub fn how(h: How) -> How fails { core.Refusal } {
+    core.suites.named(h.skip, "check", [c.0.clone() for c in CHECKS])?
+    h.clone()
+}
+pub fn How.runs(h: How, name: str) -> bool { !h.dry && !h.skip.contains(name) }
+
+/// What the doctor says here and how long he took, and whether a Studio is open. Only looked at for a check that runs.
+pub struct Around { pub doctor: Result<Vec<core.doctor.Check>, core.Refusal> = .Ok([]), pub ms: u64 = 0, pub is_open: bool = false }
+
+pub fn check(l: core.suites.Layout, how: How, home: str, around: Around) -> Report needs { Looking } fails { core.Refusal } {
+    let (timestamp, from) = (core.now(), std.sys.Clock.now())
+    let checks: Vec<Check> = []
+    for (name, category, blocking, about) in CHECKS {
+        let c = Check { name: name.clone(), category: category.clone(), blocking, verdict: .NotRun, detail: "not run: would check that $about" }
+        if how.skip.contains(name) { c.found(.Skipped, "skipped via --skip", .None); c.skip_reason = .Some("explicitly skipped via --skip") }
+        else if how.runs(name) {
+            let began = std.sys.Clock.now()
+            match name {
+                "marketing-cli-clean" => c.clean(l.cli, how.verbose)
+                "mktg-studio-clean" => c.clean(l.studio, how.verbose)
+                "marketing-cli-typecheck" => c.types(l.cli, how.verbose)
+                "mktg-studio-typecheck" => c.types(l.studio, how.verbose)
+                "mktg-doctor" => c.doctor(around.doctor, how.verbose)
+                "mktg-verify" => c.suites(l, home, how.fresh)
+                "version-tag-consistency" => c.version(l.cli, how.verbose)
+                _ => if around.is_open { c.found(.Pass, "studio /api/health \u{2192} 200", .None) } else {
+                    c.found(.Skipped, "studio not running (no connection on health port)", .None)
+                    c.skip_reason = .Some("studio offline \u{2014} start with `mktg studio` to include this check")
+                }
+            }
+            c.duration_ms = (std.sys.Clock.now() - began) / 1_000_000 + if name == "mktg-doctor" { around.ms } else { 0 }
+        }
+        checks.push(c)
+    }
+    let blockers: Vec<str> = ["${c.name}: ${c.detail}" for c in checks if c.blocking && c.verdict == .Fail]
+    let warnings: Vec<str> = ["${c.name}: ${c.detail}" for c in checks if c.verdict == .Warn || (!c.blocking && c.verdict == .Fail)]
+    let verdict: Verdict = if how.dry { .NotRun } else if blockers.len() > 0 { .Block } else if warnings.len() > 0 { .Warn } else { .Pass }
+    let file = ".mktg/ship-check/${core.file_name(timestamp)}.json"
+    let r = Report {
+        verdict, icon: match verdict { .Pass => "\u{1F7E2}", .Warn => "\u{1F7E1}", .Block => "\u{1F534}", .NotRun => "\u{26AA}" }, timestamp, mktgmono_root: l.around.clone(), blockers, warnings
+        summary: Summary { total: checks.len(), passed: count(checks, .Pass), warned: count(checks, .Warn), failed: count(checks, .Fail), skipped: count(checks, .Skipped), not_run: count(checks, .NotRun) }, checks
+        commits: Commits { marketing_cli: head(l.cli), mktg_studio: head(l.studio) }, duration_ms: (std.sys.Clock.now() - from) / 1_000_000
+        summary_path: if how.dry { "(dry-run \u{2014} no file written)" } else { "$home/$file" }, mode: if how.dry { "dry-run" } else { "execute" }
+    }
+    if !how.dry { core.project.write_json(home, file, std.json.encode(r))? }
+    r
+}
+priv fn count(checks: Vec<Check>, f: Found) -> u64 { checks.count({ c => c.verdict == f }) }
+
+priv fn Check.missing(mut c: Check, folder: str) -> bool needs { std.sys.Fs } {
+    if core.disk.exists(folder) { return false }
+    c.found(.Skipped, "$folder not present", .None)
+    c.skip_reason = .Some("repo path missing")
+    true
+}
+priv fn Check.clean(mut c: Check, folder: str, verbose: bool) needs { Looking } {
+    if c.missing(folder) { return }
+    let ran = tool(folder, "git", ["status", "--porcelain"], 30_000)
+    let changes = ground.text.trim(ran.out)
+    if ran.code != .Some(0) { c.found(.Fail, "git could not say what changed: ${ground.text.trim(ran.err)}", .None) }
+    else if changes == "" { c.found(.Pass, "working tree clean", .None) }
+    else { c.found(.Fail, "${changes.split("\n").len()} uncommitted change(s)", if verbose { .Some(changes) } else { .None }) }
+}
+priv fn Check.types(mut c: Check, folder: str, verbose: bool) needs { Looking } {
+    if c.missing(folder) { return }
+    let ran = tool(folder, "bun", ["x", "tsc", "--noEmit"], 600_000)
+    let said = ground.programs.last_of(ground.text.trim("${ran.out}${ran.err}"), 4_000)
+    if ran.code == .Some(0) { c.found(.Pass, "tsc clean", if verbose { .Some(said) } else { .None }) }
+    else { c.found(.Fail, if ran.code is .Some(n) { "tsc reported errors (exit $n)" } else { "tsc did not run to its end" }, .Some(said)) }
+}
+priv fn Check.doctor(mut c: Check, said: Result<Vec<core.doctor.Check>, core.Refusal>, verbose: bool) {
+    let .Ok(all) = said else { if said is .Err(r) { c.found(.Fail, "doctor failed: ${r.message}", .None) }; return }
+    let n = core.doctor.summary(all)
+    let evidence: Option<str> = if verbose { .Some(std.json.encode(all.clone())) } else { .None }
+    let wrong: Vec<str> = [one.name.clone() for one in all if one.status == .Fail]
+    let more = if wrong.len() > 3 { ", +${wrong.len() - 3}" } else { "" }
+    wrong.truncate(3)
+    if n.failed == 0 { c.found(.Pass, "doctor passed (${n.total} checks, ${n.warned} warnings)", evidence) } else { c.found(.Fail, "doctor failed: ${std.text.join(wrong, ", ")}$more", evidence) }
+}
+priv fn Check.suites(mut c: Check, l: core.suites.Layout, home: str, fresh: bool) needs { Looking } {
+    if !fresh && last(home) is .Some((file, v)) {
+        let n = core.shape.child(v, "counts")
+        let (passed, failed, errored) = (core.shape.count(n, "passed"), core.shape.count(n, "failed"), core.shape.count(n, "errored"))
+        let from = "(from ${std.path.file_name(file) ?? file})"
+        let evidence = Option<str>.Some(core.shape.text(core.shape.child(v, "execution"), "summaryPath") ?? file)
+        if failed + errored == 0 { c.found(.Pass, "cached verify: $passed suites passed $from", evidence) } else { c.found(.Fail, "cached verify: $failed failed + $errored errored $from", evidence) }
+        return
+    }
+    let ran = try core.suites.verify(l, .{ at_once: 4, fail_fast: true }, home)
+    match ran {
+        .Ok(r) => {
+            let evidence: Option<str> = if r.execution is .Some(e) { .Some(e.summary_path.clone()) } else { .None }
+            if r.wrong() == 0 { c.found(.Pass, "${r.counts.passed ?? 0} suites passed", evidence) } else { c.found(.Fail, "${r.counts.failed ?? 0} failed + ${r.counts.errored ?? 0} errored", evidence) }
+        }
+        .Err(r) => c.found(.Fail, "mktg verify failed: ${r.message}", .None)
+    }
+}
+/// The newest report that can be read. Without one the suites run.
+priv fn last(home: str) -> Option<(str, std.json.Value)> needs { std.sys.Fs } {
+    let names: Vec<str> = [n.clone() for n in core.disk.names_or_none("$home/${core.suites.KEPT}") if n.ends_with(".json")]
+    if names.len() == 0 { return .None }
+    let file = "$home/${core.suites.KEPT}/${names[names.len() - 1]}"
+    let v = core.disk.json_or_null(file)
+    if core.shape.is_object(v) { .Some((file, v)) } else { .None }
+}
+priv fn Check.version(mut c: Check, folder: str, verbose: bool) needs { Looking } {
+    let version = core.shape.said(core.disk.json_or_null("$folder/package.json"), "version")
+    if version == "" { c.found(.Warn, "could not read version info: $folder/package.json names no version", .None); return }
+    let ran = tool(folder, "git", ["describe", "--tags", "--abbrev=0"], 30_000)
+    let tag = ground.text.without_start(ground.text.trim(ran.out), "v")
+    if ran.code != .Some(0) || tag == "" { c.found(.Warn, "no git tag found \u{2014} version cannot be cross-checked", if verbose { .Some("package.json: $version") } else { .None }); return }
+    let evidence: Option<str> = if verbose { .Some("package.json: $version \u{B7} latest tag: v$tag") } else { .None }
+    if version == tag { c.found(.Pass, "package.json $version matches tag v$tag", evidence) } else { c.found(.Warn, "package.json $version does NOT match latest tag v$tag", evidence) }
+}
+
+priv fn head(folder: str) -> Option<str> needs { Looking } {
+    if !core.disk.exists(folder) { return .None }
+    let ran = tool(folder, "git", ["rev-parse", "HEAD"], 30_000)
+    if ran.code == .Some(0) { .Some(ground.text.trim(ran.out)) } else { .None }
+}
+priv fn tool(folder: str, program: str, args: [str], ms: u64) -> ground.programs.Ran needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let env = ground.programs.env_of(std.sys.Env.snapshot())
+    ground.programs.run_in(folder, ground.programs.resolve(program, env), args, ms, .Some(env))
+}

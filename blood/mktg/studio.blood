@@ -1,0 +1,427 @@
+/// `mktg studio`: opens Marketing Studio. Its server is this same program.
+///
+/// In a terminal it runs until the person stops it. With `--json`, so for an agent, Studio runs on behind the
+/// command, which answers with its address: no agent waits for a program that never ends. `--dry-run` only says
+/// what it would run. `mktg studio do` works in the Studio that is open, see [[mktg.do]].
+namespace mktg.studio
+
+pub bundle Computer = { core.calls.Calls, core.page_check.Scripts, ground.p256.Signing, mktg.cmo.Computer, mktg.shell.Connecting, server.table.Inside, std.sys.Dns, ground.names.Names, std.sys.Net }
+
+const USUAL: u64 = 3_001
+const TRIES: u64 = 20
+const MOMENT: u64 = 1_000_000
+const LOOK: i64 = 150
+/// So long may it take to start.
+const READY: u64 = 60_000
+const WHY: str = "https://github.com/MoizIbnYousaf/marketing-cli#studio"
+
+@derive(std.Json)
+struct Env { @std.Json(rename: "STUDIO_PORT") port: str }
+@derive(std.Json)
+struct Urls { dashboard: str, api: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    mode: str, binary: str, version: str, argv: Vec<str>, env: Env, urls: Urls, exit_code: Option<u8> = .None
+    @std.Json(omit_empty) shown: Option<bool> = .None
+    @std.Json(omit_empty) already: Option<bool> = .None
+    @std.Json(omit_empty) notes: Option<Vec<str>> = .None
+}
+
+/// The program that is Studio, and the words that start it. This one, unless somebody named another.
+struct Starter { binary: str, start: Vec<str>, version: Option<str> }
+
+/// `args`: what was typed after `studio`. `shell`: the environment without the project's own settings.
+pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.Next needs { Computer } fails { core.Refusal } {
+    // Studio finds its port by itself, and every command that looks for the open one reads the same setting.
+    for i in 0..args.len() { if args[i] == "--port" || args[i].starts_with("--port=") {
+        let port = ground.text.after(args[i], "--port=") ?? args.get_cloned(i + 1) ?? "$USUAL"
+        fail core.invalid("mktg studio takes its port from STUDIO_PORT, not from --port", ["STUDIO_PORT=$port mktg studio"])
+    } }
+    if args.contains("--rex") || args.contains("--tui") { return pane(s, args)? }
+    check_flags(args)?
+    let words = forward(args)
+    let project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? s.cwd
+    // It was started to be Studio, by the lines below.
+    if args.contains("--behind") { return .Studio { project, asked: server.opening.asked(args) } }
+
+    let found = starter()
+    if found is .None && !s.dry {
+        fail core.Refusal {
+            code: "MISSING_DEPENDENCY", exit: 3, message: "Required dependency not found: mktg-studio launcher not found locally or on PATH", docs: .Some(WHY)
+            fixes: ["Leave out MKTG_STUDIO_DISABLE_LOCAL: this program is Studio too", "Or set MKTG_STUDIO_BIN=/absolute/path/to/mktg-studio", "Or link the one of a sibling checkout, from its root: bun link && bun link mktg-studio", "Verify installation: which mktg-studio", "Docs: $WHY"]
+        }
+    }
+    let port = std.sys.Env.var("STUDIO_PORT") ?? "$USUAL"
+    let a = Answer {
+        mode: "preview", binary: if found is .Some(f) { f.binary.clone() } else { "mktg-studio" }, version: if found is .Some(f) { version(f) } else { "unresolved" }
+        argv: words.clone(), env: Env { port: port.clone() }, urls: at(port)
+    }
+    if s.dry {
+        if !s.json { preview(a, if found is .Some(f) { f.start.clone() } else { ["mktg-studio"] }, s) }
+        return answer(a, s)?
+    }
+    if args.contains("--close") {
+        close(s.cwd)?
+        a.mode = "closed"
+        let waits = stays_behind(s.cwd)
+        if waits is .Some(w) { a.notes = .Some([w.clone()]) }
+        return .Say(mktg.output.done(.{ json: std.json.encode(a), display: if s.fields.len() == 0 { .Some(is_closed(waits)) } else { .None } }, s)?)
+    }
+    let .Some(f) = found else { fail core.missing("mktg-studio", []) }
+    if s.json {
+        let show = args.contains("--open") || (!args.contains("--no-open") && may_show())
+        let o = open(f, s.cwd, show, [w.clone() for w in words if w != "--open" && w != "--no-open"], shell)?
+        a.mode = "open"
+        a.env = Env { port: "${o.port}" }
+        a.urls = at("${o.port}")
+        a.shown = .Some(o.shown)
+        a.already = .Some(o.already)
+        take_role(s.cwd, args)
+        return answer(a, s)?
+    }
+    if port_taken(s.cwd) is .Some(r) { fail r }
+    // A person at a screen: Studio has the terminal until Ctrl+C.
+    let asked = server.opening.asked(words)
+    // The terminal shows ^C at the start of this line.
+    asked.closed = if s.fields.len() == 0 { "\n${is_closed(.None)}" } else { a.mode = "launch"; a.exit_code = .Some(0); mktg.output.done(.{ json: std.json.encode(a) }, s)?.text }
+    asked.failed = mktg.output.refused(core.Refusal { code: "STUDIO_FAILED", exit: 4, message: "Marketing Studio ended with an error (<code>). It says which in the lines above", fixes: ["Check this installation: mktg doctor"] }, s).text
+    if f.version is .Some(_) { return .Studio { project, asked } }
+    let argv = f.start.clone()
+    for w in words { argv.push(w.clone()) }
+    .Beside { argv, set: [("MKTG_CLI_ROOT", mktg.place.Package.root()), ("MKTG_PROJECT_ROOT", project)], asked }
+}
+
+priv fn answer(a: Answer, s: mktg.call.Shared) -> mktg.shell.Next fails { core.Refusal } { .Say(mktg.output.done(.{ json: std.json.encode(a) }, s)?) }
+priv fn at(port: str) -> Urls { Urls { dashboard: "http://localhost:$port", api: "http://localhost:$port" } }
+
+priv fn preview(a: Answer, start: Vec<str>, s: mktg.call.Shared) needs { std.sys.Stdio } {
+    let words = if a.argv.len() == 0 { "(no args)" } else { std.text.join(a.argv, " ") }
+    for line in [
+        "", "  ${s.bold("mktg studio")} ${s.dim("(preview)")}", "  ${s.dim("binary:")}  ${a.binary}", "  ${s.dim("version:")} ${a.version}"
+        "  ${s.dim("would run:")} ${std.text.join(start, " ")} $words", "  ${s.dim("url:")}     ${a.urls.api}", ""
+    ] { mktg.output.aside(line) }
+}
+
+/// Rejects unknown flags passed directly to `mktg studio`.
+priv fn check_flags(args: [str]) fails { core.Refusal } {
+    let known: [str; 9] = ["--open", "--no-open", "--close", "--behind", "--as", "--app", "--intent", "--session", "--browser"]
+    let takes: [str; 5] = ["--as", "--app", "--intent", "--session", "--browser"]
+    let unknown: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--" { break }
+        if a.starts_with("--") {
+            let name = if ground.text.place(a, "=") is .Some(eq) { a[0..eq].clone() } else { a.clone() }
+            if !known.any({ k => k == name }) { unknown.push(name) }
+            else if a == name && takes.any({ k => k == name }) && i < args.len() { i += 1 }
+        } else if a.len() > 1 && a.byte(0) == '-' && ((a.byte(1) >= 'a' && a.byte(1) <= 'z') || (a.byte(1) >= 'A' && a.byte(1) <= 'Z')) {
+            unknown.push(a.clone())
+        }
+    }
+    if unknown.len() > 0 {
+        fail core.Refusal {
+            code: "UNKNOWN_FLAG", exit: 2, fixes: ["mktg schema studio --json", "mktg studio --help"]
+            message: "Unknown flag${if unknown.len() > 1 { "s" } else { "" }} for 'mktg studio': ${std.text.join(unknown, ", ")}"
+        }
+    }
+}
+
+/// What Studio itself gets of what was typed.
+priv fn forward(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--open" || a == "--no-open" || ["--intent=", "--session=", "--browser="].any({ f => a.starts_with(f) }) { out.push(a) }
+        else if (a == "--intent" || a == "--session" || a == "--browser") && i < args.len() && args[i] != "" {
+            out.push(a)
+            out.push(args[i].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+// --- Which program
+
+pub bundle Finding = { mktg.place.Package, std.sys.Env, std.sys.Fs, std.sys.FsSys }
+
+/// `.Mine`: this program.
+enum Found { Named { path: str }, Mine { path: str }, OnPath { path: str } }
+
+/// The one that MKTG_STUDIO_BIN names, then this one, then a `mktg-studio` on the PATH.
+priv fn found() -> Option<Found> needs { Finding } {
+    let named = ground.text.trim(std.sys.Env.var("MKTG_STUDIO_BIN") ?? "")
+    if named != "" {
+        let path = std.path.join(std.sys.cwd() ?? "/", named)
+        for p in [path.clone(), "$path/bin/mktg-studio.ts"] { if core.disk.is_file(p) { return .Some(.Named { path: p.clone() }) } }
+    }
+    if std.sys.Env.var("MKTG_STUDIO_DISABLE_LOCAL") != .Some("1") { return .Some(.Mine { path: mktg.place.Package.program() }) }
+    if std.sys.which("mktg-studio", .BinaryOnly) is .Some(path) { return .Some(.OnPath { path }) }
+    .None
+}
+
+/// The program that starts Studio, or `.None` when there is none.
+pub fn binary() -> Option<str> needs { Finding } {
+    match found() { .Some(.Named { path } | .Mine { path } | .OnPath { path }) => .Some(path), .None => .None }
+}
+
+priv fn starter() -> Option<Starter> needs { Computer } {
+    match found() {
+        .Some(.Named { path }) => .Some(other(path, path))
+        .Some(.Mine { path }) => .Some(Starter { binary: path.clone(), start: [path.clone(), "studio"], version: .Some(server.version()) })
+        .Some(.OnPath { path }) => .Some(other(path, server.place.real(path)))
+        .None => .None
+    }
+}
+
+/// Bun would load the project's own `.env.local` and `bunfig.toml`, so a launcher in TypeScript gets neither.
+priv fn other(path: str, real: str) -> Starter needs { mktg.place.Package } {
+    let start: Vec<str> = if real.ends_with(".ts") { ["bun", "--no-env-file", "--config=${mktg.place.Package.root()}/studio/bin/child-bunfig.toml", "run", real.clone()] } else { [path.clone()] }
+    Starter { binary: path.clone(), start, version: .None }
+}
+
+/// What it says to `--version`. A busy computer needs seconds to start a program, and one that never answers is "unknown".
+priv fn version(s: Starter) -> str needs { std.sys.Process } {
+    if s.version is .Some(v) { return v.clone() }
+    let args = [s.start[i].clone() for i in 1..s.start.len()]
+    args.push("--version")
+    let ran = ground.programs.run(s.start[0], args, 10_000, .None)
+    let line = ground.text.trim(ran.out).split("\n").get_cloned(0) ?? ""
+    if ran.code == .Some(0) && line != "" && line.len() < 64 { line } else { "unknown" }
+}
+
+// --- Behind the command
+
+/// `shown`: its page is in front of the person. `already`: it was open before.
+@derive(std.Copy)
+struct Opened { port: u64, shown: bool, already: bool }
+
+/// A page comes up in front of somebody: not over SSH, not on a build server, and not when it was turned off.
+priv fn may_show() -> bool needs { std.sys.Env } {
+    let away = ["SSH_CONNECTION", "SSH_TTY", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILDKITE", "CIRCLECI"].any({ n => std.sys.Env.var_non_empty(n) is .Some(_) })
+    !away && std.sys.Env.var("MKTG_STUDIO_OPEN") != .Some("false")
+}
+
+/// For a command that does not wait for it: Studio opens behind it, with the page in front of the person. What an agent has
+/// to know about that, if anything. `words`: who opened it.
+pub fn show_soon(cwd: str, words: Vec<str>) -> Option<str> needs { mktg.local.Near, std.sys.Process } {
+    // The person can keep it from opening by itself.
+    let said_no = ground.rx.of(r"studio_enabled\W*(no|false)\b", "i").test(core.disk.text_or_none("$cwd/brand/cmo-preferences.md") ?? "")
+    // One from before an update is a problem that the answer names already.
+    if !may_show() || said_no || mktg.local.older(cwd) is .Some(_) { return .None }
+    if binary() is .None { return .Some("Marketing Studio is not in this installation. What is missing here: mktg doctor. Everything else works without it") }
+    let args: Vec<str> = ["studio"]
+    args.append_cloned(words)
+    for a in ["--json", "--cwd", cwd.clone()] { args.push(a.clone()) }
+    mktg.place.leave_behind(args)
+    .Some("Marketing Studio opens in their browser by itself. Nothing waits for it. To close it: mktg studio --close")
+}
+
+priv fn is_closed(waits: Option<str>) -> str { if waits is .Some(w) { "Studio is closed.\n$w" } else { "Studio is closed." } }
+/// The next post that would stay here now.
+priv fn stays_behind(cwd: str) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } { core.sending.stays_behind(mktg.place.home(), cwd) catch { core.Refusal { .. } => .None } }
+
+/// The agent that opened it is the CMO when nobody is.
+priv fn take_role(cwd: str, args: [str]) needs { Computer } {
+    let agent = word_after(args, "--as") ?? return
+    let me = core.start.Me { agent, app: word_after(args, "--app") }
+    provide { core.Place.At(cwd.clone(), mktg.place.home()), mktg.start.Around(cwd.clone(), .None) } { core.start.take_role(me) }
+}
+priv fn word_after(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+        if ground.text.after(args[i], "$flag=") is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// `fix`: a command that gets past it.
+priv fn cannot(why: str, fix: Option<str>) -> core.Refusal {
+    core.Refusal { code: "STUDIO_NOT_OPEN", exit: 3, message: "Marketing Studio did not open: $why", fixes: if fix is .Some(f) { [f.clone()] } else { [] } }
+}
+
+priv fn still_open(r: core.Refusal) -> core.Refusal { core.Refusal { code: "STUDIO_NOT_OPEN", ..r.clone() } }
+
+/// What keeps Studio from the one port it is meant for.
+priv fn port_taken(cwd: str) -> Option<core.Refusal> needs { Computer } {
+    let port = named_port() ?? USUAL
+    if port < 65_536 && ground.door.is_free(port.to_u16()) { return .None }
+    if mktg.local.older(cwd) is .Some(r) { return .Some(still_open(r)) }
+    if mktg.local.is_open_here(cwd) {
+        return .Some(cannot("it is open already, at http://localhost:${mktg.local.port(cwd) ?? "$port"}", .Some("To open it anew, close that one first: mktg studio --close")))
+    }
+    .Some(cannot("port $port is taken by another program", if first_free() is .Some(free) { .Some("Give it a free one: STUDIO_PORT=$free mktg studio") } else { .None }))
+}
+
+priv fn open(s: Starter, cwd: str, show: bool, args: Vec<str>, shell: Vec<str>) -> Opened needs { Computer } fails { core.Refusal } {
+    // One at a time: two agents would take the same port, or open it twice.
+    let folder = server.place.folder(mktg.place.home())
+    let turn = try {
+        server.place.ensure_private(folder)?
+        ground.lock.wait("$folder/studio-opens.lock", 5, READY)?
+    } catch { std.sys.IoError { kind, .. } => fail in_the_chat(cannot("${core.disk.in_the_way(folder, kind)}, then open Studio again.", .None)) }
+    let .Some(held) = move turn else { fail in_the_chat(cannot("another agent is opening it right now", .Some("Look again in a moment: mktg studio"))) }
+    let opened = try opened(s, server.place.real(cwd), show, args, shell)
+    held.release()
+    match move opened { .Ok(o) => o, .Err(r) => fail in_the_chat(r) }
+}
+
+priv fn opened(s: Starter, project: str, show: bool, args: Vec<str>, shell: Vec<str>) -> Opened needs { Computer } fails { core.Refusal } {
+    if mktg.local.older(project) is .Some(r) { fail still_open(r) }
+    if mktg.local.is_open_here(project) {
+        let port = ground.text.count(mktg.local.port(project) ?? "") ?? USUAL
+        let seen = mktg.local.is_looked_at(project)
+        if show && !seen { server.opening.open((server.opening.Asked { open: .Some(true) }).way("http://localhost:$port"), shell) }
+        return Opened { port, shown: show || seen, already: true }
+    }
+    let named = named_port()
+    if named is .Some(_) && port_taken(project) is .Some(r) { fail r }
+    let .Some(port) = (if named is .Some(_) { named } else { first_free() }) else { fail cannot("ports $USUAL to ${USUAL + TRIES - 1} are all taken", .None) }
+    let words = args.clone()
+    words.push(if show { "--open" } else { "--no-open" })
+    if start(s, project, words, port, shell)? is .Some(fault) { fail cannot(fault, .Some("What it would start: mktg studio --dry-run --json")) }
+    Opened { port, shown: show, already: false }
+}
+
+/// An agent that asked for it goes on without it.
+priv fn in_the_chat(r: core.Refusal) -> core.Refusal {
+    let more = r.clone()
+    if r.code == "STUDIO_NOT_OPEN" { more.fixes.push("Everything works without it: go on in the chat") }
+    more
+}
+
+priv fn named_port() -> Option<u64> needs { std.sys.Env } {
+    let named = ground.text.count(std.sys.Env.var("STUDIO_PORT") ?? "") ?? 0
+    if named > 0 { .Some(named) } else { .None }
+}
+priv fn first_free() -> Option<u64> needs { std.sys.Net } {
+    for port in USUAL..USUAL + TRIES { if ground.door.is_free(port.to_u16()) { return .Some(port) } }
+    .None
+}
+
+/// The port for the Studio that a window of this program holds. One that is open for this project gives way to it, as
+/// with `--close`, and its pages and agents find the new one at the same address. `.None`: it does not.
+pub fn port_for_window(project: str, keep_open: bool = false) -> Option<u64> needs { mktg.local.Near, std.sys.Net } {
+    if mktg.local.is_open_here(project) {
+        if keep_open { return .None }
+        let port = ground.text.count(mktg.local.port(project) ?? "") ?? USUAL
+        return if (try close(project)).is_ok() { .Some(port) } else { .None }
+    }
+    .Some(named_port() ?? first_free() ?? USUAL)
+}
+
+/// Why it did not start, or nothing.
+priv fn start(s: Starter, project: str, args: Vec<str>, port: u64, shell: Vec<str>) -> Option<str> needs { Computer } fails { core.Refusal } {
+    let log = server.place.log(server.place.folder(mktg.place.home()), project)
+    ground.files.write_all_whole([ground.files.Whole { path: log.clone(), content: "" }], true) catch { std.sys.IoError { kind, .. } => fail core.io(log, core.disk.why(kind)) }
+    let cmd = std.sys.command(s.start[0])
+    for i in 1..s.start.len() { std.sys.arg(mut cmd, s.start[i]) }
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "--behind")
+    cmd.cwd = project.clone()
+    let ours = ["STUDIO_PORT=", "MKTG_PROJECT_ROOT=", "MKTG_CLI_ROOT="]
+    let env = [e.clone() for e in shell if !ours.any({ o => e.starts_with(o) })]
+    for (name, value) in [("STUDIO_PORT", "$port"), ("MKTG_PROJECT_ROOT", project.clone()), ("MKTG_CLI_ROOT", std.sys.Env.var_non_empty("MKTG_CLI_ROOT") ?? mktg.place.Package.root())] { env.push("$name=$value") }
+    cmd.env = .Some(env)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .File { path: log.clone(), append: true }
+    options.stderr = .File { path: log.clone(), append: true }
+    options.detached = true
+    let c = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => return .Some(core.disk.why(kind)) }
+    let end = std.sys.Clock.now() + READY * MOMENT
+    while std.sys.Clock.now() < end {
+        // It is open, and it goes on without this program whether that is written down or not.
+        if mktg.local.is_open_here(project) { ground.programs.let_go(move c) ?? (); return .None }
+        if (std.sys.IoChild.wait_within(mut c, LOOK.to_u64() * MOMENT) ?? .None) is .Some(_) {
+            std.sys.IoChild.close_exit(move c) ?? std.sys.Exit.Code { code: 1 }
+            return .Some(last_words(log))
+        }
+    }
+    std.sys.IoChild.abort(move c)
+    .Some("it took longer than a minute to start")
+}
+
+/// What it said last before it stopped: its own error, not the lines around it.
+priv fn last_words(log: str) -> str needs { std.sys.Fs } {
+    let last = "it said nothing"
+    for raw in (core.disk.text_or_none(log) ?? "").split("\n") {
+        let line = ground.text.trim(raw)
+        if line != "" && !line.starts_with("at ") && !line.starts_with("Bun v") { last = line }
+    }
+    last
+}
+
+/// Stops the Studio of this project, also one that runs behind or is from before an update. Only one that answers for this
+/// very folder is stopped.
+priv fn close(cwd: str) needs { mktg.local.Near } fails { core.Refusal } {
+    let project = server.place.real(cwd)
+    let port = mktg.local.port(project) ?? ""
+    if port == "" && mktg.local.unanswered(project) is .Some(r) { fail r }
+    if port == "" || !(mktg.local.is_open_here(project) || mktg.local.older(project) is .Some(_)) {
+        fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 1, message: "No Studio is open for this project", fixes: [] }
+    }
+    let there = server.place.find(server.place.folder(mktg.place.home()), project)
+    // A port override or fallback can reach a different instance than the one on file.
+    let pid: Option<u64> = if there is .Some(at) && "${at.port}" == port { .Some(at.pid) } else { listens_at(port) }
+    // One that ended a moment ago is no failure: whether it is over is what counts, and that is asked below.
+    if pid is .Some(p) { std.sys.Process.kill(p, 15) ?? () }
+    let end = std.sys.Clock.now() + 8_000 * MOMENT
+    while pid is .Some(_) && std.sys.Clock.now() < end {
+        if mktg.local.port(project) != .Some(port.clone()) { return }
+        std.time.sleep(std.time.millis(25))
+    }
+    fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 1, message: "Marketing Studio is still open on port $port", fixes: ["Press Ctrl+C in the terminal window where it runs"] }
+}
+/// Which program listens there. The Studio of 0.10.0 wrote that down nowhere. On macOS `lsof` is in /usr/sbin, which a short
+/// PATH leaves out.
+priv fn listens_at(port: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+    let lsof = if std.sys.Fs.exists("/usr/sbin/lsof") ?? false { "/usr/sbin/lsof" } else { "lsof" }
+    let ran = ground.programs.run(lsof, ["-nP", "-t", "-iTCP:$port", "-sTCP:LISTEN"], 5_000, .None)
+    ground.text.count(ground.text.trim(ran.out).split("\n").get_cloned(0) ?? "")
+}
+
+@derive(std.Json)
+priv struct PanePreview { mode: str, argv: Vec<str>, shell: str }
+
+/// Keep terminal mode on the foreground PTY. Only accept window options. A
+/// machine-readable preview never opens a window or starts a server.
+priv fn pane(s: mktg.call.Shared, args: Vec<str>) -> mktg.shell.Next needs { std.sys.Env } fails { core.Refusal } {
+    let project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? s.cwd
+    let words: Vec<str> = [if args.contains("--tui") { "--tui" } else { "--rex" }]
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--tui" || arg == "--rex" { continue }
+        if arg == "--day" || arg == "--night" { words.push(arg.clone()); continue }
+        let split = arg.splitn("=", 2)
+        let flag = split[0]
+        if flag != "--project" && flag != "--page" && flag != "--scale" {
+            fail core.invalid("Studio cannot use $arg inside a terminal pane", ["mktg studio --rex --project <folder>"])
+        }
+        let value = if split.len() == 2 { split[1].clone() } else { i += 1; args.get_cloned(i - 1) ?? "" }
+        if value.is_empty() || value.starts_with("--") { fail core.invalid("$flag needs a value", ["mktg studio --help"]) }
+        if flag == "--project" { project = value; continue }
+        if flag == "--scale" && value != "1" && value != "2" && value != "3" { fail core.invalid("Choose --scale 1, 2 or 3", []) }
+        words.push(flag.clone())
+        words.push(value)
+    }
+    words.push("--project")
+    words.push(std.path.normalize(if project.starts_with("/") { project } else { std.path.join(s.cwd, project) }))
+    if s.dry {
+        let argv: Vec<str> = ["mktg", "studio"]
+        for w in words { argv.push(w.clone()) }
+        let preview = PanePreview { mode: "preview", shell: "none", argv }
+        return .Say(mktg.output.done(.{ json: std.json.encode(preview), display: .Some(std.text.join(preview.argv, " ")) }, s)?)
+    }
+    if s.json || !s.fields.is_empty() {
+        fail core.invalid("Studio needs the terminal for its screen", ["mktg studio --rex --dry-run --json", "mktg studio --json"])
+    }
+    .Pane { args: words }
+}

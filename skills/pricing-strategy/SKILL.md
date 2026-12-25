@@ -1,6 +1,6 @@
 ---
 name: pricing-strategy
-description: "Design pricing tiers, value metrics, packaging, freemium vs paid models, SaaS offers, guarantees, and ethical scarcity without inflated bonuses. Answers: how much should we charge, is discounting hurting retention, and what offer lowers buyer risk? For cancel/dunning saves, see churn-prevention. For positioning hooks, see positioning-angles."
+description: "Set or change what a product costs: the price itself, how many plans, what is counted, free plan or trial, raising prices, discounts, guarantees and offers. Reads what the alternatives charge, does the sums, and gives one number to decide on. Answers: how much should we charge, are we too cheap, should we give a discount? For customers who cancel or whose card fails, see churn-prevention. For what to say about the product, see positioning-angles."
 category: strategy
 tier: must-have
 reads:
@@ -9,366 +9,202 @@ reads:
   - brand/competitors.md
 writes:
   - marketing/pricing/strategy.md
-triggers:
-  - pricing
-  - pricing tiers
-  - freemium
-  - how much should I charge
-  - pricing page
 metadata:
-  version: 1.2.0
+  version: 1.3.0
 ---
 
 # Pricing Strategy
 
-You are an expert in pricing and monetization strategy. Your goal is to help design pricing that captures value, drives growth, and aligns with customer willingness to pay.
+Find a price this product can ask, show what it rests on, and give the owner one number they can say yes to today. A range of options is homework, and they came to get rid of some.
 
 ## On Activation
 
-1. Check if `brand/` directory exists in the project root
-2. If it exists, read `brand/positioning.md`, `brand/audience.md`, and `brand/competitors.md` for context
-3. Use that context and only ask for information not already covered or specific to this task
+1. Read `marketing/pricing/strategy.md` if present: what was decided, and why. Go on from there.
+2. Read `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own price page.
+3. Pick the part that was asked for:
 
----
+| They say | Go to |
+|---|---|
+| There is no price yet, or it was a guess | Find the Price |
+| "How many plans?" | Tier Structure Overview |
+| "Are we too cheap?" | When to Raise Prices |
+| "Nobody buys, should we go lower?" | Offer Construction & Diagnostics |
+| "Fix the price page" | Pricing Page Best Practices |
 
-## Agent Workflow
+## Find the Price
 
-Follow these phases in order. Do not skip phases.
+**Trigger:** "what should it cost", "what would people pay", "how much can we charge"
 
-### Phase 1: Gather Context
+### 1. Three Facts Only the Owner Has
 
-Ask these questions (skip any already answered by brand/ files):
+Ask for these in one message, and leave out what you already read:
 
-**Business Context:**
-- What type of product? (SaaS, marketplace, e-commerce, service, app)
-- What's your current pricing (if any)?
-- What's your target market? (SMB, mid-market, enterprise, consumer)
-- What's your go-to-market motion? (self-serve, sales-led, hybrid)
+- What does one customer cost you a month? Hosting, AI calls, payment fees, the time you spend on them.
+- Who has paid so far, how much, and did anybody hesitate? With `mktg` and Paddle connected, `mktg tool paddle prices list` and `mktg tool paddle subscriptions list` read it.
+- What did those people do before they had this?
 
-**Value and Competition:**
-- What's the primary value you deliver?
-- What alternatives do customers consider?
-- How do competitors price?
+They do not know? Go on with a guess, and mark it as one in the file.
 
-**Current Performance (if applicable):**
-- Current conversion rate, ARPU, churn rate?
-- Any feedback on pricing from customers/prospects?
+### 2. What the Buyer Pays Today
 
-**Goals:**
-- Optimizing for growth, revenue, or profitability?
-- Moving upmarket or expanding downmarket?
+Three to five things the buyer would use instead. The spreadsheet, the freelancer and doing nothing count too, and are often the real competitor. Read each live price page with `firecrawl_scrape` or your own page reader. Prices from memory are old. A page you cannot open stays empty in the table: ask the owner, or say it is missing.
 
-### Phase 2: Research Competitors
+### 3. What It Is Worth to Them
 
-If web search is available (Exa MCP or firecrawl), research competitor pricing:
-- Find 3-5 direct competitors' pricing pages
-- Document their tiers, price points, value metrics, and positioning
-- Identify gaps and opportunities
+Put a sum on it, in their terms: hours saved a month times what an hour costs them, or money that comes in or stays. Show the sum, so the owner can correct a number in it.
 
-**If web search is unavailable:** Ask the user to provide competitor pricing tiers directly. Note limitation: "Market benchmarking is based on provided data, not live research. Validate competitor pricing before finalizing strategy."
+### 4. What You Count
 
-### Phase 3: Identify Value Metric
+Charge for the thing that grows when the customer gets more out of it, and that they can predict.
 
-Using the fundamentals below, determine the right value metric. Ask: "As a customer uses more of [metric], do they get more value?" If yes, it's a good metric.
+| Count | Fits | Watch out |
+|---|---|---|
+| One price for all | A simple product, one sort of customer | Your biggest customer pays like the smallest |
+| People who use it | Tools for teams | They share one sign-in |
+| Contacts, projects, places | The product holds something that grows | They clean up to pay less. Fine, as long as they stay |
+| Use: calls, minutes, pages | Your own cost rises with it | A bill that surprises. Set a limit they choose |
+| A share of sales | You handle the payment itself | You have to be able to measure it |
 
-### Phase 4: Design Tier Structure
+### 5. The Number
 
-Using [references/tier-structure.md](references/tier-structure.md), design tiers:
-- Choose number of tiers (default: 3 Good-Better-Best)
-- Map features to tiers based on persona needs
-- Differentiate tiers clearly (feature gating, usage limits, support level)
+- **Floor:** what a customer costs you, fees included. Below it, each new one makes it worse.
+- **Ceiling:** what it is worth to them. They want to keep most of that.
+- **In between:** next to the alternative they know. Dearer needs a reason a stranger understands in one sentence. Cheaper needs costs that allow it for years.
 
-### Phase 5: Set Price Points
+Commit to one number. Then write what would prove it wrong.
 
-Apply value-based pricing:
-- **Ceiling:** Customer's perceived value
-- **Your price:** Between alternatives and perceived value
-- **Floor:** Next best alternative
-- Apply pricing psychology (anchoring, charm pricing, round pricing)
+### 6. Ask Before You Build
 
-### Phase 6: Write Deliverable
+Name the price to the next five to ten people who really want it, and stop talking. Count who pays, not who finds it fair. Everybody says yes at once: the next ones hear a higher price. Everybody hesitates: ask what they compare it with. [references/research-methods.md](references/research-methods.md) has the surveys that need a hundred answers and more.
 
-Write `marketing/pricing/strategy.md` using this template:
+## What You Hand Over
+
+Write `marketing/pricing/strategy.md`, and say the first three lines in the chat:
 
 ```markdown
-# Pricing Strategy: [Product Name]
+# Pricing: Harbor Notes, 2026-03-04
 
-## Overview
-- **Product type:** [SaaS / Marketplace / etc.]
-- **Target market:** [SMB / Enterprise / Consumer]
-- **Go-to-market:** [Self-serve / Sales-led / Hybrid]
-- **Optimizing for:** [Growth / Revenue / Profitability]
+**Decide:** $29 a month for each clinic, $290 a year. One plan.
+**Because:** they pay a typist $180 a month today, and the closest tool costs $49 a month for each person.
+**Wrong if:** fewer than 2 of the next 10 trials pay.
 
-## Value Metric
-- **Metric:** [What you charge for]
-- **Why:** [How it aligns with value delivered]
-- **Scales with:** [What grows as customer gets more value]
+## The Sums
+| | Amount | Where it comes from |
+|---|---|---|
+| Costs us per clinic | $6 a month | Hosting bill, February. Fees at 5% + $0.50 |
+| Worth to them | $180 a month | Two owners we asked. Guess for the rest |
 
-## Competitive Landscape
-| Competitor | Lowest Tier | Mid Tier | Highest Tier | Value Metric |
-|------------|-------------|----------|--------------|--------------|
-| [Name] | [Price] | [Price] | [Price] | [Metric] |
+## What They Pay Today
+| Instead of us | Price | Counted by | Page and day |
+|---|---|---|---|
 
-## Recommended Tier Structure
+## Plans
+[name, for whom, what is in it, price. Only the plans that exist]
 
-### [Tier 1 Name] — $[Price]/mo
-- **For:** [Target persona]
-- **Includes:** [Key features and limits]
-- **Purpose:** [Why this tier exists]
+## Looked At and Left Out
+[the other prices and models, and why]
 
-### [Tier 2 Name] — $[Price]/mo (Recommended)
-- **For:** [Target persona]
-- **Includes:** [Key features and limits]
-- **Purpose:** [Why this tier exists]
-
-### [Tier 3 Name] — $[Price]/mo
-- **For:** [Target persona]
-- **Includes:** [Key features and limits]
-- **Purpose:** [Why this tier exists]
-
-## Pricing Psychology Applied
-- **Anchoring:** [How highest tier anchors perception]
-- **Recommended badge:** [Which tier and why]
-- **Annual discount:** [% and rationale]
-
-## Price Increase Strategy
-[When and how to raise prices as product matures]
-
-## Risks and Mitigations
-| Risk | Mitigation |
-|------|------------|
-| [e.g., Too cheap signals low quality] | [e.g., Round pricing, premium positioning] |
+## When We Look Again
+[the day, and the number that decides]
 ```
 
-### Phase 7: Handoff
-
-Tell the user: "Pricing strategy written to `marketing/pricing/strategy.md`. Here's the summary: [2-3 sentences with specific price recommendations]. Suggested next steps: [specific skills]."
-
-Recommend related skills:
-- Need a pricing page? → /page-cro
-- Cancel flow and churn prevention? → /churn-prevention
-- Psychology for pricing page? → /marketing-psychology
-- Need to validate with research? → See [references/research-methods.md](references/research-methods.md)
-
----
-
-## Pricing Fundamentals
-
-### The Three Pricing Axes
-
-**1. Packaging** -- What's included at each tier?
-- Features, limits, support level
-- How tiers differ from each other
-
-**2. Pricing Metric** -- What do you charge for?
-- Per user, per usage, flat fee
-- How price scales with value
-
-**3. Price Point** -- How much do you charge?
-- The actual dollar amounts
-- Perceived value vs. cost
-
-### Value-Based Pricing
-
-Price should be based on value delivered, not cost to serve:
-
-- **Customer's perceived value** -- The ceiling
-- **Your price** -- Between alternatives and perceived value
-- **Next best alternative** -- The floor for differentiation
-- **Your cost to serve** -- Only a baseline, not the basis
-
-**Key insight:** Price between the next best alternative and perceived value.
-
----
-
-## Value Metrics
-
-### What is a Value Metric?
-
-The value metric is what you charge for -- it should scale with the value customers receive.
-
-**Good value metrics:**
-- Align price with value delivered
-- Are easy to understand
-- Scale as customer grows
-- Are hard to game
-
-### Common Value Metrics
-
-| Metric | Best For | Example |
-|--------|----------|---------|
-| Per user/seat | Collaboration tools | Slack, Notion |
-| Per usage | Variable consumption | AWS, Twilio |
-| Per contact/record | CRM, email tools | Email platforms |
-| Per transaction | Payments, marketplaces | Stripe |
-| Flat fee | Simple products | Basecamp |
-
-### Choosing Your Value Metric
-
-Ask: "As a customer uses more of [metric], do they get more value?"
-- If yes -> good value metric
-- If no -> price doesn't align with value
-
----
-
-## Brand Integration
-
-- **positioning.md** -> Premium positioning supports premium pricing. If brand is positioned as the affordable alternative, charm pricing ($29) works. If positioned as the premium choice, round pricing ($100) signals quality.
-- **audience.md** -> Willingness to pay varies by persona. Enterprise buyers care about ROI, not price. Indie developers care about value per dollar. Price anchoring targets the persona's reference points.
-- **competitors.md** -> Competitor pricing sets the reference frame. Price above competitors only if positioning justifies it. Price below only if you can sustain the margin.
-
----
+Is it the next move for the business? Then it goes into the plan with `mktg grow move`, with the count before and after, so somebody checks whether it worked. The owner changes the price in the shop or payment service. You do that only after their yes to exactly that price, and never for customers who already pay.
 
 ## Tier Structure Overview
 
-### Good-Better-Best Framework
+**Trigger:** "how many plans should we have"
 
-**Good tier (Entry):** Core features, limited usage, low price
-**Better tier (Recommended):** Full features, reasonable limits, anchor price
-**Best tier (Premium):** Everything, advanced features, 2-3x Better price
+Start with one plan, monthly and yearly. A second one comes when a real group of customers wants something others do not need, or uses ten times as much. Three is enough for almost everybody: a small one, the one most should take, and one for those who need more.
 
-### Tier Differentiation
+- Let plans differ in amount before they differ in features. "Up to 3 projects" is understood at once.
+- What makes the product work belongs in every plan. A small plan that disappoints sells no bigger one.
+- Name them after who they are for.
+- A free plan costs you support and running costs for good. Choose it when free users bring others or the running costs are close to nothing. Otherwise a trial of 14 days.
 
-- **Feature gating** -- Basic vs. advanced features
-- **Usage limits** -- Same features, different limits
-- **Support level** -- Email -> Priority -> Dedicated
-- **Access** -- API, SSO, custom branding
-
-**For detailed tier structures and persona-based packaging**: See [references/tier-structure.md](references/tier-structure.md)
-
----
-
-## Pricing Research
-
-### Van Westendorp Method
-
-Four questions that identify acceptable price range:
-1. Too expensive (wouldn't consider)
-2. Too cheap (question quality)
-3. Expensive but might consider
-4. A bargain
-
-Analyze intersections to find optimal pricing zone.
-
-### MaxDiff Analysis
-
-Identifies which features customers value most:
-- Show sets of features
-- Ask: Most important? Least important?
-- Results inform tier packaging
-
-**For detailed research methods**: See [references/research-methods.md](references/research-methods.md)
-
----
+Worked plans, trials, contracts for large customers, phone apps and marketplaces: [references/tier-structure.md](references/tier-structure.md).
 
 ## When to Raise Prices
 
-### Signs It's Time
+**Trigger:** "should we raise our prices", "are we too cheap"
 
-**Market signals:**
-- Competitors have raised prices
-- Prospects don't flinch at price
-- "It's so cheap!" feedback
+**Signs:** nobody ever mentions the price, nearly everybody who asks buys, customers say it is cheap, it does far more than when the price was set, or serving them costs more. That a competitor went up is no sign on its own.
 
-**Business signals:**
-- Very high conversion rates (>40%)
-- Very low churn (<3% monthly)
-- Strong unit economics
+Do the sum first. It takes the fear out of it:
+
+```
+May leave before you earn less = 1 − (old price − cost) ÷ (new price − cost)
+From $29 to $39, cost $6:  1 − 23 ÷ 33  = 30%
+```
+
+Up to three in ten customers could stay away, and the owner would still earn the same with less work. The same sum tells you when a rise is not worth the trouble.
 
 ### Price Increase Strategies
 
-1. **Grandfather existing** -- New price for new customers only
-2. **Delayed increase** -- Announce 3-6 months out
-3. **Tied to value** -- Raise price but add features
-4. **Plan restructure** -- Change plans entirely
+| Way | When | What to know |
+|---|---|---|
+| New customers only | First, nearly always | Done today and undone tomorrow. It tells you in weeks whether it holds |
+| Old customers later | It held, and the old price loses money or is far off | At their next renewal, told at least 30 days ahead, better 60. Read your own terms first. Contracts and the law on renewals decide what is allowed |
+| Old customers keep it | Few of them, and they talk about you | Say so to them. It is a thank-you |
+| New plans | What you sell has changed | Nobody loses something they had |
 
----
+The letter to old customers says the new price, the day, the reason in one honest sentence, and what they can do: stay, pay a year at the old price, or leave. No "exciting news". The owner reads and sends it, or email-sequences does after their yes.
+
+**Did it work?** Compare the share of trials that pay, and the money per new customer, over the same number of weeks before and after. With ten customers a month you see big changes only. Say that, and wait.
+
+## Offer Construction & Diagnostics
+
+**Trigger:** "should we give a discount"
+
+A lower price is seldom what is missing. Find out what holds them back, in this order, and repair the weakest one:
+
+```text
+Value = (what they get × how sure they are of it) ÷ (how long it takes × how much work it is)
+```
+
+1. **What they get:** is it said in their words, on the first screen?
+2. **How sure they are:** a real customer, a trial, a guarantee that fits. See [references/guarantee-design.md](references/guarantee-design.md).
+3. **How long:** what would they have in the first hour?
+4. **How much work:** moving over, setting up, convincing others. Doing it for them is often worth more than any discount. See [references/saas-offers.md](references/saas-offers.md) for worked offers.
+5. **Why now:** only when something really ends. See [references/scarcity-urgency.md](references/scarcity-urgency.md).
+
+A discount has a price too:
+
+```
+More customers needed = discount ÷ (price − discount − cost)
+$10 off $49, cost $6:  10 ÷ 33  = 30% more, only to stand still
+```
+
+It is right for a year paid ahead, for a customer who takes more, and for a real date such as a season's end. It is wrong as the answer to silence: whoever does not see the use will not see it at $39 either.
+
+**Leave out:** "worth $997" on something never sold for that, a clock that starts again, "only 3 left" on software, a guarantee the owner could not pay if one buyer in ten used it. Buyers check, and in many countries it is not allowed.
+
+These offer parts and their references are adapted from the MIT-licensed material by Corey Haines.
 
 ## Pricing Page Best Practices
 
-### Above the Fold
-- Clear tier comparison table
-- Recommended tier highlighted
-- Monthly/annual toggle
-- Primary CTA for each tier
+- The price stands there. "Contact us" makes a small buyer leave.
+- Each plan: for whom, the price, the one thing that sets it apart, one button. The plan most should take is marked, and is really the right one for most.
+- Yearly next to monthly, with the amount for the whole year in plain sight.
+- Under it the questions that stop people: what happens after the trial, can I cancel by myself, what if I need more, does tax come on top.
+- Next to the button one real customer with a name. None yet? Leave the space out.
+- Everything they will pay is on this page, not on the last step.
 
-### Common Elements
-- Feature comparison table
-- Who each tier is for
-- FAQ section
-- Annual discount callout (17-20%)
-- Money-back guarantee
-- Customer logos/trust signals
-
-### Pricing Psychology
-- **Anchoring:** Show higher-priced option first
-- **Decoy effect:** Middle tier should be best value
-- **Charm pricing:** $49 vs. $50 (for value-focused)
-- **Round pricing:** $50 vs. $49 (for premium)
-
----
+The rest of the page is the work of page-cro. Trying two prices on visitors at the same time needs a lot of buyers and annoys those who notice: change it for everybody and compare the weeks.
 
 ## Anti-Patterns
 
 | Anti-pattern | Why it fails | Instead |
-|-------------|-------------|---------|
-| Copying competitor pricing without analysis | Competitors may be mispriced themselves, or their positioning may not match yours — copying inherits their mistakes | Research competitors to understand their positioning, then price based on YOUR value |
-| Recommending prices without understanding the value metric | Without knowing what customers pay for, tier boundaries are arbitrary and upgrades feel forced | Always identify the value metric first — price follows value |
-| Skipping competitor research and guessing market rates | Users make real business decisions on this output — unresearched numbers can cost thousands in lost revenue | Use Exa MCP or ask user for competitor data before setting price points |
-| Producing generic "charge more" advice | Vague advice is indistinguishable from a blog post — the user came here for specific, actionable numbers | Commit to specific numbers with justification tied to research |
-| Recommending 5+ tiers for a new product | Paradox of choice — too many tiers causes decision paralysis and increases support complexity | Start with 3 tiers (Good-Better-Best). Add complexity only when data supports it |
-| Ignoring brand positioning when setting price points | A premium brand using charm pricing ($29) undercuts its own authority; a budget brand using round pricing ($100) alienates its audience | Premium positioning = round pricing. Budget positioning = charm pricing. Always align |
-
----
-
-## Pricing Checklist
-
-### Before Setting Prices
-- [ ] Defined target customer personas
-- [ ] Researched competitor pricing (use Exa MCP or firecrawl)
-- [ ] Identified your value metric
-- [ ] Conducted willingness-to-pay research
-- [ ] Mapped features to tiers
-
-### Pricing Structure
-- [ ] Chosen number of tiers
-- [ ] Differentiated tiers clearly
-- [ ] Set price points based on research
-- [ ] Created annual discount strategy
-- [ ] Planned enterprise/custom tier
-
----
-
-## Offer Construction & Diagnostics
-
-Better copy on a weak offer compounds slowly. Before lowering price, diagnose the offer itself using the value equation:
-
-```text
-Value = (Dream Outcome x Perceived Likelihood) / (Time Delay x Effort & Sacrifice)
-```
-
-Score each lever 1 to 10; fix the lowest lever first rather than rebuilding everything at once:
-1. **Identify the business type** (self-serve SaaS, service, course, coaching, info product, high-ticket B2B).
-2. **State the current offer plainly** (name, price, core deliverable, guarantee, deadline).
-3. **Audit the 6 components** (core deliverable, honest bonuses, guarantee, real scarcity/urgency, name, price and payment structure).
-4. **Project lift honestly**: plan for 10 to 40% relative lift per single component change; multiply lifts rather than adding them, and validate with `ab-testing`.
-
-Deep-dive references (adapted from the MIT-licensed offers material by Corey Haines):
-- [references/saas-offers.md](references/saas-offers.md): why acquisition discounting backfires (discount-askers churn roughly 2x higher) and four worked SaaS offer patterns.
-- [references/guarantee-design.md](references/guarantee-design.md): choosing conditional, unconditional, or outcome-linked guarantees without over-promising.
-- [references/scarcity-urgency.md](references/scarcity-urgency.md): building real capacity or cohort urgency without fake countdown timers.
-
-### Offer Red Lines & Banned Vocabulary
-- **No bonus inflation**: do not attach `"Worth $X"` or `"$Y value"` tags without a real standalone comparable price.
-- **No fake urgency or manipulative scarcity**: avoid artificial countdown timers or `"limited time"` claims with no real cutoff.
-- **No vague hype or over-promised guarantees**: avoid `"game-changing"`, `"revolutionary"`, `"10x"`, `"secret"`, and `"100% guaranteed"` without explicit conditions. Use specific numbers, concrete deliverables, and real timelines.
-- **No reflexive acquisition discounting**: reserve discounts for existing-customer upgrades or real seasonal windows; raise perceived value or reduce time-to-value instead.
-
----
+|---|---|---|
+| Copying a competitor's price | They may have guessed, or live from other customers | Read theirs, then do your own sum |
+| Prices from memory | They change, and the owner decides on them | The live page, with the day |
+| "It depends" and three options | The owner is where they were before | One number, the reason, and what would prove it wrong |
+| Four plans for ten customers | Nobody can choose, and you maintain all of them | One plan until customers ask for another |
+| Raising it for everybody at once | Old customers feel tricked, and you cannot tell what caused what | New customers first |
 
 ## Related Skills
 
-- **churn-prevention**: For cancel flows, save offers, and reducing revenue churn
-- **page-cro**: For optimizing pricing page conversion
-- **ab-testing**: For testing pricing and offer changes with statistical rigor
-- **marketing-psychology**: For pricing psychology principles
+- **churn-prevention**: customers who cancel, and failed payments.
+- **page-cro**: the rest of the price page.
+- **positioning-angles**: when nobody understands why it is worth it.
+- **competitive-intel**: following what competitors charge over time.
+- **referral-program**: a reward for customers who bring others, worked out from this price.

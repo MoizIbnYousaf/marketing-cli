@@ -1,0 +1,43 @@
+/// A path that a person, an agent or a file gave, kept inside one folder.
+///
+/// [[path]] answers where it stands, and [[open]] opens it. An absolute path, `..`, and a link in any part of it are
+/// refused, so nothing outside the folder is read or written through it. As `sandboxPath` in `src/core/errors.ts`.
+namespace ground.inside
+
+@derive(std.Show)
+pub struct Outside { pub why: str }
+
+pub fn path(root: str, given: str) -> str needs { std.sys.Fs } fails { Outside } {
+    if given.starts_with("/") { fail Outside { why: "Absolute paths are not allowed" } }
+    if given.contains("..") { fail Outside { why: "Path traversal is not allowed" } }
+    // A folder that is not there yet is fine: the file may be about to be written.
+    let at = bare(root)
+    let there = true
+    for part in given.split("/") {
+        if part.is_empty() || part == "." { continue }
+        at = "$at/$part"
+        if !there { continue }
+        try { if std.sys.Fs.stat(at)?.kind is .Symlink { fail Outside { why: "Symlinks are not allowed" } } } catch {
+            Outside { why } => fail Outside { why }
+            std.sys.IoError { kind: .NotFound, .. } => there = false
+            std.sys.IoError { kind, .. } => fail Outside { why: "Could not validate path component: ${ground.files.code(kind)}" }
+        }
+    }
+    at
+}
+
+priv fn bare(root: str) -> str { if root.ends_with("/") { root[0..root.len() - 1].clone() } else { root.clone() } }
+
+/// Opens it. `.None` when there is none.
+pub fn open(root: str, given: str) -> Option<ground.files.Open> needs { std.os.Libc, std.sys.Fs } fails { Outside, std.sys.IoError } {
+    let at = path(root, given)?
+    let here = std.sys.Fs.resolve(root) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    let only = "$here${at[bare(root).len()..at.len()]}"
+    ground.files.open_where(at, { real => real == only }) catch {
+        ground.files.Elsewhere => fail Outside { why: "Symlinks are not allowed" }
+        _ => ?
+    }
+}

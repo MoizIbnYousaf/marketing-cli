@@ -1,10 +1,9 @@
 ---
 name: video-content
-description: "Assemble static PNG slides or assets into platform-ready videos via a three-tier pipeline (ffmpeg Quick, ffmpeg Enhanced Ken Burns, or Remotion handoff), with craft and QA checks. Answers: does this need fast ffmpeg stitching or custom React motion? For brand-new Remotion compositions, see remotion-video. For encode/loudnorm/50 MiB checks, use mktg media."
+description: "Make videos from what is already there: short clips cut from a talk, webinar or podcast recording, slides or screenshots joined into one video, filmed footage and screen demos edited and checked. Answers: is the thought in this clip finished, and can this video go out? For animation made in code, see remotion-video. For footage made by AI, see higgsfield-generate."
 category: creative
 tier: nice-to-have
 reads:
-  - marketing/handoffs/*-handoff.yaml
   - marketing/content-specs/*.yaml
   - brand/creative-kit.md
   - brand/assets.md
@@ -12,284 +11,97 @@ writes:
   - marketing/video/*/
   - brand/assets.md
 depends-on: []
-triggers:
-  - make video
-  - video from slides
-  - animate slides
-  - render video
-  - video content
-  - assemble video
-  - ffmpeg video
 allowed-tools:
   - Bash(mktg status *)
+  - Bash(mktg media *)
+  - Bash(mktg transcribe *)
+  - Bash(node *)
   - Bash(ffmpeg *)
-  - Bash(bun *)
-  - Bash(bunx remotion *)
+  - Bash(ffprobe *)
 ---
 
-# /video-content — Video Assembly Pipeline
+# Video from recordings, slides and footage
 
-Three-tier video pipeline from static slides to platform-ready video. ffmpeg bookends every tier — slicing at the start, post-processing at the end.
+You turn material that exists into a video that can go out, and you check the finished file rather than your plan for it. ffmpeg does the cutting and `mktg media` the delivery, on this computer and for free.
 
-For three-tier details, see [rules/three-tiers.md](rules/three-tiers.md).
-For Remotion slide archetypes, see [references/remotion-archetypes.md](references/remotion-archetypes.md).
-For ffmpeg recipes, see [references/ffmpeg-recipes.md](references/ffmpeg-recipes.md).
-For demo recording, composition, VO, and honest verification QA, see [references/edit-and-qa.md](references/edit-and-qa.md).
+| What there is | Go to |
+|---|---|
+| A long recording: talk, webinar, interview, podcast with picture | [Clips from a recording](#clips-from-a-long-recording) |
+| Slides, screenshots, one tall picture of slides | [Phase 1](#phase-1-detect-input) below |
+| Filmed footage, a screen recording, a product demo, a voiceover to lay under it | [references/edit-and-qa.md](references/edit-and-qa.md), all of it, before the first cut |
+| A finished video somebody wants checked | [references/edit-and-qa.md](references/edit-and-qa.md), from "Look at the message first" |
+| Only an idea, or text and numbers that have to move | `remotion-video` |
+| Slides to present, and no video | `frontend-slides` |
 
-## ffmpeg Bookend Architecture
+Needs `ffmpeg`. If `mktg doctor` says it is missing, give the person the install line it prints and stop there. Everything you make goes to `marketing/video/<name>/`. Never write over the original.
 
-```
-START (always): ffmpeg slice
-  Input:  tall artboard PNG (e.g., 2160×26880 @ 2x) OR individual slide PNGs
-  Output: individual slide PNGs at target resolution (1080×1920)
-  Method: crop=W:H:0:Y per slide, scale to target
+## Clips from a long recording
 
-MIDDLE (tier-dependent):
-  v1 Quick:    ffmpeg crossfade stitch
-  v1.5 Enhanced: ffmpeg Ken Burns + audio
-  v2 Full:     Remotion animate with spring physics
+**Trigger:** "cut my talk into clips", "clip a long video into shorts", "make shorts from this podcast recording", "turn my webinar into short videos", "cut the best parts from an interview", "I filmed something on my phone"
 
-END (always): ffmpeg post-process
-  - Audio mixing (background music, SFX from Remotion)
-  - Two-pass H.264 encode (CRF 18, movflags +faststart)
-  - Thumbnail extraction (best frame or slide 1)
-  - GIF preview (first 3 seconds, 480px wide)
-  - Platform-specific encode (TikTok, Instagram, YouTube presets)
-```
+Read [references/clips-from-a-recording.md](references/clips-from-a-recording.md) and follow it. In short: write down every word, choose three to five passages that stand on their own, name each by its first and last words, and let [scripts/clips.mjs](scripts/clips.mjs) find the times, cut from the original and check the finished clips. A time you guess cuts into a word, and a passage that sounds finished to you may not be, because you know what came before.
 
-## Workflow
+## Phase 1: Detect Input
 
-### Phase 1: Detect Input
+**Trigger:** "turn these screenshots into a video", "make a video from my slides"
 
-Check for these artifacts (in order of preference):
+- **Single pictures:** put them in the order they are told. File names like `slide_10` come before `slide_2` when a shell sorts them.
+- **One tall picture:** the height divided by the number of slides has to come out even. Slice it first ([references/ffmpeg-recipes.md](references/ffmpeg-recipes.md)) and look at the first and the last slice.
+- **A slide plan** in `marketing/content-specs/<name>.yaml`: it holds the text, the order and the size. Its fields are in [references/slideshow-spec-schema.md](references/slideshow-spec-schema.md).
+- **No slides yet:** agree on the text first, with one of the five shapes in [references/slideshow-frameworks.md](references/slideshow-frameworks.md), then have them drawn (`creative` or `image-gen`).
 
-1. **Handoff YAML** at `marketing/handoffs/{name}-handoff.yaml` (optional external design handoff)
-2. **Content spec YAML** at `marketing/content-specs/{name}.yaml` (see `references/slideshow-spec-schema.md`)
-3. **Exported PNG** — user provides path to tall artboard export
-4. **Slide directory** — user provides path to individual slide PNGs
+## Phase 2: Choose the way
 
-If handoff YAML exists, read it for:
-- `export_search_pattern` — filename pattern for the exported PNG
-- `artboard.width`, `artboard.height`, `artboard.slide_count` — for ffmpeg slice coordinates
-- `brand_snapshot` — full palette + fonts for Remotion `brand.ts` generation
-- `content_spec` — path to the content spec YAML for slide types and animation hints
-- `extracted_jsx` — optional HTML/CSS per slide for pixel-perfect Remotion reference
+Take the middle one unless the person asked for something else, and say so in one line. It is good enough to post and takes minutes, not hours.
 
-Both handoff YAML and content spec YAML are needed for v2 Full tier. Handoff provides export/brand info, content spec provides slide content and animation hints.
+| Way | What it is | Take it when |
+|---|---|---|
+| Quick | Stills with a crossfade | You want to agree on order and pace, before anything nicer |
+| Moving stills | A slow zoom on each still, with music or a voice | It goes in a feed |
+| Animated | Text and numbers move, made in Remotion | The movement explains something. Read [references/remotion-archetypes.md](references/remotion-archetypes.md) |
 
-If no artifacts exist, ask the user:
-```
-"What slides should I turn into a video?"
+Each slide stays long enough to be read aloud once, and never under three seconds.
 
-Options:
-1. "I have a tall artboard export PNG" - provide path
-2. "I have individual slide PNGs" - provide directory
-3. "Generate slide visuals with /creative or /image-gen first"
-```
+## Phase 3: Make it
 
-### Phase 2: ffmpeg Slice (START bookend)
+Use the commands in [references/ffmpeg-recipes.md](references/ffmpeg-recipes.md). They were run as they stand there. Two mistakes cost the most:
 
-If input is a tall artboard (not individual slides):
+- **A looped still in front of `zoompan`** makes every frame of the loop into a whole slide, so four seconds become eight minutes.
+- **Scaling the joined video instead of the slides** makes the text soft. Bring each slide to its final size first.
 
-**Where does SLIDE_COUNT come from?**
-- From `artboard.slide_count` in handoff YAML (preferred — exact value)
-- From content spec YAML `slides` array length
-- If neither exists, ask the user: "How many slides are in this image?"
+Music comes from the person, with a license for this use. Say which license in the report.
+
+## Three openings for something new
+
+When you build a new video from filmed material, make the first four seconds three times before the rest: one opens with the problem, one with the proof, one with how it is done. Each has to be clear without sound, and the video has to answer it later. Cut them with `mktg media encode opening.mp4 look.mp4 --preview-sec 4`, show the three with the one you would take, and let the person pick. Leave out the proof when there is no real one, and say so. A change to a video that is already agreed needs none of this.
+
+## Finish and check
+
+**Trigger:** "remove the background noise"
 
 ```bash
-# Detect slide count from image height
-SLIDE_HEIGHT=$((IMAGE_HEIGHT / SLIDE_COUNT))
-
-# Slice each slide
-for i in $(seq 0 $((SLIDE_COUNT - 1))); do
-  Y=$((i * SLIDE_HEIGHT))
-  ffmpeg -i input.png \
-    -vf "crop=${IMAGE_WIDTH}:${SLIDE_HEIGHT}:0:${Y},scale=${TARGET_W}:${TARGET_H}" \
-    slides/slide_$((i + 1)).png
-done
+mktg media encode joined.mp4 final.mp4 --preset vertical --fps 30 --loudnorm --json   # upright; --preset x or linkedin for wide
+mktg media sample final.mp4 --out look --cuts --json                                  # sheets of frames to look at
+mktg media check final.mp4 --platform vertical --require-audio --json                 # drop --require-audio for a silent video
 ```
 
-If input is already individual slides, skip to Phase 3.
+`encode` writes a new file with the size, colors and loudness the platforms take. It does not crop: a wide video stays wide under `--preset vertical`.
 
-### Phase 3: Select Tier
+A steady noise behind a voice, such as a fan or a hiss, goes before `encode`: `ffmpeg -i in.mp4 -af "highpass=f=80,afftdn=nr=20:nf=-35" -c:v copy quieter.mp4`. Play both: noise that is still there wants `nf=-25`, a voice that sounds under water wants `nr=10`. Music and other voices stay.
 
-Use AskUserQuestion:
-```
-"Which video tier?"
+Look at the frames, then go through "Look at the message first" in [references/edit-and-qa.md](references/edit-and-qa.md). A file that passes `check` can still say the wrong thing.
 
-1. "v1 Quick" (~5 seconds) — ffmpeg crossfade, no animation. Good for draft review.
-2. "v1.5 Enhanced" (~15 seconds) — ffmpeg Ken Burns + background audio. Good enough to post.
-3. "v2 Full" (~90 seconds) — Remotion animated with spring physics, SFX, light leaks. Production quality.
-```
+## Hand over
 
-### Phase 4: Assemble (tier-dependent)
+1. Say where the file is, its length and size, and report the check in the four lines of [references/edit-and-qa.md](references/edit-and-qa.md). Say when there are no captions, and when nobody has listened to it.
+2. Add a row to `brand/assets.md`: `| <date> | video | <path> | video-content | <what it is, seconds, format> |`
+3. `mktg run video-content --complete --writes <paths> --result success --json`
 
-#### v1 Quick — ffmpeg Crossfade
+Posting is a separate step with its own yes. Hand back to `/cmo` with the path and what is still open.
 
-```bash
-# 3.5s per slide, 0.5s crossfade, H.264 CRF 18
-ffmpeg -loop 1 -t 3.5 -i slide_1.png \
-       -loop 1 -t 3.5 -i slide_2.png \
-       ... \
-       -filter_complex "xfade=transition=fade:duration=0.5:offset=3.0,..." \
-       -c:v libx264 -crf 18 -pix_fmt yuv420p \
-       -movflags +faststart output_v1.mp4
-```
+## Anti-patterns
 
-#### v1.5 Enhanced — Ken Burns + Audio
-
-```bash
-# Ken Burns: zoompan with subtle zoom + pan per slide
-ffmpeg -loop 1 -t 4 -i slide_1.png \
-  -vf "zoompan=z='min(zoom+0.0015,1.3)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=120:s=1080x1920:fps=30" \
-  ...
-# Then stitch with xfade + add background audio
-```
-
-See [references/ffmpeg-recipes.md](references/ffmpeg-recipes.md) for full Ken Burns and audio mixing commands.
-
-#### v2 Full — Remotion Animate
-
-1. **Scaffold Remotion project** (if not exists):
-   ```bash
-   mkdir -p marketing/video/{name}
-   cd marketing/video/{name}
-   bun init -y
-   bun add remotion @remotion/cli @remotion/transitions @remotion/google-fonts @remotion/layout-utils
-   ```
-
-2. **Read content spec YAML** for slide content + archetypes
-
-3. **Generate slide components** using archetypes from [references/remotion-archetypes.md](references/remotion-archetypes.md):
-   - Map `type: stat` → StatSlide component
-   - Map `type: anchor_word` → AnchorWordSlide component
-   - Map `type: emotional_pivot` → EmotionalPivotSlide component
-   - etc.
-
-4. **Auto-include in every v2 project:**
-   - SFX on transitions: `@remotion/sfx` (whoosh, switch, page-turn mapped to archetype)
-   - Light leaks at emotional pivots: `@remotion/light-leaks` with `hueShift` for brand color
-   - `calculateMetadata` for dynamic duration based on slide count
-   - Zod parametrizable schema (colors, text editable in Studio)
-   - `fitText()` from `@remotion/layout-utils` for auto-sizing hero text
-
-5. **Opt-in features** (ask user):
-   - ElevenLabs voiceover + auto-subtitles
-   - Custom SFX beyond defaults
-
-6. **Render:**
-   ```bash
-   bunx remotion render src/index.ts TikTokSlideshow output_v2.mp4
-   ```
-
-Route full programmatic React/Remotion compositions through the `remotion-video` skill and follow its animation and asset-loading rules.
-
-### Phase 5: ffmpeg Post-Process (END bookend)
-
-Always runs, regardless of tier:
-
-```bash
-# 1. Audio mix (if background music provided)
-ffmpeg -i video.mp4 -i music.mp3 \
-  -filter_complex "[1:a]volume=0.15[bg];[0:a][bg]amix=inputs=2" \
-  -c:v copy mixed.mp4
-
-# 2. Two-pass encode for optimal quality/size
-ffmpeg -i mixed.mp4 -c:v libx264 -b:v 4M -pass 1 -f null /dev/null
-ffmpeg -i mixed.mp4 -c:v libx264 -b:v 4M -pass 2 -movflags +faststart final.mp4
-
-# 3. Thumbnail (slide 1 or best frame)
-ffmpeg -i final.mp4 -vf "select=eq(n\,0)" -frames:v 1 thumbnail.png
-
-# 4. GIF preview (first 3 seconds, 480px wide)
-ffmpeg -i final.mp4 -t 3 -vf "fps=12,scale=480:-1" preview.gif
-
-# 5. Platform-specific encode
-# TikTok: H.264, 1080x1920, 30fps, CRF 18, AAC 128k
-# Instagram: H.264, 1080x1350 or 1080x1920, 30fps, max 60s
-# YouTube: H.264, 1080x1920, 30fps, CRF 16 (higher quality)
-```
-
-### Phase 6: Output and Register
-
-**Output directory:** `marketing/video/{name}/`
-```
-marketing/video/lumi-aida/
-├── slides/           # Individual slide PNGs
-├── output_v1.mp4     # Quick version (if made)
-├── output_v1.5.mp4   # Enhanced version (if made)
-├── output_v2.mp4     # Full version (if made)
-├── thumbnail.png     # Best frame
-├── preview.gif       # 3-second preview
-└── src/              # Remotion project (v2 only)
-```
-
-Update `brand/assets.md` with new video asset entry.
-
-Report:
-```
-Video ready:
-  File: marketing/video/{name}/output_{tier}.mp4
-  Duration: {seconds}s
-  Size: {MB} MB
-  Resolution: {width}x{height}
-  Thumbnail: marketing/video/{name}/thumbnail.png
-  Preview GIF: marketing/video/{name}/preview.gif
-```
-
-## Standalone Usage
-
-This skill works independently:
-- `/video-content` alone: provide any slide PNGs or footage, get platform-ready video
-- `/creative` or `/image-gen` -> `/video-content`: design visuals, then assemble
-- `/remotion-video` -> `/video-content`: render programmatic film, then probe/encode/QA
-- Any PNG or MP4 source -> `/video-content`: works with screenshots, screen recordings, or exports
-
-## Prerequisites
-
-- `ffmpeg` installed (8.0+)
-- `bun` installed (for Remotion v2)
-- For v2: Remotion packages installed automatically during scaffold
-
-## Anti-Patterns
-
-- **Wrong pixel format** — Always use `-pix_fmt yuv420p` for H.264. Without it, some players show a green screen or won't play at all.
-- **Missing faststart** — Always include `-movflags +faststart` for web/social video. Without it, the video won't play until fully downloaded.
-- **Scaling after stitching** — Always scale individual slides BEFORE stitching. Scaling the final video degrades quality.
-- **Skipping the slice step** — Even if the input "looks like" individual slides, verify dimensions. A tall artboard that isn't sliced will produce a single stretched frame.
-- **CRF too high** — CRF 18 is the sweet spot. CRF 23+ looks muddy on mobile. CRF below 15 balloons file size for marginal quality gain.
-- **Assuming Remotion packages exist** — Before importing `@remotion/sfx` or `@remotion/light-leaks`, check if they're real packages. If unavailable, implement SFX with standard `<Audio>` component and light leaks with CSS gradients + opacity animation.
-- **No audio track** — Social platforms may reject videos without an audio track. For v1, add a silent audio track: `-f lavfi -i anullsrc=r=44100:cl=stereo -shortest`.
-
-## Edge Cases
-
-- **ffmpeg not installed** — Check with `which ffmpeg`. If missing, tell the user: "Install ffmpeg: `brew install ffmpeg` (macOS) or `apt install ffmpeg` (Linux)." Do not proceed without it.
-- **Image height not divisible by slide count** — Round down the slide height. Warn the user that the bottom few pixels may be cropped. This is usually imperceptible.
-- **Remotion render fails** — Common causes: missing fonts (use `@remotion/google-fonts`), missing assets in `public/`, or TypeScript errors. Check the error output and fix before retrying.
-- **Disk space** — Video rendering needs space. A 7-slide v2 project can use 500MB+. Check available space before rendering.
-- **Background music sourcing** — For v1.5, the user must provide a music file. Suggest royalty-free sources: YouTube Audio Library, Pixabay Music, or Uppbeat. Never use copyrighted music.
-- **Corrupted PNG input** — If ffmpeg fails on a specific slide, verify the PNG opens in an image viewer. Re-export from Paper if corrupted.
-
-## Principles
-
-- **ffmpeg bookends everything** — slice at start, post-process at end, regardless of tier
-- **Tiers are progressive** — v1 is instant, v1.5 is better, v2 is production. User chooses speed vs quality.
-- **Content spec drives everything** — slide types, animation hints, and voice constraints come from YAML
-- **Remotion handoff** - use `remotion-video` for programmatic React/Remotion builds
-- **No hardcoded content** — all text, colors, and timing come from content spec + brand files
-
-## Non-Slideshow Editing & Delivery Hygiene
-
-For new short videos, return to the source footage and design each opening, action and outcome. Label simple excerpts accurately. For effects-only work, compose or license a synced effects track, replace source audio with `mktg media encode input.mov output.mp4 --audio-file effects.wav` and check the result with `mktg media check output.mp4 --require-audio --json`. Listen to the full export before describing the mix. Use `--mute` only for silence.
-
-Read [references/edit-and-qa.md](references/edit-and-qa.md) in full before editing footage, recording product demos, adding voiceover, or reporting QA. Non-negotiables:
-
-- **Full-frame demos (no bento cards):** Product UI and footage fill the frame edge-to-edge. Do not wrap recordings in decorative cards or bento grids (`mktg media readability` checks borders via `cropdetect`).
-- **Real OS mouse pointer only:** Show natural OS cursor motion. Disable synthetic agent cursor overlays and click rings.
-- **Intro text only by default:** Add subtitles, section headers, or callouts only when requested or needed for muted-feed accessibility.
-- **Recording privacy sweep:** Inspect notifications, bookmarks, emails, tokens, and personal tabs before recording and after export (`mktg media sample --count 12`).
-- **VO pronunciation test:** Dry-run a short line containing unfamiliar brand/product names before rendering the full track; apply J/L cuts, music ducking, and `mktg media loudnorm`.
-- **Project retention:** Keep editable project files under `project/` alongside exported renders.
-- **Honest review scope:** Separate `ffprobe`/file stats, `ebur128` loudness, `sampled-frames-only` stills, and full-speed playback QA (never claim playback QA from stills alone).
-- **Automated delivery check:** Run `mktg media encode|loudnorm|sample|readability|check` before publishing (`<= 50 MiB`, H.264 `yuv420p`, `+faststart`, `bt709` color tags; use `--tonemap` for HDR sources).
-- Consolidated references: `references/slideshow-spec-schema.md`, `references/slideshow-frameworks.md`, and `references/edit-and-qa.md`.
+- **Making the next cut from an exported clip.** Every export loses quality, and the times no longer fit the transcript. Go back to the original.
+- **Decorating a recording.** Frames, cards and rounded corners around a screen recording make the thing to see smaller on a phone. Fill the picture.
+- **Calling it watched when you saw stills.** You then pass on a stutter or a cut word as checked.
+- **Asking which tier, which codec, which bitrate.** The person cannot judge that. Decide, and say what you took.

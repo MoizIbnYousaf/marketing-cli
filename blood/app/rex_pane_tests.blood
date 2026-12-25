@@ -1,0 +1,494 @@
+/// Exercise both the pure protocol and the same memory ABI used in a pane.
+namespace studio
+
+test "the phone threshold is in points, including a 3x iPhone" {
+    let phone = rex_size(52, 52, 1260, 2520, 0)
+    assert phone.scale == 3 && phone.wide() == 420 && phone.high() == 840
+    assert rex_size(80, 24, 0, 0, 0).wide() == 640
+    assert rex_size(140, 50, 2240, 1600, 0).wide() == 1120
+    assert rex_size(140, 50, 2240, 1600, 1).wide() == 2240
+    assert phone.at(0) == ("\u{1b}[1;1H", 0)
+    assert rex_size(80, 24, 640, 384, 0).at(35) == ("\u{1b}[3;1H", 3)
+}
+
+test "unmoved, moved and exposed strips exactly cover the viewport" {
+    let pane = RexPane { full: false, visible: [RexBand { top: 0, high: 12, image: 7200, place: 7201 }] }
+    let map: [i32; 12] = [0, 1, 4, 5, 6, 7, 8, 9, -1, -1, 10, 11]
+    let plan = pane.plan(mut map)
+    assert plan.len() == 4
+    assert plan[0] == RexBand { top: 0, high: 2, image: 7200 }
+    assert plan[1] == RexBand { top: 2, high: 6, image: 7200, source: 4 }
+    assert plan[2] == RexBand { top: 8, high: 2 }
+    assert plan[3] == RexBand { top: 10, high: 2, image: 7200, source: 10 }
+    assert pane.retire(plan).contains("d=i,i=7200,p=7201")
+    assert pane.retire([]).contains("d=I,i=7200")
+    assert pane.retire(pane.visible) == ""
+    let duplicate: [i32; 12] = [0, 0, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11]
+    let once = pane.plan(mut duplicate)
+    assert once[1] == RexBand { top: 1, high: 1 }
+}
+
+test "a fragmented repaint never overflows sixteen slots or drops a dirty scanline" {
+    let pane = RexPane { full: false, visible: [RexBand { top: 0, high: 420, image: 9001, place: 7 }] }
+    let rows = Vec.filled<i32>(420, -1)
+    for y in 0..420 { if y % 3 != 1 { rows[y] = y.to_i32() } }
+    let plan = pane.plan(mut rows.slice_mut(0, 420))
+    let writes: u64 = 0
+    let next: u64 = 0
+    for b in plan {
+        assert b.top == next && b.high > 0
+        next += b.high
+        if b.image == 0 { writes += 1 }
+        else { for y in b.top..next { assert y % 3 != 1 } }
+    }
+    assert writes == 16 && next == 420
+}
+
+priv fn rex_line(mut d: RexDecoder, text: str) {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() { d.feed(bytes.slice(i, i + 1), 3, 90) }
+}
+
+test "a byte at a time, CSI u keys, releases, SGR drag and wheel retain the correct targets" {
+    let d = RexDecoder {}
+    rex_line(mut d, "\u{1b}[106;1u\u{1b}[97;1:3u\u{1b}[97;1:2u\u{1b}[<0;31;46M\u{1b}[<32;61;46M\u{1b}[<0;61;46m\u{1b}[<65;31;46M\u{1b}[<65;31;46M")
+    let all = d.take()
+    assert !all.quit && all.events.len() == 6
+    assert all.events[0] is .Key { key: .Char { ch: 106 }, .. }
+    assert all.events[1] is .Move { x, y } && x == 10.0 && y == 15.0
+    assert all.events[2] is .Down { x, y } && x == 10.0 && y == 15.0
+    assert all.events[3] is .Move { x, y } && x == 20.0 && y == 15.0
+    assert all.events[4] is .Up { x, y } && x == 20.0 && y == 15.0
+    assert all.events[5] is .Wheel { dy, .. } && dy == 84.0
+    rex_line(mut d, "\u{1b}[A\u{1b}[Z\u{1b}[99;5u")
+    let keys = d.take()
+    assert keys.quit && keys.events.len() == 2
+    assert keys.events[0] is .Key { key: .Up, .. }
+    assert keys.events[1] is .Key { key: .Tab, mods } && mods.shift
+}
+
+test "bracketed paste never becomes shortcuts, even when it includes control sequences" {
+    let d = RexDecoder {}
+    rex_line(mut d, "\u{1b}[200~asé\u{1b}[97u\u{1b}[201~é\u{1b}")
+    d.idle(4_000)
+    assert d.input.events.len() == 2
+    d.idle(36_000_000)
+    let all = d.take()
+    assert all.events.len() == 3
+    assert all.events[0] is .Commit { text, .. } && text == "asé\u{1b}[97u"
+    assert all.events[1] is .Key { key: .Char { ch: 233 }, .. }
+    assert all.events[2] is .Key { key: .Escape, .. }
+}
+
+test "palette replies change even between dark themes and preserve fixed preview colours" {
+    let d = RexDecoder {}
+    rex_line(mut d, "\u{1b}]10;rgb:ffff/eeee/dddd\u{1b}\\\u{1b}]11;rgb:12/12/14\u{7}\u{1b}]4;4;#83bbfc\u{7}")
+    let first = d.palette.studio_look(.None)
+    assert first.light == .Night && first.ink == hex(0xffeedd)
+    assert first.name != look(.Night).name
+    rex_line(mut d, "\u{1b}]11;rgb:1818/2323/3131\u{1b}\\")
+    let next = d.palette.studio_look(.None)
+    assert next.light == .Night && first.sheet != next.sheet
+    assert rex_contrast(next.ink_3, next.sheet) >= 4.5
+    assert d.palette.studio_look(.Some(.Day)).sheet == look(.Day).sheet
+    rex_line(mut d, "\u{1b}[?997;2n")
+    assert d.colors && d.palette.light == .Day
+    rex_line(mut d, "\u{1b}]11;rgb:ffff/ffff/ffff\u{7}")
+    assert d.palette.background == .Some(0xffffff)
+    assert rex_rgb("rgb:zz/00/00") is .None
+    assert rex_rgb("rgb:/fa/34") is .None
+}
+
+test "program status, signed resume and clear use the documented wire bytes" {
+    assert rex_status("blocked", 3).contains("7501;state=blocked:kind=permission:app=mktg")
+    assert rex_status("idle", 0).contains("state=idle")
+    assert rex_status("working", 0).contains("state=working")
+    assert rex_status("clear", 0) == "\u{1b}]7501;state=clear\u{1b}\\"
+    assert rex_status("unknown", 0).is_empty()
+    provide { ground.hash.CommonCrypto } {
+        let token = "dummy-token-replace-me"
+        assert rex_resume(74877, 1795543200, [], token) == "\u{1b}]7577;pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93\u{1b}\\"
+        let text = rex_resume(100, 200, ["mktg", "studio", "--rex"], token)
+        assert text.contains("argv=bWt0Zw==,c3R1ZGlv,LS1yZXg=:mac=") && !text.contains(token)
+        assert rex_resume(100, 200, ["mktg"], "short") == ""
+    }
+}
+
+test "real transport gates all subsequent frames on a matching final ACK and reuses equal rows" {
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+        let sz = rex_size(80, 24, 640, 384, 1)
+        let pane = RexPane {}
+        assert pane.probe(handle, 10) is .Some(q) && q.contains("a=q,i=7099,t=s,f=24,s=1,v=1,S=3")
+        assert pane.accept(REX_PROBE, 0)
+        RexWire.acked(handle)
+        let pixels = Vec.filled<u8>(640 * 384 * 4, 255)
+        for y in 0..384 { pixels[y * 2560] = (y % 256).to_u8(); pixels[y * 2560 + 1] = (y / 256).to_u8() }
+        let first = pane.frame(handle, sz, 640, 384, pixels, 20)
+        assert first is .Some(p) && p.uploaded == 384 && p.body.contains("o=z") && p.body.contains("q=0") && p.body.contains("2026h")
+        let last = pane.waiting
+        assert !pane.accept(last + 1, 0) && !pane.accept(last, pane.placement + 1)
+        for i in 0..50 { assert pane.frame(handle, sz, 640, 384, pixels, 20 + i * 1_000_000) is .None }
+        assert pane.accept(last, 0)
+        RexWire.acked(handle)
+        assert pane.frame(handle, sz, 640, 384, pixels, 50_000_020) is .Some(p) && p.bytes == 0 && p.body == ""
+        for y in 0..380 { pixels[y * 2560] = ((y + 4) % 256).to_u8(); pixels[y * 2560 + 1] = ((y + 4) / 256).to_u8() }
+        for y in 380..384 { pixels[y * 2560 + 2] = 0 }
+        let next = pane.frame(handle, sz, 640, 384, pixels, 51_000_000)
+        assert next is .Some(p) && p.reused == 380 && p.uploaded == 4 && p.bytes < 15000 && p.body.contains("a=p") && p.body.split("q=0").len() == 2
+        let d = RexDecoder {}
+        rex_line(mut d, "\u{1b}_Gi=${pane.waiting},p=${pane.placement};OK\u{1b}\\")
+        assert d.replies == [(pane.waiting, pane.placement, true)]
+        assert pane.accept(d.replies[0].0, d.replies[0].1)
+        RexWire.acked(handle)
+    }
+}
+
+test "Ctrl+L repaints once without inserting text or activating a Studio shortcut" {
+    let decoder = RexDecoder {}
+    for keys in ["\u{c}", "\u{1b}[108;5u"] {
+        rex_line(mut decoder, keys)
+        let r = decoder.take()
+        assert r.redraw && r.events.is_empty() && !r.quit
+        assert !decoder.take().redraw
+    }
+    rex_line(mut decoder, "\u{1b}[200~\u{c}\u{1b}[201~")
+    assert !decoder.take().redraw
+}
+
+test "the display clock shows only the server hold and never withdraws Undo itself" {
+    let s = studio()
+    let p = Post { leaves_at: .Some("2026-12-25T10:00:10Z"), can_undo: true, ..post(1, .Scheduled, [version("x", "Thursday")]) }
+    let start = std.time.parse_rfc3339("2026-12-25T10:00:00Z")?
+    s.clock.now = start
+    s.home.posts = [p.clone()]
+    assert p.hold_seconds(start) == 10
+    assert p.hold_seconds(std.time.Timestamp { ns: start.ns + 9_999_999_999 }) == 1
+    let news = s.news
+    s.tick(std.time.Timestamp { ns: start.ns + 1_100_000_000 })
+    assert p.hold_seconds(s.clock.now) == 9 && s.news > news
+    s.tick(std.time.Timestamp { ns: start.ns + 10_000_000_000 })
+    assert p.hold_seconds(s.clock.now) == 0 && s.home.posts[0].can_undo
+    assert Post { can_undo: false, ..p.clone() }.hold_seconds(start) == 0
+    assert Post { leaves_at: .Some("bad"), ..p.clone() }.hold_seconds(start) == 0
+    assert Post { status: .NeedsYou, ..p.clone() }.hold_seconds(start) == 0
+}
+
+test "the second credit is for motion only and out-of-order ACKs release no early slot" {
+    let q = RexQueue {}
+    let p = RexPane { waiting: 45, placement: 48 }
+    q.sent(mut p, 7)
+    assert q.room() == 0
+    q.moving = true
+    assert q.room() == 8
+    p.waiting = 45
+    p.placement = 50
+    q.sent(mut p, 8)
+    q.moving = true
+    assert q.room() == 0
+    assert q.reply(45, 51, true) == 0
+    assert q.reply(45, 50, true) == 0 && q.used == 15
+    assert q.reply(45, 50, true) == 0 && q.flying.len() == 2
+    assert q.reply(45, 48, true) == 15 && q.flying.is_empty() && !q.retry
+    p.waiting = 52
+    q.sent(mut p, 0)
+    assert q.reply(52, 0, false) == 0 && q.retry && q.flying.is_empty()
+}
+
+test "CMO status changes reach the radar while a post still needs review" {
+    let waiting = rex_status("blocked", 2)
+    let working = rex_status("blocked", 2, "working")
+    let listening = rex_status("blocked", 2, "listening")
+    assert listening != waiting && working != waiting && listening != working
+    assert listening.contains("state=blocked:kind=permission")
+    assert rex_status("blocked", 2, "a private note") == waiting
+}
+
+priv fn mac_rex_sample_studio() -> Studio {
+    let s = studio()
+    s.home.project = Project {
+        name: "Harbor Coffee"
+        awake: ["plan", "calendar", "made", "results", "seo", "aeo", "leads", "rules", "brand"]
+    }
+    s.home.has_posts = true
+    s.home.has_rules = true
+    s.home.posts = [
+        Post {
+            leaves_at: .Some("2026-12-25T10:00:10Z")
+            can_undo: true
+            ..post(1, .NeedsYou, [
+                version("x", "Six cafes before 06:00 on our Lisbon route. Reply sample for a blind box.")
+                version("linkedin", "Visited six cafes last Tuesday. Every owner asked one question first.")
+            ])
+        }
+    ]
+    s.look = look(.Night)
+    s.clock = Clock { now: std.time.Timestamp { ns: 1_798_036_200_000_000_000 }, zone: time.TimeZone.utc() }
+    s.lay_out()
+    s
+}
+
+/// Counts pixels that differ when reconstructing `current` from `previous` using `bands`.
+/// Reused strips carry `prev_image` (verified pixel-for-pixel against `previous[b.source..]`);
+/// newly uploaded strips carry a fresh image id (> `prev_image`, `b.source == 0`) sourced from `current`.
+priv fn bad_band_pixels(previous: [u8], current: [u8], width: u64, height: u64, bands: Vec<RexBand>, prev_image: u64) -> u64 {
+    let stride = width * 4
+    let covered: u64 = 0
+    let bad: u64 = 0
+    for b in bands {
+        if b.top != covered || b.high == 0 || b.top + b.high > height { return width * height }
+        covered += b.high
+        if b.image != prev_image {
+            if b.image <= prev_image || b.source != 0 { return width * height }
+            continue
+        }
+        for dy in 0..b.high {
+            let dst_off = (b.top + dy) * stride
+            let src_off = (b.source + dy) * stride
+            if src_off + stride > previous.len() || dst_off + stride > current.len() { return width * height }
+            for x in 0..width {
+                let d = dst_off + x * 4
+                let s = src_off + x * 4
+                if previous[s] != current[d] || previous[s + 1] != current[d + 1] || previous[s + 2] != current[d + 2] {
+                    bad += 1
+                }
+            }
+        }
+    }
+    if covered != height { width * height } else { bad }
+}
+
+priv fn count_distinct_rgb(bgra: [u8]) -> u64 {
+    let seen: Set<u32> = Set.new()
+    let i: u64 = 0
+    while i + 3 < bgra.len() && seen.len() < 32 {
+        let rgb = bgra[i].to_u32() | (bgra[i + 1].to_u32() << 8) | (bgra[i + 2].to_u32() << 16)
+        // Presence in the set is all that matters for non-blank verification.
+        let _ = seen.insert(rgb)
+        i += 256
+    }
+    seen.len()
+}
+
+test "macOS offscreen Metal readback drives Kitty band diff with 0 bad pixels across 1x, 2x, and 3x" {
+    if !std.os.macos() { return }
+    provide { ui.WindowHost, RexWire, std.sys.Host } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let fonts = own_fonts()
+        // Mac Desktop 2x viewport: 640x384 pt -> 1280x768 px.
+        let sz = rex_size(80, 24, 1280, 768, 2)
+        let (window, base_scale) = open_mac_rex_window(sz, .Night, fonts)
+        assert window.is_open() && base_scale == 2
+        defer { window.close() }
+
+        let s = mac_rex_sample_studio()
+        s.wide = sz.wide().to_f32()
+        let scene = ui.Scene.open<Msg>(2_000, sz.wide().to_f32(), sz.high().to_f32())
+        scene.prefer(.Instant)
+        // Window.has_pending_offscreen() tracks whether a new frame needs Metal submission.
+        let _ = scene.step_host_with(s, mut window, draw)
+        assert window.has_pending_offscreen()
+        // GPU microseconds may be 0 on sub-microsecond frames; read_pixels below proves completion.
+        let _ = window.flush_offscreen(scene.slab.v.decl.bytes.view_of(), .Idle, false)
+
+        let ps1 = window.pixel_size()
+        assert ps1.w == 1280 && ps1.h == 768
+        let px1 = Vec.zeroed_u8(ps1.byte_len())
+        assert window.read_pixels(mut px1.slice_mut(0, ps1.byte_len())) == ps1.byte_len()
+        assert count_distinct_rgb(px1.view_of()) >= 4
+
+        let pane = RexPane {}
+        let first = pane.frame(handle, sz, 1280, 768, px1.view_of(), 100)
+        assert first is .Some(pkt) && pkt.uploaded == 768 && pkt.uploads >= 1 && pkt.body.contains("\u{1b}[?2026h") && pkt.body.contains("a=T,") && pkt.body.contains("q=0") && pkt.body.contains("\u{1b}[?2026l")
+        let first_image = pane.visible[0].image
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // Identical Metal frame uploads zero bytes.
+        assert pane.frame(handle, sz, 1280, 768, px1.view_of(), 200) is .Some(same) && same.bytes == 0 && same.body == ""
+
+        // Frame 2: small countdown / hover update -> verify < 15 KB dirty band and 0 bad pixels.
+        s.home.posts[0].title = "Friday Lisbon Drop 2"
+        s.news += 1
+        scene.invalidate()
+        let _ = scene.step_host_with(s, mut window, draw)
+        let _ = window.flush_offscreen(scene.slab.v.decl.bytes.view_of(), .Idle, false)
+        let px2 = Vec.zeroed_u8(ps1.byte_len())
+        assert window.read_pixels(mut px2.slice_mut(0, ps1.byte_len())) == ps1.byte_len()
+        let second = pane.frame(handle, sz, 1280, 768, px2.view_of(), 300)
+        assert second is .Some(pkt2) && pkt2.uploads >= 1 && pkt2.reused > 0 && pkt2.bytes < 15_000
+        assert bad_band_pixels(px1.view_of(), px2.view_of(), 1280, 768, pane.visible, first_image) == 0
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+
+        // iPad half-split (640x900 pt @ 2x -> 1280x1800 px).
+        let ipad = rex_size(80, 56, 1280, 1800, 0)
+        assert ipad.scale == 2 && ipad.wide() == 640 && ipad.high() == 900
+        window.set_logical_size(ipad.wide().to_u32(), ipad.high().to_u32())
+        s.wide = ipad.wide().to_f32()
+        let ipad_scene = ui.Scene.open<Msg>(2_000, ipad.wide().to_f32(), ipad.high().to_f32())
+        ipad_scene.prefer(.Instant)
+        let _ = ipad_scene.step_host_with(s, mut window, draw)
+        let _ = window.flush_offscreen(ipad_scene.slab.v.decl.bytes.view_of(), .Idle, false)
+        let ps_ipad = window.pixel_size()
+        assert ps_ipad.w == 1280 && ps_ipad.h == 1800
+
+        // iPhone 3x split (420x840 pt -> 1260x2520 px) via set_ui_scale(1500) on Retina2x backing.
+        let phone = rex_size(52, 52, 1260, 2520, 0)
+        assert phone.scale == 3 && phone.wide() == 420 && phone.high() == 840
+        // pixel_size() below asserts the exact 3x physical dimensions.
+        let _ = window.set_ui_scale(1500)
+        window.set_logical_size(phone.wide().to_u32(), phone.high().to_u32())
+        s.wide = phone.wide().to_f32()
+        assert s.shows_phone_bar(s.wide)
+        let phone_scene = ui.Scene.open<Msg>(2_000, phone.wide().to_f32(), phone.high().to_f32())
+        phone_scene.prefer(.Instant)
+        let _ = phone_scene.step_host_with(s, mut window, draw)
+        let _ = window.flush_offscreen(phone_scene.slab.v.decl.bytes.view_of(), .Idle, false)
+        let ps_phone = window.pixel_size()
+        assert ps_phone.w == 1260 && ps_phone.h == 2520
+        let px_phone = Vec.zeroed_u8(ps_phone.byte_len())
+        assert window.read_pixels(mut px_phone.slice_mut(0, ps_phone.byte_len())) == ps_phone.byte_len()
+        assert count_distinct_rgb(px_phone.view_of()) >= 4
+
+        // 1x non-Retina backing (640x384 pt -> 640x384 px).
+        let sz1x = rex_size(80, 24, 640, 384, 1)
+        let (win1x, b1) = open_mac_rex_window(sz1x, .Day, fonts)
+        assert win1x.is_open() && b1 == 1
+        defer { win1x.close() }
+        s.look = look(.Day)
+        s.wide = sz1x.wide().to_f32()
+        let sc1 = ui.Scene.open<Msg>(2_000, sz1x.wide().to_f32(), sz1x.high().to_f32())
+        sc1.prefer(.Instant)
+        let _ = sc1.step_host_with(s, mut win1x, draw)
+        let _ = win1x.flush_offscreen(sc1.slab.v.decl.bytes.view_of(), .Idle, false)
+        let ps1x = win1x.pixel_size()
+        assert ps1x.w == 640 && ps1x.h == 384
+    }
+}
+
+priv struct FakeSurfaceState {
+    ready: RexReady = .Waiting
+    frames: u64 = 0
+    last_w: u64 = 0
+    last_h: u64 = 0
+    text: str = ""
+    status: str = ""
+}
+
+priv service TestSurfaceCtrl {
+    fn set_ready(r: RexReady)
+    fn snapshot() -> FakeSurfaceState
+}
+
+priv layer TestRexSurface(sz: RexSize): RexSurface, TestSurfaceCtrl {
+    let state: std.sync.Mutex<FakeSurfaceState> = std.sync.Mutex.new<FakeSurfaceState>(FakeSurfaceState { ready: .Waiting })
+    fn set_ready(r: RexReady) { std.sync.Mutex.with(state, { mut s => s.ready = r }) }
+    fn snapshot() -> FakeSurfaceState { std.sync.Mutex.with(state, { s => s.clone() }) }
+    fn start(_text_only: bool) -> bool { true }
+    fn read_input(_wait_ms: i32) -> RexInput { RexInput {} }
+    fn sources() -> Vec<i32> { [] }
+    fn ready() -> RexReady { std.sync.Mutex.with(state, { s => s.ready }) }
+    fn wait_ns(limit: u64) -> u64 { limit }
+    fn write_frame(width: u64, height: u64, _bgra: [u8]) -> bool {
+        std.sync.Mutex.with(state, { mut s => s.frames += 1; s.last_w = width; s.last_h = height })
+        true
+    }
+    fn write_text(body: str) -> bool {
+        std.sync.Mutex.with(state, { mut s => s.text.push(body) })
+        true
+    }
+    fn size() -> RexSize { sz }
+    fn theme() -> RexPalette { RexPalette {} }
+    fn set_status(status: str, _pending: u64, _activity: str) -> bool {
+        std.sync.Mutex.with(state, { mut s => s.status = status.clone() })
+        true
+    }
+    fn set_resume(_argv: Vec<str>) -> bool { true }
+    fn finish() -> bool { true }
+}
+
+test "Kitty probe rejection tries temp files then falls back cleanly to RexRadar TUI" {
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let term = RexTerminal {}
+        let q1 = term.pane.probe(handle, 100)
+        assert q1 is .Some(code) && code.contains("a=q,i=7099,t=s,") && term.pane.waiting == REX_PROBE
+
+        // Terminal rejects t=s probe -> RexTerminal accepts probe id and retries with t=t temp file.
+        let dec = RexDecoder {}
+        rex_line(mut dec, "\u{1b}_Gi=7099;ENOTSUP\u{1b}\\")
+        assert dec.replies == [(REX_PROBE, 0, false)]
+        assert term.pane.accept(dec.replies[0].0, dec.replies[0].1)
+        RexWire.acked(handle)
+        let q2 = term.retry_or_fallback(handle, 200)
+        assert q2.contains("a=q,i=7099,t=t,") && term.pane.temporary && term.display == .Pixels
+
+        // Terminal rejects t=t probe too -> falls back cleanly to Text mode and clears pixel mouse.
+        assert term.pane.accept(REX_PROBE, 0)
+        RexWire.acked(handle)
+        let fb = term.retry_or_fallback(handle, 300)
+        assert term.display == .Text && fb.contains("\u{1b}[?1016l") && fb.contains("\u{1b}[2J")
+    }
+}
+
+test "silent terminal probe timeout falls back cleanly to RexRadar TUI" {
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+
+        let term = RexTerminal {}
+        assert term.pane.probe(handle, 1_000_000_000) is .Some(_)
+        assert term.check_timeout(1_100_000_000) is .None && term.display == .Pixels
+        let fb = term.check_timeout(1_250_000_000)
+        assert fb is .Some(clear) && clear.contains("\u{1b}[?1016l") && term.display == .Text
+    }
+    let sz = rex_size(80, 24, 1280, 768, 2)
+    provide { ui.WindowHost, TestRexSurface(sz) } {
+        let pane = MacRexPane { size: sz }
+        let s = mac_rex_sample_studio()
+        let win = ui.Window.headless(ui.tokens.Theme.Dark)
+        // While Waiting on probe ACK, neither pixel frames nor TUI are emitted yet, but status reports.
+        assert pane.show(mut win, [], s)
+        let snap1 = TestSurfaceCtrl.snapshot()
+        assert snap1.frames == 0 && snap1.text.is_empty() && snap1.status == "blocked"
+        // Once probe falls back to .Text, MacRexPane.show paints the full RexRadar TUI.
+        TestSurfaceCtrl.set_ready(.Text)
+        assert pane.show(mut win, [], s)
+        let snap2 = TestSurfaceCtrl.snapshot()
+        assert snap2.text.contains("Harbor Coffee") && snap2.text.contains("REVIEW QUEUE") && snap2.text.contains("Needs you")
+    }
+}
+
+test "InRexPane routes file picker and date cancel inline with zero AppKit popups" {
+    provide { Views, InRexPane } {
+        let fd = Views.open()
+        assert fd >= 0
+        // Drain any stale notifications from earlier tests in the same process.
+        let _ = heard_views()
+        assert !MacView.is_dark()
+        assert MacView.reduce_motion()
+        MacView.file(std.bytes.of_str("csv").view_of())
+        MacView.day(0.0, 0.0, 100.0, 40.0, 0.0)
+        let lines = heard_views()
+        assert lines.contains("pick-file csv")
+        assert lines.contains("day")
+
+        MacView.write(std.bytes.of_str("Line one\nLine two").view_of(), std.bytes.of_str("").view_of(), 14.0, 20.0, false, false)
+        assert MacView.lay(0.0, 0.0, 300.0, 0.0, 0.0, 300.0, 200.0, 0, 0) >= 40.0
+        let buf: [u8; 64] = [0; 64]
+        let n = MacView.words(0, mut buf)
+        assert std.text.from_utf8_lossy(buf[0..n]) == "Line one\nLine two"
+        MacView.close()
+        assert MacView.words(0, mut buf) == 0
+    }
+}

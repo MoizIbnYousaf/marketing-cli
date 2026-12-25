@@ -1,0 +1,208 @@
+/// How a post, its time and its state are said on screen, as `studio/lib/posts-ui/words.ts` does.
+namespace studio
+
+/// Now, on the person's own clock.
+pub struct Clock { now: std.time.Timestamp, zone: time.TimeZone }
+
+pub fn Clock.read() -> Clock needs { std.sys.Clock, std.sys.Fs } {
+    Clock { now: std.time.Timestamp { ns: std.time.wall_ns() }, zone: (try own_zone()).ok() ?? time.TimeZone.utc() }
+}
+
+priv fn own_zone() -> time.TimeZone needs { std.sys.Fs } fails { std.sys.IoError, time.TzError } {
+    time.TimeZone.parse(std.sys.Fs.read("/etc/localtime")?)?
+}
+
+pub fn minute(t: std.time.Timestamp) -> i64 { t.ns / 60_000_000_000 }
+
+pub fn Clock.local(c: Clock, at: std.time.Timestamp) -> std.time.DateTime { c.zone.date_time_at(at) }
+
+const NAMES: [(str, str); 13] = [
+    ("linkedin", "LinkedIn"), ("x", "X"), ("threads", "Threads"), ("bluesky", "Bluesky"), ("mastodon", "Mastodon"),
+    ("instagram", "Instagram"), ("tiktok", "TikTok"), ("youtube", "YouTube"), ("facebook", "Facebook"),
+    ("email", "Email"), ("reddit", "Reddit"), ("pinterest", "Pinterest"), ("blog", "Blog"),
+]
+
+pub fn platform_name(id: str) -> str {
+    for (known, name) in NAMES { if known == id { return name.clone() } }
+    capital(id)
+}
+
+/// With a full stop, which it may have already.
+pub fn ended(said: str) -> str { if said.ends_with(".") { said.clone() } else { "$said." } }
+
+pub fn capital(word: str) -> str {
+    if word.is_empty() { return "" }
+    "${initial(word)}${word[std.text.next_grapheme(word, 0)..word.len()]}"
+}
+
+/// The first letter of a name as a capital, in any alphabet. Nothing for no name.
+pub fn initial(name: str) -> str {
+    let said = name.trim()
+    if said.is_empty() { "" } else { std.text.upper(said[0..std.text.next_grapheme(said, 0)].clone()) }
+}
+
+/// "LinkedIn", "LinkedIn and X", "LinkedIn, X and Threads".
+pub fn list(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " and " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}
+
+/// "1,204".
+pub fn count(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+/// The same for any number, with three places at most: "1,204.5".
+pub fn number(x: f64) -> str {
+    let all = std.f64.round(std.f64.abs(x) * 1_000.0).to_u64()
+    let rest = "${1_000 + all % 1_000}"
+    let end: u64 = 4
+    while end > 1 && rest[end - 1..end] == "0" { end -= 1 }
+    "${if x < 0.0 && all > 0 { "-" } else { "" }}${count(all / 1_000)}${if end > 1 { ".${rest[1..end]}" } else { "" }}"
+}
+/// "1 post", "14 posts".
+pub fn many(n: u64, one: str) -> str { "${count(n)} $one${if n == 1 { "" } else { "s" }}" }
+
+pub fn hello(hour: u8) -> str {
+    if hour < 5 || hour >= 18 { "Good evening" } else if hour < 12 { "Good morning" } else { "Good afternoon" }
+}
+
+pub fn day_label(at: std.time.Timestamp, clock: Clock) -> str {
+    let (day, today) = (clock.local(at).date, clock.local(clock.now).date)
+    match std.time.days_from_civil(day) - std.time.days_from_civil(today) {
+        0 => "Today"
+        1 => "Tomorrow"
+        -1 => "Yesterday"
+        _ => {
+            let said = "${std.time.weekday_short(std.time.weekday(day))}, ${std.time.month_short(day.month)} ${day.day.to_u64()}"
+            if day.year == today.year { said } else { "$said, ${day.year}" }
+        }
+    }
+}
+
+/// "5:00 PM", with a space that never breaks.
+pub fn time_label(at: std.time.Timestamp, clock: Clock) -> str {
+    let t = clock.local(at).time
+    let hour = if t.hour.to_u64() % 12 == 0 { 12 } else { t.hour.to_u64() % 12 }
+    "$hour:${if t.minute < 10 { "0" } else { "" }}${t.minute.to_u64()}\u{A0}${if t.hour < 12 { "AM" } else { "PM" }}"
+}
+
+pub fn Post.when(p: Post, clock: Clock) -> str {
+    if p.due() is .Some(at) { "${day_label(at, clock)} ${time_label(at, clock)}" } else { "" }
+}
+
+/// "tomorrow 9:00 AM", for inside a sentence. Weekdays keep their capital.
+pub fn in_sentence(label: str) -> str {
+    for word in ["Today", "Tomorrow", "Yesterday"] {
+        if label.starts_with(word) { return "${std.text.ascii_lower_str(word)}${label[word.len()..label.len()]}" }
+    }
+    label.clone()
+}
+
+/// Where a post stands, said once on its page and beside it in the calendar.
+pub fn Post.state(p: Post, clock: Clock) -> str {
+    let when = in_sentence(p.when(clock))
+    match p.status {
+        .Working => "In progress"
+        .NeedsYou => "Needs you"
+        .Idea => "Idea"
+        .Failed => if p.delivery.any({ d => d.needs is .Some("look") }) { "May be out" } else { "Did not go out" }
+        .Posted => if when.is_empty() { "Posted" } else { "Went out $when" }
+        .Scheduled => if p.is_stuck() { "Not sent yet" }
+            else if p.delivery.len() > 0 && p.delivery.all({ d => d.needs is .Some("post") }) { if when.is_empty() { "You send it yourself" } else { "You send it $when" } }
+            else if p.on_its_way(clock.now) is .Some(far) { far }
+            else if when.is_empty() { "Approved, no date yet" } else { "Goes out $when" }
+    }
+}
+
+/// A long video takes a while once its time has come, and what sends it knows how far it is.
+priv fn Post.on_its_way(p: Post, now: std.time.Timestamp) -> Option<str> {
+    let .Some(due) = p.due() else { return .None }
+    if due > now { return .None }
+    for d in p.delivery { if d.state == "handed_over" && d.adapter is .Some("direct") && d.detail is .Some(far) { return .Some(if far.ends_with(".") { far[0..far.len() - 1].clone() } else { far.clone() }) } }
+    .None
+}
+
+/// Where a post stands, at the right of its folded card.
+pub fn Post.stands(p: Post, clock: Clock) -> str {
+    let left = p.hold_seconds(clock.now)
+    if left > 0 { return "On hold · ${left}s" }
+    match p.status {
+        .Working => p.doing.clone() ?? "In progress"
+        .Scheduled => if p.is_stuck() { "Not sent yet" } else { p.when(clock) }
+        .Posted => "Went out ${in_sentence(p.when(clock))}"
+        .Failed => "Did not go out"
+        .NeedsYou => "Needs you"
+        .Idea => ""
+    }
+}
+
+/// The past of what the person just did, in front of a folded card's title.
+pub fn Post.did(p: Post) -> Option<str> {
+    match p.status {
+        .Scheduled => .Some("Approved")
+        .Posted => .Some("Posted")
+        .Idea => .Some("Skipped")
+        _ => .None
+    }
+}
+
+/// What stands between a post and its platforms.
+pub fn Post.trouble(p: Post) -> Option<str> {
+    let failed = [d.clone() for d in p.delivery if d.state == "failed"]
+    if failed.len() > 0 {
+        // This computer's own reasons are whole sentences.
+        for d in failed { if d.adapter is .Some("direct") && d.detail is .Some(why) { return .Some(why.clone()) } }
+        let why = if failed[0].detail is .Some(said) { " $said" } else { "" }
+        return .Some("${list([platform_name(d.platform) for d in failed])} did not take it.$why")
+    }
+    let waits: Vec<str> = [platform_name(d.platform) for d in p.delivery if d.needs is .Some("connect")]
+    if waits.len() > 0 { return .Some("You are not signed in to ${list(waits)}. The post goes out there once you are.") }
+    let stuck: Vec<str> = [platform_name(d.platform) for d in p.delivery if d.state == "no_account"]
+    if stuck.len() == 0 { return .None }
+    .Some("${list(stuck)} ${if stuck.len() == 1 { "is" } else { "are" }} not connected, so this has not been handed over.")
+}
+
+/// The next post to leave by itself, as a line. Nothing when none does.
+pub fn next_line(posts: Vec<Post>, clock: Clock) -> str {
+    let next = [p.clone() for p in posts if p.status == .Scheduled && !p.is_stuck() && !p.is_theirs() && p.due() is .Some(due) && due >= clock.now]
+    next.sort_by(by_due)
+    let .Some(first) = next.get_view(0) else { return "" }
+    let .Some(at) = first.due() else { return "" }
+    "Next out: ${first.title}, ${in_sentence(day_label(at, clock))} at ${time_label(at, clock)}"
+}
+
+/// "now", "12m", "5h", "3d".
+pub fn ago(moment: str, clock: Clock) -> str {
+    let .Some(then) = (try std.time.parse_rfc3339(moment)).ok() else { return "" }
+    let minutes = minute(std.time.Timestamp { ns: std.i64.saturating_sub(clock.now.ns, then.ns) })
+    if minutes < 1 { "now" }
+        else if minutes < 60 { "${minutes}m" }
+        else if minutes < 1_440 { "${minutes / 60}h" }
+        else { "${minutes / 1_440}d" }
+}
+
+/// Said once above the posts when a platform has no account to send from, and whether one can be connected there.
+pub fn no_account(waiting: Vec<Post>, rules: Vec<Rule>) -> Option<(str, bool)> {
+    let used: Set<str> = Set.new()
+    for p in waiting { for w in p.versions { used.insert(w.platform.clone()) } }
+    let missing = [r.clone() for r in rules if r.adapter is .None && used.contains(r.platform)]
+    if missing.len() == 0 { return .None }
+    let (open, theirs) = ([platform_name(r.platform) for r in missing if r.connects], [platform_name(r.platform) for r in missing if !r.connects])
+    let by_hand = if theirs.len() > 0 { "${list(theirs)}: you post there yourself, and your CMO gets it ready." } else { "" }
+    if open.len() == 0 { return .Some((by_hand, false)) }
+    let is_nobody = rules.all({ r => r.adapter is .None })
+    let what = if is_nobody { "No account is connected yet" } else { "${list(open)} ${if open.len() == 1 { "is" } else { "are" }} not connected" }
+    .Some(("$what, so posts wait here after you approve.${if is_nobody || by_hand.is_empty() { "" } else { " $by_hand" }}", true))
+}
+/// How many moves of the plan wait for the person.
+pub fn moves_wait(n: u64) -> str { if n == 1 { "One move waits for you" } else { "$n moves wait for you" } }

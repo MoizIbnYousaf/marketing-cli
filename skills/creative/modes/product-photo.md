@@ -1,5 +1,7 @@
 # Product Photo Mode
 
+**Trigger:** "a nice photo of our product"
+
 Direct product photography briefs and AI-assisted scenes that keep the real product exact and avoid stock-studio AI slop.
 
 ## Core Rules

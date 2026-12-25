@@ -1,0 +1,292 @@
+/// The table of the leads as the person looks at it: the rows, what is found among them, their
+/// order, how far it is moved, and the chosen cell. Nothing here draws.
+namespace studio
+
+pub struct LeadTable {
+    is_here: bool = false
+    shape: str = ""
+    at: str = ""
+    rows: Vec<LeadRow> = []
+    /// Where the row of a company lies in `rows`. No `Map`: anybody chooses the names of their sites, and there are many.
+    places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// Each name as it is put in order, and what is looked through. That is made with the first search.
+    names: Vec<str> = []
+    texts: Vec<Option<str>> = []
+}
+
+/// A company in the table, or the head over it (row 0), and which column.
+@derive(Copy, Eq)
+pub struct Spot { row: u64, col: u64 }
+
+/// How the table lies in its room: what is left for the rows, how high one is, and where each column
+/// begins and how wide it is. Cards have one column and no head.
+pub struct Grid { wide: f32, high: f32, row: f32, head: f32, columns: Vec<(f32, f32)> }
+
+/// The first column stays at the left when the rest moves sideways.
+pub fn Grid.first(g: Grid) -> f32 { if g.columns.len() > 1 { g.columns[0].1 } else { 0.0 } }
+priv fn Grid.across(g: Grid) -> f32 { let (from, wide) = g.columns[g.columns.len() - 1]; from + wide }
+/// The first row that can be chosen.
+pub fn Grid.least(g: Grid) -> u64 { if g.head > 0.0 { 0 } else { 1 } }
+
+/// The columns side by side. What is left over goes to the last one.
+pub fn grid_of(shown: Vec<LeadColumn>, wide: f32, high: f32) -> Grid {
+    let columns: Vec<(f32, f32)> = []
+    let from: f32 = 0.0
+    for one in shown { columns.push((from, one.wide)); from += one.wide }
+    if from < wide { let (at, was) = columns[columns.len() - 1]; columns[columns.len() - 1] = (at, was + wide - from) }
+    Grid { wide, high, row: LEAD_ROW, head: 38.0, columns }
+}
+/// A row has the name of a company and its site under each other.
+pub const LEAD_ROW: f32 = 48.0
+pub fn cards_of(wide: f32, high: f32) -> Grid { Grid { wide, high, row: 104.0, head: 0.0, columns: [(0.0, wide)] } }
+
+/// The cell under a point of the table.
+pub fn Grid.spot(g: Grid, l: Sight, px: f32, py: f32) -> Option<Spot> {
+    let (x, y) = l.moved(g)
+    let row: u64 = if py < g.head { 0 } else { ((py - g.head + y) / g.row).to_u64() + 1 }
+    if px < 0.0 || py < 0.0 || row > l.order.len() { return .None }
+    let across = if px < g.first() { px } else { px + x }
+    if g.columns.find_index({ c => across >= c.0 && across < c.0 + c.1 }) is .Some(col) { .Some(Spot { row, col }) } else { .None }
+}
+
+@derive(Eq)
+pub struct Sorted { column: str, is_down: bool }
+
+pub struct Sight {
+    find: str = ""
+    /// Only the companies that stand here, or all.
+    state: str = ""
+    sort: Option<Sorted> = .None
+    /// The rows that are shown, by their place in the table.
+    order: Vec<u64> = []
+    x: f32 = 0.0
+    y: f32 = 0.0
+    chosen: Option<Spot> = .None
+    /// Where the pointer is in the table.
+    pointer: Option<(f32, f32)> = .None
+}
+
+/// One column as it is shown. `asked` is its place among the questions, for one that is a question.
+pub struct LeadColumn { id: str, name: str, wide: f32, kind: str = "", asked: Option<u64> = .None }
+
+pub fn Overview.shown(now: Overview) -> Vec<LeadColumn> {
+    let out = [LeadColumn { id: "name", name: "Company", wide: 250.0 }, LeadColumn { id: "score", name: "Fits", wide: 104.0 }, LeadColumn { id: "state", name: "Where it stands", wide: 150.0 }]
+    for i in 0..now.columns.len() {
+        let wide: f32 = match now.columns[i].kind { "number" | "date" => 130.0, "yes or no" => 150.0, _ => 210.0 }
+        out.push(LeadColumn { id: now.columns[i].id.clone(), name: now.columns[i].ask.clone(), wide, kind: now.columns[i].kind.clone(), asked: .Some(i) })
+    }
+    out.push(LeadColumn { id: "contact", name: "Write to", wide: 210.0 })
+    out.push(LeadColumn { id: "signal", name: "What happened there", wide: 260.0 })
+    out
+}
+
+/// The whole table. This is done beside the window.
+pub fn lead_table_of(said: LeadRows) -> LeadTable {
+    let out = LeadTable { is_here: true, shape: said.shape.clone(), at: said.at.clone() }
+    for row in said.rows { out.put(row) }
+    out
+}
+
+/// Puts a company into the table, or in the place it has there. True for one that is new.
+priv fn LeadTable.put(mut t: LeadTable, row: LeadRow) -> bool {
+    if t.places.get_cloned(row.id) is .Some(i) {
+        t.rows[i] = row.clone()
+        t.names[i] = to_order(row.name)
+        t.texts[i] = .None
+        return false
+    }
+    t.places.insert(row.id.clone(), t.rows.len())
+    t.rows.push(row.clone())
+    t.names.push(to_order(row.name))
+    t.texts.push(.None)
+    true
+}
+
+/// An answer that was on its way for longer than a newer one says nothing. Only the same table can be compared so: when
+/// the row that changed last is forgotten, the newest change of those that are left is an earlier one.
+priv fn LeadsDesk.is_older(d: LeadsDesk, shape: str, at: str) -> bool { shape == d.table.shape && std.text.cmp(at, d.table.at) is .Less }
+
+pub fn LeadsDesk.take_table(mut d: LeadsDesk, move table: LeadTable) {
+    if d.is_older(table.shape, table.at) { return }
+    d.since = table.at.clone()
+    d.table = table
+    d.put_in_order()
+}
+
+/// Takes in what has changed in the table since `since`. True when only the whole table helps.
+pub fn LeadsDesk.take_rows(mut d: LeadsDesk, said: LeadRows, since: str) -> bool {
+    if d.is_older(said.shape, said.at) { return false }
+    if d.table.shape != said.shape { d.since = ""; return true }
+    let is_new = false
+    d.table.at = said.at.clone()
+    for row in said.rows { if d.table.put(row) { is_new = true } }
+    d.since = said.at.clone()
+    if is_new { d.put_in_order() }
+    false
+}
+
+/// Everything that can be found of a row, in small letters.
+priv fn LeadRow.text(r: LeadRow) -> str {
+    let out = "${r.name} ${r.site ?? ""} ${r.contact ?? ""}"
+    for cell in r.cells.values_view() {
+        out.push(" ")
+        match cell.value { .Null => (), .Str { value } => out.push(value), _ => out.push(std.json.encode(cell.value)) }
+    }
+    std.text.lower(out)
+}
+
+/// Those that said no or are left out come last, and before them those that do not fit.
+priv fn LeadRow.place(r: LeadRow) -> f64 { if r.state is "no" | "out" { -2.0 } else if r.out is .Some(_) { -1.0 } else { r.score ?? 0.0 } }
+
+/// What a row says in a column, for its order. Nothing: it stands last, both ways.
+priv enum Weight { None, Number { n: f64 }, Text { text: str } }
+
+priv fn LeadRow.weight(r: LeadRow, column: str) -> Weight {
+    match column {
+        "name" => .Text { text: to_order(r.name) }
+        "score" => if r.score is .Some(n) { .Number { n } } else { .None }
+        "state" => .Number { n: (LEAD_STATES.find_index({ s => s.0 == r.state }) ?? 0).to_f64() }
+        "contact" => if r.contact is .Some(who) { .Text { text: to_order(who) } } else { .None }
+        "signal" => if r.signal is .Some(what) { .Text { text: to_order(what) } } else { .None }
+        _ => if r.cells.get_view(column) is .Some(cell) { weight_of(cell.value) } else { .None }
+    }
+}
+
+priv fn weight_of(value: std.json.Value) -> Weight {
+    match value {
+        .Null => .None
+        .Number { value: said } => if (try std.num.parse_f64(said.text)).ok() is .Some(n) { .Number { n } } else { .None }
+        .Str { value: text } => .Text { text: to_order(text) }
+        _ => .Text { text: std.json.encode(value) }
+    }
+}
+
+priv fn Weight.cmp(a: Weight, b: Weight, is_down: bool) -> Ordering {
+    let order: Ordering = match (a, b) {
+        (.None, .None) => return .Equal
+        (.None, _) => return .Greater
+        (_, .None) => return .Less
+        (.Number { n: x }, .Number { n: y }) => by_size(x, y)
+        (.Text { text: x }, .Text { text: y }) => in_numbers(x, y)
+        (.Number { .. }, .Text { .. }) => .Less
+        (.Text { .. }, .Number { .. }) => .Greater
+    }
+    if is_down { match order { .Less => .Greater, .Greater => .Less, .Equal => .Equal } } else { order }
+}
+
+priv fn by_size(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// "9 people" stands before "10 people".
+pub fn in_numbers(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let (i, n) = (0u64, 0u64)
+    while i < x.len && n < y.len {
+        if is_digit(x[i]) && is_digit(y[n]) {
+            while i < x.len && x[i] == 48 { i += 1 }
+            while n < y.len && y[n] == 48 { n += 1 }
+            let (from, to) = (i, n)
+            while i < x.len && is_digit(x[i]) { i += 1 }
+            while n < y.len && is_digit(y[n]) { n += 1 }
+            if i - from != n - to { return if i - from < n - to { .Less } else { .Greater } }
+            for at in 0..i - from { if x[from + at] != y[to + at] { return if x[from + at] < y[to + at] { .Less } else { .Greater } } }
+        } else {
+            if x[i] != y[n] { return if x[i] < y[n] { .Less } else { .Greater } }
+            i += 1
+            n += 1
+        }
+    }
+    if i < x.len { .Greater } else if n < y.len { .Less } else { .Equal }
+}
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+/// Which rows are shown, and in which order. It is worked out only when something in it has changed,
+/// so a row keeps its place under the pointer while the table fills.
+pub fn LeadsDesk.put_in_order(mut d: LeadsDesk) {
+    let words = std.text.split_whitespace(std.text.lower(d.look.find))
+    let state = d.look.state.clone()
+    let sort = d.look.sort.clone()
+    let order: Vec<u64> = []
+    for i in 0..d.table.rows.len() {
+        if !state.is_empty() && d.table.rows[i].state != state { continue }
+        if words.len() > 0 {
+            if d.table.texts[i] is .None { d.table.texts[i] = .Some(d.table.rows[i].text()) }
+            let has_all = if d.table.texts[i] is .Some(text) { words.all({ w => text.contains(w) }) } else { false }
+            if !has_all { continue }
+        }
+        order.push(i)
+    }
+    let t = d.table
+    if sort is .Some(by) {
+        let weights: Vec<Weight> = [row.weight(by.column) for row in t.rows]
+        order.sort_by { a, b => weights[a].cmp(weights[b], by.is_down) }
+    } else {
+        let places: Vec<f64> = [row.place() for row in t.rows]
+        order.sort_by { a, b => match by_size(places[b], places[a]) { .Equal => std.text.cmp(t.names[a], t.names[b]), other => other } }
+    }
+    d.look.order = move order
+}
+
+/// The company of a cell.
+pub fn LeadsDesk.id_at(d: LeadsDesk, at: Spot) -> Option<str> {
+    if at.row == 0 || at.row > d.look.order.len() { return .None }
+    .Some(d.table.rows[d.look.order[at.row - 1]].id.clone())
+}
+
+/// How far the table can be moved, and is.
+pub fn Sight.moved(l: Sight, g: Grid) -> (f32, f32) {
+    let most_x = std.f32.max(g.across() - g.wide, 0.0)
+    let most_y = std.f32.max(l.order.len().to_f32() * g.row - g.high, 0.0)
+    (std.f32.min(std.f32.max(l.x, 0.0), most_x), std.f32.min(std.f32.max(l.y, 0.0), most_y))
+}
+
+priv fn Sight.move_to(mut l: Sight, x: f32, y: f32, g: Grid) {
+    l.x = x
+    l.y = y
+    let (now_x, now_y) = l.moved(g)
+    l.x = now_x
+    l.y = now_y
+}
+
+pub fn Sight.scroll(mut l: Sight, dx: f32, dy: f32, g: Grid) {
+    let (x, y) = l.moved(g)
+    // A hand is never quite straight.
+    if std.f32.abs(dx) > std.f32.abs(dy) { l.move_to(x + dx, y, g) } else { l.move_to(x, y + dy, g) }
+}
+
+/// Chooses a cell and brings it into sight, as little as that takes.
+pub fn Sight.choose(mut l: Sight, at: Spot, g: Grid) {
+    let (x, y) = l.moved(g)
+    l.chosen = .Some(at)
+    if at.row > 0 {
+        let top = (at.row - 1).to_f32() * g.row
+        y = std.f32.max(std.f32.min(y, top), top + g.row - g.high)
+    }
+    if at.col > 0 && at.col < g.columns.len() {
+        let (from, wide) = g.columns[at.col]
+        x = std.f32.min(std.f32.max(x, from + wide - g.wide), from - g.first())
+    }
+    l.move_to(x, y, g)
+}
+
+/// The chosen cell, as long as the table has it. A window that became narrow has cards and no cells.
+pub fn Sight.at(l: Sight, g: Grid) -> Option<Spot> { if l.chosen is .Some(at) && at.row >= g.least() && at.row <= l.order.len() && at.col < g.columns.len() { .Some(at) } else { .None } }
+
+/// Where a key leads from the chosen cell.
+pub fn Sight.next(l: Sight, key: ui.KeyIn, is_far: bool, g: Grid) -> Option<Spot> {
+    let (least, last, right) = (g.least(), l.order.len(), g.columns.len() - 1)
+    let now = l.at(g) ?? Spot { row: least, col: 0 }
+    let page = std.num.max((g.high / g.row).to_u64(), 2) - 1
+    let to = match key {
+        .Up => Spot { row: if now.row > least { now.row - 1 } else { least }, ..now }
+        .Down => Spot { row: std.num.min(now.row + 1, last), ..now }
+        .Left => Spot { col: if now.col > 0 { now.col - 1 } else { 0 }, ..now }
+        .Right => Spot { col: std.num.min(now.col + 1, right), ..now }
+        .Home => Spot { row: if is_far { least } else { now.row }, col: 0 }
+        .End => Spot { row: if is_far { last } else { now.row }, col: right }
+        .PageUp => Spot { row: if now.row > least + page { now.row - page } else { least }, ..now }
+        .PageDown => Spot { row: std.num.min(now.row + page, last), ..now }
+        _ => return .None
+    }
+    .Some(to)
+}

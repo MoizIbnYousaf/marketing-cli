@@ -1,98 +1,49 @@
-# Product Brief Template
+# Product Brief: [name]
 
-Fill this once. The agent transforms it into platform-specific submissions across 56 platforms.
+Everything a form asks for, once. Each text for a place is written from this page.
 
-## Core Info
-- **Product Name:**
-- **URL:**
-- **One-Sentence Pitch:** [What it does + for whom + key benefit]
-- **Audience:** [developers / founders / consumers / enterprise]
-- **Stage:** [pre-launch / just launched / launched with traction]
-- **Budget for Paid Placements:** [$0 / under $150 / under $300+]
-- **Open Source:** [yes / no]
+## The Product
 
-## The Problem
-[2-3 sentences. What pain does this solve? Who feels it? Why is it hard?]
+- **Address:**
+- **In one sentence:** [what it does, for whom]
+- **The problem:** [who has it, and what they do about it today]
+- **What it does about it:** [two or three sentences]
+- **Different from** [the one people know] **because:**
+- **What it does not do yet:**
+- **Stage:** [before launch / just out / has customers]
+- **Price:** [model, first price, address of the price page]
+- **Open source:** [yes, repository / no]
 
-## The Solution
-[2-3 sentences. What does your product do about it? How does it work at a high level?]
+## What Is True and May Be Said
 
-## Key Features (3-5 max)
-1.
-2.
-3.
-4.
-5.
+| Statement | Where it comes from | May it be public? |
+|---|---|---|
+| [number of users, a result, a quote] | [system, date, person who agreed] | [yes / no] |
 
-## Differentiator
-[1-2 sentences. What makes this different from the obvious alternative?]
+Nothing here yet? Then the texts say what it does and claim no results.
 
-## Traction (if any)
-- Users:
-- Revenue:
-- Notable customers or testimonials:
-- Press or social proof:
+## The Owner's Story
 
-## Founder Story
-[2-3 sentences. Why did you build this? What's the personal connection to the problem?]
+[in their words: why they made it, what went wrong. Ask, and write down what they say]
 
-## Technical Details (for HN / dev audiences)
-- Stack:
-- Architecture decisions worth mentioning:
-- What's technically novel:
+## For Developers
 
-## Pricing
-- Model: [Free / Freemium / Paid / Open Source]
-- Starting price:
-- Pricing page URL:
+[what it runs on, one decision worth explaining, how to install it]
 
-## Assets Available
-- [ ] Logo (square, high-res PNG, readable at 40px)
-- [ ] Screenshots (3-5, showing real product UI)
-  - [ ] Hero shot (core interface doing the main thing)
-  - [ ] Feature shots (2-3 key features in action)
-  - [ ] Results shot (outcome/dashboard showing value)
-- [ ] OG image (1200x630px, shows product in context)
-- [ ] Demo video (30-90 sec, screen recording with narration)
-- [ ] Founder photo (builds trust on community platforms)
-- [ ] GitHub repo link (if OSS - improves HN/Peerlist performance)
-- [ ] Testimonials or user count (social proof for PH first comment)
-- [ ] Discount code for launch communities (PeerPush, Tiny Startups value this)
+## Files
 
-## Asset Paths
-- **Logo path:**
-- **Screenshot paths:**
-  - Hero shot:
-  - Feature shot 1:
-  - Feature shot 2:
-  - Results shot:
-- **Video URL:**
-- **GitHub repo URL:**
-- **Founder photo path:**
-- **OG image path:**
+- Logo, square:
+- Pictures of the product:
+- Video:
+- Picture for shared links:
+- Photo of the founder, when a place asks for one:
 
----
+## Texts
 
-## Generated Copy Blocks
-*(Agent populates this section after the interview)*
+- **Up to 60 characters:**
+- **Up to 100 characters:**
+- **One or two sentences:**
+- **One paragraph:**
+- **Long, with the main features:**
 
-### Tagline Variants
-- **60 char (Product Hunt):**
-- **100 char (directories):**
-- **Full sentence:**
-
-### Descriptions
-- **Short (1-2 sentences):**
-
-- **Medium (1 paragraph):**
-
-- **Long (3-5 paragraphs):**
-
-### Platform-Specific Content
-- **Maker/founder story (PH/HN first comment):**
-
-- **Technical summary (dev platforms):**
-
-- **Show HN format:**
-
-### Generated: [Date] | Last Updated: [Date]
+[date, and who read it]

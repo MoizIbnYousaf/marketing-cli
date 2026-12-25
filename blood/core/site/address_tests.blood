@@ -1,0 +1,46 @@
+namespace core.site.address
+
+test "each address is written one way, without what an ad put behind it" {
+    for (given, want) in [
+        ("https://Harbor.example", "https://harbor.example/"), ("https://me:pw@harbor.example:443/a/../menu?b=2&a=1&utm_source=x&gclid=9#top", "https://harbor.example/menu?a=1&b=2")
+        ("https://harbor.example/?utm_source=x", "https://harbor.example/"), ("https://harbor.example/s?q=cold%20brew+tea", "https://harbor.example/s?q=cold+brew+tea")
+        ("https://harbor.example/s?q=50%off&x", "https://harbor.example/s?q=50%25off&x="), ("http://harbor.example:8080/a/", "http://harbor.example:8080/a/"), ("https://harbor.example/s?q=caf%C3%A9", "https://harbor.example/s?q=caf%C3%A9")
+    ] { std.test.assert_eq(given, one(given), Option<str>.Some(want.clone())) }
+    for given in ["", "mailto:a@b.example", "javascript:alert(1)", "harbor.example", "https://", "ftp://harbor.example/"] { assert one(given) is .None }
+    assert one_from("../menu?fbclid=1", "https://harbor.example/a/b") == .Some("https://harbor.example/menu") && one_from("tel:+1", "https://harbor.example/") is .None
+    assert whole("https://harbor.example/?utm_source=x") == .Some("https://harbor.example/?utm_source=x")
+}
+
+test "one site is one site with and without www and https, and another port is another one" {
+    assert same_site("http://www.harbor.example/a", "https://harbor.example/") && same_site("http://127.0.0.1:4901/", "http://127.0.0.1:4901/x")
+    assert !same_site("http://127.0.0.1:4901/", "http://127.0.0.1:4902/") && !same_site("https://blog.harbor.example/", "https://harbor.example/") && !same_site("http://harbor.example:8080/", "https://harbor.example/")
+    assert same_page("https://www.harbor.example/menu/", "http://harbor.example/menu") && !same_page("https://harbor.example/menu?a=1", "https://harbor.example/menu")
+    assert site_of("https://www.harbor.example/menu") == "harbor.example"
+    assert is_page("https://harbor.example/v1.2/menu") && is_page("https://harbor.example/") && !is_page("https://harbor.example/a/Photo.JPG") && !is_page("https://harbor.example/cdn-cgi/trace")
+}
+
+test "what somebody types becomes an address, and what is none is told from it" {
+    for (given, want) in [
+        (" harbor.example ", "https://harbor.example/"), ("localhost:3000", "http://localhost:3000/"), ("http://harbor.example/menu", "http://harbor.example/menu"), ("127.0.0.1:4901/a", "http://127.0.0.1:4901/a")
+        ("harbor.example/menu?a=1#b", "https://harbor.example/menu?a=1"), ("shop.test", "http://shop.test/")
+    ] { std.test.assert_eq(given, typed(given), Option<str>.Some(want.clone())) }
+    for given in ["", "harbor", "not a site", "javascript:alert(1)", "https://"] { std.test.assert_eq(given, typed(given), Option<str>.None) }
+}
+
+test "written once, an address is written the same again" (seed: u64) {
+    let n = seed + 1
+    let next = 0u64
+    let parts: Vec<str> = ["a", "/", "?", "&", "=", "%", "%2", "%41", "+", " ", "ü", "#", "utm_x=1", "b=2", ".", ":", "@", "'"]
+    let seen: u64 = 0
+    for _ in 0..200 {
+        let given = "https://harbor.example/"
+        for _ in 0..8 {
+            n = (n * 48_271 + 11) % 281_474_976_710_597
+            next = (n >> 7) % parts.len()
+            given.push(parts[next])
+        }
+        let first = one(given)
+        if first is .Some(f) { seen += 1; std.test.assert_eq(given, one(f), first) }
+    }
+    assert seen > 0
+}

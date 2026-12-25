@@ -1,0 +1,89 @@
+/// Studio's appearance follows the host without recolouring preview pixels.
+namespace studio
+
+@derive(Copy, Eq)
+pub struct RexPalette {
+    foreground: Option<u32> = .None
+    background: Option<u32> = .None
+    accent: Option<u32> = .None
+    light: Light = .Night
+}
+
+pub const REX_COLORS: str = "\u{1b}]10;?\u{1b}\\\u{1b}]11;?\u{1b}\\\u{1b}]4;4;?\u{1b}\\"
+
+priv fn component(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: u32 = 0
+    let max: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        n = n * 16 + digit.to_u32()
+        max = max * 16 + 15
+    }
+    .Some((n * 255 + max / 2) / max)
+}
+
+pub fn rex_rgb(s: str) -> Option<u32> {
+    let parts: Vec<str> = if s.starts_with("rgb:") { s[4..s.len()].clone().split("/") }
+        else if s.starts_with("#") && s.len() == 7 { [s[1..3].clone(), s[3..5].clone(), s[5..7].clone()] }
+        else { return .None }
+    if parts.len() != 3 { return .None }
+    let .Some(r) = component(parts[0]) else { return .None }
+    let .Some(g) = component(parts[1]) else { return .None }
+    let .Some(b) = component(parts[2]) else { return .None }
+    .Some(r * 65536 + g * 256 + b)
+}
+
+priv fn luminance(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+pub fn rex_contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05)
+}
+
+pub fn RexPalette.receive(mut p: RexPalette, osc: str) {
+    let code = osc.split(";")
+    let n = code.len()
+    if n < 2 { return }
+    let .Some(rgb) = rex_rgb(code[n - 1]) else { return }
+    if code[0] == "10" && n == 2 { p.foreground = .Some(rgb) }
+    if code[0] == "11" && n == 2 {
+        p.background = .Some(rgb)
+        p.light = if luminance(hex(rgb)) > 0.179 { .Day } else { .Night }
+    }
+    if code[0] == "4" && n == 3 && code[1] == "4" { p.accent = .Some(rgb) }
+}
+
+/// Tint Studio's neutral surfaces together. Keep the default hue for an
+/// illegible terminal colour. The artwork and brand swatches use their own
+/// original colours, independent of these window tokens.
+pub fn RexPalette.studio_look(p: RexPalette, fixed: Option<Light>) -> Look {
+    if fixed is .Some(l) { return look(l) }
+    let a = look(p.light)
+    if p.background is .Some(rgb) {
+        let host = hex(rgb)
+        a.sheet = a.sheet.mix_srgb(host, 0.52)
+        a.desk = a.desk.mix_srgb(host, 0.42)
+        a.paper = a.paper.mix_srgb(host, 0.29)
+        a.paper_over = a.paper_over.mix_srgb(host, 0.24)
+        a.soft = a.soft.mix_srgb(host, 0.18)
+        a.softer = a.softer.mix_srgb(host, 0.16)
+        a.row_on = a.row_on.mix_srgb(host, 0.13)
+        a.line = a.line.mix_srgb(host, 0.18)
+    }
+    if p.foreground is .Some(rgb) && rex_contrast(hex(rgb), a.paper) > 5.5 {
+        a.ink = hex(rgb)
+        a.ink_2 = a.ink_2.mix_srgb(a.ink, 0.10)
+        a.inks[0] = rgb
+    }
+    if p.accent is .Some(rgb) && rex_contrast(hex(rgb), a.paper) >= 3.0 {
+        let accent = hex(rgb)
+        a.name = a.name.mix_srgb(accent, 0.58)
+        a.tag = a.tag.mix_srgb(accent, 0.62)
+        a.unread = a.unread.mix_srgb(accent, 0.54)
+        a.item_on = a.item_on.mix_srgb(accent, 0.06)
+        a.inks[1] = rgb
+    }
+    if rex_contrast(a.ink_3, a.sheet) < 4.5 { a.ink_3 = a.ink_3.mix_srgb(a.ink, 0.28) }
+    a
+}

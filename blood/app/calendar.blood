@@ -1,0 +1,301 @@
+/// Calendar: what goes out when, a week or a month at a time. A post is moved by its time or dragged
+/// to another day, and a free day can be handed to the CMO.
+namespace studio
+
+/// What stands on the open page, worked out once for each drawing.
+pub struct Laid { span: Span, today: std.time.Date, on: Map<str, Vec<u64>> }
+
+/// So many posts of a day are drawn at once.
+const OF_A_DAY: u64 = 20
+/// The middle column of Week view, wider than forms so preview cards and thumbnails breathe.
+const WEEK_COLUMN: f32 = 760.0
+
+pub fn calendar(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side: bool) {
+    let today = s.clock.today()
+    let span = span_of(at, today)
+    let laid = Laid { span: span.clone(), today, on: by_day(s.home.posts, s.clock, span.days) }
+    let this_month = month_key(span.month ?? span.days[0])
+    v.col("calendar", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bar(s, mut v, has_side) { mut v =>
+            let is_month = span.month is .Some(_)
+            sections(mut v, s.look, [Section { name: "Week", to: "/calendar", is_here: !is_month }, Section { name: "Month", to: "/calendar/$this_month", is_here: is_month }])
+            v.space()
+            tool(mut v, s.look, if is_month { "The month before" } else { "The week before" }, studio.signs.LEFT, 18.0, .Some(.Go { to: "/calendar/${span.before}" }))
+            button(mut v, s.look, Act { key: "today", name: "Today", msg: .Go { to: if is_month { "/calendar/${month_key(today)}" } else { "/calendar" } } })
+            tool(mut v, s.look, if is_month { "The next month" } else { "The next week" }, studio.signs.RIGHT, 18.0, .Some(.Go { to: if span.after == day_key(today) { "/calendar" } else { "/calendar/${span.after}" } }))
+        }
+        if s.home.has_posts && span.month is .Some(first) { month(s, mut v, laid, first, room) }
+            else {
+                week_page(mut v, room) { mut v, column =>
+                    if s.home.has_posts { week(s, mut v, laid, column) } else { unread(s, mut v) }
+                }
+            }
+    }
+}
+
+/// Preserves the `week -> middle -> column` node path with room for richer preview cards.
+priv fn week_page(mut v: ui.View<Msg>, wide: f32, body: |mut ui.View<Msg>, f32| -> ()) {
+    let column = std.f32.max(std.f32.min(wide - 32.0, WEEK_COLUMN), 220.0)
+    let pad = ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: v.height() * 0.3 }
+    v.scroll("week", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed(column), h: .Hug, pad }) { mut v => body(mut v, column) }
+        }
+    }
+}
+
+/// First non-empty version copy collapsed to a clean single line for calendar card excerpts.
+pub fn Post.preview_copy(p: Post) -> str {
+    for w in p.versions {
+        let collapsed = std.text.join([part.trim() for part in w.text.replace("\r", "\n").split("\n") if !part.trim().is_empty()], " ")
+        if !collapsed.is_empty() { return collapsed }
+    }
+    ""
+}
+
+/// Concise platform summary such as "Bluesky" or "Bluesky +1".
+pub fn post_platforms_short(p: Post) -> str {
+    if p.versions.len() == 0 { return "" }
+    let first = platform_name(p.first_place())
+    if p.versions.len() > 1 { "$first +${p.versions.len() - 1}" } else { first }
+}
+
+/// Platform list for Week cards such as "Bluesky, LinkedIn" or "Bluesky, LinkedIn +1".
+priv fn post_platforms_full(p: Post) -> str {
+    let n = p.versions.len()
+    if n == 0 { return "" }
+    if n == 1 { return platform_name(p.versions[0].platform) }
+    if n == 2 { return "${platform_name(p.versions[0].platform)}, ${platform_name(p.versions[1].platform)}" }
+    "${platform_name(p.versions[0].platform)}, ${platform_name(p.versions[1].platform)} +${n - 2}"
+}
+
+/// Single-node text line when it fits, or multi-line clamped block when needed.
+priv fn preview_text(mut v: ui.View<Msg>, key: str, text: str, most: u64, how: Letters, room: f32, ink: ui.Color) {
+    let font = ui.Font.sized(how.pt, how.face)
+    if v.measure_text(text, font) <= room {
+        v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink) }))
+        return
+    }
+    clamped(mut v, key, text, most, how, room, ink)
+}
+
+/// Cool blue-grey surface tokens shared by Month and Week preview cards.
+pub fn card_bg(look: Look) -> ui.Color { if look.light == .Day { look.soft } else { look.paper } }
+pub fn card_hover(look: Look) -> ui.Color { if look.light == .Day { look.softer } else { look.paper_over } }
+pub fn pill_bg(look: Look) -> ui.Color { if look.light == .Day { look.paper } else { look.soft } }
+
+/// Compact rounded media preview for calendar cards: cover-scales when aspect ratios are close,
+/// and fits cleanly without clipping text/subjects when aspect ratios diverge sharply (e.g. square in a Month strip).
+pub fn post_thumb(s: Studio, mut v: ui.View<Msg>, post: Post, w: f32, h: f32, radius: f32) {
+    if post.media.len() == 0 { return }
+    let look = s.look
+    let is_film = post.media[0].kind == "video"
+    let shape = v.style(ui.Style { bg: .Some(look.softer), border: .Some(look.line), border_w: 1.0, radius, clip_children: true })
+    v.stack("thumb", ui.Box { style: shape, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if s.picture(post) is .Some(pic) && pic.w > 0.0 && pic.h > 0.0 && pic.is == .Held {
+            let ratio = (pic.w / pic.h) / (w / h)
+            let is_close = ratio >= 0.55 && ratio <= 2.2
+            let by = if is_close { if pic.w / pic.h > w / h { h / pic.h } else { w / pic.w } } else { std.f32.min(w / pic.w, h / pic.h) }
+            v.row("frame", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image("picture", ui.Size { w: pic.w * by, h: pic.h * by }, pic.id)
+            }
+        } else {
+            v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                sign(mut v, "icon", if is_film { studio.signs.PLAY } else { studio.signs.PICTURE }, std.f32.min(18.0, std.f32.min(w, h) * 0.55), look.ink_3)
+            }
+        }
+        if is_film && s.picture(post) is .Some(pic) && pic.is == .Held {
+            v.row("play", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                sign(mut v, "icon", studio.signs.PLAY, std.f32.min(24.0, h * 0.45), hex(0xFFFFFF).with_alpha(0.92))
+            }
+        }
+        if post.media.len() > 1 && w >= 72.0 {
+            v.row("count", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+                let badge_s = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x000000).with_alpha(0.72)) })
+                v.row("pill", ui.Box { style: badge_s, w: .Hug, h: .Fixed(16.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                    words(mut v, "is", "1/${post.media.len()}", TEXT, 10.0, hex(0xFFFFFF))
+                }
+            }
+        }
+    }
+}
+
+/// Compact platform pill inside Week preview cards (low node count for 10k-post calendars).
+priv fn platform_pills(mut v: ui.View<Msg>, look: Look, post: Post, room: f32) {
+    let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(pill_bg(look)), border: .Some(look.line), border_w: 1.0 })
+    let label = post_platforms_full(post)
+    let shown = fitted(mut v, label, std.f32.max(room - 28.0, 20.0), TEXT, 11.0)
+    v.row("platforms", ui.Box { style: shape, w: .Hug, h: .Fixed(20.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        v.describe(0u8, std.text.join([platform_name(w.platform) for w in post.versions], ", "))
+        platform(mut v, "icon", post.first_place(), 11.0, look)
+        words(mut v, "name", shown, TEXT, 11.0, look.ink_2)
+    }
+}
+
+/// How many of them cannot go out before the person has looked.
+pub fn waits(s: Studio, of: Vec<u64>) -> Vec<Bit> {
+    let n = [() for at in of if s.home.posts[at].needs_person(s.clock.now)].len()
+    if n == 0 { return [] }
+    let who = if n < of.len() { "$n of them ${if n == 1 { "needs" } else { "need" }}" } else if n == 1 { "It needs" } else { "They need" }
+    [Bit { text: "$who you first. ", ink: s.look.ink_3 }, Bit { text: "Look at ${if n == 1 { "it" } else { "them" }}", ink: s.look.ink_2, msg: .Some(.Go { to: "/posts/needs-you" }) }]
+}
+
+/// Where the posts of a day stand in the list.
+pub fn Laid.here(l: Laid, day: std.time.Date) -> Vec<u64> { l.on.lookup(day_key(day)) ?? [] }
+/// "Today", or the name of the day.
+priv fn Laid.name(l: Laid, day: std.time.Date) -> str { if is_same(day, l.today) { "Today" } else { weekday_of(day) } }
+
+priv fn week(s: Studio, mut v: ui.View<Msg>, l: Laid, column: f32) {
+    let look = s.look
+    let (first, last) = (l.span.days[0], l.span.days[6])
+    let standing: Vec<u64> = []
+    for day in l.span.days { for at in l.here(day) { standing.push(at) } }
+    let coming = [() for at in standing if s.home.posts[at].status != .Posted].len()
+    let name = if coming > 0 { "${many(coming, "post")} planned" }
+        else if standing.len() > 0 { "${many(standing.len(), "post")} went out" }
+        else if is_before(last, l.today) { "Nothing went out" } else { "Nothing is planned yet" }
+    top(mut v, look, "${if first.month == last.month { "${first.day.to_u64()}" } else { dated(first) }} to ${dated(last)}", name, waits(s, standing), column)
+    let free = [day for day in l.span.days if !is_before(day, l.today) && l.here(day).len() == 0 && !asked_for(day, s.home.requests)]
+    if free.len() > 0 { fill(s, mut v, l, free) }
+    v.spacer("over-days", .Fill, .Fixed(28.0))
+    line(mut v, "over", look)
+    for day in l.span.days { one_day(s, mut v, l, day, column) }
+    if is_same(first, l.today) { without_day(s, mut v, adrift(s.home.posts, s.clock), column) }
+}
+
+/// The free days, which the CMO can fill.
+priv fn fill(s: Studio, mut v: ui.View<Msg>, l: Laid, free: Vec<std.time.Date>) {
+    let (is_one, is_all) = (free.len() == 1, free.len() == 7)
+    let name = if is_one { "${l.name(free[0])} is free" } else if is_all { "The whole week is free" } else { "${free.len()} days are free" }
+    let note = if is_one || is_all { "Your CMO writes, and nothing goes out before your yes." } else { "Nothing goes out on ${list([l.name(day) for day in free])}." }
+    next_box(mut v, s.look, name, note) { mut v =>
+        button(mut v, s.look, Act { key: "fill", name: if is_one { "Ask your CMO for a post" } else { "Ask your CMO to fill them" }, msg: .AskFor { what: ToAsk { text: ask_for(free) } }, is_go: true })
+    }
+}
+
+priv fn one_day(s: Studio, mut v: ui.View<Msg>, l: Laid, day: std.time.Date, column: f32) {
+    let look = s.look
+    let is_small = v.vp().w <= SMALL
+    let room = if is_small { column } else { std.f32.max(column - 124.0, 120.0) }
+    let here = l.here(day)
+    let is_today = is_same(day, l.today)
+    v.col(day_key(day), ui.Box { min_w: THING, style: v.style(ui.Style { bg: s.over_day(day) }), w: .Fill, h: .Hug }) { mut v =>
+        v.stack("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            if is_small {
+                v.row("name", ui.Box { w: .Fill, h: .Fixed(NAME), gap: 8.0, align: .Center }) { mut v => day_name(mut v, look, l.name(day), dated(day), is_today) }
+            } else {
+                v.col("name", ui.Box { w: .Fixed(124.0), h: .Fixed(54.0), pad: ui.Insets { left: 0.0, top: 8.0, right: 8.0, bottom: 0.0 }, gap: 2.4 }) { mut v => day_name(mut v, look, l.name(day), dated(day), is_today) }
+            }
+            v.col("posts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: column - room, top: if is_small { NAME } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let (from, to) = s.part_of(day_key(day), here.len(), OF_A_DAY)
+                for at in here.slice(from, to) { due_row(s, mut v, s.home.posts[at], false, room) }
+                other_parts(s, mut v, day_key(day), here.len(), room, OF_A_DAY)
+                if here.len() == 0 { nothing_on(s, mut v, l, day) }
+            }
+        }
+        line(mut v, "under", look)
+    }
+}
+
+priv fn day_name(mut v: ui.View<Msg>, look: Look, name: str, date: str, is_today: bool) {
+    if is_today {
+        v.row("today-badge", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.ink) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            words(mut v, "is", name, STRONG, 12.0, look.paper)
+        }
+    } else {
+        words(mut v, "is", name, STRONG, 14.0, look.ink)
+    }
+    words(mut v, "date", date, TEXT, 13.0, look.ink_3)
+}
+
+priv fn nothing_on(s: Studio, mut v: ui.View<Msg>, l: Laid, day: std.time.Date) {
+    let look = s.look
+    v.row("free", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 10.0, align: .Center }) { mut v =>
+        if is_before(day, l.today) { words(mut v, "is", "Nothing went out", TEXT, 14.0, look.ink_3); return }
+        v.row("room", ui.Box { w: .Fixed(TIME), h: .Hug }) { mut v => words(mut v, "is", "Free", TEXT, 14.0, look.ink_3) }
+        if asked_for(day, s.home.requests) { words(mut v, "asked", "On your CMO's list", TEXT, 13.0, look.ink_3) }
+            else { link_of(mut v, "ask", "Ask for a post", TEXT, 14.0, look.ink_2, .AskFor { what: ToAsk { text: ask_for([day]) } }) }
+    }
+}
+/// The line with the name of a day in a small window.
+const NAME: f32 = 33.0
+/// The room of a time of day.
+const TIME: f32 = 68.0
+/// Thumb size on desktop Week preview cards.
+const WEEK_THUMB_W: f32 = 112.0
+const WEEK_THUMB_H: f32 = 74.0
+
+/// A post preview card on its day, or among those `adrift`, which say their date as well.
+/// Keeps `when` and `what` as direct children of `post-<id>` for hit targets and accessibility.
+priv fn due_row(s: Studio, mut v: ui.View<Msg>, post: Post, is_adrift: bool, room: f32) {
+    let look = s.look
+    let when = if post.due() is .Some(at) { if is_adrift { post.when(s.clock) } else { time_label(at, s.clock) } } else { "Pick a day" }
+    let stands = post.beside_time(s.clock)
+    let excerpt = post.preview_copy()
+    let has_media = post.media.len() > 0
+    let is_small = v.vp().w <= SMALL
+    let time_w = if is_adrift { std.f32.min(std.f32.max(v.measure_text(when, ui.Font.sized(12.0, STRONG)) + 2.0, TIME), room * 0.4) } else { TIME }
+    let pad_x: f32 = 12.0
+    let pad_y: f32 = 10.0
+    let card_inner = std.f32.max(room - 2.0 * pad_x, 40.0)
+    let what_w = std.f32.max(card_inner - time_w - 12.0, 40.0)
+    let side_thumb = has_media && !is_small && what_w >= 260.0
+    let copy_w = std.f32.max(what_w - (if side_thumb { WEEK_THUMB_W + 14.0 } else { 0.0 }), 24.0)
+    let stands_w = v.measure_text(stands, ui.Font.sized(12.0, TEXT)) + 16.0
+    let pills_room = std.f32.max(what_w - stands_w - 10.0, 40.0)
+    let shape = v.style(ui.Style { bg: .Some(card_bg(look)), hover_bg: .Some(card_hover(look)), border: .Some(look.line), hover_border: .Some(look.line_strong), border_w: 1.0, radius: 10.0 })
+    v.row("post-${post.id}", ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, gap: 12.0, align: .Start, pad: ui.Insets.xy(pad_x, pad_y) }) { mut v =>
+        if post.can_change() { v.on_drag { ev => .Some(.Drag { post: post.id, ev }) } }
+        v.on_click(.Go { to: "/posts/${post.id}" })
+        v.describe(0u8, "${post.title}, $when, $stands")
+        pick(s, mut v, post, when, .Fixed(time_w))
+        v.col("what", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if post.versions.len() > 0 { platform_pills(mut v, look, post, pills_room) }
+                v.space()
+                dot(mut v, look, post.signal(s.clock.now))
+                words(mut v, "stands", stands, TEXT, 12.0, look.ink_3)
+            }
+            v.row("body", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                v.col("copy-col", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    preview_text(mut v, "title", post.title, 2, Letters { face: STRONG, pt: 14.0, line: 18.5 }, copy_w, look.ink)
+                    if !excerpt.is_empty() {
+                        preview_text(mut v, "excerpt", excerpt, 3, Letters { face: TEXT, pt: 12.5, line: 17.5 }, copy_w, look.ink_3)
+                    }
+                    if has_media && !side_thumb {
+                        v.spacer("thumb-gap", .Fill, .Fixed(4.0))
+                        let mobile_w = std.f32.min(copy_w, 220.0)
+                        post_thumb(s, mut v, post, mobile_w, std.f32.min(mobile_w * 0.62, 110.0), 7.0)
+                    }
+                }
+                if side_thumb { post_thumb(s, mut v, post, WEEK_THUMB_W, WEEK_THUMB_H, 7.0) }
+            }
+        }
+    }
+}
+
+/// Its time, which opens the calendar of the Mac.
+priv fn pick(s: Studio, mut v: ui.View<Msg>, post: Post, when: str, wide: ui.Sizing) {
+    v.row("when", ui.Box { w: wide, h: .Fixed(22.0), align: .Center }) { mut v =>
+        if post.can_change() { v.on_click(.PickDay { post: post.id }); v.describe(0u8, "Change the date: $when") }
+        if s.picks_day == .Some(post.id) { v.surface("picked", PICKED, .Fixed(1.0), .Fixed(20.0)) }
+        words(mut v, "is", when, STRONG, 12.0, s.look.ink_2)
+    }
+}
+
+/// Its time stands beside it, so this says only what the time does not.
+pub fn Post.beside_time(p: Post, clock: Clock) -> str {
+    match p.status { .Scheduled => if p.is_stuck() { "Not sent yet" } else { "Approved" }, .Posted => "Went out", _ => p.state(clock) }
+}
+
+priv fn without_day(s: Studio, mut v: ui.View<Msg>, of: Vec<u64>, column: f32) {
+    if of.len() == 0 { return }
+    block(mut v, s.look, "adrift", "Without a day", "They have no date, or it went by before they were out.") { mut v =>
+        in_column(mut v, "rows", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            up_to_many(s, mut v, "adrift", of.len(), column) { mut v, i =>
+                let post = s.home.posts[of[i]].clone()
+                due_row(s, mut v, post, true, column)
+            }
+        }
+    }
+}

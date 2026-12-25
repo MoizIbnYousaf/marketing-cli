@@ -1,0 +1,42 @@
+namespace server.claims
+
+test "a claim is only given up when its Studio is gone, and never while that one still waits for the answer" {
+    provide { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("claims")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        let database = core.tables.file(project)
+        provide { ground.db.Db.Open(database), core.Place.At(project.clone(), project.clone()), core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Live.Nobody } {
+            core.tables.bring_up()?
+            let post = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu", versions: [core.posts.Draft { platform: "linkedin", text: "Two new teas." }] }, false)?
+            assert gone(database)?.len() == 0
+
+            let at = "2026-10-05T09:00:00.123Z"
+            core.sql.script("UPDATE post_versions SET delivery_state = 'waiting', delivery_adapter = 'typefully', delivery_at = '$at'")?
+            match hold(database, at)? {
+                .Some(held) => {
+                    // Another Studio looks while the first one waits for the answer.
+                    let seen = try seen_by_another(database, at)
+                    held.release()
+                    assert seen? == "none given up, waiting"
+                }
+                .None => { assert false }
+            }
+            // The number of a program that ended: the TypeScript Studio writes it like this.
+            ground.files.write_whole("$database-leaving-${time_of(at).ns / 1_000_000}.lock", "999999")?
+            assert gone(database)? == [at.clone()]
+            core.outbox.cut_off(gone(database)?)?
+            assert state(post.id)? == "failed"
+            // Nothing is left beside the database.
+            assert !core.disk.names(project)?.any({ n => n.contains("-leaving-") })
+        }
+    }
+}
+priv fn state(post: i64) -> str needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT delivery_state FROM post_versions WHERE post_id = ?", [.Int(post)])?.text(0, "delivery_state") }
+/// What a second Studio finds: it gives up no claim, takes none in the same moment, and says nothing about the post.
+priv fn seen_by_another(database: str, at: str) -> str needs { core.World, std.sys.Process } fails { core.Refusal } {
+    if hold(database, at)? is .Some(second) { second.release(); return "taken twice" }
+    let left = gone(database)?
+    core.outbox.cut_off(left)?
+    "${if left.len() == 0 { "none" } else { "one" }} given up, ${state(1)?}"
+}

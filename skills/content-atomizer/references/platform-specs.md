@@ -1,118 +1,66 @@
-# Platform Specs Reference
+# What each place takes, and what people there expect
 
-> Split into per-platform files for token efficiency. Load only the platforms you need.
+The limits change. `mktg accounts --json` has the ones that hold for sending from this computer, and the page where you post has the last word.
 
-## Per-Platform Playbooks
+| Place | Text | Pictures and video |
+|---|---|---|
+| LinkedIn | 3,000 letters, about 200 before "more" | Pictures, video, or a PDF that people swipe through |
+| X | 280 letters a post, a link counts as 23 | Up to 4 pictures, or a video |
+| Threads | 500 letters | Pictures or video |
+| Bluesky | 300 letters | Up to 4 pictures, or a short video |
+| Instagram | 2,200 letters, the first line or two show | Always one: a picture, up to 20 slides, or a reel (9:16) |
+| TikTok | The video carries it, the text is for search | 9:16 |
+| YouTube Shorts | A title of up to 100 letters | 9:16, up to 3 minutes |
+| Reddit | Title and as much text as it needs | Depends on the community |
 
-Each file contains: algorithm signals, optimal specs, templates, hook formulas.
+## LinkedIn
 
-| Platform | File | Character Limit |
-|----------|------|-----------------|
-| LinkedIn | `references/platforms/linkedin.md` | 3,000 |
-| Twitter/X | `references/platforms/twitter.md` | 280 |
-| Instagram | `references/platforms/instagram.md` | 2,200 |
-| TikTok | `references/platforms/tiktok.md` | N/A (video) |
-| YouTube | `references/platforms/youtube.md` | N/A (video) |
-| Threads | `references/platforms/threads.md` | 500 |
-| Bluesky | `references/platforms/bluesky.md` | 300 |
-| Reddit | `references/platforms/reddit.md` | Unlimited |
+People read it at work, between two other things. They like to see how somebody decided something, with the price of it. PDF slides suit steps: one thought on each, large enough for a phone. A link may stand in the post. When you want them to stay, say it all in the post and put the link in the first answer.
 
-Load the specific platform file when writing posts for that platform.
+## X, Threads, Bluesky
 
-## Quick Reference: Platform Specs (February 2026)
+Short, and like talking. X is fastest and forgives an unfinished thought. Threads is more of a conversation. On Bluesky people open links and dislike anything that smells of advertising. A picture of the real thing beats a card with a quote on it.
 
-| Platform | Optimal Length | Best Format | Hook Window | Top Signal |
-|----------|---------------|-------------|-------------|------------|
-| LinkedIn | 1,200-1,500 chars | Carousel | First 3 lines | Dwell time + topic authority |
-| Twitter/X | <100 chars (single) | Thread (8-15) | First tweet | Replies + early engagement |
-| Instagram | 6-10 slides | Carousel | First slide | DM shares ("sends per reach") |
-| TikTok | 30-60 seconds (if retention high) | Short video | First 3 seconds | Completion + niche alignment |
-| YouTube (Shorts) | 10-35 seconds | Vertical video | First 2 seconds | Completion rate |
-| YouTube (Long) | 8-12 minutes | Horizontal | First 30 seconds | Satisfaction + session time |
-| Threads | 200-400 chars | Single post / mini-thread | First post | Reply depth + reshares |
-| Bluesky | 150-280 chars | Single post | First line | Likes + custom feed placement |
-| Reddit | 500-2000 words | Text post | Title + first paragraph | Upvote velocity + comment depth |
+## Instagram
 
-## Platform Voice Adjustments
+The first slide or the first second decides. Write the text of each slide and say what is in the picture: `1: the two jars. "Same beans. One is undrinkable."` Six to ten slides are enough. The caption adds what the pictures cannot show. Two or three tags that name the topic, or none.
 
-The same insight needs different energy per platform:
+## TikTok, reels and Shorts
 
-| Platform | Voice | Example (same insight) |
-|----------|-------|----------------------|
-| LinkedIn | Professional, thoughtful | "After 10 years in marketing, I've learned that simplicity beats complexity. One launch taught me that:" |
-| Twitter | Punchy, direct | "Hot take: Simple marketing > 'sophisticated' marketing. Every time." |
-| Instagram | Visual, inspirational | [Image with text: "Simple > Sophisticated" + story in caption] |
-| TikTok | Casual, energetic | "Y'all I need to talk about why everyone's overcomplicating their marketing..." |
-| YouTube | Conversational, thorough | "If you've been in marketing for any length of time, you've probably noticed something..." |
-| Threads | Warm, conversational | "Something I keep coming back to: the best marketing strategies are embarrassingly simple." |
-| Bluesky | Substantive, measured | "The complexity fetish in marketing is real. Simple strategies outperform sophisticated ones consistently." |
-| Reddit | Detailed, transparent | "I've been in marketing for 10 years. Here's the data on simple vs complex strategies:" |
+Write a script: what is seen, what is said, what stands on the screen. The result first, how it was made after that. Speak as you would to one person. Many watch without sound, so the words stand on the screen too. 15 to 45 seconds for one thought. The rights to the music must cover a business account.
 
-## Transformation Examples
+> **0 to 2 s** Two glasses side by side, one clear, one cloudy. *Says:* "Same beans, same water. This one went down the sink."
+> **2 to 20 s** Weighs the coffee, pours. *On screen:* 80 g for 1 litre. *Says why.*
+> **20 to 28 s** Drinks, nods. Ends there.
 
-### Blog Post to Multi-Platform
+## Reddit
 
-**Source:** 2,000-word blog post on "5 Pricing Mistakes That Kill SaaS Growth"
+Read the rules of the community and its ten best posts first. Say in the second sentence that it is your company. The title says what is in the post. Give the whole answer, also what did not work, and stay for the questions. When you have never written there, answer other people for a few weeks before your first post. That is the owner's to do, from their own account.
 
-| Platform | Format | Content |
-|----------|--------|---------|
-| LinkedIn | Carousel | 8 slides: Hook + 5 mistakes + recap + CTA |
-| LinkedIn | Text Post | Deep dive on mistake #1 with personal story |
-| Twitter | Thread | 7 tweets: Hook + 5 mistakes + wrap |
-| Twitter | Single | Just mistake #3 (most contrarian) as hot take |
-| Instagram | Carousel | Visual version of LinkedIn carousel |
-| Instagram | Reel | 30-sec: "Stop making these pricing mistakes" |
-| TikTok | Video | 20-sec: Most controversial mistake, hot take style |
-| YouTube Short | Video | 45-sec: All 5 mistakes, rapid fire |
-| Threads | Mini-Thread | 4-post conversational take on pricing psychology |
-| Bluesky | Post | Data-driven observation about pricing patterns |
-| Reddit | Value Post | Detailed breakdown with methodology in r/SaaS |
+## Example: one article, three posts
 
-### Podcast Episode to Multi-Platform
+Harbor Coffee is made up. The source is its article about the cold brew ratio.
 
-**Source:** 45-minute podcast interview with actionable insights
+**Kept:** the lost batch (paragraph 6), the change for a light roast (paragraph 9), what a litre costs at home (the table).
+**Dropped:** "what cold brew is", which every page says, and "our customers love it", which has no source.
 
-| Platform | Format | Content |
-|----------|--------|---------|
-| LinkedIn | Text Post | Best quote + context + your take |
-| LinkedIn | Carousel | Key framework from interview |
-| Twitter | Thread | 10 best insights from the episode |
-| Twitter | Single | Best quote as standalone insight |
-| Instagram | Carousel | Visual quotes from guest |
-| Instagram | Reel | Best 30-second clip with captions |
-| TikTok | Video | Spiciest take from interview |
-| YouTube Short | Video | Best insight with visual hook |
-| YouTube | Long-form | Full episode or highlights compilation |
-| Threads | Post | Guest's most surprising insight + your reaction |
-| Bluesky | Post | Key takeaway + link to full episode |
-| Reddit | AMA follow-up | "I just interviewed [guest] about [topic]. Key learnings:" |
+> **LinkedIn**, by the owner
+> We poured 40 litres of cold brew down the sink in our first week.
+>
+> We had scaled up the recipe for one jar by forty, and never tasted it halfway. In a big barrel the coffee sits deeper, so it draws longer.
+>
+> Now somebody tastes it after 12 hours, writes the time on the barrel, and that is the whole system.
+>
+> *(from: paragraph 6. Picture: the barrel with the note on it)*
 
-## Content Calendar Mode
+> **X**
+> Light roast in cold brew: use 90 g for a litre instead of 80, and give it 18 hours. With the usual recipe it tastes like tea.
+>
+> *(from: paragraph 9)*
 
-When the user requests a content calendar, generate a full week's posting schedule.
+> **Instagram**, 5 slides
+> 1: a glass. "What does this cost at home?" 2: the beans on the scale. 3: the sum. 4: the same glass on our menu, with its price. 5: "The other half is Dana, who made it." Caption: how we counted.
+>
+> *(from: the table. Needed: the price on the menu today)*
 
-### Process
-
-1. **Extract** all atomizable elements from the source
-2. **Load** brand voice and platform adaptation
-3. **Map** content to optimal platform-day-format combinations
-4. **Generate** all content pieces
-5. **Assign** specific dates and times
-6. **Write** all files plus a master schedule
-
-### Calendar Customization
-
-- **"Only LinkedIn and Twitter"** — Generate for those platforms only
-- **"3 posts per day max"** — Cap daily output
-- **"No weekends"** — Skip Saturday and Sunday
-- **"Focus on video"** — Prioritize TikTok, Reels, Shorts
-- **"I want 2 weeks"** — Extend the calendar and remix content angles
-
-## Scheduling Integration
-
-On invocation, check for posting tool availability:
-
-1. **Check `./brand/stack.md`** for connected posting tools
-2. **Check for playwright-cli** — browser-based social posting
-
-If a scheduling tool is detected, offer to post directly. If not, include recommended post times in every content file and suggest connecting a scheduler.
+They have nothing in common but the source. Whoever sees all three learned three things.

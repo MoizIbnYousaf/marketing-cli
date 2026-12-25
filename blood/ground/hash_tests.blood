@@ -1,0 +1,22 @@
+namespace ground.hash
+
+test "known answers" {
+    provide { CommonCrypto } {
+        assert sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        // RFC 4231, case 2.
+        assert hmac_sha256("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    }
+}
+
+test "chance does not repeat, and only the same text is the same" {
+    provide { CommonCrypto } {
+        let a = random_hex(32)
+        assert a.len() == 64
+        assert a != random_hex(32)
+        let again = "$a"
+        assert same(a, again)
+        assert !same("abc", "abd")
+        assert !same("abc", "ab")
+    }
+}

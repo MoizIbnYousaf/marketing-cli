@@ -1,0 +1,119 @@
+/// A new post written by the person directly in Marketing Studio.
+namespace studio
+
+const NEW_TITLE: str = "new-post-title"
+const NEW_TEXT: str = "new-post-text"
+const NEW_DUE: str = "new-post-due"
+
+const NEW_PLACES: [str; 12] = ["x", "linkedin", "bluesky", "mastodon", "threads", "instagram", "facebook", "tiktok", "youtube", "discord", "slack", "telegram"]
+
+pub struct NewPostDraft { platform: str = "x", error: Option<str> = .None }
+
+@derive(Eq)
+pub enum NewPostMsg {
+    Open
+    Cancel
+    Platform { id: str }
+    Save
+}
+
+@derive(Copy, std.Json)
+priv struct CreatedId { id: u64 }
+
+priv fn default_platform(s: Studio) -> str {
+    for r in s.home.rules { if r.adapter is .Some(_) { return r.platform.clone() } }
+    if s.only is .Some(p) { return p.clone() }
+    "x"
+}
+
+pub fn Studio.on_new_post(mut s: Studio, move msg: NewPostMsg) {
+    match move msg {
+        .Open => {
+            s.new_post = .Some(NewPostDraft { platform: default_platform(s) })
+            for k in [NEW_TITLE, NEW_TEXT, NEW_DUE] { let _ = s.typed.remove(k) }
+        }
+        .Cancel => {
+            s.new_post = .None
+            for k in [NEW_TITLE, NEW_TEXT, NEW_DUE] { let _ = s.typed.remove(k) }
+        }
+        .Platform { id } => if s.new_post is .Some(d) { s.new_post = .Some(NewPostDraft { platform: id, error: .None }) }
+        .Save => {
+            let .Some(d) = s.new_post.clone() else { return }
+            let title = (s.typed.lookup(NEW_TITLE) ?? "").trim().clone()
+            let text = (s.typed.lookup(NEW_TEXT) ?? "").trim().clone()
+            let due_raw = (s.typed.lookup(NEW_DUE) ?? "").trim().clone()
+            if title.is_empty() { s.new_post = .Some(NewPostDraft { error: .Some("Give the post a short title."), ..d }); return }
+            if text.is_empty() { s.new_post = .Some(NewPostDraft { error: .Some("Write the words of the post."), ..d }); return }
+            let due_at: Option<str> = if due_raw.is_empty() { .None } else {
+                match parse_due(due_raw, s.clock) {
+                    .Some(iso) => .Some(iso)
+                    .None => { s.new_post = .Some(NewPostDraft { error: .Some("Use a date like 2027-05-12 or 2027-05-12T09:00:00Z."), ..d }); return }
+                }
+            }
+            s.new_post = .Some(NewPostDraft { error: .None, ..d.clone() })
+            s.do_once(.CreatePost { title, platform: d.platform, text, due_at })
+        }
+    }
+}
+
+priv fn parse_due(raw: str, clock: Clock) -> Option<str> {
+    if (try std.time.parse_rfc3339(raw)).ok() is .Some(at) { return .Some(std.time.format_rfc3339(at)) }
+    if (try std.time.parse_date(raw)).ok() is .Some(day) { return .Some(std.time.format_rfc3339(clock.at(day, 9, 0))) }
+    .None
+}
+
+pub fn Studio.new_post_settled(mut s: Studio, word: Word) {
+    match word {
+        .Data { body } => {
+            s.new_post = .None
+            for k in [NEW_TITLE, NEW_TEXT, NEW_DUE] { let _ = s.typed.remove(k) }
+            if (try std.json.decode<CreatedId>(body)).ok() is .Some(made) { s.path = "/posts/${made.id}" }
+            s.asks.push(.Posts)
+        }
+        _ => if s.new_post.clone() is .Some(d) { s.new_post = .Some(NewPostDraft { error: .Some(word.why()), ..d }) }
+    }
+}
+
+pub fn new_post_view(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let .Some(draft) = s.new_post else { return }
+    let look = s.look
+    let is_one = v.vp().w <= NARROW
+    let column = if is_one { wide - 32.0 } else { std.f32.min(wide - 48.0, 632.0) }
+    v.scroll("new-post", ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
+        v.describe(0u8, "New post")
+        v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.col("form", ui.Box { w: .Fixed(column), h: .Hug, gap: 18.0, pad: ui.Insets { left: 0.0, top: if is_one { 28.0 } else { 56.0 }, right: 0.0, bottom: 48.0 } }) { mut v =>
+                title(mut v, "heading", "New post", look.ink)
+                paragraph(mut v, "intro", "Write a post yourself. It starts in Needs you so you can edit it, pick a date, or approve it.", look.ink_3)
+                v.col("title-box", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    words(mut v, "label", "Title", STRONG, 13.0, look.ink_2)
+                    entry_field(s, mut v, Typing { what: NEW_TITLE, name: "Title", hint: "Short name for this post", leave: .Some(.NewPost { what: .Cancel }) }, .NewPost { what: .Save })
+                }
+                v.col("place-box", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    words(mut v, "label", "Platform", STRONG, 13.0, look.ink_2)
+                    let widths = [34.0 + v.measure_text(platform_name(id), ui.Font.sized(14.0, STRONG)) for id in NEW_PLACES]
+                    wrapped(mut v, "places", widths, 8.0, 8.0, column) { mut v, i =>
+                        let id = NEW_PLACES[i]
+                        pill(mut v, look, id, draft.platform == id, .NewPost { what: .Platform { id: id.clone() } }) { mut v =>
+                            words(mut v, "name", platform_name(id), STRONG, 14.0, look.ink)
+                        }
+                    }
+                }
+                v.col("text-box", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    words(mut v, "label", "Words", STRONG, 13.0, look.ink_2)
+                    entry_field(s, mut v, Typing { what: NEW_TEXT, name: "Words of the post", hint: "What you want to say", leave: .Some(.NewPost { what: .Cancel }) }, .NewPost { what: .Save })
+                }
+                v.col("due-box", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    words(mut v, "label", "When to post (optional)", STRONG, 13.0, look.ink_2)
+                    entry_field(s, mut v, Typing { what: NEW_DUE, name: "Date to post", hint: "Such as 2027-05-12, or leave blank", leave: .Some(.NewPost { what: .Cancel }) }, .NewPost { what: .Save })
+                }
+                if draft.error is .Some(why) { paragraph(mut v, "error", why, look.bad) }
+                let is_busy = s.is_doing({ d => d is .CreatePost { .. } })
+                v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, look, Act { key: "cancel", name: "Cancel", msg: .NewPost { what: .Cancel } })
+                    button(mut v, look, Act { key: "save", name: while_busy(is_busy, "Save post"), msg: .NewPost { what: .Save }, is_go: true })
+                }
+            }
+        }
+    }
+}

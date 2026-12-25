@@ -1,0 +1,11 @@
+/// The readers that AI assistants send to a site before they answer, by the names that robots.txt speaks to.
+namespace core.site.readers
+
+/// Each assistant with the readers it answers with. Those of Google and Bing are search engines first, and firewalls
+/// know them by their address.
+const ANSWERERS: [(str, [str; 2]); 3] = [("ChatGPT", ["OAI-SearchBot", "ChatGPT-User"]), ("Claude", ["Claude-SearchBot", "Claude-User"]), ("Perplexity", ["PerplexityBot", "Perplexity-User"])]
+
+/// The assistants that may not open this address with any of their readers.
+pub fn kept_out(robots: core.site.rules.Robots, address: str) -> Vec<str> {
+    [name.clone() for (name, readers) in ANSWERERS if !readers.any({ r => robots.lets(r, address) })]
+}

@@ -1,0 +1,163 @@
+/// An agent changes the page. It sends only what is new and names what each sentence rests on. The program looks that up
+/// itself, adds the days, and saves all of it or nothing.
+namespace core.notebook
+
+const POINTS_FOR_A_LINE: u64 = 4
+
+/// Where a proof is looked up.
+priv struct Sources { around: Around, looked: Vec<Seen>, reader: Reader }
+
+priv fn listed_or(ids: Vec<str>, none: str) -> str { if ids.len() == 0 { none.clone() } else { std.text.join(ids, ", ") } }
+
+/// One proof as an agent sends it, looked up. A failure says what is wrong with it.
+priv fn Sources.find(mut s: Sources, mut f: core.fields.Fields) -> Proof needs { Pages } fails { core.Refusal } {
+    let today = s.around.today.clone()
+    if f.has("number") {
+        let id = f.text("number", "its id")
+        let n = s.around.number(id) ?? fail core.invalid("there is no number \"$id\". There are: ${s.around.number_ids()}", [])
+        return .Number { number: id, name: n.name.clone(), was: n.value.clone(), at: today }
+    }
+    if f.has("look") {
+        let id = f.text("look", "its id")
+        for one in s.looked {
+            if one.id != id { continue }
+            if one.text is .Some(text) { return .Look { text: text.clone(), url: one.url.clone(), at: one.at.clone(), checked: true } }
+            return .Look { text: f.words("text", one.open.clone() ?? "what you saw there"), url: one.url.clone(), at: today, checked: false }
+        }
+        fail core.invalid("the look saw nothing called \"$id\". It saw: ${listed_or([one.id.clone() for one in s.looked], "nothing yet")}", [])
+    }
+    if f.has("by") { return .Person { by: f.person("by", "who said it"), words: f.words("words", "what they said, word for word"), at: today } }
+    if !f.has("url") && !f.has("looked") { fail core.invalid("needs one of these: {\"url\", \"words\"}, {\"look\"}, {\"number\"}, {\"looked\", \"url\"} or {\"by\", \"words\"}", []) }
+    let url = f.optional_link("url")
+    if url is .Some(to) && to != "" && !core.address.is_public(to) { fail core.invalid("needs the address of a public web page", []) }
+    if f.has("looked") { return .Nothing { looked: f.words("looked", "what you looked for"), url, at: today } }
+    let words = f.words("words", "what stands there, word for word")
+    let (.Some(to), false) = (url, words == "") else { fail core.invalid("needs both the address and the words", []) }
+    let says = s.reader.says(to, words)?
+    if says == .Some(false) { fail core.invalid("those words are not on $to. Copy them exactly, or read the page again", []) }
+    .Page { url: to, words, at: today, checked: says == .Some(true) }
+}
+
+/// Where a fault stands: "parts.price.why" of "parts.price.why is missing: ...".
+priv fn place_of(fault: str) -> str { if ground.rx.of(r"^[^: ]*", "").first(fault, 0) is .Some(f) { f.text(fault, 0) } else { "" } }
+priv fn holds_place(outer: str, inner: str) -> bool { inner == outer || inner.starts_with("$outer.") || inner.starts_with("$outer[") }
+
+/// What only today's numbers can tell about the blocks that were sent.
+priv fn Around.unmeasured(a: Around, blocks: [Block]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..blocks.len() {
+        let ids = blocks[i].numbers()
+        let gone: Vec<str> = [id.clone() for id in ids if a.number(id) is .None]
+        if gone.len() > 0 { out.push("blocks[$i]: there is no number \"${std.text.join(gone, "\", \"")}\". There are: ${a.number_ids()}"); continue }
+        if blocks[i] is .Line { number, .. } && a.number(number) is .Some(n) {
+            let points = if n.line is .Some(line) { line.len() } else { 0 }
+            if points < POINTS_FOR_A_LINE { out.push("blocks[$i]: \"$number\" has $points ${if points == 1 { "point" } else { "points" }}; a line needs four. Show it as a number") }
+        }
+    }
+    out
+}
+
+/// Whoever has not read the newest page may not write over it.
+priv fn check_rev(rev: f64, before: Option<Page>) fails { core.Refusal } {
+    let now = if before is .Some(p) { p.rev } else { 0.0 }
+    if rev == now { return }
+    let who = if before is .Some(p) { " (${p.saved_by} saved it)" } else { "" }
+    fail core.invalid("rev: you saw ${ground.js.float_text(rev)} and it is ${ground.js.float_text(now)} now$who. Read it again, then send your change", [])
+}
+
+/// What was sent, read. `.None` where an agent says nothing about it, so that part of the page stays.
+priv struct Sent { rev: f64, headline: Option<Line>, parts: ground.by_name.ByName<Judgement>, offers: Option<Vec<Offer>>, blocks: Option<Vec<Block>>, proof: ground.by_name.ByName<Proof> }
+
+/// The page with the change in it.
+priv fn Sent.over(s: Sent, before: Option<Page>, a: Around, by: str) -> Page needs { std.sys.Clock } fails { core.Refusal } {
+    let old = before.clone()
+    let proof: ground.by_name.ByName<Proof> = if old is .Some(p) { p.proof.clone() } else { ground.by_name.ByName.new() }
+    for (id, one) in s.proof.entries() {
+        // The same words sent again were not said again.
+        if one is .Person { words, .. } && proof.lookup(id) is .Some(.Person { words: earlier, .. }) && earlier == words { continue }
+        proof.insert(id.clone(), one.clone())
+    }
+    let old_lines: Vec<Line> = []
+    if old is .Some(p) {
+        old_lines.push(p.headline.clone())
+        for b in p.blocks { if b is .Words { lines, .. } { for l in lines { old_lines.push(l.clone()) } } }
+    }
+    let headline = if s.headline is .Some(l) { l.dated(old_lines, proof) } else if old is .Some(p) { p.headline.clone() } else { fail core.invalid("headline is missing: the first page needs its sentence, {text, proof}", []) }
+    let blocks: Vec<Block> = if old is .Some(p) { p.blocks.clone() } else { [] }
+    if s.blocks is .Some(all) { blocks = [if b is .Words { title, lines } { Block.Words { title: title.clone(), lines: [l.dated(old_lines, proof) for l in lines] } } else { b.clone() } for b in all] }
+    let names: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+    for b in blocks { for id in b.numbers() { if a.number(id) is .Some(n) { names.insert(id.clone(), n.name.clone()) } else if old is .Some(p) && p.names.lookup(id) is .Some(name) { names.insert(id.clone(), name) } } }
+    let parts: ground.by_name.ByName<Judgement> = if old is .Some(p) { p.parts.clone() } else { ground.by_name.ByName.new() }
+    for (part, j) in s.parts.entries() { parts.insert(part.clone(), j.clone()) }
+    let offers = if s.offers is .Some(all) { all.clone() } else if old is .Some(p) { p.offers.clone() } else { [] }
+    let (answers, moving, customers): (ground.by_name.ByName<Answer>, Vec<Moving>, Option<Said>) = (ground.by_name.ByName.new(), [], .None)
+    if old is .Some(p) { answers = p.answers.clone(); moving = p.moving.clone(); customers = p.customers.clone() }
+    let page = Page {
+        rev: s.rev + 1.0, saved_at: core.now(), saved_by: by.clone(), headline, offers, blocks, names, parts, answers, moving, customers
+        ended: [g.planned.id.clone() for g in a.growth.gaps() if g.is_over()], proof
+    }
+    page.without_unused()
+}
+/// A sentence sent again is as old as it was, unless something under it was looked at since.
+priv fn Line.dated(l: Line, old: [Line], proof: ground.by_name.ByName<Proof>) -> Line {
+    for one in old {
+        if one.text != l.text { continue }
+        for id in l.proof { if proof.lookup(id) is .Some(p) && core.days.is_after(p.day(), one.on) { return l.clone() } }
+        return Line { on: one.on.clone(), ..l.clone() }
+    }
+    l.clone()
+}
+
+/// `by`: who writes. The answer is the page as it is saved, or as it would be.
+pub fn write(root: str, home: str, input: std.json.Value, by: str, dry: bool) -> Page needs { Changes, core.fetch.Web } fails { core.Refusal } {
+    let now = settle(root, home, dry)?
+    let (saved, a) = (now.page.clone(), now.around.clone())
+    let f = core.fields.of(input)
+    // Asked before anything is read from the web, because the rest may be right by then.
+    let rev = f.number_from("rev", "the one you read, 0 for the first page", 0.0)
+    if !f.problems().view_of().any({ p => place_of(p) == "rev" }) { check_rev(rev, saved)? }
+
+    let day: Option<str> = .Some(a.today.clone())
+    let s = Sent { rev, headline: .None, parts: ground.by_name.ByName.new(), offers: .None, blocks: .None, proof: ground.by_name.ByName.new() }
+    if f.has("headline") || saved is .None { f.within("headline", "the sentence at the top, {text, proof}"); s.headline = .Some(read_line(mut f, day)); f.leave() }
+    if f.has("parts") {
+        f.within("parts", "what you think of each part, by its name")
+        s.parts = read_parts(mut f, day)
+        f.leave()
+    }
+    if f.has("offers") { s.offers = .Some(read_offers(mut f)) }
+    if f.has("blocks") { s.blocks = .Some(read_blocks(mut f, day)) }
+    let (names, wrong): (Vec<str>, Vec<str>) = ([], [])
+    if f.has("proof") {
+        f.within("proof", "what it rests on, by a short name of yours")
+        names = f.names()
+        let from = Sources { around: a.clone(), looked: if last_look(root) is .Some(l) { l.seen.clone() } else { [] }, reader: reader(root, a.today, !dry) }
+        let name_rule = ground.rx.of(r"^[a-z0-9][a-z0-9-]{0,31}$", "i")
+        // One after the other: several of them can be pages of one site.
+        for name in names {
+            if !name_rule.test(name) { let _ = f.take(name); wrong.push("proof.$name: is not a name. Use up to 32 letters, digits and dashes"); continue }
+            f.within(name, "an object")
+            let found = try from.find(mut f)
+            f.leave()
+            match found { .Ok(one) => s.proof.insert(name.clone(), one), .Err(e) => if e.exit == 2 { wrong.push("proof.$name: ${e.message}") } else { fail e } }
+        }
+        f.leave()
+    }
+    let faults = f.problems()
+    faults.append_cloned(wrong)
+    let unread: Vec<str> = [n.clone() for n in names if faults.view_of().any({ one => holds_place("proof.$n", place_of(one)) })]
+
+    turn().run(root, dry, { =>
+        let before = load(root)?
+        check_rev(rev, before)?
+        let page = s.over(before, a, by)?
+        let told = faults.clone()
+        let rules = a.unmeasured(s.blocks.clone() ?? [])
+        rules.append_cloned(page.faults(.{ before, today: a.today.clone(), growth: a.growth.clone(), unread: unread.clone() }))
+        // Something that could not even be read is told once.
+        for rule in rules { if !faults.view_of().any({ one => holds_place(place_of(rule), place_of(one)) || holds_place(place_of(one), place_of(rule)) }) { told.push(rule.clone()) } }
+        if told.len() > 0 { fail core.invalid(std.text.join(told, "\n"), []) }
+        if !dry { page.save(root, a)? }
+        page
+    })?
+}

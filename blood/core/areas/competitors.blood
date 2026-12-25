@@ -1,0 +1,30 @@
+/// The pages of others that are watched, and the brands taken apart.
+namespace core.areas
+
+const LOOK_AGAIN_DAYS: i64 = 14
+
+pub fn competitors(root: str) -> Area needs { Reads } fails { core.Refusal } {
+    let watched = core.compete.watched(root)?.len()
+    let last = ""
+    let folder = std.path.parent(core.compete.LIST) catch { std.NotFound => ".mktg/compete" }
+    for name in core.disk.names("$root/$folder")? {
+        if !name.ends_with(".json") || core.compete.LIST.ends_with("/$name") { continue }
+        let .Some(page) = core.project.read_json(root, "$folder/$name")? else { continue }
+        let at = core.shape.said(page, "fetchedAt")
+        if core.days.moment(at) is .Some(_) && core.days.is_after(core.days.of(at), last) { last = core.days.of(at) }
+    }
+    let brands: Vec<str> = [core.say.one_line(b, 40) for b in core.growth.taken_apart(root)?.brands]
+    let is_old = watched > 0 && (last == "" || core.days.between(last, core.days.today()) >= LOOK_AGAIN_DAYS)
+    let now: Vec<str> = []
+    if watched > 0 { now.push("${core.say.count(watched, "page", "pages")} watched${if last == "" { ", never looked at" } else { ", last looked at on ${on_day(last)}" }}.") }
+    if brands.len() > 0 {
+        let shown: Vec<str> = [brands[i].clone() for i in 0..std.num.min(brands.len(), 5)]
+        now.push("Taken apart: ${std.text.join(shown, ", ")}${if brands.len() > 5 { " and ${brands.len() - 5} more" } else { "" }}.")
+    }
+    let numbers: Vec<AreaNumber> = if watched > 0 && last != "" { [.{ id: "competitors.watched", name: "Pages watched", value: ground.js.of(watched), before: .Null, at: last.clone() }] } else { [] }
+    let next: Vec<AreaStep> = if is_old { [for_cmo("mktg compete scan --json", "Look at what your competitors changed?", if last == "" { "Their pages were never looked at" } else { "The last look was on ${on_day(last)}" })] } else { [] }
+    .{
+        area: "competitors", state: if is_old { .Old } else if now.len() > 0 { .Good } else { .Empty }, now: if now.len() == 0 { "Nobody is watched yet." } else { std.text.join(now, " ") }
+        numbers, next, more: "mktg compete --json", skill: if brands.len() > 0 { "marketing-teardown" } else { "competitive-intel" }
+    }
+}

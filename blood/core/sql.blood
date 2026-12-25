@@ -1,0 +1,45 @@
+/// The database as the rest of `core` asks it: a trouble of SQLite becomes a refusal here and nowhere else.
+namespace core.sql
+
+pub fn rows(sql: str, values: [ground.db.Value]) -> ground.db.Rows needs { ground.db.Db } fails { core.Refusal } {
+    ground.db.Db.rows(sql, values) catch { e => fail refusal(e) }
+}
+
+/// Answers how many rows changed.
+pub fn run(sql: str, values: [ground.db.Value]) -> i64 needs { ground.db.Db } fails { core.Refusal } {
+    ground.db.Db.run(sql, values) catch { e => fail refusal(e) }
+}
+
+pub fn script(sql: str) needs { ground.db.Db } fails { core.Refusal } {
+    ground.db.Db.script(sql) catch { e => fail refusal(e) }
+}
+
+/// Takes back what was changed since BEGIN. It says nothing when it fails: SQLite has taken it back by itself then, as
+/// it does with a full disk, and what the caller hears of is the failure before it.
+pub fn back() needs { ground.db.Db } { let _ = (try ground.db.Db.script("ROLLBACK")).ok() }
+
+/// Ends a reading. Nothing was changed, so there is nothing to lose. A connection that did not end one refuses the next BEGIN.
+pub fn read_enough() needs { ground.db.Db } { let _ = (try ground.db.Db.script("COMMIT")).ok() }
+
+pub fn refusal(e: ground.db.Error) -> core.Refusal {
+    if e is .File { path, fault } {
+        let what = match fault {
+            .Damaged => "is damaged. Put a copy of it back while Studio is closed, then open Studio again."
+            .Closed => "is not open to you. Allow yourself to read and write it, then open Studio again."
+            .Full => "has no room to grow. Make room on the disk, then try again."
+            .Gone => "cannot be read or written now. Look whether the disk is full or gone, then try again."
+        }
+        return core.Refusal { code: "DATABASE_FILE", exit: 1, message: "${std.path.file_name(path) ?? path} $what", fixes: ["The file is $path"] }
+    }
+    let (message, fix) = match e {
+        .Busy => ("The database is in use", "Try again in a moment")
+        .Constraint { why } => ("The database refused this: $why", "Report this bug")
+        .Other { why } => ("The database could not be used: $why", "Check that marketing.db is readable and the disk is not full")
+        .File { path, .. } => ("$path could not be used", "Check that it is readable")
+    }
+    core.Refusal { code: "DATABASE", exit: 1, message, fixes: [fix] }
+}
+
+pub fn text(v: str) -> ground.db.Value { .Text(v.clone()) }
+pub fn maybe(v: Option<str>) -> ground.db.Value { match v { .Some(t) => .Text(t.clone()), .None => .Null } }
+pub fn maybe_int(v: Option<i64>) -> ground.db.Value { match v { .Some(n) => .Int(n), .None => .Null } }

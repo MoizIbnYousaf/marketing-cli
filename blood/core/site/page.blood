@@ -1,0 +1,208 @@
+/// What a search engine can read in a page. A page that needs JavaScript to show its words is read as empty, as many
+/// readers of the web do.
+///
+/// What counts as a word or as visible follows OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), `page-analyzer.ts`. See
+/// THIRD_PARTY_NOTICES.md.
+namespace core.site.page
+
+pub struct Page {
+    pub title: str = ""
+    pub description: str = ""
+    /// The address this page names as the real one, in the page or in its headers.
+    pub canonical: Option<str> = .None
+    /// Set separately so a conflict between HTML `<link rel="canonical">` and HTTP `Link` header is visible.
+    pub canonical_html: Option<str> = .None
+    pub canonical_header: Option<str> = .None
+    /// It asks search engines to leave it out.
+    pub hidden: bool = false
+    /// Levels in the order they come: 1, 2, 2, 3.
+    pub headings: Vec<u64> = []
+    pub words: u64 = 0
+    /// The same for two pages with the same words.
+    pub text: str = ""
+    pub images: u64 = 0
+    pub no_alt: u64 = 0
+    pub for_phones: bool = false
+    /// Names of the facts it states for machines, such as Product.
+    pub schema: Vec<str> = []
+    /// Other pages of this site.
+    pub links: Vec<str> = []
+    /// All outgoing `<a href>` links (internal and external, excluding mailto/tel/javascript/#).
+    pub out_links: u64 = 0
+    pub nofollow_links: u64 = 0
+    pub og_title: Option<str> = .None
+    pub og_description: Option<str> = .None
+    pub og_image: Option<str> = .None
+    pub hreflang: Vec<str> = []
+    /// Hardly a word without JavaScript.
+    pub empty: bool = false
+}
+
+const UNSEEN: str = " script style noscript svg template title textarea iframe "
+/// Pages for machines have no space between these, so `<p>one</p><p>two</p>` would read as "onetwo".
+const OWN_LINE: str = " address article aside blockquote br caption dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol option p pre section summary table td th tr ul "
+/// A browser puts nothing deeper than this either.
+const DEEPEST: u64 = 512
+
+/// `address` is where the page was found, `headers` what came with it, their names in small letters.
+pub fn read(html: str, address: str, headers: Vec<(str, str)>) -> Page needs { ground.text.Icu, ground.cmem.CMemory, ground.hash.CommonCrypto } {
+    let page = Page {}
+    let (base, canonical, robots): (str, Option<str>, Vec<str>) = (address.clone(), .None, [])
+    let (titled, described, for_app, scripts, linked) = (false, false, false, false, false)
+    for (name, value) in headers { if name == "x-robots-tag" { robots.push(value.clone()) } }
+    let text = ""
+    let links: Set<str> = Set.new()
+    let nofollow_hrefs: Set<str> = Set.new()
+    // What we are inside of that nobody sees, and the last tag that opened.
+    let unseen: Vec<str> = []
+    let (last, is_facts) = ("", false)
+    let p = core.site.html.pieces(html)
+    while p.next() is .Some(piece) {
+        match piece {
+            .Text { text: words } => {
+                if unseen.len() == 0 { text.push(words) } else if last == "title" {
+                    // A later title belongs to a drawing.
+                    if !titled { page.title = core.site.html.one_line(core.site.html.decode(words)); titled = true }
+                } else if is_facts && ground.js.or_none(words) is .Some(facts) { types_in(facts, 0, mut page.schema) }
+            }
+            .Close { name } => {
+                if OWN_LINE.contains(" $name ") { text.push(" ") }
+                let from: Option<u64> = .None
+                for i in 0..unseen.len() { if unseen[i] == name { from = .Some(i) } }
+                if from is .Some(n) { unseen.truncate(n) }
+            }
+            .Open { name, given, closed } => {
+                if OWN_LINE.contains(" $name ") { text.push(" ") }
+                last = name.clone()
+                is_facts = name == "script" && std.text.ascii_lower_str(core.site.html.said(given, "type")) == "application/ld+json"
+                if UNSEEN.contains(" $name ") && !(name == "svg" && closed) && unseen.len() < DEEPEST { unseen.push(name.clone()) }
+                if name == "app-root" || ["root", "app", "__next", "__nuxt"].any({ i => i == core.site.html.said(given, "id") }) { for_app = true }
+                match name {
+                    "script" => scripts = true
+                    "base" => { if core.site.html.has(given, "href") { base = core.site.address.one_from(core.site.html.said(given, "href"), address) ?? base } }
+                    "link" => {
+                        let rel = std.text.ascii_lower_str(core.site.html.said(given, "rel"))
+                        if canonical is .None && core.site.html.has(given, "href") && rel == "canonical" { canonical = .Some(core.site.html.said(given, "href")) }
+                        else if rel == "alternate" && core.site.html.has(given, "hreflang") {
+                            let lang = core.site.html.said(given, "hreflang")
+                            if lang != "" && !page.hreflang.contains(lang) { page.hreflang.push(lang) }
+                        }
+                    }
+                    "meta" => {
+                        let content = core.site.html.said(given, "content")
+                        match std.text.ascii_lower_str(core.site.html.said(given, "name")) {
+                            "description" => { if !described { page.description = content.clone(); described = true } }
+                            "robots" => robots.push(content.clone())
+                            "googlebot" => robots.push(content.clone())
+                            "viewport" => page.for_phones = true
+                            _ => {}
+                        }
+                        match std.text.ascii_lower_str(core.site.html.said(given, "property")) {
+                            "og:title" => { if page.og_title is .None && content != "" { page.og_title = .Some(content.clone()) } }
+                            "og:description" => { if page.og_description is .None && content != "" { page.og_description = .Some(content.clone()) } }
+                            "og:image" => { if page.og_image is .None && content != "" { page.og_image = .Some(content) } }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                // A mould for later, and what stands in for JavaScript, are not on the page. A drawing is.
+                if unseen.any({ u => u != "svg" }) { continue }
+                match name {
+                    "a" => {
+                        if core.site.html.has(given, "href") {
+                            let href = core.site.html.said(given, "href")
+                            linked = true
+                            let _ = links.insert(href.clone())
+                            let rel = std.text.ascii_lower_str(core.site.html.said(given, "rel"))
+                            if rel.split(" ").any({ r => r == "nofollow" }) { let _ = nofollow_hrefs.insert(href) }
+                        }
+                    }
+                    "img" => {
+                        // One pixel wide is a counter, not a picture.
+                        if core.site.html.said(given, "width") != "1" && core.site.html.said(given, "aria-hidden") != "true" && core.site.html.said(given, "role") != "presentation" {
+                            page.images += 1
+                            if !core.site.html.has(given, "alt") { page.no_alt += 1 }
+                        }
+                    }
+                    _ => { if name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= '1' && name.byte(1) <= '6' { page.headings.push((name.byte(1) - '0').to_u64()) } }
+                }
+            }
+        }
+    }
+    let seen = core.site.html.one_line(core.site.html.decode(text))
+    page.words = core.site.html.count_words(seen)
+    page.text = ground.hash.sha256(std.bytes.of_str(seen))[0..16].clone()
+    page.hidden = robots.any({ r => asks_to_hide(r) })
+    let from_html: Option<str> = if canonical is .Some(c) { core.site.address.whole_from(c, base) } else { .None }
+    let from_header: Option<str> = if in_headers(headers) is .Some(c) { core.site.address.whole_from(c, base) } else { .None }
+    page.canonical_html = from_html.clone()
+    page.canonical_header = from_header.clone()
+    page.canonical = if from_html is .Some(_) { from_html } else { from_header }
+    let inside: Set<str> = Set.new()
+    let outside: Set<str> = Set.new()
+    for href in links.items_view() {
+        let low = std.text.ascii_lower_str(href)
+        if !(href == "" || low.starts_with("#") || low.starts_with("javascript:") || low.starts_with("mailto:") || low.starts_with("tel:")) {
+            if outside.insert(href.clone()) && nofollow_hrefs.contains(href) { page.nofollow_links += 1 }
+        }
+        if core.site.address.one_from(href, base) is .Some(to) && core.site.address.same_site(to, address) && core.site.address.is_page(to) && inside.insert(to.clone()) { page.links.push(to) }
+    }
+    page.out_links = outside.len()
+    page.empty = page.words < 20 && page.headings.is_empty() && scripts && (for_app || !linked)
+    page
+}
+priv fn in_headers(headers: Vec<(str, str)>) -> Option<str> {
+    for (name, value) in headers {
+        if name != "link" { continue }
+        if ground.rx.of("<([^>]+)>\\s*;[^,]*rel=\"?canonical", "i").first(value, 0) is .Some(f) { return .Some(f.text(value, 1)) }
+    }
+    .None
+}
+/// Names of the things that JSON-LD speaks of.
+priv fn types_in(v: std.json.Value, deep: u64, mut out: Vec<str>) {
+    if deep > 20 { return }
+    if v is .List { .. } { for i in core.shape.items(v) { types_in(i, deep + 1, mut out) } ; return }
+    let names = if core.shape.text(v, "@type") is .Some(one) { [one].to_vec() } else { core.shape.texts(v, "@type") }
+    for n in names { if !out.contains(n) { out.push(n.clone()) } }
+    if v.get_view("@graph") is .Some(g) { types_in(g.to_owned(), deep + 1, mut out) }
+}
+/// Whether one such line asks Google to leave the page out. It can also speak to one other reader: "otherbot: noindex".
+priv fn asks_to_hide(robots: str) -> bool {
+    let to = "googlebot"
+    for part in robots.split(",") {
+        let word = std.text.ascii_lower_str(ground.text.trim(part))
+        if ground.text.place(word, ":") is .Some(colon) {
+            let name = ground.text.trim(word[0..colon].clone())
+            // These have a value of their own, so "max-image-preview: none" hides nothing.
+            if ["max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"].any({ n => n == name }) { continue }
+            to = name
+            word = ground.text.trim(word[colon + 1..word.len()].clone())
+        }
+        if to == "googlebot" && (word == "noindex" || word == "none") { return true }
+    }
+    false
+}
+
+/// The text of a page in the letters it was written with. `kind` is what the server calls it, as in "text/html;
+/// charset=windows-1251". Older pages say it at their top, or nobody does.
+pub fn letters(bytes: [u8], kind: str) -> str needs { ground.text.Icu } {
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe { return ground.letters.read(bytes[2..bytes.len()], "utf-16le") ?? "" }
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff { return ground.letters.read(bytes[2..bytes.len()], "utf-16be") ?? "" }
+    let mark: u64 = if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    let utf8 = std.text.from_utf8_lossy(bytes[mark..bytes.len()])
+    if mark > 0 { return utf8 }
+    let top: str = utf8[0..utf8.floor_char_boundary(std.num.min(utf8.len(), 4_096))].clone()
+    let in_page = if ground.rx.of(r"<meta\b[^>]*charset[^>]*", "i").first(top, 0) is .Some(f) { f.text(top, 0) } else { "" }
+    let named = ground.rx.of("charset\\s*=\\s*[\"']?\\s*([\\w:.-]+)", "i")
+    for (said, by_page) in [(kind.clone(), false), (in_page, true)] {
+        let .Some(f) = named.first(said, 0) else { continue }
+        let name = std.text.ascii_lower_str(f.text(said, 1))
+        // In a page that is in UTF-16 no tag would have been found, so one that says it is means UTF-8.
+        if by_page && (name.starts_with("utf-16") || name.starts_with("utf16")) { return utf8 }
+        if ground.letters.read(bytes, name) is .Some(text) { return text }
+    }
+    // Nothing beyond the English letters can be read, so it is from before UTF-8. A browser guesses the same.
+    if utf8.contains("\u{fffd}") && is_ascii(utf8.replace("\u{fffd}", "")) { ground.letters.read(bytes, "windows-1252") ?? utf8 } else { utf8 }
+}
+priv fn is_ascii(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 0x80 { return false } } ; true }

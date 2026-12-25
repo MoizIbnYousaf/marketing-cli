@@ -1,0 +1,43 @@
+/// What the commands ask of the posts that Studio keeps, also when Studio is closed.
+namespace core.studio
+
+/// The project's `marketing.db`, or the one that `MKTG_STUDIO_DB` names.
+pub fn file(root: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("MKTG_STUDIO_DB") ?? ""
+    if set == "" { core.tables.file(root) } else { set }
+}
+
+/// What these questions answer, one after the other, or `.None` when Studio never saved a post here. It only reads.
+pub fn ask(root: str, questions: [str]) -> Option<Vec<ground.db.Rows>> needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let path = file(root)
+    if !core.disk.is_file(path) { return .None }
+    try {
+        provide { ground.db.Db.Reading(path) } {
+            if ground.db.Db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'posts'", [])?.rows.len() == 0 { return .None }
+            let out: Vec<ground.db.Rows> = []
+            for q in questions { out.push(ground.db.Db.rows(q, [])?) }
+            .Some(out)
+        }
+    } catch { e => fail core.sql.refusal(e) }
+}
+
+/// Whoever has a damaged file of posts had posts.
+pub fn has_posts(root: str) -> bool needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } {
+    let there = ask(root, ["SELECT id FROM posts LIMIT 1"]) catch { core.Refusal { .. } => return true }
+    there is .Some(all) && all[0].rows.len() > 0
+}
+
+/// What the results taught, the newest first: the headline, and what it changes. None when that file cannot
+/// be read: the part it belongs to says that it is broken.
+pub fn lessons(root: str) -> Vec<(str, str)> needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } {
+    let there = ask(root, ["SELECT headline, changes FROM learnings ORDER BY id DESC LIMIT 50"]) catch { core.Refusal { .. } => return [] }
+    let .Some(all) = there else { return [] }
+    [(all[0].text(i, "headline"), all[0].text(i, "changes")) for i in 0..all[0].rows.len()]
+}
+
+/// What the person wrote in the talk with their CMO, the oldest first, without what an agent passed on for them. Their
+/// own words, and no yes: the talk shows nobody what leaves.
+pub fn their_words(root: str) -> Vec<str> needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } {
+    let there = ask(root, ["SELECT text FROM agent_requests WHERE who = 'you' AND passed_on_by IS NULL ORDER BY id"]) catch { core.Refusal { .. } => return [] }
+    if there is .Some(all) { [all[0].text(i, "text") for i in 0..all[0].rows.len()] } else { [] }
+}

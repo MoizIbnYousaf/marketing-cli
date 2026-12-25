@@ -1,0 +1,39 @@
+namespace core.bluesky
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+struct Index { @std.Json(rename: "byteStart") start: u64, @std.Json(rename: "byteEnd") end: u64 }
+@derive(std.Eq, std.Json, std.Show)
+struct Feature { @std.Json(rename: "$$type") kind: str, @std.Json(omit_empty) uri: Option<str> = .None, @std.Json(omit_empty) tag: Option<str> = .None, @std.Json(omit_empty) did: Option<str> = .None }
+/// A stretch of the text that is more than plain words, by its bytes in UTF-8.
+@derive(std.Eq, std.Json, std.Show)
+struct Facet { index: Index, features: Vec<Feature> }
+
+fn tags_in(text: str) -> Vec<core.links.Span> { [t.clone() for t in core.links.found(text, ground.rx.of(r"(?:^|\s)(#[\p{L}\p{N}_]+)", "gu"), "#") if !ground.text.is_digits(t.value) && ground.text.units(t.value) <= 64] }
+fn names_in(text: str) -> Vec<core.links.Span> { core.links.found(text, ground.rx.of(r"(?:^|[\s(])(@[a-z0-9-]+(?:\.[a-z0-9-]+)+)", "gi"), "@") }
+
+priv fn at(s: core.links.Span) -> Index { Index { start: s.start, end: s.end } }
+
+/// Links and tags have to be marked, or they are plain text there. A name that Bluesky does not know stays plain.
+fn facets(text: str, server: str) -> Vec<Facet> needs { core.calls.Calls } {
+    let out: Vec<Facet> = [Facet { index: at(l), features: [Feature { kind: "app.bsky.richtext.facet#link", uri: .Some(l.value.clone()) }] } for l in core.links.of(text)]
+    for t in tags_in(text) { out.push(Facet { index: at(t), features: [Feature { kind: "app.bsky.richtext.facet#tag", tag: .Some(t.value.clone()) }] }) }
+    for n in names_in(text) {
+        let came = core.calls.Ask { method: "GET", url: resolve(server, n.value), timeout_ms: 10_000 }.go()
+        if did_in(came) is .Some(did) { out.push(Facet { index: at(n), features: [Feature { kind: "app.bsky.richtext.facet#mention", did: .Some(did.clone()) }] }) }
+    }
+    out
+}
+fn resolve(server: str, handle: str) -> str { core.steps.with_query("$server/xrpc/com.atproto.identity.resolveHandle", [("handle", handle.clone())]) }
+fn did_in(came: core.calls.Came) -> Option<str> { if came.done() is .Some(r) { core.calls.field(r.json, ["did"]) } else { .None } }
+
+/// Ends in the same name on every try, so a repeat writes the same post again: a moment in microseconds and ten bits
+/// that stand for this post, in thirteen letters (atproto.com/specs/tid).
+fn record_key(key: str, created_at: str) -> str needs { ground.hash.CommonCrypto } {
+    let sum = core.steps.of_hex(ground.hash.sha256(std.bytes.of_str(key))[0..4])
+    let ms = if ground.dates.moment(created_at) is .Some(at) { std.num.max(0, at.ns / 1_000_000) } else { 0 }
+    let n = (ms.to_u64() * 1000) << 10 | ((sum[0].to_u64() << 8 | sum[1].to_u64()) & 1023)
+    let letters = "234567abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    for i in 0..13 { let at = (n >> (5 * (12 - i))) & 31; out.push(letters[at..at + 1]) }
+    out
+}

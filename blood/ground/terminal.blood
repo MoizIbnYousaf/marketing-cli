@@ -1,0 +1,70 @@
+/// One line that a person types into the terminal, however long it is. The terminal's own line would end after a
+/// thousand letters, which an address that is pasted can be longer than, and it would show a key.
+namespace ground.terminal
+
+pub bundle Typing = { std.sys.Fs, std.sys.Tty }
+
+/// What was typed so far.
+struct Line { text: Vec<u8> = [], is_over: bool = false, was_stopped: bool = false }
+
+/// Takes one byte, and says what a screen shows of it.
+priv fn Line.take(mut l: Line, b: u8) -> str {
+    match b {
+        10 | 13 => l.is_over = true
+        3 => { l.is_over = true; l.was_stopped = true }
+        4 => { l.is_over = true; l.was_stopped = l.text.is_empty() }
+        8 | 127 => {
+            // The whole letter, which may be several bytes.
+            while (try l.text.pop()) is .Ok(gone) { if gone & 0xC0 != 0x80 { return "\u{8} \u{8}" } }
+        }
+        21 => {
+            let n = std.text.char_count(std.text.from_utf8_lossy(l.text))
+            l.text.clear()
+            return std.text.repeat("\u{8} \u{8}", n)
+        }
+        _ if b >= 32 => l.text.push(b)
+        _ => {}
+    }
+    ""
+}
+
+/// `is_secret`: nothing of it is shown. `None`: they stopped it, or there is no terminal.
+pub fn line(is_secret: bool) -> Option<str> needs { Typing } {
+    try {
+        let fd = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+        let read = try {
+            let before = std.sys.Tty.raw_mode(fd)?
+            let some = try heard(fd, is_secret)
+            std.sys.Tty.restore(fd, before)?
+            std.sys.Fs.write_all(fd, "\n")?
+            some?
+        }
+        std.sys.Fs.close(move fd)?
+        read?
+    } catch { std.sys.IoError { .. } => .None }
+}
+priv fn heard(fd: std.os.Fd, is_secret: bool) -> Option<str> needs { Typing } fails { std.sys.IoError } {
+    let (l, some) = (Line {}, std.bytes.Bytes.new())
+    while !l.is_over {
+        some.clear()
+        if std.sys.Fs.read_some(fd, mut some)? == 0 { return .None }
+        for b in some.view_of().to_vec() {
+            let shown = l.take(b)
+            if !is_secret { if shown != "" { std.sys.Fs.write_all(fd, shown)? } else if b >= 32 && b != 127 { std.sys.Fs.write_all(fd, [b])? } }
+            if l.is_over { break }
+        }
+    }
+    if l.was_stopped { .None } else { .Some(std.text.from_utf8_lossy(l.text)) }
+}
+
+fn typed(keys: str) -> Option<str> {
+    let l = Line {}
+    for b in std.bytes.of_str(keys) { if !l.is_over { let _ = l.take(b) } }
+    if !l.is_over || l.was_stopped { .None } else { .Some(std.text.from_utf8_lossy(l.text)) }
+}
+test "a line is what was typed, less what was taken back" {
+    for (keys, want) in [("abc\r", "abc"), ("abc\n", "abc"), ("ab\u{7f}c\r", "ac"), ("té\u{7f}\r", "t"), ("\u{7f}\u{8}a\r", "a"), ("wrong\u{15}right\r", "right"), ("a\u{1b}\tb\r", "ab"), ("\r", ""), ("a\u{4}", "a")] { assert typed(keys) == .Some(want.clone()) }
+    for keys in ["ab\u{3}", "\u{4}", "abc"] { assert typed(keys) is .None }
+    let long = std.text.repeat("x", 5_000)
+    assert typed("$long\r") == .Some(long)
+}

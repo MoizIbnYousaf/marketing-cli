@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harbor Coffee for offices</title>
+<!-- LOOK: fonts and the first block of the style. Everything else follows from it. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&family=Source+Sans+3:wght@400;600&display=swap">
+<style>
+  :root {
+    --ground: #f6f5f1; --ink: #14201d; --soft: #56625e; --accent: #0b5d4e; --on-accent: #ffffff;
+    --display: "Bricolage Grotesque", system-ui, sans-serif;
+    --text: "Source Sans 3", system-ui, sans-serif;
+  }
+</style>
+<style>
+  /* FRAME. Sizes grow with the window, by its width and its height, so a slide looks the same on a laptop and on a projector. */
+  :root {
+    --title: clamp(2rem, min(6.4vw, 11.5vh), 9rem);
+    --heading: clamp(1.6rem, min(4vw, 7.2vh), 6rem);
+    --body: clamp(1rem, min(2vw, 3.6vh), 3rem);
+    --small: clamp(.8rem, min(1.25vw, 2.2vh), 1.8rem);
+    --number: clamp(4rem, min(17vw, 30vh), 24rem);
+    --edge: clamp(1.25rem, min(6vw, 9vh), 9rem);
+    --gap: clamp(.75rem, min(2.2vw, 4vh), 3.5rem);
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; }
+  html { scroll-snap-type: y mandatory; background: var(--ground); color: var(--ink); font: 400 var(--body)/1.4 var(--text); }
+  body { overflow-x: hidden; }
+  .slide { position: relative; height: 100vh; height: 100dvh; padding: var(--edge); overflow: hidden; scroll-snap-align: start; scroll-snap-stop: always; display: flex; flex-direction: column; justify-content: center; gap: var(--gap); background: var(--ground); }
+  h1, h2 { font-family: var(--display); font-weight: 800; line-height: 1.04; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: break-word; }
+  h1 { font-size: var(--title); max-width: 14ch; } h2 { font-size: var(--heading); max-width: 22ch; }
+  p { max-width: 42ch; text-wrap: pretty; } small, .source { font-size: var(--small); color: var(--soft); }
+  ul.points { list-style: none; padding: 0; display: grid; gap: calc(var(--gap) * .6); max-width: 46ch; }
+  .points li { padding-left: 1.2em; position: relative; } .points li::before { content: ""; position: absolute; left: 0; top: .6em; width: .6em; height: 3px; background: var(--accent); }
+  .number { font: 800 var(--number)/.85 var(--display); letter-spacing: -.05em; color: var(--accent); }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--gap) * 1.5); align-items: center; min-height: 0; } .split > div { display: grid; gap: var(--gap); }
+  img, video, svg.picture { display: block; max-width: 100%; max-height: 72vh; object-fit: contain; }
+  .cover { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: cover; }
+  table { border-collapse: collapse; font-size: .85em; } th, td { text-align: left; padding: .45em 1.2em .45em 0; border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent); } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .on-accent { background: var(--accent); color: var(--on-accent); } .on-accent :is(small, .source, .number) { color: inherit; }
+  .notes { display: none; }
+  .shows-notes .notes { display: block; position: absolute; inset: auto 0 0; max-width: none; padding: 1rem var(--edge); background: var(--ink); color: var(--ground); font-size: var(--small); }
+  #bar { position: fixed; inset: 0 auto auto 0; height: 3px; width: 0; background: var(--accent); z-index: 9; }
+  .editing [contenteditable] { outline: 1px dashed var(--accent); outline-offset: .2em; }
+  #said { position: fixed; right: 1rem; bottom: 1rem; z-index: 9; padding: .6rem .9rem; background: var(--ink); color: var(--ground); font: 14px/1.5 system-ui, sans-serif; white-space: pre-line; max-width: min(90vw, 36rem); } #said:empty { display: none; }
+
+  @media (max-width: 700px) and (orientation: portrait) { .split { grid-template-columns: 1fr; } img, video, svg.picture { max-height: 38vh; } }
+
+  /* MOTION. Only when the page may move, and never on paper. */
+  @media screen and (prefers-reduced-motion: no-preference) {
+    html { scroll-behavior: smooth; }
+    .moves .in { opacity: 0; transform: translateY(1.2rem); transition: opacity .6s, transform .6s cubic-bezier(.16, 1, .3, 1); transition-delay: calc(var(--i, 0) * .09s); }
+    .moves .seen .in { opacity: 1; transform: none; }
+  }
+  @media print {
+    @page { size: 1920px 1080px; margin: 0; }
+    html { scroll-snap-type: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .slide { width: 1920px; height: 1080px; break-after: page; } .slide:last-of-type { break-after: auto; } #bar, #said, .notes { display: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<!-- SLIDES. One thought each. Use these shapes, change them, or draw your own inside a <section class="slide">. -->
+<section class="slide on-accent">
+  <h1 class="in">Good coffee, without anybody in the office thinking about it</h1>
+  <p class="in">Harbor Coffee for offices</p>
+  <aside class="notes">Wait until it is quiet. Do not read the title out.</aside>
+</section>
+
+<section class="slide">
+  <h2 class="in">Somebody forgets to order, and the office drinks instant for a week</h2>
+  <ul class="points">
+    <li class="in">The order hangs on one person</li>
+    <li class="in">Nobody knows how much is left</li>
+    <li class="in">The shop next door costs three times as much</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <p class="number in">9 of 12</p>
+  <h2 class="in">offices in the trial kept the weekly delivery</h2>
+  <p class="source in">Example number. Put the real one here, with its source and date.</p>
+</section>
+
+<section class="slide">
+  <div class="split">
+    <div><h2 class="in">The bag counts itself</h2><p class="in">A sticker on the shelf shows when to open the next one. When two are left, the order goes out.</p></div>
+    <svg class="picture in" viewBox="0 0 400 300" role="img" aria-label="Three bags on a shelf, the last one marked"><path d="M20 260h360" stroke="currentColor" stroke-width="6"/><g fill="var(--accent)"><path d="M50 110h80v150H50z"/><path d="M160 110h80v150h-80z"/></g><path d="M273 113h74v144h-74z" fill="none" stroke="var(--accent)" stroke-width="6" stroke-dasharray="12 10"/></svg>
+  </div>
+</section>
+
+<section class="slide on-accent">
+  <h2 class="in">Try it for four weeks. If it does not work, we collect the grinder.</h2>
+  <p class="in">hello@harborcoffee.example</p>
+</section>
+
+<!-- HOW IT RUNS. Arrow keys, space, page up and down, home, end, wheel and swipe. N shows the notes, E changes text, F fills the screen. -->
+<div id="bar"></div><div id="said" role="status"></div>
+<script>
+const slides = [...document.querySelectorAll(".slide")], root = document.documentElement, said = document.getElementById("said");
+let now = 0;
+root.classList.add("moves");
+slides.forEach((s) => s.querySelectorAll(".in").forEach((e, i) => e.style.setProperty("--i", i)));
+const go = (n, how) => { show(Math.max(0, Math.min(slides.length - 1, n))); slides[now].classList.add("seen"); slides[now].scrollIntoView(how); };
+const show = (n) => { now = n; document.getElementById("bar").style.width = `${(100 * (n + 1)) / slides.length}%`; try { history.replaceState(null, "", `#${n + 1}`); } catch {} };
+const watch = new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.classList.add("seen"); }), { threshold: 0.4 });
+slides.forEach((s) => watch.observe(s));
+let rest;
+addEventListener("scroll", () => { clearTimeout(rest); rest = setTimeout(() => show(Math.round(scrollY / innerHeight)), 150); }, { passive: true });
+
+const NEXT = ["ArrowRight", "ArrowDown", "PageDown", " "], BACK = ["ArrowLeft", "ArrowUp", "PageUp"];
+addEventListener("keydown", (e) => {
+  const editing = root.classList.contains("editing");
+  if (editing) { if (e.key === "Escape") edit(false); if (e.key === "s" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (NEXT.includes(e.key)) { e.preventDefault(); go(now + (e.key === " " && e.shiftKey ? -1 : 1)); }
+  else if (BACK.includes(e.key)) { e.preventDefault(); go(now - 1); }
+  else if (e.key === "Home") go(0); else if (e.key === "End") go(slides.length - 1);
+  else if (e.key === "n") root.classList.toggle("shows-notes");
+  else if (e.key === "f") document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen?.();
+  else if (e.key === "e") { e.preventDefault(); edit(true); }
+});
+
+function edit(on) {
+  root.classList.toggle("editing", on);
+  document.querySelectorAll(".slide :is(h1, h2, p, li, td, th, .notes)").forEach((n) => on ? n.setAttribute("contenteditable", "plaintext-only") : n.removeAttribute("contenteditable"));
+  said.textContent = on ? "Click a text to change it. Ctrl+S or Cmd+S saves a new file, Escape ends." : "";
+}
+function save() {
+  edit(false);
+  const copy = root.cloneNode(true);
+  copy.className = ""; copy.querySelector("#bar").removeAttribute("style");
+  copy.querySelectorAll(".slide").forEach((s) => s.classList.remove("seen")); copy.querySelectorAll(".in").forEach((n) => n.removeAttribute("style"));
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob(["<!DOCTYPE html>\n" + copy.outerHTML], { type: "text/html" })), download: "deck-changed.html" });
+  a.click(); URL.revokeObjectURL(a.href);
+}
+
+// deck.html?check says which slides lose something at the edge, for the size this window has.
+async function check() {
+  root.classList.remove("moves"); await document.fonts.ready;
+  const found = [];
+  slides.forEach((s, i) => {
+    const box = s.getBoundingClientRect(); let worst = 0, what = "";
+    for (const n of s.querySelectorAll("*:not(.notes, .notes *, .cover, svg *)")) {
+      const r = n.getBoundingClientRect(); if (!r.width) continue;
+      const over = Math.max(r.bottom - box.bottom, box.top - r.top, r.right - box.right, box.left - r.left, n.scrollWidth - n.clientWidth > 1 && n.clientWidth ? n.scrollWidth - n.clientWidth : 0);
+      if (over > worst + 1) { worst = over; what = (n.textContent || n.getAttribute("alt") || n.tagName).trim().replace(/\s+/g, " ").slice(0, 50); }
+    }
+    for (const p of s.querySelectorAll("img")) if (!p.complete || !p.naturalWidth) found.push(`Slide ${i + 1}: the picture ${p.getAttribute("src")} does not load`);
+    if (worst > 1) found.push(`Slide ${i + 1}: ${Math.round(worst)} pixels are cut off at "${what}"`);
+  });
+  said.textContent = `${innerWidth}x${innerHeight}, ${slides.length} slides\n${found.join("\n") || "Everything fits."}`;
+}
+if (new URLSearchParams(location.search).has("check")) addEventListener("load", check);
+const asked = () => go((Number(location.hash.slice(1)) || 1) - 1, { behavior: "instant" });
+addEventListener("hashchange", asked); asked();
+</script>
+</body>
+</html>

@@ -1,0 +1,199 @@
+/// What the window wants of the disk, and the long answers of Studio, which take their time to read. A thread beside
+/// the window does both, so neither a slow disk nor ten thousand posts ever hold up the hand or the picture.
+namespace studio
+
+@derive(Eq)
+pub enum Errand {
+    /// Which posts they have opened, and which ones they have opened now.
+    Recall { file: str }
+    Keep { file: str, ids: Vec<u64> }
+    /// The words that were not sent the last time, and those that are not sent now.
+    RecallWords { file: str }
+    KeepWords { file: str, words: str }
+    /// A file that they chose.
+    Chosen { path: str, what: FileFor }
+    /// An inline choice is relative to the project. Check and read the same open file.
+    ProjectFile { root: str, path: str, what: FileFor }
+    /// A copy of a file goes into this folder, and replaces nothing there.
+    Copy { from: str, folder: str }
+    /// How large a picture of this name is. Nothing comes back when the file still is the one with this stamp.
+    Measure { name: str, path: str, stamp: Option<u64> }
+    /// Leave the event loop free while the browser starts.
+    Visit { url: str }
+    /// What Studio said to one of these, see [[Ask.is_long]].
+    Read { ask: Ask, body: str }
+}
+
+@derive(Eq)
+pub enum Fetched {
+    Recalled { ids: Vec<u64> }
+    RecalledWords { inside: str }
+    /// `.None`: nobody can read it.
+    Chosen { path: str, what: FileFor, inside: Option<str> }
+    /// Stamp 0: there is no such file. Without a width it is a film, or nobody can read it.
+    Measured { name: str, stamp: u64, w: f32, h: f32 }
+    Same { name: str }
+    Copied { name: str, is_there: bool }
+    VisitFailed
+}
+
+/// A long answer as the window takes it. Nothing of it is copied there.
+pub enum Long {
+    Posts { posts: Vec<Post> }
+    /// The table of the leads: all of it, or what has changed since a moment.
+    Table { table: LeadTable }
+    Rows { rows: LeadRows, since: str }
+    /// Nobody can read it.
+    Not { ask: Ask }
+}
+
+/// These can be as long as the work of years.
+pub fn Ask.is_long(a: Ask) -> bool { a is .Posts | .LeadRows { .. } }
+
+pub fn long_of(ask: Ask, body: str) -> Long {
+    if ask is .LeadRows { since } {
+        let .Some(said) = (try std.json.decode<RowsAnswer>(body)).ok() else { return .Not { ask: ask.clone() } }
+        return if since.is_empty() { .Table { table: lead_table_of(said.data) } } else { .Rows { rows: said.data.clone(), since: since.clone() } }
+    }
+    if (try std.json.decode<PostsAnswer>(body)).ok() is .Some(said) { .Posts { posts: said.data.clone() } } else { .Not { ask: ask.clone() } }
+}
+
+pub shareable service Disk {
+    fn want(e: Errand)
+    /// The next one, for the thread that does them, which waits for it. `.None`: the window is closed.
+    fn next() -> Option<Errand>
+    fn bring(f: Fetched)
+    fn came() -> Vec<Fetched>
+    /// The same for what was read: laid down whole, and picked up whole.
+    fn lay(move l: Long)
+    fn pick_up() -> Vec<Long>
+    fn close()
+}
+
+/// So often the thread looks whether the window is closed.
+const IDLE: std.time.Duration = std.time.Duration { ns: 200_000_000 }
+
+pub layer Disk.Beside: Disk needs { server.near.Knock } {
+    let wanted: std.sync.Mutex<Vec<Errand>> = std.sync.Mutex.new<Vec<Errand>>([])
+    let fetched: std.sync.Mutex<Vec<Fetched>> = std.sync.Mutex.new<Vec<Fetched>>([])
+    let read: std.sync.Mutex<Vec<Long>> = std.sync.Mutex.new<Vec<Long>>([])
+    let has_any: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let closed: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+
+    fn want(e: Errand) {
+        // A key comes sooner than a disk is done, and only the words as they stand now are worth writing down.
+        let takes_a_place = std.sync.Mutex.with(wanted, { mut v => {
+            let older: Option<u64> = if e is .KeepWords { file, .. } { v.find_index({ w => w is .KeepWords { file: other, .. } && other == file }) } else { .None }
+            if older is .Some(i) { v[i] = e.clone(); false } else { v.push(e.clone()); true }
+        } })
+        if takes_a_place { has_any.release(1) }
+    }
+    fn next() -> Option<Errand> {
+        loop {
+            if has_any.acquire_timeout(1, IDLE) { return std.sync.Mutex.with(wanted, { mut v => (try v.remove(0)).ok() }) }
+            if closed.load(.Acquire) { return .None }
+        }
+    }
+    fn bring(f: Fetched) {
+        std.sync.Mutex.with(fetched, { mut v => v.push(f.clone()) })
+        // A window that looks at each turn whether a file is the same one would never rest if that woke it again.
+        if !(f is .Same { .. }) { server.near.Knock.knock() }
+    }
+    fn came() -> Vec<Fetched> { std.sync.Mutex.with(fetched, { mut v => std.mem.take(mut v) }) }
+    fn lay(move l: Long) {
+        let one: Vec<Long> = [move l]
+        std.sync.Mutex.with(read, { mut v => v.append_move(std.mem.take(mut one)) })
+        server.near.Knock.knock()
+    }
+    fn pick_up() -> Vec<Long> { std.sync.Mutex.with(read, { mut v => std.mem.take(mut v) }) }
+    fn close() { closed.store(true, .Release) }
+}
+
+/// Does everything the moment it is wanted. For tests, and for a window that shows kept answers.
+pub layer Disk.AtOnce: Disk needs { Sizes, std.os.Libc, std.sys.Fs } {
+    let fetched: std.sync.Mutex<Vec<Fetched>> = std.sync.Mutex.new<Vec<Fetched>>([])
+    let read: std.sync.Mutex<Vec<Long>> = std.sync.Mutex.new<Vec<Long>>([])
+    fn want(e: Errand) {
+        if e is .Read { ask, body } { std.sync.Mutex.with(read, { mut v => v.push(long_of(ask, body)) }); return }
+        if e.done() is .Some(f) { std.sync.Mutex.with(fetched, { mut v => v.push(f.clone()) }) }
+    }
+    fn next() -> Option<Errand> { .None }
+    fn bring(_f: Fetched) {}
+    fn came() -> Vec<Fetched> { std.sync.Mutex.with(fetched, { mut v => std.mem.take(mut v) }) }
+    fn lay(move _l: Long) {}
+    fn pick_up() -> Vec<Long> { std.sync.Mutex.with(read, { mut v => std.mem.take(mut v) }) }
+    fn close() {}
+}
+
+/// Until the window is closed, and then what is still wanted.
+pub fn serve_the_disk() needs { Disk, Sizes, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    while Disk.next() is .Some(e) {
+        if e is .Visit { url } {
+            if !ground.desktop.open_page(url) { Disk.bring(.VisitFailed) }
+            continue
+        }
+        if e is .Read { ask, body } { Disk.lay(long_of(ask, body)); continue }
+        if e.done() is .Some(f) { Disk.bring(f) }
+    }
+}
+
+priv fn inside_of(file: str) -> str needs { std.sys.Fs } { ((try ground.files.read(file)).ok() ?? .None) ?? "" }
+
+/// Under its own name, or with a number behind it when that is taken.
+priv fn copy_beside(from: str, folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let .Some(inside) = (try std.sys.Fs.read(from)).ok() else { return false }
+    let end = std.path.extension(name) ?? ""
+    let stem = if end.is_empty() { name.clone() } else { name[0..name.len() - end.len() - 1].clone() }
+    for n in 1..100 {
+        let to = if n == 1 { "$folder/$name" } else { "$folder/$stem $n${if end.is_empty() { "" } else { ".$end" }}" }
+        if std.sys.Fs.exists(to) ?? true { continue }
+        return (try std.sys.Fs.write(to, inside)).ok() is .Some(_)
+    }
+    false
+}
+
+fn Errand.done(e: Errand) -> Option<Fetched> needs { Sizes, std.os.Libc, std.sys.Fs } {
+    match e {
+        .Recall { file } => {
+            let said = (try ground.files.read(file)).ok() ?? .None
+            let ids: Vec<u64> = []
+            for line in (said ?? "").split("\n") { if (try std.num.parse_u64(line)).ok() is .Some(id) { ids.push(id) } }
+            .Some(.Recalled { ids })
+        }
+        // It is only a convenience, so a full disk is no news.
+        .Keep { file, ids } => { let _ = (try ground.files.write_whole(file, std.text.join(["$id" for id in ids], "\n"))).ok(); .None }
+        .RecallWords { file } => .Some(.RecalledWords { inside: inside_of(file) })
+        // They are the person's own, so nobody else on this computer reads them.
+        .KeepWords { file, words } => { let _ = (try ground.files.write_all_whole([ground.files.Whole { path: file.clone(), content: words.clone() }], true)).ok(); .None }
+        .Chosen { path, what } => .Some(.Chosen { path: path.clone(), what, inside: what.read(path) })
+        .ProjectFile { root, path, what } => .Some(.Chosen { path: path.clone(), what, inside: what.read_project(root, path) })
+        .Measure { name, path, stamp } => {
+            let at = std.bytes.of_str(path)
+            let now = Sizes.stamp(at.view_of())
+            if stamp == .Some(now) { return .Some(.Same { name: name.clone() }) }
+            let size: [f32; 2] = [0.0; 2]
+            if now != 0 { let _ = Sizes.size(at.view_of(), mut size) }
+            .Some(.Measured { name: name.clone(), stamp: now, w: size[0], h: size[1] })
+        }
+        .Copy { from, folder } => { let name = std.path.file_name(from) ?? from; .Some(.Copied { name: name.clone(), is_there: copy_beside(from, folder, name) }) }
+        // Replay fixtures may never launch a browser.
+        .Visit { .. } => .Some(.VisitFailed)
+        .Read { .. } => .None
+    }
+}
+
+/// Takes what came.
+pub fn Studio.unpack(mut s: Studio) needs { Disk, std.sys.Env } {
+    for f in Disk.came() {
+        match f {
+            .Recalled { ids } => s.recalled(ids)
+            .RecalledWords { inside } => s.recalled_words(inside)
+            .Chosen { path, what, inside } => s.take_file(path, what, inside)
+            .Measured { name, stamp, w, h } => s.measured(name, stamp, w, h)
+            .Copied { name, is_there } => s.file_saved(name, is_there)
+            .VisitFailed => s.tell("I could not open that page. Check the browser for this pane and try again.", .None, true)
+            .Same { name } => { let _ = s.measuring.remove(name) }
+        }
+    }
+    for long in move Disk.pick_up() { s.take_long(move long) }
+}

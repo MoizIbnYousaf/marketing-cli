@@ -1,0 +1,204 @@
+/// What the CMO changed is shown where the words are, the person says once that they saw it, and what they write
+/// themselves is never lost to a change by somebody else.
+namespace studio
+
+priv fn piece(is: core.seen.Fate, text: str) -> core.seen.Piece { core.seen.Piece { text: text.clone(), is } }
+priv fn drawn_lines_of(before: str, after: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in in_lines(core.seen.pieces(before, after)) {
+        match one {
+            .Skips { lines } => out.push("($lines)")
+            .Holds { parts } => out.push(std.text.join([match p.is { .Same => p.text.clone(), .Out => "-${p.text}-", .In => "+${p.text}+" } for p in parts], ""))
+        }
+    }
+    out
+}
+
+test "a changed text stands in its lines, and of many that stayed only the ones beside a change" {
+    assert drawn_lines_of("Open from nine to five.", "Open from nine to six.") == ["Open from nine to -five. -+six.+"]
+    let many = std.text.join(["line $i" for i in 0..9], "\n")
+    assert drawn_lines_of("first\n$many\nlast", "other\n$many\nnew") == ["-first-", "+other+", "line 0", "(7)", "line 8", "-last-", "+new+"]
+    assert drawn_lines_of("$many\nlast", "$many\nnew") == ["(8)", "line 8", "-last-", "+new+"]
+    assert drawn_lines_of("a\n\nb", "a\n\nc") == ["a", "", "-b-", "+c+"]
+}
+
+test "nothing of a text is lost on its way into lines" {
+    verify.property(seed: 83, trials: 300) { mut t =>
+        let words = ["one", "two", "x y", "", "é", "last"]
+        let (a, b) = (std.text.join([words[t.pick(6)].clone() for _ in 0..t.pick(14)], "\n"), std.text.join([words[t.pick(6)].clone() for _ in 0..t.pick(14)], "\n"))
+        let pieces = core.seen.pieces(a, b)
+        let whole = std.text.join([p.text.clone() for p in pieces], "")
+        let (seen, skipped) = ("", 0u64)
+        for one in in_lines(pieces) { match one { .Skips { lines } => skipped += lines, .Holds { parts } => for p in parts { seen.push(p.text) } } }
+        let plain = whole.replace("\n", "")
+        if skipped == 0 { seen == plain } else { seen.len() < plain.len() || plain.is_empty() }
+    }
+}
+
+const NEWS_OF_BRAND: str = """
+{"ok":true,"data":{"since":"2026-12-22T08:00:00Z","changes":[{"name":"Personality","before":"A craftsman who does not boast","after":"A neighbour who does not boast"}]}}
+"""
+
+test "the first look at the brand is written down once, and what changed since stands above it until they have seen it" {
+    let s = branded()
+    assert s.wanted.contains(.Changes { of: "brand" })
+    s.take_in(Said { ask: .Changes { of: "brand" }, status: 200, body: "{\"ok\":true,\"data\":{\"since\":null,\"changes\":[]}}" })
+    s.take_in(Said { ask: .Changes { of: "brand" }, status: 200, body: "{\"ok\":true,\"data\":{\"since\":null,\"changes\":[]}}" })
+    assert [d.what.clone() for d in s.decided] == [.Seen { of: "brand", only: .None, text: .None }]
+    s.decided = []
+    s.take_in(Said { ask: .Changes { of: "brand" }, status: 200, body: NEWS_OF_BRAND })
+    let said = all_said(s, 1280.0)
+    assert said.contains("Your CMO changed 1 thing since you last looked") && said.contains("Gone: craftsman") && said.contains("New: neighbour") && said.contains("Got it")
+    assert s.decided.len() == 0
+}
+
+priv fn rewritten(who: str) -> Studio {
+    let words = Version { edited_by: "agent", updated_at: .Some("2026-12-23T10:00:00Z"), ..version("linkedin", "We are open from seven to six.") }
+    let s = answered([Post { rev: 4, created_at: "2026-12-23T08:00:00Z", ..post(1, .NeedsYou, [words]) }])
+    s.arrive()
+    assert s.asks.contains(.Story { post: 1 })
+    let story = """
+{"data":{"id":1,"events":[{"id":1,"who":"codex","kind":"changed","text":"changed the LinkedIn words","createdAt":"","change":{"platform":"linkedin","before":"from nine","after":"from eight to five."}},
+{"id":2,"who":"WHO","kind":"message","text":"Open earlier","createdAt":"","change":null},
+{"id":3,"who":"codex","kind":"changed","text":"changed the LinkedIn words","createdAt":"","change":{"platform":"linkedin","before":"We are open from eight to five.","after":"We are open from seven to six."}}]}}
+"""
+    s.take_in(Said { ask: .Story { post: 1 }, status: 200, body: story.replace("WHO", who) })
+    s
+}
+
+test "a card says that the words are others than the person knows, and which" {
+    let s = rewritten("you")
+    assert all_said(s, 1280.0).contains("Changed since you last read it") && !all_said(s, 1280.0).contains("Gone: eight")
+    on(mut s, .Toggle { what: "since-1-linkedin" }, mut ui.Cmds.new<Msg>())
+    let said = all_said(s, 1280.0)
+    assert said.contains("Gone: eight") && said.contains("New: seven") && said.contains("Gone: five.") && said.contains("New: six.")
+    // Who never did anything with the post reads all of it for the first time.
+    assert !all_said(rewritten("codex"), 1280.0).contains("Changed since")
+}
+
+test "phrases people know from AI are marked where they stand, and plainer words are one press away" {
+    let words = Version { stock: ["game changer", "delve into"], ..version("linkedin", "A game changer. We delve into beans, a game changer.") }
+    let s = answered([post(1, .NeedsYou, [words])])
+    assert places_in("a game changer", ["game changer"]) == [(2, 14)]
+    assert all_said(s, 1280.0).contains("Underlined: phrases people know from AI.") && all_said(s, 1280.0).contains("Ask for plainer words")
+    // It breaks where a line ends like any other words.
+    let lines = wrap(.None, "We delve into beans", 9.0, places_in("We delve into beans", ["delve into"])) { t, _ => letters(t) }
+    assert lines[0].runs == [Run { text: "We ", voice: .Plain }, Run { text: "delve", voice: .Stock }] && lines[1].runs == [Run { text: "into", voice: .Stock }]
+    s.home.posts[0].versions[0].stock = ["not there"]
+    assert !all_said(s, 1280.0).contains("Underlined")
+}
+
+test "marking phrases moves no word" {
+    verify.property(seed: 89, trials: 300) { mut t =>
+        let bits = ["a", "bean", "#tag", "delve", "into", "é", "https://b.example", "\n", ""]
+        let text = std.text.join([bits[t.pick(9)].clone() for _ in 0..t.pick(20)], " ")
+        let room = 4.0 + t.pick(20).to_f32()
+        let marked = wrap(.None, text, room, places_in(text, ["delve into", "a", "an a", "é"])) { w, _ => letters(w) }
+        [text_of(l) for l in marked] == lines_of(text, room)
+    }
+}
+
+// --- Words that are being written while somebody else changes the same line
+
+priv fn beans(s: Studio, lines: [str]) -> str {
+    let all = std.text.join(["{\"file\":\"positioning.md\",\"name\":\"What it is\",\"text\":\"$l\",\"from\":\"codex, 2026-12-22\",\"guess\":false,\"why\":null}" for l in lines], ",")
+    let _ = s
+    "{\"data\":{\"begun\":true,\"name\":\"Harbor\",\"state\":\"agreed\",\"guesses\":0,\"parts\":[{\"part\":\"who\",\"card\":[{\"field\":\"promise\",\"name\":\"Promise\",\"text\":\"Fresh\",\"from\":null,\"guess\":false,\"why\":null}],\"lines\":[$all]}],\"colours\":[],\"pictures\":[],\"files\":[]}}"
+}
+priv fn read_again(mut s: Studio, lines: [str]) { s.take_in(Said { ask: .Brand, status: 200, body: beans(s, lines) }) }
+
+test "the CMO changes the line that is being written: leaving it writes over nothing, and the person says which" {
+    let s = branded()
+    read_again(mut s, ["Hand grinders", "Beans"])
+    at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+    s.typed_line("Mine")
+    read_again(mut s, ["Theirs", "Beans"])
+    s.leave_line()
+    assert s.decided.len() == 0
+    let said = all_said(s, 1280.0)
+    assert said.contains("Your CMO changed this meanwhile:") && said.contains("Theirs") && said.contains("Take that one") && said.contains("Keep mine") && said.contains("What it is: Mine")
+    at_brand(mut s, .Settle { line: fact_at(s, 0), is_saved: true })
+    assert [d.what.clone() for d in s.decided] == [.Brand { what: .Line { file: "positioning.md", was: "Theirs", text: "Mine" } }]
+    s.decided = []
+    s.brand.edits = []
+    at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+    s.typed_line("Not this")
+    read_again(mut s, ["Loud mornings", "Beans"])
+    s.leave_line()
+    at_brand(mut s, .Settle { line: fact_at(s, 0), is_saved: false })
+    assert s.decided.len() == 0 && s.brand.edits.len() == 0 && all_said(s, 1280.0).contains("What it is: Loud mornings")
+}
+
+test "a line that is taken out takes no other line for its words, and they are said once more" {
+    let s = branded()
+    read_again(mut s, ["Hand grinders", "Beans", "Cups"])
+    at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+    s.typed_line("Do not say cheap")
+    read_again(mut s, ["Beans", "Cups"])
+    assert s.brand.edits.len() == 0 && s.decided.len() == 0
+    assert (if s.told is .Some(t) { t.text == "The line you wrote on is gone, so yours was not saved: \"Do not say cheap\"" && t.is_bad && t.stays() == KEEPS } else { false })
+    // Lines that come and go above it leave it where it is.
+    at_brand(mut s, .Edit { line: fact_at(s, 1), by_hand: true })
+    s.typed_line("Mugs")
+    read_again(mut s, ["New", "Beans", "Cups"])
+    assert (if s.open_line() is .Some(edit) { edit.line.text == .Some("Cups") && !edit.is_behind() } else { false })
+}
+
+test "a change of the card is told as seen first, and is not made when that could not be written down" {
+    for is_kept in [true, false] {
+        let s = branded()
+        read_again(mut s, ["Beans"])
+        if s.brand.now is .Some(now) { at_brand(mut s, .Edit { line: now.parts[0].card[0].clone(), by_hand: false }) }
+        s.typed_line("Fresh on Friday")
+        s.leave_line()
+        let first = Decision.Seen { of: "brand", only: .Some("promise"), text: .Some("Fresh on Friday") }
+        let change = Decision.Brand { what: .Change { field: "promise", text: "Fresh on Friday", was: .Some("Fresh") } }
+        assert [d.what.clone() for d in s.decided] == [first.clone()] && s.is_on_its_way(change)
+        s.decided = []
+        s.did(first, if is_kept { .Kept { problem: .None } } else { .No { why: "The disk is full" } }, .None)
+        if is_kept {
+            assert [d.what.clone() for d in s.decided] == [change.clone()]
+            s.decided = []
+            s.did(change, .Kept { problem: .None }, .None)
+            assert [d.what.clone() for d in s.decided] == [.Seen { of: "brand", only: .Some("promise"), text: .None }] && s.brand.edits.len() == 0
+        } else {
+            assert s.decided.len() == 0 && all_said(s, 1280.0).contains("Not saved yet") && s.told is .Some(_)
+        }
+    }
+}
+
+test "whoever writes and whoever changes, in any order, what the person wrote is saved, still there, or was said" {
+    verify.property(seed: 97, trials: 300) { mut t =>
+        let s = branded()
+        let lines: Vec<str> = ["a", "b", "c"]
+        let (fresh, mine, is_saved): (u64, str, bool) = (0, "", false)
+        read_again(mut s, lines)
+        let is_right = true
+        for _ in 0..12 {
+            match t.pick(6) {
+                0 => if s.brand.edits.len() == 0 && lines.len() > 0 {
+                    fresh += 1
+                    mine = "mine $fresh"
+                    s.told = .None
+                    is_saved = false
+                    at_brand(mut s, .Edit { line: fact_at(s, t.pick(lines.len())), by_hand: true })
+                    s.typed_line(mine)
+                }
+                1 => { fresh += 1; if lines.len() > 0 { lines[t.pick(lines.len())] = "theirs $fresh" }; read_again(mut s, lines) }
+                2 => if lines.len() > 1 { let _ = (try lines.remove(t.pick(lines.len()))).ok(); read_again(mut s, lines) }
+                3 => { fresh += 1; lines.push("new $fresh"); read_again(mut s, lines) }
+                4 => s.leave_line()
+                _ => for d in std.mem.replace(mut s.decided, []) {
+                    if d.what is .Brand { what: .Line { was, text, .. } } {
+                        let at = lines.find_index({ l => l == was })
+                        if at is .Some(i) { lines[i] = text.clone(); is_saved = is_saved || text == mine }
+                        s.did(d.what, if at is .Some(_) { .Kept { problem: .None } } else { .No { why: "gone" } }, .None)
+                    }
+                }
+            }
+            let is_there = mine.is_empty() || is_saved || s.told is .Some(_) || s.brand.edits.any({ e => e.text == mine })
+            if !is_there || s.brand.edits.len() > 1 { is_right = false }
+        }
+        is_right
+    }
+}

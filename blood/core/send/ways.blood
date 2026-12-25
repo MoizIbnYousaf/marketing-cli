@@ -1,0 +1,78 @@
+/// How a post can get to each place, the easiest first.
+namespace core.ways
+
+/// `connected` names one unexpired account. A saved sign-in still needs a live check to establish access.
+/// `attention` describes what prevents selection. `fits` concerns the draft alone.
+@derive(std.Json)
+pub struct Way {
+    pub place: str, pub name: str, pub road: core.places.Road, pub other: Option<core.places.Road>, pub presses: Vec<u64>, pub lasts: str, pub takes: str
+    pub connected: Option<str>, pub fits: Option<bool>, pub why: Option<str>
+    @std.Json(omit_empty) pub attention: Option<str> = .None
+}
+@derive(std.Json)
+pub struct Ways { pub ways: Vec<Way>, pub next: core.next.Step }
+
+pub struct Routes {
+    pub roads: Vec<core.places.Way>, pub saved: bool, pub account: Option<str> = .None, pub attention: Option<str> = .None
+}
+
+/// Use the same selection rule as sending. A local profile is never a sending account.
+pub fn available(at: core.places.Place, accounts: [core.accounts.Account], post: Option<core.sending.Post>) -> Routes needs { std.sys.Clock } {
+    let roads = at.roads()
+    let saved = accounts.any({ a => a.platform == at.id })
+    if !saved { return Routes { roads, saved } }
+    let asked: Option<str> = if post is .Some(p) && p.platform == at.id && p.account.id != at.id { .Some(p.account.id.clone()) } else { .None }
+    let found = try core.accounts.choose(accounts, at.id, at.name, asked)
+    let result = Routes { roads, saved }
+    let lasts = match found {
+        .Ok(a) => if a.has_ended() {
+            result.attention = .Some("Sign in to ${at.name} again before direct posting.")
+            "sign-in expired"
+        } else {
+            result.account = .Some(a.name.clone())
+            if a.sign_in_until is .Some(until) { "until $until" } else { "no scheduled sign-in expiry" }
+        }
+        .Err(no) => { result.attention = .Some(no.why.clone()); "choose an account first" }
+    }
+    let presses: Vec<u64> = if result.account is .Some(_) { [0, 0] } else { [1, 1] }
+    let direct = core.places.Way { road: .Direct, presses, lasts }
+    for i in 0..result.roads.len() {
+        if result.roads[i].road == .Direct { result.roads[i] = direct; return result }
+    }
+    result.roads.push(direct)
+    result
+}
+
+priv fn to(at: core.places.Place, project: str, accounts: [core.accounts.Account], post: Option<core.sending.Post>) -> Way needs { core.platforms.Platforms, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let options = available(at, accounts, post)
+    let roads = options.roads
+    let manual: Option<core.places.Road> = if post is .Some(p) && p.platform == at.id && p.state == .Yours { .Some(.ByHand) } else { .None }
+    let road = core.channels.road_for(at, core.channels.used(project, at.id), options.saved, manual) ?? roads[0].road
+    let (way, other): (core.places.Way, Option<core.places.Road>) = (roads[0].clone(), .None)
+    for r in roads { if r.road == road { way = r.clone() } else if other is .None { other = .Some(r.road) } }
+    let why: Option<str> = if post is .Some(p) { core.connecting.problem_at(at, road, p.draft) } else { .None }
+    .{
+        place: at.id.clone(), name: at.name.clone(), road, other, presses: way.presses.clone(), lasts: way.lasts.clone(), takes: at.takes_on(road), connected: options.account, attention: options.attention
+        fits: if post is .Some(_) { .Some(why is .None) } else { .None }, why
+    }
+}
+
+/// A connected place first, then the fewest presses. A place that this post does not fit comes last.
+pub fn all(home: str, places: [core.places.Place], project: str, post: Option<core.sending.Post>) -> Ways needs { core.platforms.Platforms, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
+    let accounts = core.accounts.all(home)?
+    let ranks: Vec<Vec<Way>> = [[], [], [], []]
+    for at in core.places.PLACES {
+        if !places.any({ p => p.id == at.id }) { continue }
+        let w = to(at, project, accounts, post)
+        let rank: u64 = if w.fits == .Some(false) { 2 } else { 0 }
+        if w.connected is .None { rank += 1 }
+        ranks[rank].push(w)
+    }
+    let sorted: Vec<Way> = []
+    for r in ranks { for w in r { sorted.push(w.clone()) } }
+    if sorted.get_view(0) is .Some(first) && first.road == .Direct && first.attention is .Some(why) {
+        return .{ ways: sorted, next: .{ id: "connect", who: "agent", say: .Some(why.clone()), do: ["Check the intended account before connecting."], command: .Some("mktg accounts list --json") } }
+    }
+    let command = if sorted.get_view(0) is .Some(first) { "mktg accounts connect ${first.place}${if post is .Some(p) { " --post ${p.id}" } else { "" }} --json" } else { "mktg accounts --json" }
+    .{ ways: sorted, next: .{ id: "connect", who: "agent", say: .None, do: ["Take the first one that they use. One place is enough for now"], command: .Some(command) } }
+}

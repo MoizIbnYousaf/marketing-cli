@@ -1,0 +1,266 @@
+/// How one move goes from an idea to being out. Each step looks at the one before it, so that work cannot pass by the
+/// owner's yes.
+namespace core.growth
+
+const SMALL_WORDS: [str; 13] = ["a", "an", "the", "with", "for", "to", "of", "and", "in", "on", "at", "our", "your"]
+
+/// What a file, a link and a command can hold of a title: small letters, numbers and dashes. A title in letters that
+/// an address cannot hold has a name made from the whole of it, so that no two of them are called the same.
+/// `leave_out`: words that say nothing in a name.
+pub fn short_name(title: str, most: u64, leave_out: [str]) -> str needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let plain = ground.rx.of(r"\p{M}", "gu").replace_all(ground.text.normal(ground.text.lower(title), .Nfkd), { _ => "" })
+    let kept: Vec<str> = []
+    for word in ground.rx.of(r"[^a-z0-9]+", "g").split(plain) { if word != "" && !leave_out.any({ w => w == word }) && kept.len() < most { kept.push(word.clone()) } }
+    let name = ground.text.first_units(std.text.join(kept, "-"), 48)
+    let foreign = ground.rx.of(r"(?=[^a-z0-9])\p{L}", "u").test(plain)
+    if !foreign && name != "" { return name }
+    let whole = ground.hash.sha256(std.bytes.of_str(title))
+    if name == "" { ground.text.first_units(whole, 8) } else { "$name-${ground.text.first_units(whole, 8)}" }
+}
+
+/// `base`, or with a number behind it when another one has it.
+pub fn free_id(base: str, taken: [str]) -> str {
+    let n: u64 = 1
+    loop (id = base.clone()) {
+        if !taken.any({ t => t == id }) { return id }
+        n += 1
+        continue("$base-$n")
+    }
+}
+
+// --- Which move a step is about
+
+/// The states each step may start from; the first is the one that waits for it. Going back is allowed: a message can be
+/// agreed again and files made again. Going ahead without a yes is not.
+priv fn starts_from(step: Step) -> Vec<MoveState> {
+    match step {
+        .Message => [.Chosen, .Agreed, .Made, .Approved], .Agree => [.Chosen], .Made => [.Agreed, .Made, .Approved]
+        .Approve => [.Made], .Live => [.Approved, .Live], _ => [.Live]
+    }
+}
+pub fn state_name(s: MoveState) -> str { std.json.encode(s).replace("\"", "") }
+
+priv fn Move.wrong_state(m: Move, step: Step) -> str {
+    if m.changed.len() > 0 && step == .Live {
+        return "${std.text.join(m.changed, ", ")} changed after the owner said yes to '${m.id}'. Do not publish it. Show them the new version and save their yes with mktg grow approve"
+    }
+    let names: Vec<str> = [state_name(s) for s in starts_from(step)]
+    "'${m.id}' is ${state_name(m.state)}; this step needs a move that is ${std.text.join(names, " or ")}"
+}
+
+priv fn Growth.move_ids(g: Growth) -> str {
+    let all: Vec<str> = [m.id.clone() for m in g.moves]
+    if all.len() == 0 { "none yet" } else { std.text.join(all, ", ") }
+}
+
+/// The place of the move that a step is for. Its name can be left out when only one fits.
+pub fn Growth.move_for(g: Growth, step: Step, id: Option<str>) -> u64 fails { core.Refusal, NotNow } {
+    let states = starts_from(step)
+    if id is .Some(name) {
+        for i in 0..g.moves.len() {
+            if g.moves[i].id != name { continue }
+            if !states.contains(g.moves[i].state) { fail NotNow { why: g.moves[i].wrong_state(step) } }
+            return i
+        }
+        fail core.invalid("No move called '$name'. Moves: ${g.move_ids()}", [])
+    }
+    let fits: Vec<u64> = [i for i in 0..g.moves.len() if states.contains(g.moves[i].state)]
+    // A step that can also correct itself goes to the move that still waits for it.
+    let waiting: Vec<u64> = [i for i in fits if g.moves[i].state == states[0]]
+    if waiting.len() == 1 { return waiting[0] }
+    if fits.len() == 1 { return fits[0] }
+    if fits.len() == 0 {
+        fail NotNow { why: if g.open() is .Some(i) { g.moves[i].wrong_state(step) } else { "No move is ${state_name(states[0])} yet" } }
+    }
+    let ids: Vec<str> = [g.moves[i].id.clone() for i in fits]
+    fail core.invalid("More than one move fits. Name one: ${std.text.join(ids, ", ")}", [])
+}
+
+// --- A new move
+
+/// Hours are a budget too: what the owner can give between now and the result.
+priv fn too_long(m: Move, per_week: Option<f64>, today: str) -> Option<str> {
+    let .Some(week) = per_week else { return .None }
+    let weeks = std.num.max(1.0, std.f64.ceil(core.days.between(today, m.expect.by).to_f64() / 7.0))
+    let hours = week * weeks
+    if m.minutes <= hours * 60.0 { return .None }
+    .Some("it takes the owner ${said_number(to_a_tenth(m.minutes / 60.0))} hours and they have ${said_number(hours)} before ${m.expect.by}, at ${said_number(week)} a week; choose a smaller move")
+}
+
+/// Money that is promised already this month counts, so that two small moves cannot pass a limit that one large one
+/// would not.
+priv fn Growth.too_dear(g: Growth, b: Business, m: Move, today: str) -> Option<str> {
+    if m.cost == 0.0 { return .None }
+    let (sign, cost) = (b.currency.clone(), said_number(m.cost))
+    let .Some(budget) = b.monthly_budget else { return .Some("it costs $sign$cost and nobody has said what may be spent; ask the owner, and save it with mktg grow goal") }
+    let spent = 0.0
+    for other in g.moves { if other.live is .Some(out) && core.days.between(out.on, today) < 30 { spent += other.cost } }
+    if spent + m.cost <= budget { return .None }
+    if budget == 0.0 { return .Some("it costs $sign$cost and the owner has no budget; choose a move that costs nothing, or ask them and set the goal again") }
+    .Some("it costs $sign$cost and the owner has $sign${said_number(budget - spent)} left of $sign${said_number(budget)} a month; choose a cheaper move, or ask them and set the goal again with the new budget")
+}
+
+priv fn read_message(mut f: core.fields.Fields) -> Message needs { ground.text.Icu } {
+    .{ audience: f.text("for", "who it is for"), say: f.text("say", "the one thing it says"), proof: f.text("proof", "what shows it is true, or \"none yet\"") }
+}
+priv fn Growth.message_trouble(g: Growth, m: Message) -> Option<str> {
+    if g.ruled_out("${m.audience}\n${m.say}") is .Some(word) { .Some("the message says \"$word\", which the owner ruled out") } else { .None }
+}
+
+/// `planned`: the move of the plan that the owner agreed to. Without it, the move was chosen on its own.
+pub fn Growth.add_move(mut g: Growth, planned: Option<str>, input: std.json.Value, today: str, skills: [str]) needs { ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal, NotNow } {
+    let from: Option<Planned> = .None
+    if planned is .Some(id) {
+        from = g.in_plan(id)
+        let .Some(p) = from else { fail core.invalid("There is no '$id' in the plan. Moves there: ${g.plan_ids("none")}", []) }
+        let state = g.state_of(p)
+        if state != .Yes {
+            fail NotNow { why: match state {
+                .Skip => "The owner said no to \"${p.title}\"", .Shown | .Feedback => "The owner has not said yes to \"${p.title}\" yet", _ => "\"${p.title}\" is ${state.name()} already"
+            } }
+        }
+    }
+    let stage: Option<Stage> = if from is .Some(p) { .Some(p.stage) } else if g.focus is .Some(f) { .Some(f.stage) } else { .None }
+    let ready = "Set the goal, the numbers and the focus first"
+    let .Some(goal) = g.goal.clone() else { fail NotNow { why: ready } }
+    let .Some(business) = g.business.clone() else { fail NotNow { why: ready } }
+    let .Some(stage) = stage else { fail NotNow { why: ready } }
+    if g.readings.len() == 0 { fail NotNow { why: ready } }
+    if g.open() is .Some(i) { fail NotNow { why: "Finish or drop '${g.moves[i].id}' first. One move is made at a time" } }
+
+    let f = core.fields.of(input)
+    f.within("expect", "what should change, from which number, to which number, by when")
+    let expect = Expect {
+        what: f.text("what", "the thing you will count"), from: f.number("from", "the count before")
+        out_of: f.known("outOf", "the tries that count came from, such as visits; null when it is not a share of anything")
+        to: f.number("to", "the count that means it worked"), by: f.date("by")
+    }
+    f.leave()
+    let m = Move {
+        id: "", name: f.text("name", "the move in a few words"), stage, why: f.text("why", "the evidence that this move fixes the focus")
+        ruled_out: f.text("ruledOut", "the other moves you weighed, and why each lost"), skill: f.optional_text("skill")
+        done_by: if f.choice("doneBy", ["owner", "agent"]) == 0 { "owner" } else { "agent" }
+        minutes: f.number_from("minutes", "the owner's time it takes, in minutes", 0.0)
+        cost: if f.has("cost") { f.number_from("cost", "the money it takes", 0.0) } else { 0.0 }
+        expect, stop_if: f.text("stopIf", "the result that ends this move"), state: .Chosen, added_on: today.clone()
+        message: Message { audience: "", say: "", proof: "" }, agreed_by: .None, review: .None, approved: .None, live: .None, so_far: .None, result: .None, dropped_because: .None
+        planned: if from is .Some(p) { .Some(p.id.clone()) } else { .None }
+    }
+    f.within("message", "the three lines to show the owner: for, say and proof")
+    m.message = read_message(mut f)
+    f.leave()
+    done_with(f, [])?
+
+    let e = m.expect.clone()
+    let wrong: Vec<str> = []
+    if m.skill is .Some(s) && !skills.any({ known => known == s }) { wrong.push("skill '$s' is not installed; leave it out when the work is done by hand") }
+    if g.too_dear(business, m, today) is .Some(why) { wrong.push(why) }
+    if e.from == e.to { wrong.push("expect.to must differ from expect.from") }
+    if e.out_of is .Some(of) && e.from > of { wrong.push("expect.from is ${said_number(e.from)} and expect.outOf is ${said_number(of)}; a share cannot be more than the whole") }
+    if core.days.between(today, e.by) < 1 { wrong.push("expect.by must be in the future") } else if too_long(m, business.hours_per_week, today) is .Some(why) { wrong.push(why) }
+    if core.days.between(goal.by, e.by) > 0 { wrong.push("expect.by is after the goal's own date, ${goal.by}; choose a move that shows a result sooner") }
+    for other in g.live() {
+        if ground.text.lower(other.expect.what) == ground.text.lower(e.what) {
+            wrong.push("'${other.id}' is out and counts ${other.expect.what} too, so nobody could tell which one worked; count something only this move can change")
+            break
+        }
+    }
+    if g.message_trouble(m.message) is .Some(why) { wrong.push(why) }
+    if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, "; "), []) }
+    let taken: Vec<str> = [other.id.clone() for other in g.moves]
+    m.id = free_id(short_name(m.name, 4, SMALL_WORDS), taken)
+    g.moves.push(m)
+}
+
+// --- From the message to being out
+
+/// What a move holds before its files are there, and again when its message changes.
+priv fn Move.nothing_made(mut m: Move) { m.files = []; m.review = .None; m.claims = []; m.changed = []; m.approved = .None }
+
+/// New words need a new yes, and new files.
+pub fn Growth.change_message(mut g: Growth, i: u64, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let message = read_message(mut f)
+    done_with(f, [])?
+    if g.message_trouble(message) is .Some(why) { fail core.invalid(why, []) }
+    g.moves[i].state = .Chosen
+    g.moves[i].message = message
+    g.moves[i].agreed_by = .None
+    g.moves[i].nothing_made()
+}
+
+pub fn Growth.agree(mut g: Growth, i: u64, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let by = f.person("agreedBy", "the person who said yes")
+    done_with(f, [])?
+    g.moves[i].state = .Agreed
+    g.moves[i].agreed_by = .Some(by)
+}
+
+/// The files of the finished work, and who read them that did not write them.
+pub fn read_finished(input: std.json.Value) -> (Vec<str>, Review) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let files = f.list("files", "the finished files, from the project folder")
+    f.within("review", "who read it that did not write it, and what they found")
+    let review = Review {
+        by: f.text("by", "who read it: a new agent given only the file and the agreed message, or a person")
+        found: f.text("found", "what they checked against the proof and the owner's limits, and what was fixed")
+    }
+    f.leave()
+    done_with(f, [])?
+    (files, review)
+}
+
+pub fn Growth.set_made(mut g: Growth, i: u64, files: Vec<str>, review: Review, claims: Vec<str>) {
+    g.moves[i].nothing_made()
+    g.moves[i].files = files.clone()
+    g.moves[i].review = .Some(review.clone())
+    g.moves[i].claims = claims.clone()
+    g.moves[i].state = .Made
+}
+
+/// `hashes`: of the files as they are at this moment. `mark`: made here, so that a project of somebody else that says
+/// "approved" is not one that this person approved.
+pub fn Growth.approve(mut g: Growth, i: u64, input: std.json.Value, today: str, hashes: ground.by_name.ByName<str>, claims: Vec<str>) needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let by = f.person("approvedBy", "the person who read the final text and said yes")
+    done_with(f, [])?
+    g.moves[i].state = .Approved
+    g.moves[i].claims = claims.clone()
+    g.moves[i].changed = []
+    g.moves[i].approved = .Some(.{ by, on: today.clone(), hashes: hashes.clone() })
+}
+
+const NOT_OUT_YET: str = r"\b(?:not (?:yet|sent|live|published|out|up)|queued|scheduled|(?:as|a|is|in|saved) drafts?|draft saved|pending|will (?:be|go)|to be (?:sent|posted|published))\b"
+
+/// Saved again, it corrects where and when.
+pub fn Growth.set_live(mut g: Growth, i: u64, input: std.json.Value, today: str) needs { ground.text.Icu } fails { core.Refusal } {
+    let m = g.moves[i].clone()
+    let f = core.fields.of(input)
+    let on = f.date_or("on", .Some(if m.live is .Some(out) { out.on.clone() } else { today.clone() }))
+    let place = f.text("where", "the link, or the place it happened, such as \"handed out at the Saturday market\"")
+    let seen = f.text("seen", "what was there when you opened it, or what the owner told you")
+    let by = f.date_or("by", .Some(m.expect.by))
+    done_with(f, [])?
+    if ground.rx.of(NOT_OUT_YET, "i").test("$place\n$seen") { fail core.invalid("this reads as if it is not out yet. Save it once people can see it", []) }
+    if core.days.between(on, today) < 0 { fail core.invalid("on cannot be in the future; record it once it has happened", []) }
+    if m.approved is .Some(yes) && core.days.between(yes.on, on) < 0 { fail core.invalid("on is before the owner's yes, ${yes.on}", []) }
+    // Work that went out late gets a later day for its result, never a result on day one.
+    if core.days.between(on, by) < 1 { fail core.invalid("the result was due $by, which leaves no time to see one; add \"by\" with a later date", []) }
+    g.moves[i].state = .Live
+    g.moves[i].live = .Some(.{ on, place, seen })
+    g.moves[i].expect.by = by
+}
+
+pub fn Growth.drop_move(mut g: Growth, id: Option<str>, input: std.json.Value) needs { ground.text.Icu } fails { core.Refusal } {
+    let at: Option<u64> = if id is .None { g.open() } else { .None }
+    if id is .Some(name) { for i in 0..g.moves.len() { if g.moves[i].id == name { at = .Some(i) } } }
+    let .Some(i) = at else { fail core.invalid(if id is .Some(name) { "No move called '$name'" } else { "No open move to drop" }, []) }
+    let state = g.moves[i].state
+    if state is .Measured | .Dropped { fail core.invalid("'${g.moves[i].id}' is already ${state_name(state)}", []) }
+    let f = core.fields.of(input)
+    let because = f.text("because", "why this is not worth finishing")
+    done_with(f, [])?
+    g.moves[i].state = .Dropped
+    g.moves[i].dropped_because = .Some(because)
+}

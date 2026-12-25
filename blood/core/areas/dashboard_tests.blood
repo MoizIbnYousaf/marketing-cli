@@ -1,0 +1,110 @@
+/// SQLite dashboard aggregation tests: honest empty states, follower deltas, platforms, and activity breakdown.
+namespace core.areas
+
+test "empty database returns honest nulls and 14 zero-filled activity days" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-empty")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let d = dashboard(root, root)?
+            assert d.platforms.is_empty()
+            assert d.snapshot.total_followers is .None
+            assert d.snapshot.total_followers_before is .None
+            assert d.snapshot.tracked_platforms == 0 && d.snapshot.connected_platforms == 0
+            assert d.snapshot.posts_out == 0 && d.snapshot.posts_scheduled == 0 && d.snapshot.posts_waiting == 0
+            assert d.snapshot.search_clicks is .None && d.snapshot.ai_mentioned is .None
+            assert d.snapshot.leads_total == 0
+            assert d.activity.total == 0 && d.activity.last_7_days == 0 && d.activity.daily.len() == 14
+            assert d.follower_series.is_empty()
+            assert d.observed_metrics.is_empty()
+            assert d.engagement_series.len() == 14
+        }
+    }
+}
+
+test "aggregates connected accounts, follower deltas, posts, engagement, and activity breakdown from SQLite" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-full")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let accounts_dir = "$root/.mktg/send"
+        ground.files.write_whole("$accounts_dir/accounts.json", "{\"version\":1,\"accounts\":[{\"id\":\"bluesky:did:1\",\"platform\":\"bluesky\",\"name\":\"@harbor.example\",\"connectedAt\":\"2026-12-01T00:00:00Z\",\"signInUntil\":null,\"facts\":{},\"secrets\":{}}]}")?
+
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let today = core.days.today()
+            let prev = core.days.add(today, -3)
+            let old = core.days.add(today, -9)
+            let _p1 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Roast note', 'posted', 'claude', ?, ?)", [.Text("${prev}T10:00:00Z"), .Text("${prev}T10:00:00Z")])?
+            let _p2 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (2, 'Friday drop', 'scheduled', 'claude', ?, ?)", [.Text("${today}T09:00:00Z"), .Text("${today}T09:00:00Z")])?
+            let _p3 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (3, 'Winter menu', 'needs_you', 'claude', ?, ?)", [.Text("${today}T10:00:00Z"), .Text("${today}T10:00:00Z")])?
+            let _v1 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (1, 'bluesky', 0, 'Hi', 'agent', 'sent', ?)", [.Text("${prev}T10:00:00Z")])?
+            let _v2 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (2, 'bluesky', 0, 'Soon', 'agent', 'none', ?)", [.Text("${today}T09:00:00Z")])?
+            let _v3 = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, edited_by, delivery_state, updated_at) VALUES (3, 'linkedin', 0, 'Menu', 'agent', 'none', ?)", [.Text("${today}T10:00:00Z")])?
+
+            let _r1 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (1, 'bluesky', 'likes', 94, ?)", [.Text("${prev}T12:00:00Z")])?
+            let _r2 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (1, 'bluesky', 'replies', 18, ?)", [.Text("${prev}T12:00:00Z")])?
+            let _r3 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (1, 'bluesky', 'impressions', 3420, ?)", [.Text("${prev}T12:00:00Z")])?
+            let _r4 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (1, 'bluesky', 'shares', 0, ?)", [.Text("${prev}T12:00:00Z")])?
+
+            // Bluesky has two follower baselines (1000 -> 1250 = +250). LinkedIn has one (500).
+            // Total must be 1750, before must be 1500 (delta +250, never +750!).
+            let _b1 = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('account', 'bluesky', 'followers', 1000, 7, ?)", [.Text("${old}T08:00:00Z")])?
+            let _b2 = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('account', 'bluesky', 'followers', 1250, 7, ?)", [.Text("${today}T08:00:00Z")])?
+            let _b3 = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('account', 'linkedin', 'followers', 500, 7, ?)", [.Text("${today}T08:00:00Z")])?
+
+            let _a1 = core.sql.run("INSERT INTO activity (kind, skill, summary, created_at) VALUES ('skill-run', 'seo-audit', 'Checked site', ?)", [.Text("${today}T07:00:00Z")])?
+            let _a2 = core.sql.run("INSERT INTO activity (kind, skill, summary, created_at) VALUES ('publish', 'social-campaign', 'Published post', ?)", [.Text("${prev}T11:00:00Z")])?
+            let _a3 = core.sql.run("INSERT INTO activity (kind, skill, summary, created_at) VALUES ('brand-write', '', 'System note', ?)", [.Text("${old}T11:00:00Z")])?
+            let _e1 = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (1, 'you', 'approved', 'Approved', ?)", [.Text("${prev}T09:00:00Z")])?
+            let _e2 = core.sql.run("INSERT INTO post_events (post_id, who, kind, text, created_at) VALUES (2, 'claude', 'created', 'Drafted', ?)", [.Text("${today}T08:30:00Z")])?
+
+            let d = dashboard(root, root)?
+            assert d.snapshot.total_followers == .Some(1750)
+            assert d.snapshot.total_followers_before == .Some(1500)
+            assert d.snapshot.tracked_platforms == 2
+            assert d.snapshot.connected_platforms == 1
+            assert d.snapshot.posts_out == 1 && d.snapshot.posts_scheduled == 1 && d.snapshot.posts_waiting == 1
+            assert d.snapshot.total_likes == 94 && d.snapshot.total_replies == 18 && d.snapshot.total_views == 3420
+            assert d.observed_metrics.len() == 4 && d.observed_metrics.contains("reposts") && d.observed_metrics.contains("views")
+            assert d.snapshot.total_reposts == 0
+
+            // Connected platform (Bluesky) comes first.
+            assert d.platforms.len() == 2
+            assert d.platforms[0].platform == "bluesky" && d.platforms[0].connected && d.platforms[0].handle == .Some("@harbor.example")
+            assert d.platforms[0].followers == .Some(1250) && d.platforms[0].followers_before == .Some(1000)
+            assert d.platforms[0].posted == 1 && d.platforms[0].scheduled == 1 && d.platforms[0].views == 3420
+            assert d.platforms[1].platform == "linkedin" && !d.platforms[1].connected && d.platforms[1].followers == .Some(500) && d.platforms[1].followers_before is .None
+
+            assert d.activity.total == 5
+            assert d.activity.last_7_days == 4
+            assert d.activity.prev_7_days == 1
+            assert d.activity.last_14_days == 5
+            assert d.activity.by_actor.any({ a => a.actor == "you" && a.count == 1 })
+            assert d.activity.by_actor.any({ a => a.actor == "claude" && a.count == 1 })
+            assert d.activity.by_actor.any({ a => a.actor == "cmo" && a.count == 2 })
+            assert d.activity.by_kind.any({ k => k.kind == "search" && k.count == 1 })
+            assert d.activity.by_kind.any({ k => k.kind == "approvals" && k.count == 1 })
+            assert d.follower_series.len() == 2 && d.follower_series[0].value == 1000.0 && d.follower_series[1].value == 1750.0
+        }
+    }
+}
+
+test "falls back to post_results followers when metric_baselines is empty" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-fb")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let today = core.days.today()
+            let _p1 = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Launch', 'posted', 'claude', ?, ?)", [.Text("${today}T09:00:00Z"), .Text("${today}T09:00:00Z")])?
+            let _r1 = core.sql.run("INSERT INTO post_results (post_id, platform, metric, value, measured_at) VALUES (1, 'x', 'followers', 420, ?)", [.Text("${today}T10:00:00Z")])?
+            let d = dashboard(root, root)?
+            assert d.snapshot.total_followers == .Some(420)
+            assert d.platforms.len() == 1 && d.platforms[0].platform == "x" && d.platforms[0].followers == .Some(420)
+        }
+    }
+}

@@ -1,0 +1,44 @@
+namespace core.kinds
+
+test "a file is what its first bytes say" {
+    for (text, kind) in [("<svg viewBox='0 0 1 1'>", "svg"), ("<?xml version='1.0'?>\n<!-- a --><!DOCTYPE svg>\n<svg >", "svg"), ("GIF89a", "gif"), ("wOF2....", "woff2"), ("RIFF1234WEBPVP8 ", "webp")] {
+        assert of(std.bytes.of_str(text)) == .Some(kind.clone())
+    }
+    for text in ["", "RIFF", "<html><svg>", "<!-- <svg> -->", "plain"] { assert of(std.bytes.of_str(text)) is .None }
+}
+
+test "a drawing with code in it is not kept, and one that points at itself is" {
+    for bad in ["<svg><script>x</script></svg>", "<svg onload=\"x()\">", "<svg><a href=\"https://x.example\">", "<svg style=\"fill:url(https://x.example/a)\">", "<svg><image href='data:text/html;base64,x'>"] { assert !is_plain_svg(bad) }
+    for good in ["<svg><use href=\"#a\"/></svg>", "<svg fill=\"url(#g)\">", "<svg><image href=\"data:image/png;base64,x\"/>"] { assert is_plain_svg(good) }
+    assert has_size("<svg viewBox=\"0 0 24 24\">") && has_size("<svg width=\"24px\" height=\"24\">")
+    assert !has_size("<svg viewBox=\"0 0 0 24\">") && !has_size("<svg width=\"50%\" height=\"50%\">") && !has_size("<g>")
+    assert paints("<svg><path fill=\"#1F6F5B\"/><path stroke='#fff' style=\"fill: rgb(1, 2, 3)\"/><path fill=\"#1f6f5b\"/>") == ["#1f6f5b", "#fff", "rgb(1, 2, 3)"]
+}
+
+/// A PNG of `width` by `height` whose dots are `of`, each row with the filter that the draw chose.
+fn png(width: u64, height: u64, rows: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10]
+    let head: Vec<u8> = []
+    head.push_u32_be(width.to_u32()); head.push_u32_be(height.to_u32()); head.push_bytes([8, 2, 0, 0, 0])
+    for (name, body) in [("IHDR", head), ("IDAT", std.compress.deflate.deflate_zlib(rows)), ("IEND", [])] {
+        b.push_u32_be(body.len().to_u32()); b.push_str(name); b.push_bytes(body); b.push_u32_be(0)
+    }
+    b
+}
+
+test "an icon is the colour it is mostly made of, whichever filters its rows have, and broken ones end" {
+    verify.property(seed: 47, trials: 60) { mut t =>
+        let (wide, high) = (4 + t.pick(20), 4 + t.pick(20))
+        let rows: Vec<u8> = []
+        // Every dot is the same green, so each filter leaves the same few numbers.
+        for y in 0..high {
+            let filter = t.pick(3)
+            rows.push(filter.to_u8())
+            for x in 0..wide { for c in [31u8, 111, 91] { rows.push(if filter == 0 { c } else if filter == 1 { if x == 0 { c } else { 0 } } else if y == 0 { c } else { 0 }) } }
+        }
+        let whole = png(wide, high, rows)
+        let cut = whole[0..t.pick(whole.len())].to_vec()
+        colour_of_png(whole) is .Some(hex) && core.colour.distance(hex, "#1f6f5b") < 0.05 && !(colour_of_png(cut) is .Some(other) && other != hex)
+    }
+    assert colour_of_png(png(4, 4, [0u8; 52])) is .None
+}

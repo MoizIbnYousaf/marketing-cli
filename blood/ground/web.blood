@@ -1,0 +1,277 @@
+/// Asks a public address over HTTPS with the system's libcurl, so the check of the certificate is
+/// the system's and not ours.
+namespace ground.web
+
+/// Only the local Studio and stand-in services may use plain HTTP.
+const LOOPBACK: str = r"^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:([0-9]{1,5}))?(\/|$)"
+const MAX_URL_BYTES: u64 = 16_384
+
+priv fn has_unsafe_url_bytes(url: str) -> bool {
+    if url.is_empty() || url.len() > MAX_URL_BYTES { return true }
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 || b == 92 { return true }
+    }
+    false
+}
+
+/// Strict loopback plain HTTP validator: 127.0.0.1, localhost or [::1], optional valid port (1..=65535),
+/// no userinfo, no control bytes, no whitespace and no backslash.
+pub fn local_http(url: str) -> bool {
+    if has_unsafe_url_bytes(url) { return false }
+    let lower = std.text.ascii_lower_str(url)
+    let .Some(found) = ground.rx.of(LOOPBACK, "").first(lower, 0) else { return false }
+    let port_text = found.text(lower, 3)
+    if port_text != "" {
+        if port_text.starts_with("0") { return false }
+        let port = ground.text.count(port_text) ?? 0
+        if port == 0 || port > 65_535 { return false }
+    }
+    for i in 7..url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' { return true }
+        if b == '@' { return false }
+    }
+    true
+}
+
+/// Strict HTTPS validator: non-empty host, no userinfo, no control bytes, no whitespace, no backslash,
+/// and a valid parsed URL with no zero port.
+pub fn https_url(url: str) -> bool {
+    if url.len() <= 8 || has_unsafe_url_bytes(url) { return false }
+    if !std.text.ascii_lower_str(url).starts_with("https://") { return false }
+    let host_end = url.len()
+    for i in 8..url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' { host_end = i; break }
+        if b == '@' { return false }
+    }
+    if host_end <= 8 { return false }
+    let parsed = try std.url.parse(url)
+    let .Ok(u) = parsed else { return false }
+    u.scheme == "https" && u.userinfo == "" && !u.host.is_empty() && u.port != .Some(0)
+}
+
+shareable extern service Curl {
+    fn global_init(flags: i64) -> i32 = "curl_global_init"
+    fn init() -> u64 = "curl_easy_init"
+    // `...` marks the argument C takes as a variadic one. Without it arm64 passes it in the wrong place.
+    fn set_number(h: u64, option: i32, ...value: i64) -> i32 = "curl_easy_setopt"
+    fn set_text(h: u64, option: i32, ...value: std.ffi.CStr) -> i32 = "curl_easy_setopt"
+    fn set_address(h: u64, option: i32, ...value: u64) -> i32 = "curl_easy_setopt"
+    fn perform(h: u64) -> i32 = "curl_easy_perform"
+    fn info(h: u64, what: i32, ...into: u64) -> i32 = "curl_easy_getinfo"
+    fn why(code: i32) -> u64 = "curl_easy_strerror"
+    fn cleanup(h: u64) = "curl_easy_cleanup"
+    fn list_add(list: u64, line: std.ffi.CStr) -> u64 = "curl_slist_append"
+    fn list_free(list: u64) = "curl_slist_free_all"
+    fn form(h: u64) -> u64 = "curl_mime_init"
+    fn form_add(form: u64) -> u64 = "curl_mime_addpart"
+    fn form_free(form: u64) = "curl_mime_free"
+    fn part_name(part: u64, name: std.ffi.CStr) -> i32 = "curl_mime_name"
+    fn part_text(part: u64, value: [u8]) -> i32 = "curl_mime_data"
+    fn part_file(part: u64, path: std.ffi.CStr) -> i32 = "curl_mime_filedata"
+    fn part_called(part: u64, name: std.ffi.CStr) -> i32 = "curl_mime_filename"
+    fn part_kind(part: u64, mime: std.ffi.CStr) -> i32 = "curl_mime_type"
+}
+
+/// C's files: one that lies in memory, for the answer, and one from the disk, for what goes out.
+shareable extern service MemoryFile {
+    fn open(at: u64, size: u64) -> u64 = "open_memstream"
+    /// Bounded write sink for `cut: true`, independent of OS stdio buffering.
+    fn cut_open(at: u64, size: u64) -> u64 = "ground_cut_open"
+    fn cut_fn() -> u64 = "ground_cut_fn"
+    fn fwrite_fn() -> u64 = "ground_fwrite_fn"
+    fn cut_len(handle: u64) -> u64 = "ground_cut_len"
+    fn cut_close(handle: u64) = "ground_cut_close"
+    fn from_disk(path: std.ffi.CStr, how: std.ffi.CStr) -> u64 = "fopen"
+    fn go(file: u64, to: i64, from: i32) -> i32 = "fseeko"
+    fn where_at(file: u64) -> i64 = "ftello"
+    fn close(file: u64) -> i32 = "fclose"
+}
+
+/// What goes out with a request.
+pub enum Body {
+    Empty
+    Bytes { data: Vec<u8> }
+    /// `len` bytes of a file from `at` on. They are read while they go out, so a long video never lies in memory.
+    File { path: str, at: u64, len: u64 }
+    /// `multipart/form-data`, with its border made up by libcurl.
+    Form { parts: Vec<Part> }
+}
+
+pub enum Part {
+    Text { name: str, value: str }
+    /// A whole file, read while it goes out. `called`: the name the other side sees.
+    File { name: str, path: str, called: str, mime: str }
+    /// A piece of one, for a place that takes a large file as many small ones.
+    Bytes { name: str, data: Vec<u8>, called: str, mime: str }
+}
+
+pub struct Request {
+    pub method: str = "GET"
+    pub url: str
+    /// Each a whole line, `Name: value`.
+    pub headers: Vec<str> = []
+    pub body: Body = .Empty
+    pub timeout_ms: u64 = 30_000
+    pub follow: bool = false
+    pub max_bytes: u64 = 8_000_000
+    /// `name:port:address`: where the name was found to lead. Nobody is asked for it again, so nobody can lead it elsewhere by now.
+    pub leads: Option<str> = .None
+    /// Of an answer that is longer the first `max_bytes` are handed over, instead of a [[Error.TooLarge]].
+    pub cut: bool = false
+}
+
+pub struct Answer {
+    pub status: u16
+    /// Names in small letters, in the order they came, of the last answer when one was followed.
+    pub headers: Vec<(str, str)>
+    pub body: Vec<u8>
+    /// From the first moment to the first letter of the answer.
+    pub first_ms: u64 = 0
+}
+
+/// What sends a post has to know which of these it was: only after `NotSent` may it be tried again.
+pub enum Error {
+    /// The request itself is wrong. Nobody was asked.
+    Refused { why: str }
+    /// Nothing of the request left this computer: no such name, no connection, a certificate that is not trusted.
+    NotSent { why: str }
+    /// It went out and no whole answer came back, so the other side may have done what it asks.
+    NoAnswer { why: str, timeout: bool }
+    /// It was answered, with more than `max_bytes`.
+    TooLarge
+}
+
+/// Once, before the first [[ask]] and before any other task runs: libcurl asks for that.
+pub fn start() needs { Curl } { let _ = Curl.global_init(3) }
+
+pub fn ask(r: Request) -> Answer needs { ground.cmem.CMemory, Curl, MemoryFile, std.mem.Arena } fails { Error } {
+    if !(r.url.starts_with("https://") || r.url.starts_with("http://")) { fail .Refused { why: "Only http and https addresses." } }
+    for h in r.headers { if h.contains("\n") || h.contains("\r") { fail .Refused { why: "A header has a line end in it." } } }
+    let h = Curl.init()
+    defer Curl.cleanup(h)
+    // Two pairs of (address, size), one for the body and one for the headers. C writes them after
+    // the call that gets them, so they have to be C's memory: Blood may move or reuse its own.
+    let pairs = ground.cmem.CMemory.calloc(4, 8)
+    defer ground.cmem.CMemory.free(pairs)
+    let first = if r.cut { ground.cmem.CMemory.calloc(r.max_bytes + 1, 1) } else { 0 }
+    defer if first != 0 { ground.cmem.CMemory.free(first) }
+    let cut_sink = if r.cut { MemoryFile.cut_open(first, r.max_bytes) } else { 0 }
+    defer if cut_sink != 0 { MemoryFile.cut_close(cut_sink) }
+    let body_file = if r.cut { 0 } else { MemoryFile.open(pairs, pairs + 8) }
+    let head_file = MemoryFile.open(pairs + 16, pairs + 24)
+    let list: u64 = 0
+    for line in r.headers { list = Curl.list_add(list, text(line)?) }
+    // libcurl would name a kind of its own, and would wait for a word from the other side before a large body.
+    if !(r.body is .Form { .. }) && !r.headers.view_of().any({ line => std.text.ascii_lower_str(line).starts_with("content-type:") }) { list = Curl.list_add(list, c"Content-Type:") }
+    list = Curl.list_add(list, c"Expect:")
+    defer Curl.list_free(list)
+    let leads = if r.leads is .Some(l) { Curl.list_add(0, text(l)?) } else { 0 }
+    defer if leads != 0 { Curl.list_free(leads) }
+
+    // What libcurl answers to each of these. One that it does not know is a call that is not made.
+    let set = [
+        Curl.set_text(h, 10002, text(r.url)?), Curl.set_text(h, 10036, text(r.method)?), Curl.set_address(h, 10023, list),
+        Curl.set_number(h, 99, 1), Curl.set_number(h, 155, r.timeout_ms.to_i64()), Curl.set_number(h, 52, if r.follow { 1 } else { 0 }),
+        Curl.set_number(h, 68, 20), Curl.set_number(h, 30117, if r.cut { 0 } else { r.max_bytes.to_i64() }), Curl.set_text(h, 10102, c""),
+        Curl.set_address(h, 10001, if r.cut { cut_sink } else { body_file }), Curl.set_address(h, 10029, head_file)
+    ].to_vec()
+    if r.cut {
+        set.push(Curl.set_address(h, 20011, MemoryFile.cut_fn()))
+        // libcurl reuses CURLOPT_WRITEFUNCTION for headers unless CURLOPT_HEADERFUNCTION is set explicitly.
+        set.push(Curl.set_address(h, 20079, MemoryFile.fwrite_fn()))
+    }
+    // A call to this computer carries Studio's token. It goes to no proxy, whatever the shell says.
+    if ground.rx.of(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)", "i").test(r.url) { set.push(Curl.set_text(h, 10177, c"*")) }
+    if leads != 0 { set.push(Curl.set_address(h, 10203, leads)) }
+    if r.method == "HEAD" { set.push(Curl.set_number(h, 44, 1)) }
+    let (from_disk, form): (u64, u64) = (0, 0)
+    defer if from_disk != 0 { let _ = MemoryFile.close(from_disk) }
+    defer if form != 0 { Curl.form_free(form) }
+    match r.body {
+        // Without a word on its length, some places refuse a request that could have a body.
+        .Empty => { if ["POST", "PUT", "PATCH"].any({ m => m == r.method }) { set.push(Curl.set_number(h, 30120, 0)); set.push(Curl.set_text(h, 10165, c"")) } }
+        .Bytes { data } => {
+            let copy = ground.cmem.CMemory.calloc(data.len() + 1, 1)
+            let _ = ground.cmem.CMemory.put(copy, data, data.len())
+            set.push(Curl.set_number(h, 30120, data.len().to_i64()))
+            set.push(Curl.set_address(h, 10165, copy))
+            ground.cmem.CMemory.free(copy)
+        }
+        .File { path, at, len } => {
+            from_disk = MemoryFile.from_disk(text(path)?, c"rb")
+            if from_disk == 0 || MemoryFile.go(from_disk, 0, 2) != 0 || MemoryFile.where_at(from_disk) < (at + len).to_i64() || MemoryFile.go(from_disk, at.to_i64(), 0) != 0 {
+                fail .Refused { why: "The file is gone, or shorter than it was: $path" }
+            }
+            // HTTP/2 may ask for a body a second time, and libcurl would begin at the start of the file then.
+            set.append_move([Curl.set_number(h, 47, 1), Curl.set_number(h, 84, 2), Curl.set_address(h, 10009, from_disk), Curl.set_number(h, 30120, len.to_i64())])
+        }
+        .Form { parts } => {
+            form = Curl.form(h)
+            for p in parts { set.append_move(added(Curl.form_add(form), p)?) }
+            set.push(Curl.set_address(h, 10269, form))
+        }
+    }
+
+    let refused = [c for c in set if c != 0]
+    let code = refused.get_cloned(0) ?? Curl.perform(h)
+    // 23: there was no more room in the memory it writes to.
+    let is_full = r.cut && code == 23
+    let came = if r.cut { MemoryFile.cut_len(cut_sink) } else { std.num.max(0, MemoryFile.where_at(body_file)).to_u64() }
+    if body_file != 0 { let _ = MemoryFile.close(body_file) }
+    let _ = MemoryFile.close(head_file)
+    let body = if r.cut { ground.cmem.bytes_at(first, came) } else { ground.cmem.bytes_at(ground.cmem.word_at(pairs), ground.cmem.word_at(pairs + 8)) }
+    let head = std.text.from_utf8_lossy(ground.cmem.bytes_at(ground.cmem.word_at(pairs + 16), ground.cmem.word_at(pairs + 24)))
+    ground.cmem.CMemory.free(ground.cmem.word_at(pairs))
+    ground.cmem.CMemory.free(ground.cmem.word_at(pairs + 16))
+    let word = ground.cmem.CMemory.calloc(1, 8)
+    defer ground.cmem.CMemory.free(word)
+    if code != 0 && !is_full {
+        let why = ground.cmem.text_at(Curl.why(code))
+        // CURLINFO_PRETRANSFER_TIME_T: when the first byte could go out, or 0 when it never came to that.
+        // The count of bytes sent will not do: libcurl 8.7 leaves it at 0 when the time runs out.
+        let _ = Curl.info(h, 0x600035, word)
+        if ground.cmem.word_at(word) == 0 { fail Error.NotSent { why } }
+        if code == 63 { fail Error.TooLarge }
+        fail Error.NoAnswer { why, timeout: code == 28 }
+    }
+    // CURLINFO_STARTTRANSFER_TIME_T, in millionths of a second.
+    let _ = Curl.info(h, 0x600036, word)
+    let first_ms = ground.cmem.word_at(word) / 1_000
+    let _ = Curl.info(h, 0x200002, word)
+    Answer { status: ground.cmem.word_at(word).to_u16(), headers: last_headers(head), body, first_ms }
+}
+
+/// What libcurl answers to each piece of a part.
+priv fn added(part: u64, p: Part) -> Vec<i32> needs { Curl, std.mem.Arena } fails { Error } {
+    match p {
+        .Text { name, value } => [Curl.part_name(part, text(name)?), Curl.part_text(part, std.bytes.of_str(value))].to_vec()
+        .File { name, path, called, mime } => [Curl.part_name(part, text(name)?), Curl.part_file(part, text(path)?), Curl.part_called(part, text(called)?), Curl.part_kind(part, text(mime)?)].to_vec()
+        .Bytes { name, data, called, mime } => [Curl.part_name(part, text(name)?), Curl.part_text(part, data), Curl.part_called(part, text(called)?), Curl.part_kind(part, text(mime)?)].to_vec()
+    }
+}
+
+priv fn text(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => fail .Refused { why: "A zero byte in the request." } }
+}
+
+/// libcurl writes the headers of every answer it met, the followed ones and `100 Continue` too.
+priv fn last_headers(head: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in head.split("\r\n") {
+        if line.starts_with("HTTP/") { out.clear(); continue }
+        let colon = line.find(":") catch { NotFound => continue }
+        let name: str = line[0..colon].clone()
+        let value: str = line[colon + 1..line.len()].trim().clone()
+        out.push((std.text.ascii_lower_str(name), value))
+    }
+    out
+}
+
+/// The first header of that name, in small letters.
+pub fn Answer.header(a: Answer, name: str) -> Option<str> {
+    for h in a.headers { if h.0 == name { return .Some(h.1.clone()) } }
+    .None
+}

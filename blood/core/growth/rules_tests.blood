@@ -1,0 +1,148 @@
+namespace core.growth
+
+const TODAY: str = "2026-03-10"
+
+/// With so many hours a week, and these words ruled out.
+priv fn shop(hours: f64, never: str) -> Growth fails { std.json.Bad } {
+    std.json.decode<Growth>("{\"version\":1,\"goal\":{\"outcome\":\"30 cafes\",\"metric\":\"cafes\",\"start\":14,\"target\":30,\"by\":\"2026-06-01\"},\"business\":{\"customers\":\"14 cafes\",\"hoursPerWeek\":${said_number(hours)},\"neverSay\":[$never]},\"readings\":[],\"focus\":null,\"moves\":[],\"plan\":null}")?
+}
+priv fn gap_of(part: str, minutes: f64) -> Gap { .{ part: part.clone(), stage: .Reach, title: "Mend $part", ours: "Write it and show it.", needs: "You read it.", minutes, cost: 0.0, once: true, sign: "3 say yes", stop: "Nobody does" } }
+priv fn seen() -> Proof { .{ brand: .None, text: "Seen on the page", url: .None } }
+
+test "however gaps are agreed and taken back, no week holds more than their hours, and no two moves share a name" (seed: u64) {
+    provide { ground.text.Icu } {
+        let r = std.rand.seeded(seed)
+        let hours = 1 + r.below(5)
+        let g = shop(hours.to_f64(), "")?
+        for _ in 0..60 {
+            let part = PARTS[r.below(PARTS.len())].clone()
+            let before = std.json.encode(g)
+            let has = g.last_gap(part) is .Some(last) && last.state == .Yes
+            let minutes = (5 + r.below(300)).to_f64()
+            let went = if r.below(3) == 0 {
+                try { let back = g.take_back_gap(part, part)?; assert back.part == part && g.last_gap(part) is .None | .Some(PlannedGap { state: .Skip | .Done | .Dropped, .. }); true } catch { core.Refusal { .. } => { assert !has; false } }
+            } else {
+                try { g.agree_gap(gap_of(part, minutes), "Ana", .Some("Go"), seen(), TODAY)?; assert g.last_gap(part) is .Some(now) && now.state == .Yes; true } catch {
+                    core.Refusal { .. } => { assert !has; false }
+                    NotNow { .. } => { assert !has; false }
+                }
+            }
+            // A no leaves everything as it was, and so does a second yes.
+            if !went || (has && g.last_gap(part) is .Some(_)) { assert std.json.encode(g) == before }
+            let .Some(plan) = g.plan else { continue }
+            let names: Vec<str> = []
+            for week in 1..=4 {
+                let sum = 0.0
+                for p in plan.moves { if p.week == week.to_f64() { sum += p.minutes } }
+                assert sum <= (hours * 60).to_f64()
+            }
+            for p in plan.moves { assert !names.contains(p.id); names.push(p.id.clone()) }
+            assert names.len() <= 8
+        }
+    }
+}
+const PARTS: [str; 10] = ["page", "asks", "count", "price", "friends", "ads", "search", "email", "posts", "answers"]
+
+test "how far a goal is, also one that should fall or that crosses nothing" {
+    verify.property(seed: 11, trials: 3000) { mut t =>
+        let start = t.pick(400).to_f64() - 100.0
+        let target = t.pick(400).to_f64() - 100.0
+        let now = t.pick(600).to_f64() - 200.0
+        if start == target { return true }
+        let goal = Goal { outcome: "", metric: "cafes", start, target, by: "2026-06-01", set_on: "2026-03-01" }
+        let share = goal.progress(now)
+        let reached = is_reached(start, target, now)
+        // One step closer is never less.
+        let closer = goal.progress(if target > start { now + 1.0 } else { now - 1.0 })
+        share >= 0.0 && share <= 1.0 && (share == 1.0) == reached && closer >= share && is_reached(start, target, target) && !is_reached(start, target, start)
+    }
+}
+
+test "six words in a row are a copy, five are not, whatever stands around them" {
+    provide { ground.cmem.CMemory, ground.text.Icu } {
+        verify.property(seed: 31, trials: 300) { mut t =>
+            let theirs: Vec<str> = ["theirs$i" for i in 0..12]
+            let long = t.pick(12) + 1
+            let from = t.pick(12 - long + 1)
+            let mine: Vec<str> = ["mine$i" for i in 0..t.pick(4)]
+            for i in from..from + long { mine.push(theirs[i].clone()) }
+            let own = mine.len() - long
+            mine.push("own")
+            let copy = copied_from("${std.text.join(mine, " ")}!", [std.text.join(theirs, ", ").replace("theirs3,", "THEIRS3 -")])
+            copy.is_some() == (long >= 6) && own < 4
+        }
+        // A whole line of three words is one too, and two words belong to everybody.
+        assert copied_from("Coffee, simplified daily", ["coffee simplified daily"]) == .Some("coffee simplified daily")
+        assert copied_from("Fresh coffee", ["Fresh coffee"]) is .None
+    }
+}
+
+test "a copy is found in writing without spaces, and marks inside a word do not make it many words" {
+    provide { ground.cmem.CMemory, ground.text.Icu } {
+        let japanese = "レシートを撮るだけで仕入れのお金の行き先がわかります。毎朝のコーヒーと一緒に。"
+        assert copied_from("カフェの皆さん、レシートを撮るだけで仕入れのお金の行き先がわかります", [japanese.clone()]) is .Some(run) && !run.contains(" ") && japanese.contains(run)
+        assert copied_from("豆の届く時間を前の日に知らせます", [japanese.clone()]) is .None
+        let thai = "ถ่ายรูปใบเสร็จแล้วรู้ว่าเงินค่าของไปไหนทุกเช้าพร้อมกาแฟ"
+        assert copied_from("สำหรับร้านกาแฟ ถ่ายรูปใบเสร็จแล้วรู้ว่าเงินค่าของไปไหน", [thai.clone()]).is_some()
+        assert copied_from("เราบอกเวลาส่งเมล็ดกาแฟล่วงหน้าหนึ่งวัน", [thai.clone()]) is .None
+        // Three words that both use, with a sign for a vowel in each of them.
+        assert copied_from("हमारी कॉफ़ी की दुकान सुबह सात बजे खुलती है", ["आपकी कॉफ़ी की दुकान के लिए बिल"]) is .None
+    }
+}
+
+test "a word that was ruled out is found in every writing, and not inside another word" {
+    let g = shop(4.0, "\"cheap\",\"安い\",\"ถูก\",\"günstig\"")?
+    assert g.ruled_out("Our beans are not cheap.") == .Some("cheap") && g.ruled_out("Cheaper than ever") is .None
+    assert g.ruled_out("とても安いコーヒー") == .Some("安い") && g.ruled_out("กาแฟราคาถูกมาก") == .Some("ถูก") && g.ruled_out("GÜNSTIG kaufen") == .Some("günstig")
+}
+
+test "a name for a file is made of any title, and two titles that differ in their letters have two names" {
+    provide { ground.hash.CommonCrypto, ground.text.Icu } {
+        let shape = ground.rx.of("^[a-z0-9][a-z0-9-]{0,56}$", "")
+        let titles = ["Say who it is for", "Çay & kahve", "朝のコーヒー", "朝の珈琲", "Кофе утром", "Кофе вечером", "กาแฟเช้า", "قهوة الصباح", "Ein Frühstück für zwei", "🙂🙂", "🙂", "a", "${"very ".repeat(60)}long"]
+        let names: Vec<str> = [short_name(t, 5, []) for t in titles]
+        for i in 0..names.len() { assert shape.test(names[i]); for j in 0..i { assert names[i] != names[j] } }
+        assert names[0] == "say-who-it-is-for" && free_id("a", ["a", "a-2"]) == "a-3"
+    }
+}
+
+test "eight at once each add their move, and none of them is lost" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("growth")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/$FILE", std.json.encode(shop(40.0, "")?))?
+        scope {
+            let (a, b, c, d) = (fork { add(root, 0) }, fork { add(root, 2) }, fork { add(root, 4) }, fork { add(root, 6) })
+            assert a.join_ok() + b.join_ok() + c.join_ok() + d.join_ok() == 8
+        }
+        assert load(root)?.gaps().len() == 8
+        // What each of them wrote beside the file is gone.
+        for e in std.sys.Fs.list("$root/marketing")? { assert !e.name.contains("tmp") }
+    }
+}
+fn add(root: str, from: u64) -> u64 needs { ground.files.Turns, ground.text.Icu } {
+    let n: u64 = 0
+    for i in from..from + 2 {
+        n += try {
+            change(root, false, { => let g = load(root)?; g.agree_gap(gap_of(PARTS[i], 10.0), "Ana", .None, seen(), TODAY)?; g.save(root, TODAY)? })?
+            1
+        } catch { core.Refusal { .. } => 0, NotNow { .. } => 0 }
+    }
+    n
+}
+
+test "a plan rests on every brand that was taken apart, and a file that lies beside them stops nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("growth")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        assert taken_apart(root)?.brands.is_empty()
+        ground.files.write_whole("$root/teardowns/like-yours.json", "{}")?
+        ground.files.write_whole("$root/teardowns/breadbox.example/findings.json", "{\"version\":1,\"brand\":\"Breadbox\",\"findings\":[{\"id\":\"ads-1\",\"text\":\"One ad ran for 400 days\",\"url\":null}],\"pieces\":[{\"title\":\"One bread a week\",\"words\":null}]}")?
+        let all = taken_apart(root)?
+        assert all.brands == ["Breadbox"] && all.words == ["One bread a week"] && all.findings.contains("breadbox.example:ads-1")
+        ground.files.write_whole("$root/teardowns/loaf.example/findings.json", "{\"version\":2}")?
+        assert (try taken_apart(root)).is_err()
+    }
+}

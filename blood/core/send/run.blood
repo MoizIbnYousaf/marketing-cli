@@ -1,0 +1,223 @@
+/// Sends what is due, once.
+///
+/// A post is marked `Sending` before the request leaves. If this computer stops in between, the next run finds that
+/// mark and does not know what happened. Then it looks at the platform where that is possible, and otherwise asks a
+/// person instead of posting twice. Only a platform that knows a repeat is asked again by itself.
+namespace core.sending
+
+pub bundle Loop = { core.platforms.Platforms, ground.files.Turns, std.tasks.Tasks }
+
+/// `ran`: false when another run is sending to every account that this one had something for. `changed`: each step, so a
+/// post can be in it twice. `problems`: what could not be written down.
+pub struct Ran { pub ran: bool, pub changed: Vec<Post>, pub next_at: Option<str>, pub damaged: Vec<str>, pub problems: Vec<str> }
+
+/// What the threads of one run share.
+struct Desk { jobs: Vec<Job>, busy: Vec<str>, changed: Vec<Post>, problems: Vec<str>, is_elsewhere: bool }
+struct Job { account: str, ids: Vec<str> }
+
+/// A long video can take half an hour. Posts that come due meanwhile do not wait for it.
+const LOOK_AGAIN_MS: u64 = 10_000
+const PAUSE_MS: u64 = 20
+
+/// Sends all that is due, to each account one after the other and to different accounts at the same time. `only`: this
+/// post, now, whatever its time. `timed`: the timer started it, which notes each look as a sign that it is alive.
+pub fn run(home: str, only: Option<str>, timed: bool) -> Ran needs { Loop } fails { core.Refusal } { looking(home, only, timed, LOOK_AGAIN_MS)? }
+
+priv fn looking(home: str, only: Option<str>, timed: bool, again_ms: u64) -> Ran needs { Loop } fails { core.Refusal } {
+    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new<Desk>(Desk { jobs: [], busy: [], changed: [], problems: [], is_elsewhere: false })
+    let trouble: Option<core.Refusal> = .None
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        loop {
+            if timed { core.timer.note(home) catch { r => noted(desk, r) } }
+            let found = try jobs(home, only, busy(desk))
+            if found is .Err(r) { trouble = .Some(r.clone()); break }
+            for j in found.ok() ?? [] {
+                std.sync.Mutex.with(desk, { mut d => { d.busy.push(j.account.clone()); d.jobs.push(j.clone()) } })
+                all.push(fork { work(home, only is .Some(_), desk) })
+            }
+            let end = std.sys.Clock.now() + again_ms * 1_000_000
+            while !busy(desk).is_empty() && (only is .Some(_) || std.sys.Clock.now() < end) {
+                if (try std.tasks.sleep(std.time.millis(PAUSE_MS.to_i64()))) is .Err(_) { break }
+            }
+            if busy(desk).is_empty() { break }
+        }
+        for t in move all { t.join_ok() }
+    }
+    let d = std.sync.Mutex.into_inner(move desk)
+    if trouble is .Some(r) { fail r.clone() }
+    // After the posts, so it never holds one up.
+    if only is .None { for why in keep_alive(home) { d.problems.push(why.clone()) } }
+    let after = read(home)?
+    let next: Option<i64> = .None
+    let now = std.sys.Clock.wall().ns
+    for p in after.posts {
+        if p.state != .Scheduled { continue }
+        let at = p.leaves_at()
+        if at > now { next = .Some(std.num.min(next ?? at, at)) }
+    }
+    let problems: Vec<str> = []
+    for why in d.problems { if !problems.contains(why) { problems.push(why.clone()) } }
+    Ran {
+        ran: d.changed.len() > 0 || !d.is_elsewhere, changed: d.changed.clone(), damaged: after.damaged.clone(), problems
+        next_at: if next is .Some(ns) { .Some(ground.dates.iso(std.time.Timestamp { ns })) } else { .None }
+    }
+}
+priv fn busy(desk: std.sync.Mutex<Desk>) -> Vec<str> { std.sync.Mutex.with(desk, { d => d.busy.clone() }) }
+
+/// What to do now, by account, in the order of the times. What a stopped run left behind comes first: whether it is out is
+/// looked up before anything else goes to that account.
+priv fn jobs(home: str, only: Option<str>, busy: Vec<str>) -> Vec<Job> needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Job> = []
+    let all = read(home)?.posts
+    let left: Vec<Post> = [p.clone() for p in all if p.state == .Sending]
+    for p in all { if p.state != .Sending { left.push(p.clone()) } }
+    for p in left {
+        let is_asked = only is .Some(id) && id == p.id
+        let is_next = (p.state == .Scheduled && (is_asked || (only is .None && p.leaves_in() <= 0))) || (p.state == .Sending && (is_asked || only is .None))
+        if !is_next || busy.contains(p.account.id) { continue }
+        if out.find_index({ j => j.account == p.account.id }) is .Some(i) { out[i].ids.push(p.id.clone()) } else { out.push(Job { account: p.account.id.clone(), ids: [p.id.clone()] }) }
+    }
+    out
+}
+
+/// The posts of one account.
+priv fn work(home: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, ground.files.Turns } {
+    // Whoever starts this has put one there for it.
+    let .Some(job) = std.sync.Mutex.with(desk, { mut d => (try d.jobs.pop()).ok() }) else { return }
+    let held = sending_to(home, job.account) catch { no => {
+        std.sync.Mutex.with(desk, { mut d => {
+            if no is .Held { .. } { d.is_elsewhere = true } else { d.problems.push(no.why()) }
+            d.busy.retain({ a => a != job.account })
+        } })
+        return
+    } }
+    for id in job.ids {
+        let went = try turn(home, id, asked, desk)
+        if went is .Err(r) {
+            // What just left may not be written down. Nothing goes after it before the next run.
+            std.sync.Mutex.with(desk, { mut d => d.problems.push(r.message.clone()) })
+            break
+        }
+    }
+    held.release()
+    std.sync.Mutex.with(desk, { mut d => d.busy.retain({ a => a != job.account }) })
+}
+
+/// One post's turn. It is read again under its own lock: it may have been sent or cancelled since.
+priv fn turn(home: str, id: str, asked: bool, desk: std.sync.Mutex<Desk>) needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let m = mine(home, id, 0) catch { no => {
+        if no is .Closed { why } { std.sync.Mutex.with(desk, { mut d => d.problems.push(why.clone()) }) }
+        return
+    } }
+    defer m.release()
+    let .Some(p) = m.post() else { return }
+    if p.state == .Sending {
+        p = m.picked_up(p, desk)?
+        kept(desk, p)
+    }
+    if p.state != .Scheduled || (!asked && p.leaves_in() > 0) { return }
+    let after = if !asked && p.is_late() { m.change({ mut p => { p.detail = .Some(p.late_words()); p.state = .Late } })? } else { m.sent(p, desk)? }
+    kept(desk, after)
+}
+priv fn kept(desk: std.sync.Mutex<Desk>, p: Post) { std.sync.Mutex.with(desk, { mut d => d.changed.push(p.clone()) }) }
+
+pub fn Post.late_words(p: Post) -> str {
+    if p.tries == 0 { return "This computer was off or asleep at its time. Should it still go?" }
+    "It did not go out in time${if p.detail is .Some(d) { ": $d" } else { "." }} Should it still go?"
+}
+
+/// From `Scheduled` to its answer. The caller has the account too.
+priv fn Mine.sent(m: Mine, p: Post, desk: std.sync.Mutex<Desk>) -> Post needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let account = m.may_leave(p) catch { No { why } => return m.change({ mut p => { p.state = .Failed; p.detail = .Some(why.clone()) } })? }
+    let claimed = m.change({ mut p => { p.state = .Sending; p.tries += 1; p.next_try_at = .None; p.detail = .None } })?
+    let told = core.platforms.Platforms.send(core.platforms.Job { draft: claimed.draft.clone(), account: account.clone(), key: claimed.id.clone(), created_at: claimed.created_at.clone() })
+    let used = m.renewed(told.renewed, account, desk)
+    let repeats = core.platforms.Platforms.repeats(claimed.platform)
+    match told.answer {
+        .Out { id, url } => m.is_out(id, url, .None)?
+        // A repeat is harmless there, so an unclear answer is only a reason to try again.
+        .MayBeOut { detail } if repeats && claimed.tries < MOST_TRIES => m.change({ mut p => { p.may_be_out = true; p.again(60_000, detail) } })?
+        .MayBeOut { detail } => {
+            if m.found(claimed, used, desk)? is .Some(there) { return there.clone() }
+            m.change({ mut p => { p.state = .Unclear; p.may_be_out = true; p.detail = .Some(detail.clone()) } })?
+        }
+        .No { detail, sign_in: true, .. } => {
+            let is_over = core.accounts.end(m.home, used) catch { r => { noted(desk, r); true } }
+            // It keeps its yes and waits for one press. When they signed in meanwhile, the new sign-in gets its try.
+            m.change({ mut p => if is_over { p.state = .SignIn; p.detail = .Some(detail.clone()) } else { p.again(60_000, detail) } })?
+        }
+        .No { detail, later: .Some(ms), .. } => m.change({ mut p => p.again(ms, detail) })?
+        .No { detail, .. } => m.change({ mut p => { p.state = .Failed; p.detail = .Some(detail.clone()) } })?
+    }
+}
+priv fn noted(desk: std.sync.Mutex<Desk>, r: core.Refusal) { std.sync.Mutex.with(desk, { mut d => d.problems.push(r.message.clone()) }) }
+
+/// Keys that were renewed on the way are kept whatever the answer was. The post's own line is written also when that
+/// does not work: whether it is out matters more.
+priv fn Mine.renewed(m: Mine, new: Option<core.accounts.Account>, was: core.accounts.Account, desk: std.sync.Mutex<Desk>) -> core.accounts.Account needs { ground.files.Turns } {
+    let .Some(n) = new else { return was.clone() }
+    core.accounts.keep(m.home, n) catch { r => noted(desk, r) }
+    n.clone()
+}
+
+const MOST_TRIES: u64 = 8
+const HOUR_MS: i64 = 3_600_000
+/// Not out, and it may go again: after as long as the platform asks, and longer after each try. A day is enough: by then
+/// the person is asked first.
+priv fn Post.again(mut p: Post, later_ms: i64, detail: str) needs { std.sys.Clock } {
+    p.detail = .Some(detail.clone())
+    if p.tries >= MOST_TRIES { p.state = .Failed; return }
+    p.state = .Scheduled
+    p.next_try_at = .Some(core.steps.from_now(p.wait_ms(later_ms)))
+}
+fn Post.wait_ms(p: Post, later_ms: i64) -> i64 {
+    let own: i64 = 60_000
+    for _ in 1..std.num.max(p.tries, 1) { own = std.num.min(own * 2, HOUR_MS / 2) }
+    std.num.max(std.num.min(later_ms, 24 * HOUR_MS), own)
+}
+
+struct No { why: str }
+/// The account it goes to, when there is one and the files are the very ones the person said yes to.
+priv fn Mine.may_leave(m: Mine, p: Post) -> core.accounts.Account needs { ground.files.Turns } fails { No } {
+    let all = core.accounts.all(m.home) catch { r => fail No { why: r.message } }
+    let account = core.accounts.of(all, p.account.id) ?? fail No { why: "${p.account.name} is no longer connected on ${core.places.name(p.platform)}. Connect it again, then try again." }
+    for f in p.draft.media {
+        if sum_of(f.path) != .Some(f.sha256.clone()) { fail No { why: "The file ${std.path.file_name(f.path) ?? f.path} is gone or was changed since the yes, so nothing was sent." } }
+    }
+    account
+}
+priv fn sum_of(path: str) -> Option<str> needs { ground.files.Turns } {
+    let open = ground.files.open(path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(o) = move open else { return .None }
+    let sum = try o.sum()
+    o.close()
+    sum.ok()
+}
+
+/// What a stopped run left behind. Nobody else has the post, so no request is under way.
+priv fn Mine.picked_up(m: Mine, p: Post, desk: std.sync.Mutex<Desk>) -> Post needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    if core.platforms.Platforms.repeats(p.platform) {
+        return m.change({ mut p => { p.state = .Scheduled; p.may_be_out = true; p.next_try_at = .None; p.detail = .Some("This computer stopped while sending. Trying again.") } })?
+    }
+    // Without the account there is nobody to ask for it.
+    if connected(m.home, p.account.id) is .Some(a) && m.found(p, a, desk)? is .Some(there) { return there.clone() }
+    m.change({ mut p => {
+        p.state = .Unclear
+        p.may_be_out = true
+        p.detail = .Some("This computer stopped while sending. The post may be out on ${core.places.name(p.platform)}. Look there before you try again.")
+    } })?
+}
+
+priv fn Mine.is_out(m: Mine, id: str, url: Option<str>, detail: Option<str>) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    m.change({ mut p => { p.state = .Sent; p.may_be_out = false; p.next_try_at = .None; p.detail = detail.clone(); p.remote_id = .Some(id.clone()); p.url = url.clone() } })?
+}
+
+/// The answer got lost, and the platform itself shows the one post that it can be. Not finding it proves nothing: it may
+/// show up later.
+priv fn Mine.found(m: Mine, p: Post, account: core.accounts.Account, desk: std.sync.Mutex<Desk>) -> Option<Post> needs { core.platforms.Platforms, ground.files.Turns } fails { core.Refusal } {
+    let told = core.platforms.Platforms.look_up(core.platforms.Job { draft: p.draft.clone(), account: account.clone(), key: p.id.clone(), created_at: p.created_at.clone(), tried_at: p.changed_at.clone() })
+    let _ = m.renewed(told.renewed, account, desk)
+    if told.answer is .There { id, url } { .Some(m.is_out(id, url, .Some(FOUND.clone()))?) } else { .None }
+}
+const FOUND: str = "The answer got lost, and I found the post there."

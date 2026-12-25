@@ -1,0 +1,199 @@
+/// `/api/brand`: who they are, for whom, how they sound and how they look, each line with where it comes from.
+/// It is worked out from the brand files each time, so a line somebody changed by hand is on it with the next
+/// look. As `brandCard` in `src/core/start/card.ts` and `studio/server/routes/brand-now.ts`.
+namespace server.brand
+
+const WEEK: str = "marketing/week.json"
+const COLOURS: [str; 4] = ["primary", "accent", "background", "text"]
+/// The labels of the files, in the words of the person. Any other label stays as it is.
+const PLAIN: [(str, str); 12] = [
+    ("category", "What it is"), ("for", "Made for"), ("we", "What you do better"), ("angles", "Ways to say it"), ("proof points", "Proven")
+    ("pain point", "What bothers them"), ("current solution", "What they do now"), ("trigger to buy", "When they buy"), ("watering holes", "Where they are")
+    ("vocabulary", "Words"), ("good", "Sounds like you"), ("bad", "Not like you")
+]
+
+/// Something on the card. The action `brand.change` takes it by its field.
+@derive(std.Json)
+struct Card { field: str, name: str, text: Option<str>, from: Option<str>, guess: bool, why: Option<str> }
+/// Any other line of a brand file. The action `brand.line` takes it by its file and its words.
+@derive(std.Json)
+struct Other { file: str, name: str, text: str, from: Option<str>, guess: bool, why: Option<str> }
+@derive(std.Json)
+struct Part { part: str, card: Vec<Card>, lines: Vec<Other> }
+@derive(std.Json)
+struct Picture { file: str, alt: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Now {
+    begun: bool, name: str, state: str, agreed_at: Option<str>, logo: Option<str>, icon: Option<str>, guesses: u64
+    parts: Vec<Part>, colours: Vec<Card>, pictures: Vec<Picture>, files: Vec<server.brand_files.Short>
+}
+
+/// What the brand files and the set-up say.
+struct Known {
+    positioning: Vec<core.lines.Line>, audience: Vec<core.lines.Line>, voice: Vec<core.lines.Line>, kit: Vec<core.lines.Line>
+    /// `marketing/start.json`, and what it read about them.
+    start: std.json.Value, facts: std.json.Value
+}
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(now()?))? }
+
+/// What the page says, line by line, each with its field on the card or with its file and name. `.None` until the words
+/// are written: what was read from the site alone is no brand yet. What nobody has said yet is no line.
+pub fn says() -> Option<Vec<core.seen.Fact>> needs { core.World } fails { core.Refusal } {
+    let page = now()?
+    if page.state == "reading" { return .None }
+    let out = [c.fact() for c in page.colours if c.text is .Some(_)]
+    for p in page.parts {
+        for c in p.card { if c.text is .Some(_) { out.push(c.fact()) } }
+        for l in p.lines { out.push(core.seen.Fact { key: "${l.file} ${l.name}", name: l.name.clone(), text: l.text.clone() }) }
+    }
+    .Some(out)
+}
+priv fn Card.fact(c: Card) -> core.seen.Fact { core.seen.Fact { key: c.field.clone(), name: c.name.clone(), text: c.text.clone() ?? "" } }
+
+/// A line of the card by its field, as it stands now: with the text "" while nobody has said it.
+pub fn card_line(field: str) -> Option<core.seen.Fact> needs { core.World } fails { core.Refusal } {
+    let page = now()?
+    for c in page.colours { if c.field == field { return .Some(c.fact()) } }
+    for p in page.parts { for c in p.card { if c.field == field { return .Some(c.fact()) } } }
+    .None
+}
+
+priv fn now() -> Now needs { core.World } fails { core.Refusal } {
+    let root = core.Place.root()
+    let written = core.disk.json_or_null("$root/${core.start.FILE}")
+    let start = if core.shape.number(written, "version") == .Some(1.0) { written } else { std.json.Value.Null }
+    let k = Known {
+        positioning: core.lines.bullets(server.brand_files.words("positioning.md")?), audience: core.lines.bullets(server.brand_files.words("audience.md")?), voice: core.lines.bullets(server.brand_files.words("voice-profile.md")?)
+        kit: core.lines.of(server.brand_files.words("creative-kit.md")?), facts: core.shape.child(core.shape.child(start, "read"), "facts"), start: start.clone()
+    }
+    let (one, line, whom, sounds) = (k.word("name"), k.word("oneLine"), k.word("for"), k.word("sounds"))
+    let name = k.card("name", "Name", one, core.assess.name(root))
+    let shown: Vec<Option<core.lines.Line>> = [one.clone(), line.clone(), whom.clone()]
+    let in_kit: Vec<Option<core.lines.Line>> = [core.kit.colour(k.kit, role) for role in COLOURS]
+    for more in [core.kit.type_of(k.kit, "headings"), core.kit.type_of(k.kit, "body"), core.lines.labelled(k.kit, ["logo"]), core.lines.labelled(k.kit, ["icon"])] { in_kit.push(more.clone()) }
+    let parts: Vec<Part> = [
+        Part { part: "who", card: [name.clone(), k.card("oneLine", "In one line", line, "")], lines: others("positioning.md", shown)? }
+        Part { part: "whom", card: [k.card("for", "Who", whom, "")], lines: others("audience.md", [whom.clone()])? }
+        Part { part: "sound", card: [k.card("sounds", "Tone", sounds, "")], lines: others("voice-profile.md", [sounds.clone()])? }
+        Part { part: "look", card: [look("type.headings", "Type of headings", in_kit[4]), look("type.body", "Type of the text", in_kit[5])], lines: others("creative-kit.md", in_kit)? }
+        Part { part: "others", card: [], lines: others("competitors.md", [])? }
+    ]
+    let colours: Vec<Card> = []
+    for i in 0..COLOURS.len() { colours.push(look("colours.${COLOURS[i]}", capital(COLOURS[i]), in_kit[i])) }
+    let guesses = [c.field.clone() for c in colours if c.guess].len()
+    for p in parts { guesses += [c.field.clone() for c in p.card if c.guess].len() + [l.file.clone() for l in p.lines if l.guess].len() }
+    let is_begun = core.shape.is_object(k.facts)
+    for f in core.brand.files() { is_begun = is_begun || server.brand_files.words(f.name)? != "" }
+    let is_described = server.brand_files.words("positioning.md")? != ""
+    let agreed = k.agreed()
+    let is_theirs = is_described && (core.shape.said(core.shape.child(k.start, "wrote"), "positioning.md")) == ""
+    Now {
+        begun: is_begun
+        name: name.text ?? "", state: if is_theirs || agreed is .Some(_) { "agreed" } else if is_described { "draft" } else { "reading" }
+        agreed_at: agreed, logo: k.picture("logo", in_kit[6]), icon: k.picture("icon", in_kit[7])
+        guesses, parts, colours, pictures: pictures(root), files: server.brand_files.short()?
+    }
+}
+
+/// The line that a word on the card comes from.
+priv fn Known.word(k: Known, field: str) -> Option<core.lines.Line> {
+    match field {
+        "name" => core.lines.labelled(k.positioning, ["name", "product", "product name"])
+        "oneLine" => core.lines.labelled(k.positioning, ["one line", "one-liner", "elevator pitch", "we"])
+        "for" => if core.lines.labelled(k.audience, ["who"]) is .Some(l) { .Some(l) } else { core.lines.labelled(k.positioning, ["for"]) }
+        _ => core.lines.labelled(k.voice, ["tone", "voice", "personality"])
+    }
+}
+
+/// `folder`: the name while nobody has said one.
+priv fn Known.card(k: Known, field: str, name: str, line: Option<core.lines.Line>, folder: str) -> Card {
+    if line is .Some(l) {
+        let (from, guess, why) = source(l.mark)
+        return Card { field: field.clone(), name: name.clone(), text: .Some(l.text.clone()), from, guess, why }
+    }
+    if core.shape.text(core.shape.child(k.start, "yours"), field) is .Some(said) {
+        return Card { field: field.clone(), name: name.clone(), text: .Some(said), from: .Some("you"), guess: false, why: .None }
+    }
+    let read = match field { "name" => core.shape.child(k.facts, "name"), "oneLine" => core.shape.child(k.facts, "description"), _ => std.json.Value.Null }
+    let (found, from) = (core.shape.text(read, "value"), core.shape.text(read, "from"))
+    let why: Option<str> = if folder == "" { .None } else if found is .None { .Some("the folder's name") } else if core.shape.yes(read, "guess") { .Some("from ${from ?? ""}") } else { .None }
+    let is_guess = why is .Some(_)
+    Card { field: field.clone(), name: name.clone(), text: if found is .None && folder != "" { .Some(folder.clone()) } else { found }, from: if is_guess { .None } else { from }, guess: is_guess, why }
+}
+
+priv fn look(field: str, name: str, line: Option<core.lines.Line>) -> Card needs { ground.text.Icu } {
+    let .Some(l) = line else { return Card { field: field.clone(), name: name.clone(), text: .None, from: .None, guess: false, why: .None } }
+    let (from, guess, why) = source(l.mark)
+    let hex = core.kit.hex(l.text)
+    let words = if !field.starts_with("colours.") { l.text.clone() } else if hex.starts_with("#") { ground.text.lower(hex) } else { hex.clone() }
+    Card { field: field.clone(), name: name.clone(), text: .Some(words), from, guess, why }
+}
+
+/// Where it comes from, whether it is a guess, and why.
+priv fn source(mark: core.lines.Mark) -> (Option<str>, bool, Option<str>) {
+    match mark {
+        .Nothing => (.None, false, .None)
+        .From { place } => (.Some(place.clone()), false, .None)
+        .Guess { why } => (.None, true, why.clone())
+    }
+}
+
+/// Every line of the file that is not on the card.
+priv fn others(file: str, shown: Vec<Option<core.lines.Line>>) -> Vec<Other> needs { core.World } fails { core.Refusal } {
+    let content = server.brand_files.words(file)?
+    let rows = [r.clone() for r in content.split("\n")]
+    let out: Vec<Other> = []
+    for l in core.lines.bullets(content) {
+        if shown.any({ s => if s is .Some(one) { one.at == l.at && one.text == l.text } else { false } }) { continue }
+        let (from, guess, why) = source(l.mark)
+        let above = if file == "competitors.md" { under(rows, l.at) } else { "" }
+        let label = if l.label is .Some(own) { own.clone() } else { l.section.clone() }
+        out.push(Other { file: file.clone(), name: if above != "" { above } else { plain(label) }, text: l.text.clone(), from, guess, why })
+    }
+    out
+}
+
+/// "### 2. Buoy", above the line.
+priv fn under(rows: [str], at: u64) -> str {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if rows[i].starts_with("### ") { return ground.text.trim(ground.rx.of(r"^###\s+(?:\d+\.\s*)?|<!--.*?-->", "g").replace_all(rows[i], { _ => "" })) }
+    }
+    ""
+}
+
+priv fn plain(label: str) -> str {
+    for (own, said) in PLAIN { if own == label { return said.clone() } }
+    capital(label)
+}
+priv fn capital(s: str) -> str {
+    let first = ground.text.first_units(s, 1)
+    "${std.text.upper(first)}${s[first.len()..]}"
+}
+
+/// When they said yes to it. "Later" is no answer to it.
+priv fn Known.agreed(k: Known) -> Option<str> {
+    let last: Option<str> = .None
+    for a in core.shape.list(k.start, "answers") {
+        if core.shape.text(a, "id") == .Some("is-this-you") { last = if core.shape.text(a, "choice") == .Some("later") { .None } else { .Some(core.shape.said(a, "at")) } }
+    }
+    last
+}
+
+priv fn Known.picture(k: Known, what: str, line: Option<core.lines.Line>) -> Option<str> {
+    if line is .Some(l) && l.text != "" { .Some(l.text.clone()) } else { core.shape.text(core.shape.child(k.facts, what), "file") }
+}
+
+/// What was drawn from this brand for its first week.
+priv fn pictures(root: str) -> Vec<Picture> needs { std.sys.Fs } {
+    let out: Vec<Picture> = []
+    for post in core.shape.list(core.disk.json_or_null("$root/$WEEK"), "posts") {
+        for f in core.shape.list(post, "files") {
+            if core.shape.text(f, "kind") == .Some("image") { out.push(Picture { file: core.shape.said(f, "path"), alt: core.shape.said(f, "alt") }) }
+        }
+    }
+    out
+}

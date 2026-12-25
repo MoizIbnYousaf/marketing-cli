@@ -1,0 +1,130 @@
+/// The line between the open app and the agents, with real sockets in a folder of its own.
+namespace core.hub
+
+bundle Bench = { Host, ground.hash.CommonCrypto, std.sys.Poll }
+/// A socket's path has room for about 100 letters, and the usual folder of a test takes half of them.
+fn folder() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.r#test.TempDir.keep(std.r#test.TempDir.new_in("/tmp", "mh")?) }
+fn line(h: core.link.Heard) -> str { match h { .Line { text } => text.clone(), .Silent => "silent", .Closed => "closed" } }
+
+test "an agent that listens is known by its open line, and hears when somebody changes the store" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ground.hash.CommonCrypto, ground.text.Icu } {
+        let dir = folder()?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let h = new()
+        h.open(dir, "/harbor")?
+        h.open(dir, "/other")?
+        let agent = core.link.dial(path(dir, "/harbor"))? ?? fail std.sys.io(.NotFound, dir)
+        assert agent.say("{\"op\":\"listen\",\"agent\":\"claude\",\"app\":\"Claude Code\"}")
+        assert h.step().told == [Told.Listening { project: "/harbor" }]
+        assert line(agent.hear(1_000)).contains("\"listening\":[{\"agent\":\"claude\",\"app\":\"Claude Code\"")
+        assert h.listening("/harbor").len() == 1 && h.listening("/other").is_empty()
+        // A command writes to the store and tells it. Of another project nobody here hears.
+        let told: Vec<Told> = []
+        let p = std.sys.Poll.open()?
+        defer std.sys.Poll.close(mut p) ?? ()
+        scope {
+            let there = fork { core.link.tell(path(dir, "/other"), [News { kind: "talk-changed", payload: "{}" }]) }
+            let here = fork { core.link.tell(path(dir, "/harbor"), [News { kind: "talk-changed", payload: "{}" }]) }
+            let watched: Vec<i32> = []
+            for _ in 0..200 {
+                if told.len() >= 2 { break }
+                let now = h.fds()
+                for fd in now { if !watched.contains(fd) { let _reg = (try std.sys.Poll.register(mut p, fd, std.sys.Token { raw: fd.to_u64() }, std.sys.Interest.of(.Readable))).is_ok() } }
+                watched = now
+                let ready: Vec<std.sys.PollEvent> = []
+                let _some = (try std.sys.Poll.wait(mut p, mut ready, .Some(50_000_000))).is_ok()
+                for one in h.step().told { told.push(one.clone()) }
+            }
+            there.join(); here.join()
+        }
+        assert told.len() == 2 && told.contains(Told.Changed { project: "/harbor", events: [News { kind: "talk-changed", payload: "{}" }] })
+        assert line(agent.hear(1_000)) == "{\"news\":true}" && line(agent.hear(1)) == "silent"
+        h.wake("/harbor"); h.wake("/other")
+        assert line(agent.hear(1_000)) == "{\"news\":true}" && line(agent.hear(1)) == "silent"
+        agent.hang_up()
+        assert h.step().told == [Told.Listening { project: "/harbor" }] && h.listening("/harbor").is_empty()
+        h.reap()
+        h.close("/harbor"); h.close("/other"); h.reap()
+        assert core.link.dial(path(dir, "/harbor"))? is .None
+    }
+}
+
+test "one program has the socket, and what a killed one left is no hindrance" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let dir = folder()?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.write_text(path(dir, ""), "left behind")?
+        let h = new()
+        h.open(dir, "")?
+        let second = new()
+        assert (try second.open(dir, "")) is .Err(std.sys.IoError { kind: .Exists, .. })
+        let caller = core.link.dial(path(dir, ""))? ?? fail std.sys.io(.NotFound, dir)
+        assert caller.say("{\"op\":\"open\",\"project\":\"/harbor\"}")
+        assert h.step().told == [Told.Open { project: "/harbor" }]
+        assert line(caller.hear(1_000)).starts_with("{\"ok\":true")
+        // Whatever else is sent does nothing, and says so. There is no word here that says yes for the person.
+        for bad in ["{\"op\":\"approve\",\"id\":1}", "{\"op\":\"listen\",\"agent\":\"cmo\"}", "nonsense", "{\"op\":\"open\"}"] {
+            assert caller.say(bad) && h.step().told.is_empty()
+            assert line(caller.hear(1_000)).starts_with("{\"ok\":false,\"error\":")
+        }
+        caller.hang_up()
+        h.close(""); h.reap()
+        second.open(dir, "")?
+        second.close(""); second.reap()
+    }
+}
+
+test "a folder that others may enter is not used, and a long name gets a short one" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let dir = folder()?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let long = std.path.join(dir, "a".repeat(90))
+        let at = path(long, "/harbor")
+        assert at.len() <= LONGEST && at.starts_with("/tmp/mktg-")
+        let own = std.path.parent(at) ?? ""
+        std.sys.Fs.create_dir_mode(own, 0o755)?
+        defer std.sys.Fs.remove_tree(own) ?? ()
+        let h = new()
+        assert (try h.open(long, "/harbor")) is .Err(std.sys.IoError { kind: .Denied, .. })
+        std.sys.Fs.remove_tree(own)?
+        h.open(long, "/harbor")?
+        assert std.sys.Fs.lstat(own)?.mode & 0o777 == 0o700
+        h.close("/harbor"); h.reap()
+    }
+}
+
+/// Lines that come in pieces, callers that go in the middle and one that never reads: the others notice nothing.
+test "whatever breaks, everybody who still listens is woken" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let dir = folder()?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let h = new()
+        h.open(dir, "/harbor")?
+        let at = path(dir, "/harbor")
+        verify.property(seed: 29, trials: 40) { mut t =>
+            let open: Vec<core.link.Link> = []
+            let fine = true
+            for n in 0..t.pick(24) {
+                match t.pick(5) {
+                    0 | 1 => { if (core.link.dial(at) ?? .None) is .Some(l) { fine = fine && l.say("{\"op\":\"listen\",\"agent\":\"a$n\"}"); open.push(l) } else { fine = false } }
+                    // It goes without a word, with a line cut in the middle, or with all of it unread.
+                    2 => { if (try open.swap_remove(t.pick(open.len() + 1))) is .Ok(l) { l.hang_up() } }
+                    3 => { if (core.link.dial(at) ?? .None) is .Some(l) { let _cut = l.say("{\"op\":"); l.hang_up() } }
+                    _ => { if (core.link.dial(at) ?? .None) is .Some(l) { fine = fine && l.say("{\"op\":\"changed\"}"); let _ = h.step(); l.hang_up() } }
+                }
+                if t.pick(2) == 0 { let _ = h.step(); h.reap() }
+            }
+            let _ = h.step()
+            h.reap()
+            fine = fine && h.listening("/harbor").len() == open.len()
+            // Everything from before is read, and then one more word reaches each of them.
+            for l in mut open { while l.hear(0) is .Line { .. } {} }
+            h.wake("/harbor")
+            for l in mut open { fine = fine && line(l.hear(1_000)) == "{\"news\":true}"; l.hang_up() }
+            let _ = h.step()
+            h.reap()
+            fine && h.listening("/harbor").is_empty() && h.fds().len() == 1
+        }
+        h.close("/harbor"); h.reap()
+    }
+}

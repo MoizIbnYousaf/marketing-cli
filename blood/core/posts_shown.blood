@@ -1,0 +1,69 @@
+/// What the person sees of a post before an agent may pass on their yes to it: all that would leave, so that a change
+/// after the yes is always seen.
+namespace core.posts
+
+/// Which question the yes answers.
+pub enum Question {
+    /// Whether it goes out at its time.
+    Approve
+    /// Whether one version goes out again, now. `looked`: they looked there, and it was not out.
+    Again { platform: str, looked: bool }
+    /// Whether these are not out, so that the post can be left out.
+    NotThere { platforms: Vec<str> }
+    /// Whether this one is out.
+    Found { platform: str, url: Option<str> }
+}
+
+/// The question itself. A post that is not there is asked about all the same, and the answer says that it is not there.
+pub fn question_of(id: i64, q: Question) -> str needs { core.World } fails { core.Refusal } {
+    match q {
+        .Approve => if there(id)? is .Some(p) && p.due_at is .Some(due) { "Shall this go out in public on ${date_text(due)}?" } else { "Shall this go out in public?" }
+        .Again { platform, looked } => "${if looked { "Did you look on ${called(platform)}, and it is not there? " } else { "" }}Shall I send this again now, in public?"
+        .NotThere { platforms } => "Did you look on ${called_all(platforms)}, and it is not there? Shall I leave it out?"
+        .Found { platform, .. } => "Did you look on ${called(platform)}, and is this out?"
+    }
+}
+
+/// One for each version that the question is about.
+pub fn shown_for(id: i64, q: Question) -> Vec<core.yes.Leaving> needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let out: Vec<core.yes.Leaving> = []
+    for v in p.versions {
+        let is_asked = match q {
+            .Approve => !v.has_left()
+            .Again { platform, .. } => v.platform == platform
+            .NotThere { platforms } => platforms.contains(v.platform)
+            .Found { platform, .. } => v.platform == platform
+        }
+        if !is_asked { continue }
+        let when: Option<str> = match q { .Approve => if p.due_at is .Some(due) { .Some(date_text(due)) } else { .None }, .Again { .. } => .Some("now"), _ => .None }
+        let parts = p.parts_of(v, when)?
+        if q is .Again { looked, .. } {
+            if v.delivery.detail is .Some(before) && before != "" { parts.insert("last time", before.clone()) }
+            if looked { parts.insert("you looked", "It is not there, so it cannot go out twice") }
+        }
+        if q is .Found { url: .Some(link), .. } { parts.insert("link", link.clone()) }
+        out.push(.{ what: "${called(v.platform)}, from \"${p.title}\"", parts })
+    }
+    out
+}
+
+priv fn Saved.parts_of(p: Saved, v: SavedVersion, when: Option<str>) -> Map<str, str> needs { core.World } fails { core.Refusal } {
+    let parts: Map<str, str> = Map.new()
+    if when is .Some(at) { parts.insert("when", at.clone()) }
+    if v.goes_out()? is .Some(how) { parts.insert("how", how) }
+    if p.public_title() is .Some(title) && title != "" { parts.insert("title", title) }
+    parts.insert("text", v.text.clone())
+    let files: Vec<str> = []
+    for m in p.media {
+        // By what is in them: a picture that was replaced is another one.
+        let sum = core.attached.sum_of(core.project.resolve(core.Place.root(), m.path)) catch { std.sys.IoError { kind, .. } => fail core.io(m.path, core.disk.why(kind)) }
+        files.push("${m.path} (${sum[0..12]})${if m.alt != "" { ": ${m.alt}" } else { "" }}")
+    }
+    if files.len() > 0 { parts.insert("files", std.text.join(files, ", ")) }
+    let settings: Vec<str> = [n.clone() for n in core.shape.names(v.options) if n != "account"]
+    if settings.len() > 0 { parts.insert("settings", ground.js.compact(core.shape.picked(v.options, settings))) }
+    let here = v.platform == "x" && core.rules.standing("x")?.adapter == .Some("direct")
+    if here && v.would_leave_as(.Some("direct")) != .Some(YOURS) { parts.insert("costs", core.places.X_COSTS.clone()) }
+    parts
+}

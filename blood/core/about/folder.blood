@@ -1,0 +1,343 @@
+/// Reads an app's own folder: what it says it is, and what it looks like. For an app without a site this is all there is,
+/// so it looks in the places web, mobile, desktop and command-line projects keep these things.
+namespace core.about
+
+/// Not theirs, or not about what they make.
+const SKIP: str = "^(?:\\.[^.].*|marketing\\.db.*|node_modules|dist|build|out|target|vendor|coverage|Pods|DerivedData|__pycache__|venv|env|brand|marketing|tests?|__tests__|fixtures|examples?)$$"
+const MOST_FILES: u64 = 5_000
+const MOST_TEXT: u64 = 400_000
+
+struct Folder { at: str, files: Vec<str>, closed: Vec<str>, clean: core.html.Cleaner }
+
+/// Links are left alone: one could lead anywhere on the computer.
+priv fn folder(at: str) -> Folder needs { std.sys.Fs } {
+    let f = Folder { at: at.clone(), files: [], closed: [], clean: core.html.cleaner() }
+    let skip = ground.rx.of(SKIP, "i")
+    let queue: Vec<(str, u64)> = [("", 0)]
+    let next: u64 = 0
+    while next < queue.len() && f.files.len() < MOST_FILES {
+        let (dir, deep) = queue[next].clone()
+        next += 1
+        let there = std.sys.Fs.list(if dir == "" { "$at" } else { "$at/$dir" }) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { .. } => { f.closed.push(if dir == "" { "." } else { dir }); continue }
+        }
+        there.sort_by({ a, b => std.Ord.cmp(a.name, b.name) })
+        for e in there {
+            if skip.test(e.name) { continue }
+            let path = if dir == "" { e.name.clone() } else { "$dir/${e.name}" }
+            if e.kind == .Dir { if deep < 7 { queue.push((path, deep + 1)) } } else if e.kind == .File { f.files.push(path) }
+        }
+    }
+    f
+}
+priv fn Folder.has(f: Folder, file: str) -> bool { f.files.contains(file) }
+/// A file that cannot be read says nothing about the app, and there are others.
+priv fn Folder.text(f: Folder, file: str) -> str needs { std.sys.Fs } {
+    if file == "" || !f.has(file) { return "" }
+    let path = "${f.at}/$file"
+    if (core.disk.size(path) ?? MOST_TEXT + 1) <= MOST_TEXT { core.disk.text_or_none(path) ?? "" } else { "" }
+}
+priv fn Folder.json(f: Folder, file: str) -> std.json.Value needs { std.sys.Fs } { ground.js.or_null(f.text(file)) }
+/// Those that match, the ones on top first.
+priv fn Folder.matching(f: Folder, shape: str, flags: str) -> Vec<str> { let p = ground.rx.of(shape, flags); [x.clone() for x in f.files if p.test(x)] }
+priv fn Folder.near(f: Folder, shape: str, flags: str) -> str { let all = f.matching(shape, flags); all.sort_by({ a, b => std.Ord.cmp(deep(a), deep(b)) }); all.get_cloned(0) ?? "" }
+priv fn deep(file: str) -> u64 { file.split("/").len() }
+priv fn base(file: str) -> str { std.path.file_name(file) ?? file }
+priv fn Folder.said(f: Folder, v: std.json.Value, name: str) -> str { f.clean.line(core.shape.said(v, name), 300) }
+/// What a pattern finds first, in the first of its groups that says something.
+priv fn Folder.found(f: Folder, text: str, shape: str) -> str {
+    let m = ground.rx.of(shape, "m").first(text, 0) ?? return ""
+    for i in 1..4 { if m.at(i) is .Some(_) { let one = f.clean.line(m.text(text, i), 300); if one != "" { return one } } }
+    ""
+}
+/// `key = "value"` in a TOML file, and `key: value` in a YAML one. Enough for a name and a line about it.
+priv fn Folder.setting(f: Folder, text: str, key: str) -> str { f.found(text, "^\\s*$key\\s*[=:]\\s*(?:\"([^\"\\n]+)\"|'([^'\\n]+)'|([^\"'\\n#]+))") }
+
+/// "@acme/tide-pool" is how a package is called. People call it Tide Pool.
+priv fn spoken(name: str) -> str {
+    let bare = if name.starts_with("@") && ground.text.place(name, "/") is .Some(at) { name[at + 1..name.len()].clone() } else { name.clone() }
+    std.text.join([big(w) for w in ground.rx.of(r"[-_.\s]+", "").split(bare) if w != ""], " ")
+}
+
+struct About { title: str, about: str, headings: Vec<str>, words: str }
+/// What a README says, without its signs.
+struct Markdown { picture: ground.rx.Pattern, link: ground.rx.Pattern, signs: ground.rx.Pattern, clean: core.html.Cleaner }
+/// What no ")" ends is left as it stands, and looked at once.
+priv fn Markdown.line(m: Markdown, text: str) -> str {
+    let bare = m.picture.replace_all(text, { f => if f.text(text, 1) == "" { f.text(text, 0) } else { " " } })
+    let said = m.link.replace_all(bare, { f => if f.text(bare, 2) == "" { f.text(bare, 0) } else { f.text(bare, 1) } })
+    m.clean.line(m.signs.replace_all(said, { _ => "" }), 300)
+}
+/// "## Install ##" says "Install".
+priv fn heading_in(line: str, deepest: u64) -> str {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == '#' { n += 1 }
+    if n == 0 || n > deepest || n == line.len() || !(line.byte(n) == ' ' || line.byte(n) == '\t') { return "" }
+    let end = line.len()
+    while end > n && (line.byte(end - 1) == '#' || line.byte(end - 1) == ' ' || line.byte(end - 1) == '\t') { end -= 1 }
+    ground.text.trim(line[n..end])
+}
+priv fn readme(text: str, clean: core.html.Cleaner) -> About needs { ground.cmem.CMemory, ground.text.Icu } {
+    let m = Markdown { picture: ground.rx.of(r"!\[[^\[\]]*\]\([^)]*(\)|$)", "g"), link: ground.rx.of(r"\[([^\[\]]+)\]\([^)]*(\)|$)", "g"), signs: ground.rx.of("[*_`~]+", "g"), clean: clean.clone() }
+    let body = without_blocks(core.html.without(text, ["!--"]).replace("\r\n", "\n"))
+    let lines = body.split("\n")
+    let big_one = ""
+    for t in core.html.tags(body, ["h1"]) { big_one = t.inside(body); break }
+    if big_one == "" { for l in lines { big_one = heading_in(l, 1); if big_one != "" { break } } }
+    let alt = ""
+    for t in core.html.tags(big_one, ["img"]) { alt = t.said("alt"); break }
+    if alt == "" && ground.rx.of(r"!\[([^\[\]]+)\]", "").first(big_one, 0) is .Some(f) { alt = f.text(big_one, 1) }
+    let no_text = ground.rx.of(r"^(?:[#|>=-]|\d+\.|!\[|\[!\[|<(?:h\d|img|div|picture|a|p align))", "i")
+    let about = ""
+    for raw in ground.rx.of(r"\n\s*\n", "").split(body) {
+        let p = ground.text.trim(raw)
+        if p == "" || no_text.test(p) { continue }
+        let one = m.line(p)
+        if core.html.words_in(one) >= 5 { about = one; break }
+    }
+    let starts = ground.rx.of(r"^[#>\s*-]+", "")
+    let said = [m.line(starts.replace_all(l, { _ => "" })) for l in lines]
+    let title = m.line(big_one)
+    .{
+        title: if title == "" { clean.line(alt, 80) } else { title }, about
+        headings: [m.line(heading_in(l, 3)) for l in lines if m.line(heading_in(l, 3)) != ""]
+        words: std.text.join([l.clone() for l in said if ground.text.units(l) > 1], "\n")
+    }
+}
+/// The code between two ``` is no text.
+priv fn without_blocks(text: str) -> str {
+    let parts = text.split("```")
+    let out = ""
+    for i in 0..parts.len() { if i % 2 == 0 { out.push(parts[i]); out.push(" ") } else if i + 1 == parts.len() { out.push("```${parts[i]}") } }
+    out
+}
+
+/// Xcode keeps a colour as parts; "0x1A", "26" and "0.102" are the same red.
+priv fn colour_set(v: std.json.Value) -> Option<str> {
+    for c in core.shape.list(v, "colors") {
+        if core.shape.list(c, "appearances").len() > 0 { continue }
+        let parts = core.shape.child(core.shape.child(c, "color"), "components")
+        let (r, g, b) = (part_of(core.shape.said(parts, "red")) ?? return .None, part_of(core.shape.said(parts, "green")) ?? return .None, part_of(core.shape.said(parts, "blue")) ?? return .None)
+        return core.colour.read("rgb($r $g $b)")
+    }
+    .None
+}
+priv fn part_of(raw: str) -> Option<u64> {
+    if raw.starts_with("0x") { return .Some(std.num.parse_u64_radix(raw[2..raw.len()], 16) ?? return .None) }
+    if raw.contains(".") { if ground.text.number(raw) is .Some(n) { .Some(std.f64.round(n * 255.0).to_u64()) } else { .None } } else { ground.text.count(raw) }
+}
+
+/// The biggest square icon, a drawing before a picture.
+priv fn icon_score(file: str) -> i64 {
+    let name = std.text.ascii_lower_str(base(file))
+    if !ground.rx.of(r"\.(?:svg|png|webp|ico|jpe?g)$", "").test(name) { return 0 }
+    if !ground.rx.of(r"^(?:app[-_]?)?icon[-_@.\dx]*\.|^favicon|^apple-touch-icon|^android-chrome|^logo[-_]?(?:mark|icon|square)|^mark\.", "").test(name) && !ground.rx.of(r"AppIcon\.appiconset\/|mipmap-xxxhdpi\/ic_launcher\.(?:png|webp)$", "").test(file) { return 0 }
+    let size = number(name, r"(\d{2,4})") ?? 0
+    (if name.ends_with(".svg") { 900i64 } else if name.ends_with(".ico") { 20 } else { 300 }) + (std.num.min(size, 1_024) / 4).to_i64() - 5 * deep(file).to_i64()
+}
+priv fn logo_score(file: str) -> i64 {
+    let name = std.text.ascii_lower_str(base(file))
+    if !ground.rx.of(r"\.(?:svg|png|webp)$", "").test(name) || !(name.contains("logo") || name.contains("wordmark")) || name.contains("icon") { return 0 }
+    // A logo made for dark ground cannot be read on a light one.
+    (if name.ends_with(".svg") { 500i64 } else { 200 }) - 5 * deep(file).to_i64() - (if ground.rx.of("white|dark|inverse|light-on|mono", "").test(name) { 150 } else { 0 }) - (if ground.rx.of("partner|customer|client", "").test(file) { 400 } else { 0 })
+}
+priv fn Folder.best(f: Folder, score: |str| -> i64) -> Vec<str> {
+    let all: Vec<(str, i64)> = []
+    for file in f.files { let s = score(file); if s > 0 { all.push((file.clone(), s)) } }
+    all.sort_by({ a, b => std.Ord.cmp(b.1, a.1) })
+    [one.0.clone() for one in first(all, 3)]
+}
+priv fn Folder.keep(f: Folder, k: Keep, file: str, name: str) -> Option<Picture> needs { std.sys.Fs } {
+    let path = "${f.at}/$file"
+    if (core.disk.size(path) ?? return .None) > 4_194_304 { return .None }
+    let bytes = core.disk.bytes_or_none(path) ?? return .None
+    let kind = core.kinds.of(bytes) ?? return .None
+    if core.kinds.is_letters(kind) || (kind == "svg" && !core.kinds.is_plain_svg(std.text.from_utf8_lossy(bytes))) { return .None }
+    let to = "$BRAND_FOLDER/$name.$kind"
+    if k.put(to, bytes) { .Some(.{ file: to, bytes }) } else { .None }
+}
+
+/// Colours and typefaces that stand in code: a Tailwind theme, colour files, an app's colour sets.
+struct InCode { hints: Vec<core.styles.Hint>, letters: Type }
+priv fn InCode.hint(mut c: InCode, value: str, from: str, score: f64) { if core.colour.read(value) is .Some(_) { c.hints.push(.{ value: value.clone(), from: from.clone(), score }) } }
+const COLOUR_FILES: str = "(?:tailwind\\.config\\.[cm]?[jt]s|theme\\.[jt]sx?|colou?rs?\\.[jt]sx?|tokens\\.(?:json|[jt]s)|Theme\\.swift|Colou?rs?\\.(?:swift|kt|dart)|theme\\.dart|colors\\.xml)$$"
+const NAMED_COLOUR: str = "[\"']?([\\w-]*(?:primary|brand|accent|main|seed)[\\w-]*)[\"']?\\s*(?:[:=>(]|\\bname=\"[^\"]*\">)\\s*[^#\\n]{0,40}?(#[\\da-f]{6}\\b|0xFF[\\da-f]{6}\\b)"
+priv fn Folder.in_code(f: Folder) -> InCode needs { std.sys.Fs } {
+    let c = InCode { hints: [], letters: .{} }
+    let (families, one_family, named) = (ground.rx.of("fontFamily[\"']?\\s*:\\s*\\{([\\s\\S]*?)\\}", ""), ground.rx.of("[\"']?(?<![\\w-])([\\w-]+)[\"']?\\s*:\\s*\\[?\\s*([\"'][^\"'\\n]+[\"'])", "g"), ground.rx.of(NAMED_COLOUR, "gi"))
+    for file in first(f.matching(COLOUR_FILES, "i"), 8) {
+        let text = f.text(file)
+        // Tailwind: fontFamily: { heading: ["Young Serif", "serif"] }
+        if families.first(text, 0) is .Some(m) {
+            let inside = m.text(text, 1)
+            for one in one_family.all(inside) {
+                let what = one.text(inside, 1)
+                let small = std.text.ascii_lower_str(what)
+                if small.contains("mono") || small.contains("code") { continue }
+                let family: Option<Found> = if core.styles.family(one.text(inside, 2)) is .Some(value) { .Some(.{ value, from: "$file, $what" }) } else { .None }
+                if ["head", "title", "display", "serif"].any({ w => small.contains(w) }) { c.letters.headings = either(c.letters.headings, family) } else { c.letters.body = either(c.letters.body, family) }
+            }
+        }
+        for m in named.all(text) {
+            let (what, value) = (m.text(text, 1), m.text(text, 2))
+            c.hint(if value.starts_with("#") { value } else { "#${value[4..value.len()]}" }, "$file, $what", if std.text.ascii_lower_str(what).contains("accent") { 3.0 } else { 5.0 })
+        }
+    }
+    for file in first(f.matching(r"\.colorset\/Contents\.json$", ""), 12) {
+        let small = std.text.ascii_lower_str(file)
+        let parts = file.split("/")
+        if colour_set(f.json(file)) is .Some(value) { c.hint(value, parts[parts.len() - 2], if ["accent", "brand", "primary"].any({ w => small.contains(w) }) { 5.0 } else { 1.0 }) }
+    }
+    c
+}
+
+/// The type files that lie in the folder for these families.
+priv fn Folder.type_files(f: Folder, root: str, letters: Type) -> Vec<Font> {
+    let out: Vec<Font> = []
+    let (no_word, whole, bold, usual) = (ground.rx.of(r"\W", "g"), ground.rx.of(r"variable|\[wght|vf\b", "i"), ground.rx.of("bold", "i"), ground.rx.of("regular|book|[-_]400", "i"))
+    let files = [x.clone() for x in f.matching(r"\.(?:woff2|woff|ttf|otf)$", "i") if !["italic", "oblique"].any({ w => std.text.ascii_lower_str(x).contains(w) })]
+    for family in [said(letters.headings), said(letters.body)] {
+        if family == "" || out.view_of().any({ o => o.family == family }) { continue }
+        let flat = std.text.ascii_lower_str(no_word.replace_all(family, { _ => "" }))
+        let own = [x.clone() for x in files if std.text.ascii_lower_str(no_word.replace_all(base(x), { _ => "" })).starts_with(flat)]
+        let picked: Vec<str> = []
+        for shape in [whole.clone(), bold.clone()] { if picked.len() > 0 { break }; for x in own { if shape.test(x) { picked.push(x.clone()); break } } }
+        let plain_one = own.get_cloned(0)
+        for x in own { if usual.test(x) { plain_one = .Some(x.clone()); break } }
+        if plain_one is .Some(x) && !picked.contains(x) { picked.push(x) }
+        for file in picked {
+            let weight = if whole.test(file) { "100 900" } else if ground.rx.of("semi-?bold", "i").test(file) { "600" } else if bold.test(file) { "700" } else { "400" }
+            out.push(.{ file: std.path.relative(root, "${f.at}/$file"), from: file.clone(), family: family.clone(), weight })
+        }
+    }
+    first(out, 4)
+}
+
+/// `description: "…"` in the metadata of a Next.js page.
+priv fn Folder.metadata(f: Folder, layout: str, key: str) -> str {
+    let at = ground.text.place(layout, "metadata") ?? return ""
+    let rest = layout[at..layout.len()].clone()
+    f.found(rest, "$key:\\s*(?:\\{[^{}]*?default:\\s*)?(?:\"([^\"\\n]+)\"|'([^'\\n]+)'|`([^`\\n]+)`)")
+}
+
+/// `.Err` has the reason, and the folders that this computer does not let us open: "." is the whole one.
+pub struct Closed { pub why: str, pub folders: Vec<str> }
+pub fn read_folder(k: Keep, named: str) -> Reading needs { ground.cmem.CMemory, ground.text.Icu, std.sys.Fs } fails { Closed } {
+    let f = folder(core.project.resolve(k.root, named))
+    if f.files.len() == 0 { fail Closed { why: if f.closed.len() > 0 { "the folder could not be opened" } else { "the folder is empty" }, folders: f.closed } }
+    let pkg = f.json("package.json")
+    let toml_file = if f.has("pyproject.toml") { "pyproject.toml" } else { "Cargo.toml" }
+    let (toml, pubspec) = (f.text(toml_file), f.text("pubspec.yaml"))
+    let expo = f.json("app.json")
+    let app = if core.shape.is_object(core.shape.child(expo, "expo")) { core.shape.child(expo, "expo") } else { expo }
+    let readme_file = f.near(r"^readme(?:\.md|\.markdown|\.txt)?$", "i")
+    let readme_text = f.text(readme_file)
+    let about = readme(readme_text, f.clean)
+    let page_file = f.near(r"^(?:public\/|src\/|site\/|www\/|docs\/|web\/)?index\.html$", "i")
+    let page = f.text(page_file)
+    let layout_file = f.near(r"^(?:(?:apps|packages)\/[^\/]+\/)?(?:src\/)?app\/layout\.[jt]sx$", "")
+    let layout = f.text(layout_file)
+    let manifest_file = f.near(r"(?:^|\/)(?:manifest\.(?:json|webmanifest)|site\.webmanifest)$", "")
+    let manifest = f.json(manifest_file)
+    let plist_file = f.near(r"(?:^|\/)Info\.plist$", "")
+    let android_file = f.near(r"res\/values\/strings\.xml$", "")
+    let missed: Vec<str> = []
+
+    let of_page = core.html.tags(page, ["html", "body", "meta", "style"])
+    let (page_says, page_colour) = ("", "")
+    for t in of_page {
+        if t.name != "meta" { continue }
+        if page_says == "" && (std.text.ascii_lower_str(t.said("name")) == "description" || t.said("property") == "og:description") { page_says = core.html.plain(t.said("content"), 300) }
+        if page_colour == "" && t.said("name") == "theme-color" { page_colour = t.said("content") }
+    }
+    let shown_name = f.found(f.text(plist_file), r"<key>CFBundleDisplayName<\/key>\s*<string>([^<]*)<\/string>")
+    let title = if about.title != "" && ground.text.units(about.title) <= 32 { ground.rx.of("\\s+[|\u{2013}\u{2014}:-]\\s+|:\\s+", "").split(about.title)[0].clone() } else { "" }
+    let of_app = f.said(app, "name")
+    let short_name = f.said(manifest, "short_name")
+    let product = f.said(pkg, "productName")
+    let name = first_of([
+        found(if product == "" { f.said(pkg, "displayName") } else { product }, "package.json, productName"), found(of_app, "app.json")
+        found(if shown_name.starts_with("$$(") { "" } else { shown_name }, plist_file), found(f.found(f.text(android_file), "<string name=\"app_name\">([^<]+)<"), android_file)
+        found(if short_name == "" { f.said(manifest, "name") } else { short_name }, manifest_file), found(title, "the title of $readme_file")
+    ])
+    if name is .None {
+        let (called, from) = (f.said(pkg, "name"), if f.said(pkg, "name") != "" { "the package name" } else if toml != "" || pubspec != "" { "the project file" } else { "the folder's name" })
+        if called == "" { called = f.setting(toml, "name") }
+        if called == "" { called = f.setting(pubspec, "name") }
+        name = .Some(guessed(spoken(if called == "" { base(f.at) } else { called }), from))
+    }
+    let description = first_of([
+        found(page_says, page_file), found(f.metadata(layout, "description"), layout_file), found(f.said(pkg, "description"), "package.json, description"), found(f.said(app, "description"), "app.json")
+        found(f.setting(toml, "description"), toml_file), found(f.setting(pubspec, "description"), "pubspec.yaml"), found(about.about, "the first paragraph of $readme_file")
+    ])
+    if description is .None && readme_file == "" && page == "" { missed.push("nothing in the folder says what the app does") }
+
+    let sheets = [core.styles.Sheet { css: t.inside(page), from: page_file.clone() } for t in of_page if t.name == "style"]
+    for file in f.style_files() { let css = f.text(file); if css != "" { sheets.push(.{ css: ground.rx.of(r"^\s*\$([\w-]+):\s*([^;]{1,1000});", "gm").replace_all(css, { m => ":root{--${m.text(css, 1)}:${m.text(css, 2)}}" }), from: file.clone() }) } }
+    let code = f.in_code()
+    code.hint(f.said(manifest, "theme_color"), "theme_color in $manifest_file", 3.0)
+    code.hint(f.said(app, "primaryColor"), "primaryColor in app.json", 4.0)
+    code.hint(page_colour, "theme-color in $page_file", 4.0)
+
+    let (icon, logo): (Option<Kept>, Option<Kept>) = (.None, .None)
+    for file in f.best({ x => icon_score(x) }) {
+        let got = f.keep(k, file, "icon") ?? continue
+        if got.file.ends_with(".svg") { for value in core.kinds.paints(std.text.from_utf8_lossy(got.bytes)) { if core.colour.read(value) is .Some(c) && core.colour.strength(c) > 0.14 { code.hint(value, "the icon, $file", 2.0) } } }
+        else if core.kinds.colour_of_png(got.bytes) is .Some(value) { code.hint(value, "the icon, $file", 2.5) }
+        icon = .Some(.{ file: got.file, from: file.clone() })
+        break
+    }
+    for file in f.best({ x => logo_score(x) }) { if f.keep(k, file, "logo") is .Some(got) { logo = .Some(.{ file: got.file, from: file.clone() }); break } }
+    if icon is .None && logo is .None { missed.push("no icon or logo was found in the folder") }
+
+    let tops = if page != "" { [t.clone() for t in of_page if t.name is "html" | "body"] } else { core.html.tags(layout, ["html", "body"]) }
+    let looks = core.styles.looks(sheets, .{ root: listed(tops) }, code.hints)
+    let imported = imported_letters(layout)
+    let letters = Type {
+        headings: first_of([looks.letters.headings.clone(), code.letters.headings.clone(), code.letters.body.clone(), found(imported.get_cloned(0) ?? "", layout_file)])
+        body: first_of([looks.letters.body.clone(), code.letters.body.clone(), found(if imported.len() > 0 { imported[imported.len() - 1].clone() } else { "" }, layout_file)])
+    }
+
+    let page_words = if page == "" { "" } else { core.html.words(page, 4_000) }
+    let source = std.text.join([p.clone() for p in [ground.text.first_units(about.words, 9_000), page_words] if p != ""], "\n\n")
+    let address = ground.rx.of("https?:\\/\\/[^\\s)\"'<>\\]]+", "g")
+    let links = [m.text(readme_text, 0) for m in address.all(readme_text)]
+    for m in address.all(page) { links.push(m.text(page, 0)) }
+    let whence = if readme_file != "" { readme_file.clone() } else { "the folder" }
+    let home = ""
+    for said in [f.said(pkg, "homepage"), f.setting(toml, "homepage"), f.said(app, "homepage"), f.setting(pubspec, "homepage")] { if home == "" { home = said.clone() } }
+    let site: Option<Found> = if ground.rx.of(r"^https?:\/\/(?!(?:www\.)?(?:github|gitlab|npmjs|bitbucket)\.)", "").test(home) { found(home, "homepage in the project file") } else { .None }
+    let page_title = core.html.title(page)
+    let headline = first_of([
+        if name is .Some(n) && n.value == page_title { .None } else { found(page_title, "the title of $page_file") }
+        if ground.text.units(about.about) <= 90 { found(about.about, "the first paragraph of $readme_file") } else { .None }
+    ])
+    .{
+        words: source, missed, site: site.clone(), closed: f.closed
+        facts: .{
+            name, description, headline, headings: [.{ value: h.clone(), from: readme_file.clone() } for h in first(about.headings, 12)]
+            colours: looks.colours, more_colours: looks.more, font_files: f.type_files(k.root, letters), letters, icon, logo
+            pictures: [.{ value: std.path.relative(k.root, "${f.at}/$x"), from: x.clone() } for x in first(f.matching(r"(?:screenshot|screen|hero|preview|demo|product|cover|og[-_]?image)[^\/]*\.(?:png|jpe?g|webp)$", "i"), 8)]
+            prices: prices_in(source, if readme_file == "" && page_file != "" { page_file } else { whence }), profiles: profiles_in(links, whence), address: site
+        }
+    }
+}
+priv fn first_of(all: [Option<Found>]) -> Option<Found> { for one in all { if one is .Some(_) { return one.clone() } }; .None }
+/// next/font names the family in code: `Fraunces({ subsets: ["latin"] })`.
+priv fn imported_letters(layout: str) -> Vec<str> {
+    let m = ground.rx.of("import\\s*\\{([^{}]+)\\}\\s*from\\s*[\"']next\\/font\\/google[\"']", "").first(layout, 0) ?? return []
+    let out: Vec<str> = []
+    for one in m.text(layout, 1).split(",") {
+        let name = ground.text.trim(ground.rx.of(r"\s+as\s+", "").split(ground.text.trim(one))[0]).replace("_", " ")
+        if name != "" && !std.text.ascii_lower_str(name).contains("mono") { out.push(name) }
+    }
+    out
+}
+/// The sheets that say most about its look first, and those on top first.
+priv fn Folder.style_files(f: Folder) -> Vec<str> {
+    let telling = ground.rx.of(r"global|theme|token|variable|main|style|app\.", "i")
+    let all = [(x.clone(), if telling.test(x) { deep(x) } else { deep(x) + 1_000 }) for x in f.matching(r"\.(?:css|scss|less|styl)$", "i") if !x.contains(".min.")]
+    all.sort_by({ a, b => std.Ord.cmp(a.1, b.1) })
+    [one.0.clone() for one in first(all, 14)]
+}

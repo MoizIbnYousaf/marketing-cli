@@ -2,10 +2,10 @@
 """Build a single importable GTM container from a detection recipe plus a
 send template, with the user's own IDs injected.
 
-Part of the conversion-tracking skill in Marketing Skills.
+Part of the conversion-tracking skill.
 
 Examples:
-  python3 scripts/build_recipe.py --tool gravity-forms --send google-ads \
+  python3 scripts/build_recipe.py --tool calendly --send google-ads \
       --conversion-id 123456789 --conversion-label AbCdEfGhIj -o import-me.json
 
   python3 scripts/build_recipe.py --tool typeform --send ga4 \

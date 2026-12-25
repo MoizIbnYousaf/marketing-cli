@@ -1,0 +1,185 @@
+/// The pages that were made, in the window: which one stands on the screen, which one comes, and when one takes the
+/// place of the other. A newer version is loaded behind the one that is seen, told where that one stands, and comes up
+/// once it stands there too: no white, no jump. A page that somebody is about to open is loaded before they do.
+///
+/// Here is only what is so. `made.m` has the web views, one for each place, and `Studio.run_pages` brings the two together.
+namespace studio
+
+pub const WEB_VIEWS: u64 = 3
+/// In thousandths of a second. A page that has not said it is ready by then is shown as it is.
+pub const PAGE_LATE: u64 = 3_000
+/// For a page to scroll where it is told, and be drawn there.
+pub const PAGE_SETTLES: u64 = 200
+/// So long after a press a page stays under the hand: they may be marking words.
+pub const PAGE_GRACE: u64 = 1_000
+/// A page that nobody looks at stops moving, and later its process ends.
+pub const PAGE_RESTS: u64 = 2_000
+pub const PAGE_COLD: u64 = 180_000
+
+@derive(Copy, Eq, std.Show)
+pub enum Stand {
+    Empty
+    Getting
+    /// It can be spoken to.
+    Ready
+    /// It was told where to stand, and is on its way there.
+    Greeted
+    /// It never said that it is ready. It can be seen, and not be pointed at.
+    Silent
+    /// The page tried to navigate away and was stopped.
+    Tried
+    /// There is nothing at its address, or its process ended.
+    Gone
+    Ended
+}
+
+/// Where a place lies: nowhere, under what the window draws, on the page, or beside the one that is.
+@derive(Copy, Eq, std.Show)
+pub enum Seat { Away, Under, Main, Aside }
+
+/// `of`: which of the things that were made. `load`: the number of this loading, so nobody mistakes what an older one says.
+pub struct PagePlace { of: str = "", path: str = "", load: u32 = 0, stand: Stand = .Empty, seat: Seat = .Away, since: u64 = 0, used: u64 = 0 }
+
+/// What the open page of Studio wants to have in the window. Empty: nothing.
+@derive(Eq)
+pub struct Wants { of: str = "", main: str = "", aside: str = "", early: str = "", early_of: str = "" }
+
+@derive(Eq, std.Show)
+pub enum PageAct {
+    Load { place: u64, load: u32, path: str }
+    /// Tell it what a press means, and where to stand.
+    Greet { place: u64 }
+    /// Its process ends.
+    Drop { place: u64 }
+}
+
+pub struct Pages {
+    all: Vec<PagePlace> = [PagePlace {}, PagePlace {}, PagePlace {}]
+    /// What the page on the screen said, for the rest of the window.
+    out: Vec<PageSays> = []
+    /// What the one that comes has said of itself since it was greeted.
+    held: Vec<PageSays> = []
+    last: u32 = 0
+    /// When a hand was last on it.
+    hand: Option<u64> = .None
+}
+
+pub fn Pages.at(p: Pages, path: str) -> Option<u64> { if path.is_empty() { .None } else { p.all.find_index({ one => one.path == path }) } }
+pub fn Pages.front(p: Pages) -> Option<u64> { p.all.find_index({ one => one.seat == .Main }) }
+/// How the page of this address stands.
+pub fn Pages.stands(p: Pages, path: str) -> Stand { if p.at(path) is .Some(i) { p.all[i].stand } else { .Empty } }
+
+/// Loads it once more.
+pub fn Pages.again(mut p: Pages, path: str) { if p.at(path) is .Some(i) { p.all[i] = PagePlace {} } }
+
+/// What a loading said. Only the page on the screen is heard: nobody can have pressed anything in one they do not see.
+pub fn Pages.hears(mut p: Pages, load: u32, says: PageSays, now: u64) -> Option<PageAct> {
+    let .Some(i) = p.all.find_index({ one => one.load == load && one.stand != .Empty }) else { return .None }
+    let is_seen = p.all[i].seat == .Main
+    match says {
+        .Ready => {
+            // It is on its way already, and is not told twice.
+            if p.all[i].stand == .Greeted { return .None }
+            p.all[i].stand = .Ready
+            // It was on the screen already, and could not hear until now.
+            if is_seen || p.all[i].seat == .Aside { return .Some(.Greet { place: i }) }
+        }
+        .Tried => p.all[i].stand = .Tried
+        .Gone => p.all[i].stand = .Gone
+        .Ended => p.all[i].stand = .Ended
+        .Hand => if is_seen { p.hand = .Some(now) }
+        .Moved { .. } | .Marked { .. } => if is_seen { p.out.push(says.clone()) } else if p.all[i].stand == .Greeted { p.held.push(says.clone()) }
+        _ => if is_seen { p.out.push(says.clone()) }
+    }
+    .None
+}
+
+/// Brings what is there closer to what is wanted, as far as it goes now.
+pub fn Pages.step(mut p: Pages, w: Wants, now: u64) -> Vec<PageAct> {
+    let acts: Vec<PageAct> = []
+    for i in 0..WEB_VIEWS {
+        let one = p.all[i].clone()
+        // Something else is open, so this is not on the screen for another moment.
+        if (one.seat == .Main && (w.main.is_empty() || one.of != w.of)) || (one.seat == .Aside && one.path != w.aside) { p.all[i].seat = .Under; p.all[i].used = now }
+        if one.stand == .Greeted && one.path != w.main { p.all[i].stand = .Ready }
+    }
+    p.get(w, w.of, w.main, now, mut acts)
+    p.get(w, w.of, w.aside, now, mut acts)
+    p.get(w, w.early_of, w.early, now, mut acts)
+    p.bring_up(w, now, mut acts)
+    if p.at(w.aside) is .Some(i) && w.aside != w.main && p.all[i].seat != .Aside && p.can_be_seen(i, now) {
+        if p.all[i].stand == .Ready { acts.push(.Greet { place: i }) }
+        p.all[i].seat = .Aside
+    }
+    for i in 0..WEB_VIEWS {
+        let one = p.all[i].clone()
+        if one.stand == .Empty { continue }
+        if one.seat is .Main | .Aside || one.path == w.main || one.path == w.aside || one.path == w.early { p.all[i].used = now; continue }
+        if now >= one.used + PAGE_COLD { p.all[i] = PagePlace {}; acts.push(.Drop { place: i }) } else if now >= one.used + PAGE_RESTS { p.all[i].seat = .Away }
+    }
+    acts
+}
+
+/// Loads a page into a place that nobody needs.
+priv fn Pages.get(mut p: Pages, w: Wants, of: str, path: str, now: u64, mut acts: Vec<PageAct>) {
+    if path.is_empty() { return }
+    if p.at(path) is .Some(i) { if path != w.early { p.all[i].of = of.clone() }; if p.all[i].seat == .Away { p.all[i].seat = .Under }; return }
+    let to: Option<u64> = .None
+    for i in 0..WEB_VIEWS {
+        let one = p.all[i]
+        if one.seat is .Main | .Aside || (!one.path.is_empty() && (one.path == w.main || one.path == w.aside)) { continue }
+        if to is .Some(best) { if p.all[best].stand == .Empty || (one.stand != .Empty && p.all[best].used <= one.used) { continue } }
+        to = .Some(i)
+    }
+    let .Some(i) = to else { return }
+    p.last += 1
+    p.all[i] = PagePlace { of: of.clone(), path: path.clone(), load: p.last, stand: .Getting, seat: .Under, since: now, used: now }
+    acts.push(.Load { place: i, load: p.last, path: path.clone() })
+}
+
+/// It said that it is ready, or it had its time.
+priv fn Pages.can_be_seen(mut p: Pages, i: u64, now: u64) -> bool {
+    if p.all[i].stand == .Getting && now >= p.all[i].since + PAGE_LATE { p.all[i].stand = .Silent }
+    p.all[i].stand is .Ready | .Greeted | .Silent
+}
+
+/// The page that is wanted takes the place of the one on the screen.
+priv fn Pages.bring_up(mut p: Pages, w: Wants, now: u64, mut acts: Vec<PageAct>) {
+    let .Some(i) = p.at(w.main) else { return }
+    if p.all[i].seat == .Main || !p.can_be_seen(i, now) { return }
+    let before = p.front()
+    if before is .Some(_) {
+        if p.hand is .Some(at) && now < at + PAGE_GRACE { return }
+        if p.all[i].stand == .Ready {
+            p.all[i].stand = .Greeted
+            p.all[i].since = now
+            p.held.clear()
+            acts.push(.Greet { place: i })
+            return
+        }
+        if p.all[i].stand == .Greeted && now < p.all[i].since + PAGE_SETTLES { return }
+        for said in p.held { p.out.push(said.clone()) }
+    } else if p.all[i].stand == .Ready { acts.push(.Greet { place: i }) }
+    p.held.clear()
+    if before is .Some(b) { p.all[b].seat = .Under; p.all[b].used = now }
+    p.all[i].seat = .Main
+    p.hand = .None
+    if p.all[i].stand == .Greeted { p.all[i].stand = .Ready }
+}
+
+/// After how long something is due that no page says by itself.
+pub fn Pages.due(p: Pages, w: Wants, now: u64) -> Option<u64> {
+    let next: Option<u64> = .None
+    for one in p.all {
+        let is_wanted = !one.path.is_empty() && (one.path == w.main || one.path == w.aside)
+        let at: Option<u64> = match one.stand {
+            .Getting => if is_wanted { .Some(one.since + PAGE_LATE) } else { .None }
+            .Greeted => .Some(one.since + PAGE_SETTLES)
+            .Ready => if is_wanted && one.seat == .Under && p.hand is .Some(hand) { .Some(hand + PAGE_GRACE) } else { .None }
+            _ => .None
+        }
+        let idle: Option<u64> = if one.stand == .Empty || is_wanted || one.path == w.early || one.seat is .Main | .Aside { .None } else { .Some(one.used + (if one.seat == .Away { PAGE_COLD } else { PAGE_RESTS })) }
+        for due in [at, idle] { if due is .Some(t) { let left = if t > now { t - now } else { 1 }; if next is .Some(n) { if left < n { next = .Some(left) } } else { next = .Some(left) } } }
+    }
+    next
+}

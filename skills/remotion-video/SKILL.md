@@ -1,6 +1,6 @@
 ---
 name: remotion-video
-description: "Build a new programmatic marketing video in React/Remotion from a brief (launch reels, animated stat cards, SaaS UI demos, captioned clips). Answers: does this video need custom React motion graphics or simple slide stitching? Delegates Remotion API rules to the official Remotion plugin and QA/encode to mktg media. For static PNG slides, see video-content."
+description: "Make a new marketing video in code with React and Remotion from a brief: launch films, animated numbers, product demos, captions drawn into a clip. Answers: which opening should this video have, and is it ready for the full render? The official Remotion plugin has the API rules, mktg media the encoding. For joining slides or cutting clips from a recording, see video-content."
 category: creative
 tier: nice-to-have
 reads:
@@ -10,30 +10,28 @@ reads:
 writes:
   - marketing/video/{slug}/brief.md
   - marketing/video/{slug}/beat-sheet.md
-triggers:
-  - remotion video
-  - programmatic video
-  - react video
-  - product launch reel
-  - animated stat card
-  - motion graphics video
-  - captioned clip
+  - brand/assets.md
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # Remotion Video Workflow
 
-Clean-room 6-stage workflow for turning a marketing brief into a shippable, brand-grounded MP4 using Remotion. This skill owns **marketing narrative, asset discipline, review gates, and delivery QA**. It does **not** vendor Remotion API documentation; delegate React/Remotion syntax, effects, captions, and rendering flags to the user's installed official Remotion plugin (`remotion-best-practices`, `remotion-create`, `remotion-markup`, `remotion-captions`, `remotion-elements`).
+Six stages from a brief to a finished MP4. This skill owns what the video says, the real assets in it, the moments where the person decides, and the check at the end. How Remotion is written comes from its official plugin.
 
 ## Boundaries
 
 - **Programmatic React video from a brief** -> this skill (`remotion-video`).
-- **Stitching existing PNG slides or quick ffmpeg Ken Burns** -> `video-content`.
+- **Joining slides or screenshots, or editing footage** -> `video-content`.
+- **Cutting short clips out of a talk or podcast recording** -> `video-content`. It gives an `.mp4` and an `.srt` for each clip. Captions inside the picture are then made here.
+- **Slides somebody presents** -> `frontend-slides`.
+- **Which voice speaks, and how the script reads aloud** -> `text-to-speech`.
 - **Final encoding, `-14 LUFS` loudness normalization, `bt709` color tagging, privacy/mobile frame sampling, 50 MiB cap** -> `mktg media encode|loudnorm|sample|check`.
-- **Runtime licensing:** This skill and `marketing-cli` are MIT licensed. The Remotion runtime software (`remotion`, `@remotion/*`) uses its own license: free for individuals and teams up to 3 people, paid license required for organizations of 4+ people. Never add `remotion` packages as dependencies of `marketing-cli`.
+- **License:** Remotion is free for one person and for companies of up to 3 people. A company of 4 or more needs a paid license. Say so before you start, because it is the person's cost.
 
 ## Stage 1: Brief
+
+**Trigger:** "an animated video for the launch", "a short video that shows the product"
 
 Read `brand/positioning.md`, `brand/voice-profile.md`, and `brand/creative-kit.md` first. Write `marketing/video/{slug}/brief.md` with:
 
@@ -42,7 +40,7 @@ Read `brand/positioning.md`, `brand/voice-profile.md`, and `brand/creative-kit.m
 - **One-sentence takeaway:** what the viewer should remember 10 seconds after watching.
 - **Runtime and aspect:** e.g. `15s` / `30s` / `60s` and `16:9` (`1920x1080`), `9:16` (`1080x1920`), or `1:1` (`1080x1080`).
 - **Frame rate:** `30` or `60` fps (prefer `60` for crisp UI motion).
-- **Sound assumption:** designed to read cleanly muted on mobile, with optional voiceover and music bed.
+- **Sound assumption:** designed to read cleanly muted on mobile, with optional voiceover and music bed. `mktg voice say script.txt --out public/vo.mp3 --captions` makes the voiceover in the brand's voice; its `seconds` sets the length of the composition and its `.srt` the caption times.
 
 Confirm the brief before scaffolding code.
 
@@ -61,7 +59,7 @@ Rules:
 
 ## Stage 3: Scaffold
 
-Scaffold an isolated video project inside the user's workspace (never inside the `marketing-cli` repo or plugin folder):
+Every video gets its own project in the person's workspace:
 
 ```bash
 mkdir -p marketing/video/{slug}
@@ -94,37 +92,36 @@ If no official Remotion plugin is installed, run `mktg doctor` for the install h
 
 See [references/recipes.md](references/recipes.md) for composition archetypes, pacing budgets, and runtime licensing details.
 
-## Stage 6: Preview, Render, and Post-QA
+## Stage 6: Three openings, then the render
 
-1. **Midpoint still check:** Render representative frames first (`npx remotion still <id> out/frame-mid.png --frame=<n>` or a narrow `--frames` range) and inspect for clipped text, contrast, logo crispness, safe margins, and mobile readability.
-2. **Explicit approval gate:** Show the beat sheet, runtime, and preview frames. Wait for user confirmation before running a full production render.
-3. **Render:** Export the source master from the project folder:
+People decide in the first seconds whether they stay, and a full render of the wrong opening is lost time. So the opening is chosen before the rest is rendered.
+
+1. **Look at stills first:** `npx remotion still <id> out/frame-mid.png --frame=<n>`. Clipped text, contrast, a sharp logo, readable at phone size.
+2. **Make three openings of about four seconds.** Each is its own composition, or one composition with a prop:
+   - from the **problem**: the moment the customer knows
+   - from the **proof**: a real number, result or screen
+   - from **how it is done**: the product already at work
+
+   Each has to be understood with the sound off, and the rest of the video has to answer it: a question at the start that nobody answers is a trick. Without real proof there is no proof opening. Make two and say why.
+3. **Render only those seconds:** `npx remotion render <id> out/opening-problem.mp4 --frames=0-119` (four seconds at 30 fps).
+4. **Show the three together** with the beat sheet and the length, and say which one you would take and why, in one line. The person picks. Wait for that.
+5. **Render the whole:** `npx remotion render <id> out/raw.mp4`. With a license key in the project, add `--is-production` to the render that goes out.
+6. **Finish and check:**
    ```bash
-   npx remotion render <id> out/raw.mp4
-   ```
-   Pass `--is-production=false` for internal test renders when required by Remotion's license check.
-4. **Post-QA via `mktg media`:** Always hand the rendered MP4 to `mktg media` before publishing:
-   ```bash
-   mktg media probe out/raw.mp4 --json
-   mktg media encode out/raw.mp4 out/delivery.mp4 --max-mb 50
-   mktg media loudnorm out/delivery.mp4 out/final.mp4
-   mktg media sample out/final.mp4 --out out/qa
+   mktg media encode out/raw.mp4 out/final.mp4 --preset x --fps 30 --loudnorm --json   # --preset vertical for 9:16
+   mktg media sample out/final.mp4 --out out/look --cuts --json
    mktg media check out/final.mp4 --json
    ```
-5. **Honest verification report:** State clearly which checks were automated (`probe`/`check`), which frames were inspected (`sample` sheets), and note that sampled frames do not substitute for watching full playback with audio.
+   Then look at the message before the numbers: does the video say what the brief says, is each number and screen in it real, do captions cover anything? Name each finding with its time.
+7. **Report** the file, what `check` said, which frames you looked at, and whether anybody has watched it at full speed with sound. Stills do not show a stutter.
 
-## Quality Checklist
+A change to a video that is already agreed skips steps 2 to 4.
 
-- [ ] Brief grounded in `brand/` files with one-sentence takeaway confirmed.
-- [ ] Beat sheet read aloud; hook lands within 2 seconds; muted-readable text.
-- [ ] Real brand logos and fonts preserved untouched in `public/`.
-- [ ] Midpoint still frame inspected before full render.
-- [ ] Rendered MP4 passes `mktg media encode` (`yuv420p`, `bt709`, `+faststart`, `<= 50 MiB`), `loudnorm` (`-14 LUFS`), and `sample` visual check.
-- [ ] Remotion runtime license requirement noted for organizations of 4+ people.
+Then add a row to `brand/assets.md` (`| <date> | video | <path> | remotion-video | <what it is, seconds, format> |`), run `mktg run remotion-video --complete --writes <paths> --result success --json`, and hand back to `/cmo`. Posting is a separate step with its own yes.
 
 ## Anti-Patterns
 
-- Adding `remotion` packages as dependencies of `marketing-cli` or vendoring Remotion API docs.
-- Running a full production render before inspecting midpoint stills and getting user approval.
-- Recreating real brand logos or fonts with AI generation instead of copying locked assets into `public/`.
-- Skipping `mktg media encode|loudnorm|sample|check` or claiming sampled frames prove full-playback QA.
+- **Drawing the logo or the product with an image model.** It comes out almost right, and the owner sees it at once. Copy the real files into `public/`.
+- **Writing Remotion calls from memory.** The API moves every few weeks. Read the plugin or the docs.
+- **Three openings that differ in color only.** Then there is nothing to choose. Each starts from another thought.
+- **Adding `remotion` to `marketing-cli` itself.** Its license is not MIT.

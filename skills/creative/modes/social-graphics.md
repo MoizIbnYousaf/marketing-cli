@@ -4,7 +4,7 @@ Design platform-native static graphics, quote cards, announcements, and carousel
 
 ## Core Rules
 
-1. **HTML/SVG composite over AI text:** AI image models still misspell small type and redraw logos. For text-heavy graphics, charts, UI callouts, and quote cards, render HTML/CSS templates (via Playwright or `mktg ad render --backend html`) using real fonts and exact SVG logos. Reserve AI image generation for background textures or editorial art.
+1. **HTML/SVG composite over AI text:** AI image models still misspell small type and redraw logos. For text-heavy graphics, charts, UI callouts, and quote cards, render HTML/CSS templates with Playwright, using real fonts and exact SVG logos. Reserve AI image generation for background textures or editorial art.
 2. **One idea per slide/card:** If a viewer cannot parse the headline in 1.5 seconds on a `390px` phone screen, cut half the words.
 3. **Typography & contrast:** Maintain strong foreground/background contrast (target >= 4.5:1 for body, >= 3:1 for display). Use 1 display face + 1 clean sans/mono; never stack 3+ decorative fonts.
 

@@ -1,0 +1,72 @@
+/// A row of choices, such as the platforms over the posts, is one stop for Tab: the choice that holds. Tab goes on
+/// behind the row, and the arrows, Home and End move inside it, as `studio/ui/parts/strip.tsx` has it.
+namespace studio
+
+/// What such a row is called. The name says that it is one.
+pub const SHOW_ONLY: str = "Show"
+pub const PLATFORMS_OF: str = "Platform"
+pub const WAYS_TO_BEGIN: str = "How to begin"
+pub const SECTIONS: str = "Sections"
+const STRIPS: [str; 7] = [SHOW_ONLY, PLATFORMS_OF, WAYS_TO_BEGIN, SECTIONS, "What a press does", "How wide it is", "Which one you see"]
+
+@derive(Copy, Eq)
+pub enum Stride { Next, Before, First, Last }
+
+/// The arrows belong to the row while the keyboard is in it.
+pub fn strip_keys(mut v: ui.View<Msg>) {
+    for (key, to) in [(ui.KeyIn.Right, Stride.Next), (ui.KeyIn.Left, Stride.Before), (ui.KeyIn.Home, Stride.First), (ui.KeyIn.End, Stride.Last)] { v.key(key, ui.Mods {}, .Stride { to }) }
+}
+
+/// The row that it stands in.
+priv fn strip_of(d: ui.engine.Decl, id: ui.Id) -> Option<u64> {
+    let .Some(node) = d.find(id) else { return .None }
+    let at = d.parent[node.to_u64()]
+    while at.to_u64() < d.len() {
+        for mark in d.marks { if mark.node == at && mark.value_len > 0 && STRIPS.any({ name => name == words_at(d.bytes, mark.value_at, mark.value_len) }) { return .Some(at.to_u64()) } }
+        at = d.parent[at.to_u64()]
+    }
+    .None
+}
+
+/// Its choices from the first to the last, and which one holds.
+priv fn choices_of(d: ui.engine.Decl, row: u64) -> (Vec<ui.Id>, u64) {
+    let (all, holds): (Vec<ui.Id>, u64) = ([], 0)
+    for i in row + 1..d.end[row].to_u64() {
+        if d.msg[i] is .None { continue }
+        if d.marks.any({ mark => mark.node.to_u64() == i && mark.flags & ui.SELECTED != 0 }) { holds = all.len() }
+        all.push(d.id[i])
+    }
+    (all, holds)
+}
+
+/// The keyboard came from `was` with Tab. In a row it stands on the choice that holds, and the next Tab leaves the row.
+pub fn Studio.pass_strip(mut s: Studio, mut scene: ui.Scene<Msg>, was: ui.Id) {
+    let now = scene.eph.focus
+    let .Some(row) = strip_of(scene.slab.v.decl, now) else { return }
+    let (all, holds) = choices_of(scene.slab.v.decl, row)
+    if all.is_empty() { return }
+    let .Some(from) = all.find_index({ id => id == was }) else {
+        if all[holds] != now { s.do_by_hand(mut scene, .Focus { id: all[holds] }) }
+        return
+    }
+    let is_back = (all.find_index({ id => id == now }) ?? 0) < from
+    for _ in 0..all.len() {
+        if !all.any({ id => id == scene.eph.focus }) { return }
+        s.do_by_hand(mut scene, .Key { key: .Tab, mods: ui.Mods { shift: is_back } })
+    }
+}
+
+/// An arrow, Home or End in a row. At its end nothing more happens.
+pub fn Studio.stride_on(mut s: Studio, mut scene: ui.Scene<Msg>) {
+    let .Some(to) = std.mem.replace(mut s.stride, .None) else { return }
+    let .Some(row) = strip_of(scene.slab.v.decl, scene.eph.focus) else { return }
+    let (all, _) = choices_of(scene.slab.v.decl, row)
+    let at = all.find_index({ id => id == scene.eph.focus }) ?? 0
+    let next = match to { .Next => at + 1, .Before => if at == 0 { return } else { at - 1 }, .First => 0u64, .Last => all.len() - 1 }
+    if next >= all.len() { return }
+    s.do_by_hand(mut scene, .Focus { id: all[next] })
+    scene.eph.pointer_focus = false
+    s.is_given = true
+}
+
+pub fn is_on_strip(scene: ui.Scene<Msg>) -> bool { !scene.eph.pointer_focus && strip_of(scene.slab.v.decl, scene.eph.focus) is .Some(_) }

@@ -1,0 +1,101 @@
+namespace core.areas
+
+const NAMES: [str; 10] = ["plan", "notebook", "posts", "accounts", "aeo", "seo", "leads", "results", "brand", "competitors"]
+
+priv fn step(area: str, i: u64, is_theirs: bool) -> AreaStep { if is_theirs { for_person("$area.$i", "Ask $area $i?", "") } else { for_cmo("$area.$i", "Do $area $i", "") } }
+priv fn area(name: str, state: State, move next: Vec<AreaStep>) -> Area { .{ area: name.clone(), state, now: "", next, more: "", skill: "" } }
+priv fn lead_of(who: str) -> TodayStep { .{ how: "mktg start --json", ask: "", why: "", who: who.clone(), cost: .None, area: "setup", skill: "", id: .Some(.Begin) } }
+/// 0 is a repair, 1 is what goes wrong without them, 2 is the person's, 3 is the CMO's.
+priv fn rank(s: TodayStep, broken: Vec<str>) -> u64 { if broken.contains(s.area) && s.how.ends_with(".0") { 0 } else if s.why.contains("mends") { 1 } else if s.who == "person" { 2 } else { 3 } }
+
+test "today is at most three things, repairs first, then what goes wrong, then the person's, each part once in a kind, in whatever order the parts come" {
+    verify.property(seed: 23, trials: 2000) { mut t =>
+        let all: Vec<Area> = []
+        for name in NAMES {
+            if t.pick(3) == 0 { continue }
+            let next: Vec<AreaStep> = []
+            for i in 0..t.pick(4) {
+                let (mends, begun) = (t.pick(4) == 0, t.pick(3) == 0)
+                next.push(AreaStep { why: "${if mends { "mends" } else { "" }}${if begun { "begun" } else { "" }}", mends: if mends { .Some(true) } else { .None }, begun: if begun { .Some(true) } else { .None }, ..step(name, i, t.pick(2) == 0) })
+            }
+            all.push(area(name, if t.pick(4) == 0 { .Broken } else { .Work }, next))
+        }
+        let setup: Option<TodayStep> = match t.pick(3) { 0 => .None, 1 => .Some(lead_of("person")), _ => .Some(lead_of("cmo")) }
+        let picked = today(all, setup)
+        // Any other order says the same.
+        let turned: Vec<Area> = []
+        for i in 0..all.len() { turned.push(all[all.len() - 1 - i].clone()) }
+        let same = std.json.encode(today(turned, setup)) == std.json.encode(picked)
+        let broken: Vec<str> = [a.area.clone() for a in all if a.state == .Broken]
+        let (ranks, seen): (Vec<u64>, Vec<str>) = ([], [])
+        let is_once = true
+        for s in picked {
+            if s.area == "setup" { continue }
+            let r = rank(s, broken)
+            if seen.contains("$r ${s.area}") { is_once = false }
+            seen.push("$r ${s.area}")
+            ranks.push(r)
+        }
+        let rises = true
+        for i in 1..ranks.len() { if ranks[i] < ranks[i - 1] { rises = false } }
+        let leads = setup is .None || (picked.len() > 0 && picked[0].area == "setup")
+        let waits = !(setup is .Some(s) && s.who == "cmo") || !picked.view_of().any({ s => s.area != "setup" && rank(s, broken) == 3 && !s.why.contains("begun") })
+        picked.len() <= 3 && same && is_once && rises && leads && waits
+    }
+}
+
+test "every broken part comes before what anybody waits for" {
+    let all: Vec<Area> = [area("brand", .Work, [step("brand", 0, false)]), area("posts", .NeedsPerson, [step("posts", 0, true)]), area("competitors", .Broken, [step("competitors", 0, false), step("competitors", 1, true)])]
+    let ways: Vec<str> = [s.how.clone() for s in today(all, .None)]
+    assert std.text.join(ways, " ") == "competitors.0 posts.0 competitors.1"
+}
+
+test "a step that is in today is not said again, and the set-up keeps the parts back that it begins itself" {
+    provide { std.sys.Host } {
+        let all: Vec<Area> = [area("brand", .Work, [step("brand", 0, false)]), area("posts", .NeedsPerson, [step("posts", 0, true), step("posts", 1, false), step("posts", 2, false)]), area("plan", .Broken, [step("plan", 0, false)]), area("seo", .Empty, [step("seo", 0, false)])]
+        let (first, parts) = in_brief(all, .None)
+        assert first.len() == 3 && first[0].area == "plan" && first[1].area == "posts"
+        assert parts[1].next.len() == 1 && parts[1].next[0].how == "posts.2" && parts[2].next.len() == 0
+        let (steps, held) = in_brief(all, .Some(lead_of("cmo")))
+        assert std.text.join([s.area.clone() for s in steps], " ") == "setup plan posts"
+        // Search has not begun, and the brand is the set-up's own.
+        assert held[0].next.len() == 0 && held[3].next.len() == 0 && held[1].next.len() == 1
+        // What they said yes to there, and what goes wrong without them, is named all the same, and no mark of it is shown.
+        let own = [area("brand", .Work, [step("brand", 0, false), AreaStep { begun: .Some(true), ..step("brand", 1, false) }]), area("accounts", .NeedsPerson, [step("accounts", 0, true), AreaStep { mends: .Some(true), ..step("accounts", 1, true) }])]
+        let (now, rest) = in_brief(own, .Some(lead_of("cmo")))
+        let ways: Vec<str> = [s.how.clone() for s in now]
+        assert std.text.join(ways, " ") == "mktg start --json accounts.1 brand.1" && !std.json.encode(rest).contains("mends")
+    }
+}
+
+test "the brief of an empty folder says how to begin, and leaves the folder as it was" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("brief")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = brief(tmp.path(), tmp.path())
+        assert b.today.len() == 1 && b.today[0].how == "mktg start --json" && b.today[0].who == "person"
+        assert b.areas.len() == 10 && !b.areas.view_of().any({ a => a.state != .Empty || a.next.len() > 0 }) && b.asked.len() == 0
+        assert std.sys.Fs.list(tmp.path())?.len() == 0
+        // A file that nobody can read is said by the part it belongs to, and breaks no other.
+        ground.files.write_whole("${tmp.path()}/marketing/growth.json", "{\"version\":")?
+        ground.files.write_whole("${core.studio.file(tmp.path())}", "no database")?
+        let broken: Vec<str> = [a.area.clone() for a in brief(tmp.path(), tmp.path()).areas if a.state == .Broken]
+        assert std.text.join(broken, " ") == "plan posts seo aeo results"
+    }
+}
+
+test "a sign-in of this project that ends is the person's to repeat, and one that ended long ago is not brought up again" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("endings")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/marketing/channels.json", "{\"linkedin\":{\"road\":\"direct\",\"account\":\"l1\"}}")?
+        for (hours, state) in [(-1i64, State.NeedsPerson), (20i64, State.NeedsPerson), (-900i64, State.Good), (9_000i64, State.Good)] {
+            let until = core.steps.from_now(hours * 3_600_000)
+            ground.files.write_whole("${tmp.path()}/.mktg/send/accounts.json", "{\"version\":1,\"accounts\":[{\"id\":\"l1\",\"platform\":\"linkedin\",\"name\":\"Harbor\",\"connectedAt\":\"2019-01-01T00:00:00.000Z\",\"signInUntil\":\"$until\",\"facts\":{},\"secrets\":{}}]}")?
+            let a = accounts(tmp.path(), tmp.path())?
+            assert a.state == state
+            assert a.next.len() == (if state == .Good { 0 } else { 1 })
+            if state == .NeedsPerson { assert a.next[0].mends == .Some(true) && a.next[0].who == "person" }
+        }
+    }
+}

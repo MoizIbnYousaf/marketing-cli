@@ -1,0 +1,78 @@
+/// Reading a JSON value that came from a file or a person, whose shape nobody has checked.
+namespace core.shape
+
+pub fn text(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(t) { t.as_str() } else { .None } }
+
+/// The same where one that is missing says nothing too: "".
+pub fn said(v: std.json.Value, key: str) -> str { text(v, key) ?? "" }
+
+/// `.Null` when it is not there.
+pub fn child(v: std.json.Value, key: str) -> std.json.Value {
+    if v.get_view(key) is .Some(c) { return c.to_owned() }
+    .Null
+}
+
+pub fn yes(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(b) && b.as_bool() == .Some(true) }
+
+pub fn number(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(.Number { value }) { ground.text.number(value.text) } else { .None }
+}
+
+/// A whole number that counts something. 0 when it is not there.
+pub fn count(v: std.json.Value, key: str) -> u64 { if number(v, key) is .Some(n) && n >= 1.0 && n < 1.0e15 { n.to_u64() } else { 0 } }
+
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items } { for i in items.view_of() { out.push(i.clone()) } }
+    out
+}
+
+pub fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> { if v.get_view(key) is .Some(l) { items(l) } else { [] } }
+
+/// The texts of a list; anything else in it is left out.
+pub fn texts(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(.List { items }) { for i in items.view_of() { if i.as_str() is .Some(s) { out.push(s) } } }
+    out
+}
+
+/// The names in an object, in the order written.
+pub fn names(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys[i].clone()) } }
+    out
+}
+
+/// The same with what stands under them. Whoever needs both takes them from here: to look each name up walks past all others.
+pub fn members(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push((keys[i].clone(), values[i].clone())) } }
+    out
+}
+
+pub fn is_list(v: std.json.Value) -> bool { ground.js.compact(v).starts_with("[") }
+pub fn is_object(v: std.json.Value) -> bool { v is .Object { .. } }
+
+pub fn of(texts: Vec<str>) -> std.json.Value { ground.js.of(texts) }
+
+/// Both, as `{...v, ...over}` in JavaScript: what `over` names takes the place of the old, and new names come last.
+pub fn merged(v: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for (name, old) in members(v) { out.push(name, if over.get_view(name) is .Some(new) { new.to_owned() } else { old }) }
+    for (name, new) in members(over) { if v.get_view(name) is .None { out.push(name, new) } }
+    out.finish()
+}
+
+/// `v` with `value` under `key`, in the place of the old one or as the last.
+pub fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let one = std.json.object()
+    one.push(key, value)
+    merged(v, one.finish())
+}
+
+/// Only these names, as far as they are there.
+pub fn picked(v: std.json.Value, keep: [str]) -> std.json.Value {
+    let out = std.json.object()
+    for name in keep { if v.get_view(name) is .Some(x) { out.push(name, x.to_owned()) } }
+    out.finish()
+}

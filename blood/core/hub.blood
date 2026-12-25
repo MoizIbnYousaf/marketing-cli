@@ -1,0 +1,265 @@
+/// The line between the open app and everybody else on this computer: a socket for each project that is open, in a
+/// folder that only its owner can enter, and one more for the app itself. A line of JSON each way.
+///
+/// It only passes on. It never looks into the store and never waits, so the window's own loop can step it, or a thread
+/// of the server where there is no window. What comes in here is an agent, whatever it says about itself: no yes and no
+/// press of the person has a way in.
+namespace core.hub
+
+pub bundle Host = { ground.text.Icu, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
+
+/// An agent whose line is open: it hears the person now.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Listener { pub agent: str, @std.Json(omit_empty) pub app: Option<str> = .None, pub since: str }
+
+/// The socket of one project. `project`: "" is the app itself.
+struct Room { project: str, path: str, listener: i32, lock: i32 }
+struct Client { fd: i32, project: str, inbox: std.bytes.Bytes, outbox: std.bytes.Bytes, who: Option<Listener> = .None, is_woken: bool = false, gone: bool = false }
+
+pub struct Hub { priv rooms: Vec<Room> = [], priv clients: Vec<Client> = [], priv retired: Vec<i32> = [], priv fds_changed: bool = false }
+
+/// An event of the store, as [[core.Event.frame]] writes it. `payload`: its JSON.
+@derive(std.Eq, std.Json, std.Show)
+pub struct News { pub kind: str, pub payload: str }
+
+/// What somebody told the app.
+@derive(std.Eq, std.Show)
+pub enum Told {
+    /// Somebody changed the store.
+    Changed { project: str, events: Vec<News> }
+    /// Show this project.
+    Open { project: str }
+    /// A line was opened or lost, so who listens is another list now.
+    Listening { project: str }
+}
+/// `fds_changed`: [[Hub.fds]] is another list now. Let go of the ones that went, and then call [[Hub.reap]].
+pub struct Step { pub told: Vec<Told> = [], pub fds_changed: bool = false }
+
+/// The word to one whose place another window of the same agent took.
+pub const REPLACED: str = "replaced"
+
+/// A line from a caller, and what goes back.
+@derive(std.Json)
+struct Asked { op: str = "", agent: str = "", app: Option<str> = .None, project: str = "", events: Vec<News> = [] }
+@derive(std.Json)
+struct Here { ok: bool = true, pid: u64, listening: Vec<Listener> }
+
+// --- Where it is
+
+/// `sun_path` holds 104 bytes on a Mac, the last of them empty.
+const LONGEST: u64 = 103
+/// The socket of a project. In a folder with a long name there is no room for one, so it goes to a short one of the same owner.
+pub fn path(folder: str, project: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let name = if project == "" { "app" } else { "studio-${core.mark(project)}" }
+    let usual = std.path.join(folder, "$name.sock")
+    if usual.len() <= LONGEST { usual } else { "/tmp/mktg-${core.mark(folder)}/$name.sock" }
+}
+
+/// Only its owner can enter it. One that somebody else made, or that is open to others, is not used.
+priv fn own_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        match (try std.sys.Fs.create_dir_mode(dir, 0o700)) { .Ok(()) | .Err(std.sys.IoError { kind: .Exists, .. }) => (), .Err(e) => fail e }
+    }
+    let st = std.sys.Fs.lstat(dir)?
+    if !(st.kind is .Dir) || (dir.starts_with("/tmp/") && st.mode & 0o077 != 0) { fail std.sys.io(.Denied, dir) }
+}
+
+// --- Its life
+
+pub fn new() -> Hub { Hub {} }
+
+/// Takes the socket of a project. It fails with `Exists` while another program answers there. What a killed one left goes.
+pub fn Hub.open(mut h: Hub, folder: str, project: str) needs { Host, ground.hash.CommonCrypto } fails { std.sys.IoError } {
+    let at = path(folder, project)
+    own_folder(std.path.parent(at) ?? "/")?
+    // The system lets go of the lock when the program ends, however that is.
+    let lock = std.sys.Fs.open("$at.lock", .ReadWriteCreate)?
+    if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) {
+        std.sys.Fs.close_quiet(move lock)
+        fail std.sys.io(.Exists, at)
+    }
+    match (try std.sys.Fs.remove(at)) { .Ok(()) | .Err(std.sys.IoError { kind: .NotFound, .. }) => (), .Err(e) => { std.sys.Fs.close_quiet(move lock); fail e } }
+    match (try std.sys.Unix.listen(at, 128)) {
+        .Err(e) => { std.sys.Fs.close_quiet(move lock); fail e }
+        .Ok(l) => {
+            // A listener that waits would hold up the window, so without this it is no listener.
+            if (try std.sys.Net.set_nonblocking(l, true)) is .Err(e) { std.sys.Net.close_quiet(move l); std.sys.Fs.close_quiet(move lock); fail e }
+            h.rooms.push(Room { project: project.clone(), path: at, listener: std.os.into_raw(move l), lock: std.os.into_raw(move lock) })
+            h.fds_changed = true
+        }
+    }
+}
+
+pub fn Hub.has(h: Hub, project: str) -> bool { h.rooms.any({ r => r.project == project }) }
+
+/// Lets go of the socket of a project. Whoever listened there loses the line, and comes again when it is open again.
+pub fn Hub.close(mut h: Hub, project: str) needs { std.sys.Fs } {
+    let kept: Vec<Room> = []
+    for r in h.rooms {
+        if r.project != project { kept.push(r.clone()); continue }
+        // One that stays there is cleared away by the next one.
+        std.sys.Fs.remove(r.path) ?? ()
+        h.retired.push(r.listener); h.retired.push(r.lock)
+        h.fds_changed = true
+    }
+    h.rooms = kept
+    for c in mut h.clients { if c.project == project { c.gone = true } }
+    h.sort_out()
+}
+
+/// Every descriptor to watch for reading.
+pub fn Hub.fds(h: Hub) -> Vec<i32> {
+    let out: Vec<i32> = [r.listener for r in h.rooms]
+    for c in h.clients { out.push(c.fd) }
+    out
+}
+/// Closes the descriptors that are not in [[Hub.fds]] any more, once nothing watches them.
+pub fn Hub.reap(mut h: Hub) needs { std.sys.Net } {
+    for fd in h.retired { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    h.retired.clear()
+}
+
+/// Who hears the person of this project now, the first one first.
+pub fn Hub.listening(h: Hub, project: str) -> Vec<Listener> {
+    let out: Vec<Listener> = []
+    for c in h.clients { if c.project == project && c.who is .Some(who) && !out.any({ o => o.agent == who.agent }) { out.push(who.clone()) } }
+    out
+}
+
+// --- What it does
+
+/// Everybody who listens looks into the store now.
+pub fn Hub.wake(mut h: Hub, project: str) needs { std.sys.Net } {
+    for c in mut h.clients { if c.project == project && c.who is .Some(_) { c.woken() } }
+}
+/// Once is enough until it has read that.
+priv fn Client.woken(mut c: Client) needs { std.sys.Net } {
+    if c.outbox.len() == 0 { c.outbox.push_str("{\"news\":true}\n") }
+    c.flush()
+}
+
+/// Accepts, reads, answers every whole line and sends what fits. It never waits.
+pub fn Hub.step(mut h: Hub) -> Step needs { Host } {
+    let st = Step {}
+    for r in h.rooms.clone() { h.accept_all(r) }
+    for i in 0..h.clients.len() {
+        h.clients[i].read()
+        while h.clients[i].next_line() is .Some(line) { if line.trim_view().len() > 0 { h.answer(i, line, mut st) } }
+    }
+    for c in mut h.clients { c.flush() }
+    for c in h.clients { if c.gone && c.who is .Some(_) { st.told.push(.Listening { project: c.project.clone() }) } }
+    h.sort_out()
+    st.fds_changed = h.fds_changed
+    h.fds_changed = false
+    st
+}
+
+priv fn Hub.sort_out(mut h: Hub) {
+    if !h.clients.any({ c => c.gone }) { return }
+    let kept: Vec<Client> = []
+    for c in h.clients { if c.gone { h.retired.push(c.fd) } else { kept.push(c.clone()) } }
+    h.clients = kept
+    h.fds_changed = true
+}
+
+/// More than anybody has agents. One that goes past it gets no line.
+const MOST: u64 = 256
+priv fn Hub.accept_all(mut h: Hub, r: Room) needs { Host } {
+    for _ in 0..128 {
+        let l = std.os.from_raw(r.listener)
+        let got = try std.sys.Unix.accept(l)
+        let _ = std.os.into_raw(move l)
+        match (move got) {
+            // One that was gone before anybody took it is no reason to leave the next one waiting behind it.
+            .Err(e) => if waits(e) { return }
+            .Ok(c) => {
+                if h.clients.len() >= MOST || (try std.sys.Net.set_nonblocking(c, true)) is .Err(_) { std.sys.Net.close_quiet(move c); continue }
+                h.clients.push(Client { fd: std.os.into_raw(move c), project: r.project.clone(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() })
+                h.fds_changed = true
+            }
+        }
+    }
+}
+
+priv fn Hub.answer(mut h: Hub, i: u64, line: str, mut st: Step) needs { ground.text.Icu, std.sys.Clock, std.sys.Net, std.sys.Process } {
+    let project = h.clients[i].project.clone()
+    let .Some(a) = ground.js.decoded<Asked>(line) else { h.clients[i].say(refused("This is no line of JSON that is understood here")); return }
+    match a.op {
+        "listen" => {
+            if a.agent == "" || project == "" { h.clients[i].say(refused("listen takes agent, at the socket of a project")); return }
+            // An agent listens in one window: the last one hears the person, and the one before is told to stop.
+            for n in 0..h.clients.len() { if n != i && h.clients[n].project == project && h.clients[n].who is .Some(who) && core.agents.same(who.agent, a.agent) { h.clients[n].who = .None; h.clients[n].say("{\"$REPLACED\":true}") } }
+            h.clients[i].who = .Some(Listener { agent: a.agent.clone(), app: a.app.clone(), since: core.now() })
+            st.told.push(.Listening { project: project.clone() })
+            h.clients[i].say(std.json.encode(Here { pid: std.sys.Process.pid().to_u64(), listening: h.listening(project) }))
+        }
+        "who" => h.clients[i].say(std.json.encode(Here { pid: std.sys.Process.pid().to_u64(), listening: h.listening(project) }))
+        // Whoever tells it knows it already.
+        "changed" => {
+            for n in 0..h.clients.len() { if n != i && h.clients[n].project == project && h.clients[n].who is .Some(_) { h.clients[n].woken() } }
+            st.told.push(.Changed { project, events: a.events.clone() })
+            h.clients[i].say("{\"ok\":true}")
+        }
+        "open" => {
+            if a.project == "" { h.clients[i].say(refused("open takes project, the whole path of its folder")); return }
+            st.told.push(.Open { project: a.project.clone() })
+            h.clients[i].say(std.json.encode(Here { pid: std.sys.Process.pid().to_u64(), listening: [] }))
+        }
+        other => h.clients[i].say(refused("There is no \"${ground.text.first_units(other, 40)}\" here. There is listen, who, changed and open"))
+    }
+}
+@derive(std.Json)
+struct Refused { ok: bool = false, error: str }
+priv fn refused(why: str) -> str { std.json.encode(Refused { error: why.clone() }) }
+
+// --- One caller
+
+/// Nobody has that much to say here, and somebody who asks and never reads must not fill the memory.
+const MOST_WAITS: u64 = 4_000_000
+
+priv fn Client.read(mut c: Client) needs { std.sys.Net } {
+    if c.gone { return }
+    let f = std.os.from_raw(c.fd)
+    // Bounded, so one busy caller cannot hold up the window. The rest is there at the next step.
+    for _ in 0..16 {
+        match (try std.sys.Net.recv_upto(f, mut c.inbox, 65_536)) {
+            .Ok(n) => if n == 0 { c.gone = true; break }
+            .Err(e) => { if !waits(e) { c.gone = true }; break }
+        }
+    }
+    let _ = std.os.into_raw(move f)
+    if c.inbox.len() > MOST_WAITS { c.gone = true }
+}
+/// A socket that only has nothing to do right now.
+fn waits(e: std.sys.IoError) -> bool { match e.kind { .WouldBlock => true, .Other(code) => code == std.os.EINTR, _ => false } }
+
+priv fn Client.next_line(mut c: Client) -> Option<str> { line_of(mut c.inbox) }
+fn line_of(mut inbox: std.bytes.Bytes) -> Option<str> {
+    let all = inbox.len()
+    let end = std.bytes.find_byte(inbox, 0, all, '\n')
+    if end == all { return .None }
+    let line = std.text.from_utf8_lossy(inbox.view_range(0, end))
+    inbox.consume(end + 1)
+    .Some(line)
+}
+
+priv fn Client.say(mut c: Client, line: str) {
+    c.outbox.push_str(line)
+    c.outbox.push_byte('\n')
+    if c.outbox.len() > MOST_WAITS { c.gone = true }
+}
+
+priv fn Client.flush(mut c: Client) needs { std.sys.Net } {
+    if c.outbox.len() == 0 || c.gone { return }
+    let f = std.os.from_raw(c.fd)
+    let at: u64 = 0
+    while at < c.outbox.len() {
+        match (try std.sys.Net.send_from(f, c.outbox, at)) {
+            .Ok(n) => at += n
+            .Err(e) => { if !waits(e) { c.gone = true }; break }
+        }
+    }
+    let _ = std.os.into_raw(move f)
+    c.outbox.consume(at)
+}

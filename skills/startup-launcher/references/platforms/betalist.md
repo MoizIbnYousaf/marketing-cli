@@ -1,5 +1,7 @@
 # BetaList
 
+Notes from March 2026. The rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
+
 ## Quick Facts
 | Metric | Value |
 |--------|-------|
@@ -54,13 +56,13 @@ Don't waste slot 1. Both are valuable.
 ## Optimization
 - **Landing page screenshot IS your BetaList preview.** Make the hero image striking.
 - Ask for email only (every extra field kills conversion)
-- Show signup counter: "Join 847 others on the waitlist"
-- Add referral mechanic (2-3x signup multiplier)
-- Urgency: "First 500 beta testers get lifetime access"
+- A counter of sign-ups only with the real number, and only once it speaks for you
+- A reason to pass it on, such as an earlier place in the queue, when you will really keep the order
+- A limit such as "the first 100 get it free" only when it is true and you will stop at 100
 - CTA: "Get Early Access" (best) or "Join the Beta" (good). Never just "Submit."
 
 ## Making Trending
-Getting into Trending nearly triples signup rate. Driven by:
+Trending is seen by more people. Driven by:
 - Upvotes (asking for upvotes is fine on BetaList, unlike PH)
 - Comments and engagement
 - Twitter activity around your listing
@@ -71,7 +73,7 @@ Getting into Trending nearly triples signup rate. Driven by:
 - 4-email drip: Welcome > Behind the scenes > Survey > Regular updates
 - Every email starts with one-sentence product reminder (they signed up for dozens of things)
 - BetaList badge on landing page ("Featured on BetaList" = editorial approval signal)
-- Submit to 10-15 other directories while momentum is warm
+- Then the next place you chose
 - Listing provides long-tail SEO traffic for months
 
 ## Strategic Use
@@ -94,5 +96,5 @@ BetaList is Phase 1 of a stacked launch:
 - [ ] Mobile responsive
 - [ ] Analytics + signup goal configured
 - [ ] UTM parameters: `?utm_source=betalist&utm_medium=listing`
-- [ ] Welcome email automated
+- [ ] The welcome email is ready, and they agreed to get it
 - [ ] After feature: share listing URL for upvotes, respond to all comments

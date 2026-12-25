@@ -1,0 +1,71 @@
+namespace core.ads
+
+priv fn asked(direction: str, is_confirmed: bool) -> Asked { .{ direction: .Some(direction.clone()), backend: .None, placements: .None, refs: .None, assets: .Some(["logo.svg"]), is_confirmed } }
+priv fn idea(headline: str) -> Concept { .{ id: "", title: "", angle_type: "proof", premise: "", motivation: "", visual_idea: "", headline: headline.clone(), body: "", cta: "", caption: "", warnings: [] } }
+priv fn code<T>(r: std.Result<T, core.Refusal>) -> str { match r {
+    .Ok(_) => "done"
+    .Err(e) => e.code.clone()
+} }
+
+test "a campaign keeps what a person wrote into it, and other words need their agreement again" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("ads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/project"
+        ground.files.write_whole("$root/logo.svg", "<svg/>")?
+        ground.files.write_whole("$root/marketing/growth.json", "{\"version\":1,\"business\":{\"neverSay\":[\"organic\"]},\"readings\":[],\"moves\":[]}")?
+
+        assert set(root, "spring", asked("Calm", true), true)?.status == CONFIRMED && find(root, "spring")? is .None
+        let _ = set(root, "spring", asked("Calm", true), false)?
+        let _ = add(root, "spring", idea("Fresh every Monday"), false)?
+        // The picture is made by somebody else, who writes its path into the file by hand.
+        let pack = need(root, "spring")?
+        let first = core.shape.with(core.shape.list(pack, "concepts")[0], "outputPath", ground.js.of("logo.svg"))
+        ground.files.write_whole("$root/${file("spring")}", text(core.shape.with(pack, "concepts", ground.js.list([first]))))?
+        let (second, alike) = add(root, "spring", idea("Fresh every Monday"), false)?
+        assert second.id == "c2" && second.warnings.len() == 1 && alike == 1.0
+        assert core.shape.said(core.shape.list(need(root, "spring")?, "concepts")[0], "outputPath") == "logo.svg"
+
+        assert set(root, "spring", asked("Calm", false), false)?.status == CONFIRMED
+        assert set(root, "spring", asked("Loud", false), false)?.status == AWAITING
+        assert code(try jobs(root, "spring", .{ only: "", backend: .None, anyway: false }, true)) == "DIRECTION_UNCONFIRMED"
+
+        for (headline, why) in [("All organic", "RULED_OUT_WORD"), ("Fresh \u{2014} daily", "EM_DASH_ERROR")] { assert code(try add(root, "spring", idea(headline), false)) == why }
+        assert core.shape.list(need(root, "spring")?, "concepts").len() == 2
+
+        ground.files.write_whole("$root/logo.svg", "<svg><!-- another --></svg>")?
+        let errors = check(root, "spring", false)?.errors
+        assert errors.len() == 2 && errors[0].contains("tampered") && errors[1].contains("not a readable")
+    }
+}
+
+test "a campaign stays in its folder, and only its handoff goes where the caller says" {
+    provide { std.os.Libc, std.sys.Host, core.Stock.None, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("ads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/project"
+        ground.files.write_whole("$root/logo.svg", "<svg/>")?
+        for name in ["../spring", "a/b", ".", "", "Spring ", "a\0"] { assert code(try set(root, name, asked("Calm", true), false)) != "done" }
+        let _ = set(root, "spring", asked("Calm", true), false)?
+        for dry in [true, false] {
+            let _ = handoff(root, "spring", .Some("${tmp.path()}/legal"), dry)?
+            assert core.disk.is_file("${tmp.path()}/legal/handoff.json") == !dry
+        }
+        // An id that somebody wrote by hand names a folder.
+        let pack = core.shape.with(need(root, "spring")?, "concepts", ground.js.parse("[{\"id\":\"../../../../out\"}]")?)
+        ground.files.write_whole("$root/${file("spring")}", text(pack))?
+        assert code(try jobs(root, "spring", .{ only: "", backend: .None, anyway: false }, false)) != "done"
+        assert core.disk.names_or_none(tmp.path()) == ["legal", "project"]
+    }
+}
+
+test "a picture fits when it is large enough and has the shape" {
+    verify.property(seed: 9, trials: 400) { mut t =>
+        let want = core.pictures.Size { width: 200 + t.pick(1_800), height: 200 + t.pick(1_800) }
+        let times = 1 + t.pick(4)
+        fits(want, want) && fits(.{ width: want.width * times, height: want.height * times }, want)
+            && !fits(.{ width: want.width - 1, height: want.height }, want) && !fits(.{ width: want.width * 2, height: want.height }, want)
+    }
+    assert size("1080x1350") == .Some(.{ width: 1080, height: 1350 }) && size("story") == .Some(.{ width: 1080, height: 1920 })
+    for odd in ["1x1", "12345x10", "1080X1350", "1080x1350 ", ""] { assert size(odd) is .None }
+}

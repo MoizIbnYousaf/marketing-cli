@@ -1,0 +1,10 @@
+namespace core.languages
+
+test "a language is called as a person calls it, and one nobody knows stays as it is" {
+    provide { std.sys.Host, ground.text.Icu } {
+        for (code, name) in [
+            ("fr", "French"), ("EN", "English"), ("pt-BR", "Brazilian Portuguese"), ("En-gb", "British English"), ("zu", "Zulu"), ("aa", "Afar")
+            ("ar-EG", "Arabic (Egypt)"), ("zh-Hant", "Chinese, Traditional"), ("xx", "xx"), ("fr ", "fr "), ("", ""), ("|aa", "|aa"), ("xx-US", "xx-US")
+        ] { assert called(code) == name }
+    }
+}

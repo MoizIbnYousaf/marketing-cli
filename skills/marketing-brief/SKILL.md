@@ -1,6 +1,6 @@
 ---
 name: marketing-brief
-description: "Draft clean-room marketing briefs using 4 templates: launch brief, executive one-pager, creative/video brief, and rollout/ramp plan. Uses [TO FILL OUT] markers, epistemic tags, and dedup sweeps instead of invented facts. Answers: is message direction clear enough to brief execution? For full GTM sequencing, see launch-strategy."
+description: "Write one page that lets somebody else start: a launch brief, a one-pager for a decision, a brief for a designer or video maker, or a plan for rolling something out in steps. Marks what is known, what is assumed and what is missing, and never makes up a date or a number. Answers: could a person who was not in the room do this now? For the order and timing of a whole launch, see launch-strategy."
 allowed-tools: []
 ---
 
@@ -10,6 +10,8 @@ Draft structured, decision-ready marketing briefs grounded in verified brand mem
 
 ## Reads
 
+`mktg run marketing-brief --with-context --json` returns the filled brand files, and a `brief` when the work belongs to a `mktg grow` move the person agreed to. Then its audience, message, proof and limits are settled: take them over word for word.
+
 - `brand/positioning.md`: Category, differentiators, and core narrative
 - `brand/audience.md`: Target persona, pain points, and buying context
 - `brand/voice-profile.md`: Tone, vocabulary, and style constraints
@@ -18,19 +20,23 @@ Draft structured, decision-ready marketing briefs grounded in verified brand mem
 
 ## Pre-Draft Gate (Required)
 
-Before drafting a full brief, confirm **one sentence** of message direction with the user:
+A brief is only as good as **one sentence** of message direction:
 - Who the brief is for (audience/buyer)
 - What single behavior or perception change it drives
 - What verifiable proof supports the claim
 
-If any fact, target metric, launch date, owner, or legal sign-off is missing, insert `[TO FILL OUT: <specific missing item>]`. Never guess or synthesize placeholder statistics.
+When the request or an agreed move already says all three, write the sentence at the top and go on. Otherwise propose the sentence and ask, before you draft: everything below hangs on it.
+
+If any fact, target metric, launch date, owner, or legal sign-off is missing, insert `[NEED: <what, and from whom>]`. `mktg lint copy` finds that marker, so nothing open slips through. Never guess or synthesize placeholder statistics.
 
 ## Four Brief Templates
+
+**Trigger:** "write one page for the team"
 
 Choose the smallest template that fits the decision:
 
 ### 1. Full Launch Brief
-- Header: Brief type, status (`Draft` / `In Review` / `Approved`), owner, target date (`[TO FILL OUT]`), linked campaign/issue
+- Header: Brief type, status (`Draft` / `In Review` / `Approved`), owner, target date (`[NEED: ...]`), linked campaign/issue
 - Problem & reader state: What changed for the audience and why now
 - Objective & success metric: Primary metric, baseline, target, denominator, measurement window
 - Audience & non-audience: Who we target and who we intentionally exclude
@@ -44,10 +50,12 @@ Choose the smallest template that fits the decision:
 - Why now (max 3 bullets, each tagged `[Documented]`, `[Observed]`, or `[Inferred]`)
 - Proposed bet, scope, and explicit non-goals
 - Success metric + kill/rollback threshold
-- Timeline milestones (`[TO FILL OUT]` where unconfirmed)
+- Timeline milestones (`[NEED: ...]` where unconfirmed)
 - Key risk and mitigation
 
 ### 3. Creative / Video / Design Brief
+
+**Trigger:** "one page for the designer", "tell the printer what we need"
 - Asset purpose & placement (platform, aspect ratio, duration or pixel dimensions)
 - Audience hook (first 3 seconds or headline frame)
 - Core message & single CTA
@@ -62,23 +70,24 @@ Choose the smallest template that fits the decision:
 - Audience communication sequence and timing
 - Monitoring, support escalation owner, and feedback intake path
 - Pause / rollback trigger and exact owner action
-- Post-launch review date (`[TO FILL OUT]`)
+- Post-launch review date (`[NEED: ...]`)
 
 ## Post-Draft Quality Sweep
 
 Before returning the brief:
-1. Run a **fresh-context deduplication sweep** (or separate review pass) to cut repeated points across sections, redundant adjectives, and bloated filler.
-2. Verify every factual claim carries an epistemic tag (`[Documented]`, `[Observed]`, or `[Inferred]`) or `[TO FILL OUT]`.
-3. Cross-check against `brand/landscape.md` Claims Blacklist.
-4. Confirm zero em dashes in prose.
-5. Keep any separate QA notes outside deliverables destined for external publication.
+1. Read it as the person who has to start tomorrow and was not in the room. Where would they ask? Answer it, or mark it.
+2. Cut points that stand in two sections, adjectives and filler. One page means one page.
+3. `mktg lint copy <file> --json`: it stops at claims without a source, at the Claims Blacklist and at em dashes, and lists every open `[NEED: ...]`. Put that list at the end as questions, each with the person who can answer it.
+4. Keep any separate QA notes outside deliverables destined for external publication.
 
 ## Output Convention
 
 Save approved briefs under `brand/briefs/<YYYY-MM-DD>-<slug>.md` (or return inline if requested). Link referenced assets canonically; never store expiring signed URLs.
 
+Hand back to `/cmo` with the brief and its open questions. `launch-strategy` plans the days of a launch, `creative` takes up a creative brief.
+
 ## Anti-Patterns
 
-- Inventing metrics, launch dates, quotes, or sign-offs instead of using `[TO FILL OUT]`.
-- Drafting copy before confirming the one-sentence message direction.
-- Promoting `[Inferred]` claims into `brand/` as `[Documented]` facts.
+- **Inventing metrics, launch dates, quotes, or sign-offs.** People plan around them, and nobody remembers that they were guessed.
+- **Drafting before the one sentence is settled.** Every section then argues for something else.
+- **Promoting `[Inferred]` claims into `brand/` as `[Documented]` facts.** From there they reach customers.

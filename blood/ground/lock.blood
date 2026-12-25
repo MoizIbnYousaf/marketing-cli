@@ -1,0 +1,128 @@
+/// One at a time, between programs: whoever makes the file holds it. The TypeScript program and this one honour each
+/// other's, as `src/core/lock.ts` has it: `pid uuid` in the file, and `<file>.takeover` while a dead one is cleared away.
+namespace ground.lock
+
+/// `linear`: the compiler refuses a way out that forgets to give it back.
+pub linear struct Held {
+    priv path: str
+    priv mine: str
+    /// The first folder that was made for it. Where nobody used it, it goes again.
+    priv made: Option<str>
+}
+
+/// For as long as the program that has it lives.
+pub const FOR_LIFE: u64 = 100_000_000
+
+/// `None` while somebody else holds it. One whose program is gone, that was made before the computer started again, or
+/// that is older than `minutes`, holds nothing.
+pub fn take(path: str, minutes: u64) -> Option<Held>
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let made = first_missing(std.path.parent(path) ?? ".")?
+    let mine = "${std.sys.Process.pid()} ${ground.hash.random_hex(16)}"
+    if taken(path, mine, minutes)? { .Some(Held { path: path.clone(), mine, made }) } else { .None }
+}
+
+const LOOK_MS: i64 = 10
+/// Whoever gives it back takes away the folder that was made for it, just as the next one writes there. So one that could
+/// not write looks again, this often in a row.
+const GONE_AGAIN: u64 = 20
+
+/// Waits its turn, up to `ms`, for work of a moment. `.None`: somebody else has it. Where it cannot be written the failure
+/// is the answer, also when the time is over: nobody may be told that somebody is at it.
+pub fn wait(path: str, minutes: u64, ms: u64) -> Option<Held>
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    let failed: u64 = 0
+    loop {
+        let is_over = std.sys.Clock.now() >= end
+        let got = take(path, minutes) catch {
+            e => {
+                failed += 1
+                if is_over || failed == GONE_AGAIN { fail e }
+                std.time.sleep(std.time.millis(LOOK_MS))
+                continue
+            }
+        }
+        if move got is .Some(held) { return .Some(move held) }
+        if is_over { return .None }
+        failed = 0
+        std.time.sleep(std.time.millis(LOOK_MS))
+    }
+}
+
+/// Gives it back, unless somebody took it over in the meantime.
+pub fn Held.release(move h: Held) needs { std.sys.Fs } {
+    let Held { path, mine, made } = move h
+    if held_by(path) == mine { ground.files.clear(path) }
+    let .Some(first) = made else { return }
+    let dir = std.path.parent(path) ?? ""
+    // From the inside out, and only empty ones: a folder with something in it was used.
+    while dir.len() >= first.len() {
+        if !((std.sys.Fs.list(dir) ?? return).is_empty()) { return }
+        ground.files.clear(dir)
+        dir = std.path.parent(dir) ?? return
+    }
+}
+
+/// The number of the program that has it. `.None`: it is gone, or does not say.
+pub fn holder(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let n = ground.text.count(held_by(path).split(" ").get_cloned(0) ?? "") ?? 0
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// The topmost folder on the way to `dir` that is not there yet.
+priv fn first_missing(dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let missing: Option<str> = .None
+    let at = dir.clone()
+    while at != "" && !std.sys.Fs.exists(at)? {
+        missing = .Some(at.clone())
+        let above = std.path.parent(at) ?? ""
+        if above == at { break }
+        at = above
+    }
+    missing
+}
+
+/// What stands in it: "" when it is gone or cannot be read, and then nobody knows whose it is.
+priv fn held_by(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+priv fn taken(path: str, mine: str, minutes: u64) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if made(path, mine)? { return true }
+    if !is_left(path, minutes) { return false }
+    // Two can find the same dead lock, and the slower would remove what the faster just made. So one at
+    // a time clears it, and looks again first.
+    let turn = "$path.takeover"
+    if !taken(turn, mine, minutes)? { return false }
+    defer ground.files.clear(turn)
+    if is_left(path, minutes) { ground.files.clear(path) }
+    made(path, mine)?
+}
+
+/// Whether the file is new and ours. It appears with its content, so nobody reads an empty one.
+priv fn made(path: str, mine: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.write_new(path, mine, .Brief)?
+}
+
+/// Where a disk knows no second name for a file, the TypeScript program's is empty for a moment.
+const FILLING_NS: i64 = 60_000_000_000
+
+/// Whether nobody has it any more.
+pub fn is_left(path: str, minutes: u64) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    let age = std.sys.Clock.wall().ns - st.modified.ns
+    if age > std.num.min(minutes, FOR_LIFE).to_i64() * 60_000_000_000 || is_before_start(st) { return true }
+    if holder(path) is .Some(pid) { !is_alive(pid) } else { age > FILLING_NS }
+}
+
+/// Whether the program with this number still runs. One we may not touch does.
+pub fn is_alive(pid: u64) -> bool needs { std.sys.Process } {
+    try { std.sys.Process.kill(pid, 0)?; true } catch { e => e.code == 1 }
+}
+
+/// The computer has started again since the file was written, and another program may have its writer's number now.
+pub fn is_before_start(there: std.sys.Stat) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock } {
+    std.sys.Clock.wall().ns - there.modified.ns > running_ns() + 5_000_000_000
+}
+
+/// For how long this computer has been on, its sleep too: `std.sys.Clock.now` leaves that out.
+priv fn running_ns() -> i64 needs { ground.hash.CommonCrypto } { ground.hash.CommonCrypto.clock().to_i64() }

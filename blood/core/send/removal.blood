@@ -1,0 +1,41 @@
+/// Forgetting an account, for a command, for the window and for an agent that passes on the person's yes. The key goes
+/// from this computer first. When the place cannot be told, the sign-in ends there by itself or stays unused.
+namespace core.removal
+
+pub bundle Removes = { core.gate.Asking, core.platforms.Platforms }
+
+/// `waiting_posts`: those that will not go out without it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Removed { pub removed: core.accounts.Shown, pub dry_run: bool, pub waiting_posts: u64 }
+
+/// What would go. It reads and changes nothing.
+pub fn look(home: str, id: str) -> Removed needs { std.sys.Fs } fails { core.Refusal } {
+    let account = core.accounts.of(core.accounts.all(home)?, id) ?? fail core.accounts.none_as(id)
+    let waiting: u64 = 0
+    for p in core.sending.read(home)?.posts { if p.account.id == id && p.state is .Scheduled | .SignIn { waiting += 1 } }
+    .{ removed: account.shown(), dry_run: true, waiting_posts: waiting }
+}
+
+/// Once the person has said yes to this account with this many posts behind it.
+pub fn remove(home: str, id: str, typed: core.gate.Typed) -> Removed needs { Removes } fails { core.Refusal } {
+    let gone = look(home, id)?
+    let yes = core.gate.Ask {
+        place: .Computer { home: home.clone() }, subject: "accounts remove $id", kind: .Changes
+        say: ASKS, about: ["Remove ${gone.removed.name}"]
+    }.granted(typed, { =>
+        gone = look(home, id) catch { r => return .Err(r) }
+        .Ok(core.gate.Seen { leaves: [shown(gone.removed.name, gone.removed.platform, gone.waiting_posts)] })
+    })?
+    let done = try core.accounts.remove(home, id)
+    yes.came(match done { .Ok(_) => "It is removed", .Err(r) => r.message.clone() })
+    core.platforms.Platforms.sign_out(done?)
+    Removed { dry_run: false, ..gone }
+}
+pub const ASKS: str = "Shall I remove this account? Posts that wait for it do not go out."
+/// What the person sees before they say yes. `waiting`: how many posts wait for it.
+pub fn shown(name: str, platform: str, waiting: u64) -> core.yes.Leaving {
+    let parts: Map<str, str> = Map.new()
+    parts.insert("posts that wait for it", "$waiting")
+    .{ what: "$name on ${core.places.name(platform)}", parts }
+}

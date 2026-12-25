@@ -1,0 +1,213 @@
+/// The small panels that lie over the window: who else can be the CMO, the platforms without a pill
+/// of their own, and what the keys do.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Menu { Hand, Platforms, Keys, Rule, More, Leads }
+
+/// The menu that is open, beside its button. The loop looks where that stands after each turn.
+@derive(Copy)
+/// `at` is its button, where that is not always the same one. `is_left`: it begins where its button does.
+pub struct Opened { menu: Menu, at: Option<ui.Id> = .None, by: Option<ui.Rect> = .None, is_left: bool = false }
+
+const LEAST: f32 = 200.0
+const MOST: f32 = 320.0
+const KEYS: [(str, str); 9] = [
+    ("A", "Approve"), ("F", "Feedback"), ("S", "Skip"), ("L", "Later"), ("E", "Edit the words"), ("Z", "Take it back")
+    ("J K", "Next and previous post"), ("Esc", "Close"), ("P", "Point at something")
+]
+
+/// One line of the menu "More", or of the list a field opens, where one of them holds now.
+pub struct Choice { name: str, msg: Msg, is_now: bool = false }
+
+/// The button a menu belongs to.
+pub fn Opened.button(o: Opened, post: u64, is_side_over: bool) -> ui.Id {
+    match o.menu {
+        .More | .Leads => o.at ?? ui.Id.none()
+        .Hand => home_id(["lead", "cmo", "who", "hand"])
+        .Platforms => home_id(["pills", "more"])
+        .Rule => under(story_id(post), ["scroll", "middle", "post", "chips", "with-rule", "rule"])
+        .Keys => under(if is_side_over { under(ui.Id.root(), ["all", "drawer", "panel"]) } else { under(ui.Id.root(), ["all", "window"]) }, ["side", "foot", "keys"])
+    }
+}
+
+pub fn menu(s: Studio, mut v: ui.View<Msg>, open: Opened) {
+    let .Some(by) = open.by else { return }
+    let (wide, high) = (v.width(), v.height())
+    // The keys stand at the bottom of the window, so their panel opens upward.
+    let is_up = open.menu == .Keys || (open.menu == .Leads && s.opens_up(mut v, by, high))
+    // The chip on a post stands at the left, so its panel begins where that does.
+    if open.menu == .More && s.choices().any({ c => c.is_now }) { choose(s, mut v, by); return }
+    let is_left = open.menu == .Rule || open.menu == .Leads
+    let left = if open.menu == .Leads { let own = s.leads_wide(mut v); std.f32.clamp(if open.is_left { by.x } else { by.x + by.w - own }, 8.0, std.f32.max(wide - own - 8.0, 8.0)) } else if is_left { by.x } else { 8.0 }
+    let pad = ui.Insets { left, top: if is_up { 0.0 } else { by.y + by.h + 6.0 }, right: std.f32.max(wide - by.x - by.w, 8.0), bottom: if is_up { high - by.y + 6.0 } else { 0.0 } }
+    v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        menu_keys(mut v)
+        v.rect(GROUND, ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Shut)
+        v.decorative()
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: if is_left { .Start } else { .End }, justify: if is_up { .End } else { .Start }, pad }) { mut v =>
+            match open.menu {
+                .Hand => hand(s, mut v)
+                .Platforms => platforms(s, mut v)
+                .Keys => key_list(s.look, mut v)
+                .Rule => rules_of_post(s, mut v)
+                .More => more(s, mut v)
+                .Leads => leads_menu(s, mut v)
+            }
+        }
+    }
+}
+
+/// Escape puts it away, and the arrows go through it.
+priv fn menu_keys(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Shut)
+    v.key(.Down, ui.Mods {}, .Walk { back: false })
+    v.key(.Up, ui.Mods {}, .Walk { back: true })
+}
+
+/// A panel is never narrower or wider than these.
+pub fn panel_wide(wide: f32) -> f32 { std.f32.min(std.f32.max(wide, LEAST), MOST) }
+
+pub fn panel(look: Look, mut v: ui.View<Msg>, wide: f32) -> ui.Box {
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 12.0, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.16 })
+    ui.Box { style: shape, w: .Fixed(panel_wide(wide)), h: .Hug, pad: ui.Insets.all(5.0) }
+}
+
+pub fn item(look: Look, mut v: ui.View<Msg>, key: str, move msg: Msg, inside: |mut ui.View<Msg>| -> ()) {
+    let shape = v.style(ui.Style { radius: 8.0, hover_bg: .Some(look.soft) })
+    v.row(key, ui.Box { style: shape, w: .Fill, h: .Fixed(34.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(move msg)
+        inside(mut v)
+    }
+}
+
+/// Who is at the desk and is not the CMO.
+pub fn Home.others(h: Home) -> Vec<Agent> {
+    let .Some(lead) = h.lead else { return [] }
+    let now = if lead.cmo is .Some(cmo) { cmo.agent.clone() } else { "" }
+    [a.clone() for a in lead.agents if a.agent != now]
+}
+
+priv fn hand(s: Studio, mut v: ui.View<Msg>) {
+    let look = s.look
+    let note = "Any other agent: paste this into it."
+    let copy = s.copying(PASTE)
+    let wide = 12.0 + 20.0 + 12.0 + v.measure_text(note, ui.Font.sized(13.0, TEXT)) + button_width(mut v, copy)
+    v.col("panel", panel(look, mut v, wide)) { mut v =>
+        let others = s.home.others()
+        for agent in others {
+            item(look, mut v, "to-${agent.agent}", .Give { to: agent.agent.clone() }) { mut v =>
+                let is_quiet = agent.state == "quiet"
+                agent_mark(mut v, "mark", sign_of(agent.agent, s.home.agents()), 20.0, is_quiet, look)
+                cut(mut v, "name", agent.called(), 150.0, STRONG, 14.0, look.ink)
+                words(mut v, "state", if is_quiet { "Quiet" } else { "Here now" }, TEXT, 13.0, look.ink_3)
+            }
+        }
+        if others.len() > 0 { v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) }) }
+        v.row("note", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+            words(mut v, "says", note, TEXT, 13.0, look.ink_3)
+            button(mut v, look, copy)
+        }
+    }
+}
+
+priv fn platforms(s: Studio, mut v: ui.View<Msg>) {
+    v.col("panel", panel(s.look, mut v, LEAST)) { mut v =>
+        let used = s.waiting_on()
+        let wide = std.f32.min(v.width() - 32.0, COLUMN)
+        let shown = s.pills_with_room(mut v, wide)
+        for i in shown..used.len() {
+            let id = used[i]
+            item(s.look, mut v, id, .Only { platform: .Some(id.clone()) }) { mut v => words(mut v, "name", platform_name(id), STRONG, 14.0, s.look.ink) }
+        }
+    }
+}
+
+priv fn more(s: Studio, mut v: ui.View<Msg>) {
+    v.col("panel", panel(s.look, mut v, LEAST)) { mut v =>
+        for choice in s.choices() { item(s.look, mut v, choice.name, choice.msg.clone()) { mut v => v.describe(0u8, choice.name); words(mut v, "name", choice.name, STRONG, 14.0, s.look.ink) } }
+    }
+}
+
+/// What the menu "More" offers on this page.
+pub fn Studio.choices(s: Studio) -> Vec<Choice> {
+    match s.here() {
+        .Made { .. } => {
+            let out = [Choice { name: "Save the file", msg: .Made { what: .Save } }]
+            if s.made_seen() is .Some(m) {
+                let path = if s.home.project.root is .Some(root) { "$root/${m.path}" } else { m.path.clone() }
+                out.push(Choice { name: "Copy where the file is", msg: .Copy { text: path } })
+            }
+            out
+        }
+        .Notebook => choices_about(s.more_of)
+        .Seo { .. } => s.seo_choices(s.more_of)
+        .Aeo { .. } => s.aeo_choices(s.more_of)
+        _ => s.choices_for(s.more_of)
+    }
+}
+
+const CHOICE: f32 = 34.0
+
+/// The list of a field to choose from. It is as wide as the field and opens where there is more room.
+priv fn choose(s: Studio, mut v: ui.View<Msg>, by: ui.Rect) {
+    let look = s.look
+    let all = s.choices()
+    let (wide, high) = (v.width(), v.height())
+    let (above, below) = (by.y - 14.0, high - by.y - by.h - 14.0)
+    let needs = all.len().to_f32() * CHOICE + 12.0
+    let is_up = below < needs && above > below
+    let tall = std.f32.min(std.f32.min(needs, if is_up { above } else { below }), 420.0)
+    let across = std.f32.max(by.w, LEAST)
+    let pad = ui.Insets { left: std.f32.max(std.f32.min(by.x, wide - across - 8.0), 0.0), top: if is_up { 0.0 } else { by.y + by.h + 6.0 }, right: 8.0, bottom: if is_up { high - by.y + 6.0 } else { 0.0 } }
+    v.stack("menu", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        menu_keys(mut v)
+        v.rect(GROUND, ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Shut)
+        v.decorative()
+        v.col("place", ui.Box { w: .Fill, h: .Fill, justify: if is_up { .End } else { .Start }, pad }) { mut v =>
+            let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 12.0, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.16 })
+            v.col("panel", ui.Box { style: shape, w: .Fixed(across), h: .Fixed(std.f32.max(tall, CHOICE)), pad: ui.Insets.all(1.0) }) { mut v =>
+                v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(4.0) }) { mut v =>
+                    for one in all {
+                        item(look, mut v, one.name, one.msg.clone()) { mut v =>
+                            v.describe(if one.is_now { ui.SELECTED } else { 0u8 }, one.name)
+                            cut(mut v, "name", one.name, across - 60.0, TEXT, 14.0, look.ink)
+                            if one.is_now { sign(mut v, "is", studio.signs.CHECK, 14.0, look.ink) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether each place of the open post waits for a yes.
+priv fn rules_of_post(s: Studio, mut v: ui.View<Msg>) {
+    let look = s.look
+    v.col("panel", panel(look, mut v, LEAST)) { mut v =>
+        let .Some(post) = s.open_post() else { return }
+        for rule in s.rules_of(post) {
+            let asks = rule.mode == "ask"
+            item(look, mut v, rule.platform, if asks { .Go { to: "/rules" } } else { .SetRule { platform: rule.platform.clone(), per_day: 0 } }) { mut v =>
+                words(mut v, "name", platform_name(rule.platform), STRONG, 14.0, look.ink)
+                v.space()
+                words(mut v, "is", if asks { "Ask me first" } else { "On its own" }, TEXT, 13.0, look.ink_3)
+            }
+        }
+    }
+}
+
+priv fn key_list(look: Look, mut v: ui.View<Msg>) {
+    v.col("panel", panel(look, mut v, LEAST + 24.0)) { mut v =>
+        v.col("keys", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            for (key, what) in KEYS {
+                v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    v.row("key", ui.Box { w: .Fixed(38.0), h: .Hug }) { mut v => words(mut v, "is", key, TEXT, 14.0, look.ink_3) }
+                    words(mut v, "does", what, TEXT, 14.0, look.ink)
+                }
+            }
+        }
+    }
+}

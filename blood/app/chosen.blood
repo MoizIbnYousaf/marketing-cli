@@ -1,0 +1,77 @@
+/// A file that the person chooses in the panel of the Mac: a list of companies, or the export of Search Console.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum FileFor { LeadList, SearchExport, TalkPicture }
+
+/// Which files can be chosen for it, by the end of their name.
+priv fn FileFor.ends(f: FileFor) -> str { match f { .LeadList => "csv", .SearchExport => "zip csv", .TalkPicture => "png jpg jpeg webp gif" } }
+
+/// Nobody's list or export is larger, and all of it goes into memory.
+const LARGEST_FILE: u64 = 64_000_000
+
+/// Opens the panel, once.
+pub fn Studio.look_for_file(mut s: Studio) needs { MacView } {
+    let .Some(f) = s.choosing else { return }
+    s.choosing = .None
+    s.chosen_for = f
+    MacView.file(std.bytes.of_str(f.ends()).view_of())
+}
+
+/// Reads the file that was chosen. False when the line is from somebody else.
+pub fn Studio.picked_file(mut s: Studio, line: str) -> bool needs { Disk } {
+    if !line.starts_with("file ") { return false }
+    Disk.want(.Chosen { path: line[5..line.len()].clone(), what: s.chosen_for })
+    true
+}
+
+/// Linux offers project files only. A choice may have been replaced while the
+/// picker was open. A missing, moved, oversized or unreadable choice reaches
+/// take_file as unreadable, never as empty content.
+fn FileFor.read_project(f: FileFor, root: str, path: str) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if !f.ends().split(" ").any({ end => std.text.ascii_lower_str(path).ends_with(".$end") }) { return .None }
+    let found = ground.inside.open(root, path) catch {
+        ground.inside.Outside { .. } => return .None
+        std.sys.IoError { .. } => return .None
+    }
+    let .Some(o) = move found else { return .None }
+    if o.there.len > (if f == .TalkPicture { LARGEST_ALONG } else { LARGEST_FILE }) { o.close(); return .None }
+    let file = ground.files.all_of(move o) catch { std.sys.IoError { .. } => return .None }
+    match f {
+        .LeadList => .Some(file.text() catch { std.sys.IoError { .. } => return .None })
+        .SearchExport | .TalkPicture => .Some(std.enc.base64_str(file.bytes, .Standard))
+    }
+}
+
+fn Studio.read_choice(mut s: Studio) needs { Disk } {
+    let .Some(path) = s.pending_picked_file else { return }
+    if s.home.project.root is .Some(root) {
+        Disk.want(.ProjectFile { root: root.clone(), path: path.clone(), what: s.chosen_for })
+    } else { s.tell("Open a project to choose a file.", .None, true) }
+    s.pending_picked_file = .None
+}
+
+/// What the disk hands over: words as they are, and what may hold anything in base64, as Studio wants it.
+fn FileFor.read(f: FileFor, path: str) -> Option<str> needs { std.sys.Fs } {
+    let is_small = if (try std.sys.Fs.stat(path)).ok() is .Some(it) { it.len <= (if f == .TalkPicture { LARGEST_ALONG } else { LARGEST_FILE }) } else { false }
+    // The panel offers no others, but its line can name any.
+    let is_kind = f.ends().split(" ").any({ end => std.text.ascii_lower_str(path).ends_with(".$end") })
+    if !is_small || !is_kind { return .None }
+    match f {
+        .LeadList => (try std.sys.Fs.read_text(path)).ok()
+        .SearchExport | .TalkPicture => if (try std.sys.Fs.read(path)).ok() is .Some(bytes) { .Some(std.enc.base64_str(bytes, .Standard)) } else { .None }
+    }
+}
+
+/// It goes to Studio as it is.
+pub fn Studio.take_file(mut s: Studio, path: str, what: FileFor, inside: Option<str>) {
+    let name = std.path.file_name(path) ?? path
+    s.news += 1
+    if what == .TalkPicture { s.take_along(path, name, inside); return }
+    let .Some(all) = inside else { s.tell("$name cannot be read.", .None, true); return }
+    match what {
+        .LeadList => s.do_once(.Leads { what: .Bring { text: all.clone(), name: start_of(name, 80) } })
+        .SearchExport => s.do_once(.Seo { what: .AddExport { data: all.clone() } })
+        .TalkPicture => ()
+    }
+}

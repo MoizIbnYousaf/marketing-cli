@@ -1,0 +1,95 @@
+/// The sentences a person hears during the set-up. A simple agent copies them as they are, so none holds a path, a command
+/// or the name of a file.
+namespace core.start
+
+pub const TELL_YOUR_AGENT: str = "Tell your agent: set up the marketing."
+const WHAT_DO_YOU_SELL: str = "What do you sell, and to whom? One sentence is enough."
+const LOST: str = "I lost my notes, so I read your site once more. Your own words are still here."
+const ONLY_HERE: str = "That address only works on your computer. I read the project folder instead."
+const NOT_READABLE: str = "I could not read your site. Tell me in one sentence what you sell, and to whom."
+priv fn cannot_read(place: str) -> str { "I cannot read $place from here. Tell me in one sentence what you sell, and to whom." }
+
+/// What was read, as the person would call it.
+priv fn Source.noun(s: Source) -> str { if s.url is .Some(_) { "your site" } else if s.folder is .Some(_) { "your project" } else { "what you told me" } }
+priv fn Source.stands(s: Source, from: str) -> str {
+    if std.text.ascii_lower_str(from).contains("readme") { "in your README" } else if s.url is .Some(_) { "on your site" } else { "in your project" }
+}
+
+/// The first ten seconds: their own business, one good thing, and one thing worth fixing.
+fn first_look(c: Card, s: Source, fix: Option<str>, has_posts: bool) -> str {
+    let about = if c.one_line is .Some(line) && line != "" { core.say.sentence(core.html.clip(line, 240)) } else { "" }
+    let lines: Vec<str> = [if s.said is .Some(_) && s.url is .None && s.folder is .None { "You told me: $about" } else { ground.text.trim("**${c.name}.** $about") }]
+    if c.best_line is .Some(b) { lines.push("Your best line is already ${s.stands(b.from)}: \"${core.say.sentence(core.html.clip(b.text, 140))}\" I build on that.") }
+    if fix is .Some(one) { lines.push("One thing worth fixing: $one") }
+    lines.push(if has_posts { "Who it is for comes next." } else { "Your first post comes next." })
+    std.text.join(lines, "\n\n")
+}
+
+/// "People in Bergen (my guess)", or where it was read.
+priv fn marked(text: str, guess: bool) -> str { "${core.say.going_on(text)}${if guess { " (my guess)" } else { "" }}" }
+
+/// "25 people try Pine by January 21. You are at 60 (my guess)"
+priv fn goal_line(g: GoalNow, today: str) -> str {
+    "**Goal** ${aim(g.outcome, g.by, today)}${if g.start > 0.0 { ". You are at ${ground.js.float_text(g.start)}" } else { "" }}${if g.state == "agreed" { "" } else { " (my guess)" }}"
+}
+
+/// The three lines they say yes to.
+fn card_lines(c: Card, goal: Option<GoalNow>, s: Source, today: str) -> str {
+    let lines: Vec<str> = []
+    if c.whom is .Some(whom) { lines.push("**For** ${marked(whom, c.is_guess("for"))}") }
+    if c.sounds is .Some(sounds) {
+        let guess = c.is_guess("sounds")
+        lines.push("**I write** ${marked(sounds, guess)}${if guess { "" } else if s.url is .Some(_) { ", as on your site" } else if s.folder is .Some(_) { ", as in your own words" } else { "" }}")
+    }
+    if goal is .Some(g) { lines.push(goal_line(g, today)) }
+    std.text.join(lines, "\n")
+}
+
+/// The words exactly as they go out, and the reason under them.
+fn post_lines(p: PostNow) -> str needs { ground.text.Icu } {
+    let quoted: Vec<str> = [ground.text.trim("> $line") for line in p.text.split("\n")]
+    let why = core.say.sentence(p.why)
+    let first = ground.text.first_units(why, 1)
+    why = "${ground.text.lower(first)}${why[first.len()..why.len()]}"
+    "Your first post${if p.place is .Some(at) { ", for ${at.name}" } else { "" }}:\n\n${std.text.join(quoted, "\n")}\n\nWhy this one: $why"
+}
+
+const NOTHING_TO_CONNECT: str = "That was the set-up, and you did not have to connect anything."
+const OUT_BY_HAND: str = "Your first post is out. $NOTHING_TO_CONNECT"
+const TAKEN_BACK: str = "Taken back. Nothing went out."
+const STOPPED_HALFWAY: str = "I stopped halfway with your post and it did not go out, so I ask you once more."
+
+/// `is_new`: they connected it for this post, so they hear what the sign-in is good for, and how long.
+fn out_at(place: str, link: Option<str>, is_new: bool, until: Option<str>) -> str needs { std.sys.Clock } {
+    let out = "It is out${if link is .Some(l) { ": $l" } else { " on $place." }}"
+    if !is_new { return "$out\n\nThat was the set-up." }
+    let lasts = ""
+    if until is .Some(at) {
+        let days = core.steps.left(at).to_f64() / DAY_MS
+        lasts = " The sign-in lasts ${if days >= 10.5 && days < 17.5 { "two weeks" } else { "until ${core.days.plain_at(at)}" }}, and I tell you before it ends."
+    }
+    "$out\n\nFrom now on I can post there after your yes.$lasts"
+}
+const DAY_MS: f64 = 86_400_000.0
+
+fn goes_later(alone: bool) -> str { "Fine, tomorrow at nine. It goes out by itself while ${if alone { "this computer is on" } else { "Marketing Studio is open on this computer" }}." }
+fn tries_again(why: Option<str>) -> str { "It is not out yet. ${if why is .Some(w) { "${core.say.sentence(w)} " } else { "" }}I try again by myself." }
+
+const AWAY_MS: i64 = 12 * 3_600_000
+/// More than half a day since the last talk.
+fn State.was_away(s: State) -> bool needs { std.sys.Clock } { if s.last_talked is .Some(at) { core.steps.left(at) < -AWAY_MS } else { false } }
+
+/// "Tuesday" within the last days, and "March 31" before that.
+priv fn day_of(at: str) -> str needs { std.sys.Clock } {
+    let when = core.days.moment(at) ?? return at.clone()
+    if core.days.since(when) < 6 { core.days.weekday(core.days.local(when)) } else { core.days.plain_at(at) }
+}
+/// At most three facts, from what was kept.
+fn State.welcome_back(s: State) -> str needs { std.sys.Clock } {
+    let did: Vec<str> = []
+    if s.read is .Some(_) { did.push("read ${s.source.noun()}") }
+    if s.first_post is .Some(_) { did.push("wrote your first post") }
+    if did.is_empty() { return "Welcome back." }
+    let post = if s.first_post is .None { "" } else if s.live is .Some(_) { " It is out." } else { " It waits for you." }
+    "Welcome back. On ${day_of(s.last_talked ?? "")} I ${std.text.join(did, " and ")}.$post"
+}

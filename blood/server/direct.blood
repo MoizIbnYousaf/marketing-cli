@@ -1,0 +1,136 @@
+/// Posts that this computer sends by itself: `mktg publish --adapter direct` puts one in the outbox, and
+/// `mktg outbox` sends it at its time. The outbox belongs to that command and is the same for every project,
+/// so a post in it is only ever touched by its id, and what it has now counts, not what was asked.
+namespace server.direct
+
+/// Sending a long video can take half an hour. Nobody waits for that.
+const LONG: u64 = 8_000
+const LOST: u64 = 60_000_000_000
+
+pub fn read() -> Vec<core.Waiting> needs { server.command.Mktg } fails { core.Refusal } { look()?.posts }
+
+/// `next`: when the next one is due.
+pub struct Outbox { pub posts: Vec<core.Waiting>, pub next: Option<std.time.Timestamp> }
+
+pub fn look() -> Outbox needs { server.command.Mktg } fails { core.Refusal } {
+    let data = server.command.Mktg.run(["outbox"], .None, server.send.ASK).data()?
+    let out: Vec<core.Waiting> = []
+    if data.get_view("posts") is .Some(.List { items }) { for p in items.view_of() { out.push(waiting(p)) } }
+    let next: Option<std.time.Timestamp> = if core.shape.text(data, "nextAt") is .Some(at) { ground.dates.moment(at) } else { .None }
+    Outbox { posts: out, next }
+}
+
+priv fn waiting(p: std.json.Value) -> core.Waiting {
+    core.Waiting {
+        id: core.shape.said(p, "id"), campaign: core.shape.said(p, "campaign"), platform: core.shape.said(p, "platform"), account: core.shape.text(p, "account"), state: core.posts.word<core.Stage>(core.shape.said(p, "state")) ?? .Unclear
+        detail: core.shape.text(p, "detail"), url: core.shape.text(p, "url"), changed_at: core.shape.said(p, "changedAt")
+    }
+}
+priv fn find(all: Vec<core.Waiting>, id: str) -> Option<core.Waiting> {
+    for p in all { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// The command's words for things, as they are called here.
+pub fn in_studio(detail: str) -> str { detail.replace("metadata.account", "options.account") }
+/// Only the person can connect one.
+pub fn has_no_account(detail: str) -> bool { ground.rx.of("^No .+ account is connected\\.", "").test(detail) }
+
+/// How a hand-over to the outbox ended. The outbox is on this computer, so where the command did not say it, it is asked.
+pub fn answer(job: core.Job, said: server.command.Said) -> core.Answer needs { server.command.Mktg } {
+    let problem = "mktg gave no clear answer."
+    match said {
+        .No { code: "STOPPED", .. } => problem = "this computer did not answer in time."
+        .No { code, message, .. } => {
+            if server.send.never_left(code) { return .NotSent { detail: message.clone() } }
+            problem = message.clone()
+        }
+        .Data(data) => {
+            if server.send.first_result(data) is .Some(r) {
+                let detail = core.shape.said(r, "detail")
+                if r.get_view("posts") is .Some(.List { items }) && items.len() > 0 {
+                    let post = waiting(items[0])
+                    // "skipped" with a post: the same words are in the outbox already, under this yes. That one counts.
+                    // Of one that waits, the command gives an agent the time, the timer and when the sign-in ends. A person
+                    // has a place for each.
+                    let told: Option<str> = if core.shape.said(r, "status") == "skipped" || post.state == .Scheduled { .None } else { .Some(detail.clone()) }
+                    if (core.Waiting { detail: told, ..post }).stands() is .Some(a) { return a }
+                }
+                if has_no_account(detail) { return .NoAccount { detail: "${core.posts.called(job.platform)} is not connected on this computer. Connect it in Accounts." } }
+                if detail.ends_with("Nothing was sent.") { return .NotSent { detail: in_studio(detail) } }
+            }
+        }
+    }
+    let all = read() catch { core.Refusal { .. } =>
+        return .Unsure { reference: .None, detail: "$problem The outbox could not be read either, so it may still go out." }
+    }
+    let newest: Option<core.Waiting> = .None
+    for p in all {
+        if p.campaign != job.campaign || p.platform != job.platform || job.replaces == .Some(p.id.clone()) { continue }
+        if newest is .Some(n) && n.changed_at >= p.changed_at { continue }
+        newest = .Some(p.clone())
+    }
+    if newest is .Some(p) && p.stands() is .Some(a) { return a }
+    .NotSent { detail: "$problem Nothing was sent." }
+}
+
+/// A new post takes the place of one that did not go out. `None`: the way is free. Otherwise somebody sent
+/// or moved the old one meanwhile, and that is the answer.
+pub fn in_the_way(old: str) -> Option<core.Answer> needs { server.command.Mktg, std.sys.Clock } {
+    let (detail, now): (str, Option<core.Waiting>) = match tell(.Cancel, old, .None, .None, .Theirs) {
+        .Done(_) => return .None
+        .Gone { .. } => return .None
+        .Refused { detail, now } => (detail.clone(), now.clone())
+        .Unknown { detail } => (detail.clone(), .None)
+    }
+    if now is .Some(p) {
+        if p.state == .Cancelled { return .None }
+        if p.stands() is .Some(a) && !(a is .NotSent { .. }) { return .Some(a) }
+    }
+    .Some(.NotSent { reference: .Some(old.clone()), detail: "$detail Nothing was sent." })
+}
+
+/// One command about one post in the outbox.
+pub fn tell(verb: core.Verb, id: str, not_out: Option<str>, url: Option<str>, how: core.How) -> core.OutboxSays needs { server.command.Mktg, std.sys.Clock } {
+    if !server.outbox.is_id(id) { return .Gone { detail: "The outbox has no such post." } }
+    let words: Vec<str> = []
+    if not_out is .Some(looked_at) {
+        let all = read() catch { core.Refusal { .. } => return .Unknown { detail: "The outbox did not answer." } }
+        if find(all, id) is .Some(p) {
+            // What was tried after that, they have not seen.
+            if p.changed_at > looked_at { return .Refused { detail: "It was tried again after you looked. Look there once more.", now: .Some(p) } }
+            words.push("--not-out")
+            words.push(p.changed_at.clone())
+        }
+    }
+    if url is .Some(u) { words.push("--url=$u") }
+    let name = match verb { .Retry => "retry", .Cancel => "cancel", .MarkSent => "mark-sent" }
+    let dry = how == .Look
+    let yes: server.command.Yes = if dry || verb == .Cancel { .None } else if how == .PassedOn { .Written } else if verb == .Retry { .Did("you said to send it again") } else { .Did("you said that it is out") }
+    let args: Vec<str> = ["outbox", name, id.clone(), if dry { "--dry-run" } else { "--confirm" }]
+    for w in words { args.push(w.clone()) }
+    let said = if verb == .Retry && !dry { server.command.Mktg.start(args, yes, LONG) } else { server.command.Mktg.run(args, yes, server.send.ASK) }
+    match said {
+        .Data(data) => {
+            let p = if data.get_view("post") is .Some(p) { waiting(p) } else { return .Unknown { detail: "The outbox did not answer." } }
+            // It is not tried any more, and an earlier try may have put it out.
+            if verb == .Cancel && !dry && p.state != .Cancelled { .Refused { detail: p.detail.clone() ?? "It may be out.", now: .Some(p.clone()) } } else { .Done(p) }
+        }
+        .No { code: "NOT_FOUND", message, .. } => .Gone { detail: message.clone() }
+        .No { code: "STILL_RUNNING", .. } => on_its_way(id)
+        .No { message, .. } => {
+            let all = read() catch { core.Refusal { .. } => return .Unknown { detail: message.clone() } }
+            match find(all, id) { .Some(p) => .Refused { detail: message.clone(), now: .Some(p) }, .None => .Gone { detail: message.clone() } }
+        }
+    }
+}
+
+/// The command goes on by itself. The outbox tells how it ends.
+priv fn on_its_way(id: str) -> core.OutboxSays needs { server.command.Mktg, std.sys.Clock } {
+    let end = std.sys.Clock.now() + LOST
+    loop {
+        if find(read() ?? [], id) is .Some(p) && (p.state == .Sending || p.state == .Sent || p.state == .Scheduled) { return .Done(p) }
+        if std.sys.Clock.now() > end { return .Unknown { detail: "The outbox did not answer." } }
+        std.time.sleep(std.time.seconds(2))
+    }
+}

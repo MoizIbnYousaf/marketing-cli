@@ -1,22 +1,25 @@
 #!/usr/bin/env node
-// Verify bundle integrity before publish/CI:
+// Checks the lists that the package is made from:
 // 1. Every entry in package.json#files exists on disk.
-// 2. Every transitive src/ file imported by studio/ is included in package.json#files.
-// 3. All 14-host manifests and runtime adapters exist and reference valid paths.
-// 4. skills-manifest.json has zero disk drift against skills/.
-// 5. tools/clis/manifest.json entries exist on disk.
+// 2. All host manifests and runtime adapters exist and reference valid paths.
+// 3. skills-manifest.json names every folder in skills/, and no other.
+// 4. tools/clis/manifest.json entries exist on disk.
+// Whether Studio runs from the package: check-installed-studio.mjs.
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
+const SOURCE_ONLY = process.argv.includes("--source-only");
+const BUILD_ARTIFACTS = new Set(["blood/bin"]);
 const errors = [];
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8"));
 const files = Array.isArray(pkg.files) ? pkg.files : [];
 
-// 1. Every package.json#files entry exists on disk
+// 1. Every package.json#files entry exists on disk (skip build outputs under --source-only)
 for (const entry of files) {
   if (entry.includes("*")) continue;
+  if (SOURCE_ONLY && BUILD_ARTIFACTS.has(entry.replace(/\/$/, ""))) continue;
   if (!fs.existsSync(path.join(ROOT, entry))) {
     errors.push(`package.json#files entry missing on disk: ${entry}`);
   }
@@ -31,57 +34,7 @@ function isCoveredByFiles(relPath) {
   });
 }
 
-// 2. Transitive src/ imports from studio/ must all be covered by package.json#files
-const studioImports = new Set();
-function walkStudio(dir) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (["node_modules", ".next", ".turbo", "docs"].includes(e.name)) continue;
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) walkStudio(full);
-    else if (/\.(ts|tsx|js|mjs|cjs)$/.test(e.name)) {
-      const txt = fs.readFileSync(full, "utf-8");
-      const re = /(?:from|import\s*\()\s*["'](\.\.\/[^"']*src\/[^"']+)["']/g;
-      let m;
-      while ((m = re.exec(txt)) !== null) {
-        studioImports.add(path.resolve(path.dirname(full), m[1]));
-      }
-    }
-  }
-}
-walkStudio(path.join(ROOT, "studio"));
-
-function resolveTsFile(base) {
-  for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, path.join(base, "index.ts")]) {
-    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
-  }
-  return null;
-}
-
-const resolvedSrc = new Set();
-const queue = [...studioImports].map(resolveTsFile).filter(Boolean);
-while (queue.length > 0) {
-  const current = queue.pop();
-  if (resolvedSrc.has(current)) continue;
-  resolvedSrc.add(current);
-  const txt = fs.readFileSync(current, "utf-8");
-  const re = /(?:from|export\s+(?:\*|\{[^}]*\})\s+from|import\s*\()\s*["'](\.[^"']+)["']/g;
-  let m;
-  while ((m = re.exec(txt)) !== null) {
-    const next = resolveTsFile(path.resolve(path.dirname(current), m[1]));
-    if (next && next.startsWith(path.join(ROOT, "src") + path.sep) && !resolvedSrc.has(next)) {
-      queue.push(next);
-    }
-  }
-}
-
-for (const abs of [...resolvedSrc].sort()) {
-  const rel = path.relative(ROOT, abs);
-  if (!isCoveredByFiles(rel)) {
-    errors.push(`studio transitive import missing from package.json#files: ${rel}`);
-  }
-}
-
-// 3. Host manifests and declared paths
+// 2. Host manifests and declared paths
 const manifestPaths = [
   "plugin.json",
   ".antigravity-plugin/plugin.json",
@@ -136,7 +89,7 @@ for (const adapter of [".opencode/plugins/marketing-cli.js", ".pi/extensions/mar
   }
 }
 
-// 4. skills-manifest.json <-> skills/ disk parity
+// 3. skills-manifest.json <-> skills/ disk parity
 const skillsManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "skills-manifest.json"), "utf-8"));
 const manifestSkillNames = Object.keys(skillsManifest.skills || {});
 const diskSkillNames = fs
@@ -152,7 +105,7 @@ for (const s of manifestSkillNames) {
   if (!diskSkillNames.includes(s)) errors.push(`skill in manifest missing on disk: ${s}`);
 }
 
-// 5. tools/clis/manifest.json parity
+// 4. tools/clis/manifest.json parity
 const clisDir = path.join(ROOT, "tools/clis");
 const clisManifestPath = path.join(clisDir, "manifest.json");
 if (!fs.existsSync(clisManifestPath)) {
@@ -177,5 +130,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `verify-bundle OK: ${diskSkillNames.length} skills, ${manifestPaths.length} host manifests, ${resolvedSrc.size} studio src deps covered, 0 missing files.`,
+  `verify-bundle OK: ${diskSkillNames.length} skills, ${manifestPaths.length} host manifests, 0 missing files.`,
 );

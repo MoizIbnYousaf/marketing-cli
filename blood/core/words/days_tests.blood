@@ -1,0 +1,63 @@
+namespace core.days
+
+test "a sentence is parted from the day that it ends with, and one without a day stays whole" {
+    provide { ground.text.Icu } {
+        for (text, words, by) in [
+            ("12 loaves by March 31", "12 loaves", "2026-03-31"), ("12 loaves by March 1", "12 loaves", "2027-03-01"), ("12 loaves by 31st Mar.", "", ""), ("12 loaves by 31. march", "12 loaves", "2026-03-31")
+            ("12 loaves by mar 5th, 2028", "12 loaves", "2028-03-05"), ("30 cafes by June 31", "", ""), ("30 cafes by hand", "", ""), ("by May 2", "", ""), ("30 cafes by Zzz 5", "", ""), ("", "", "")
+        ] {
+            let expected: (str, Option<str>) = if by == "" { (text.clone(), .None) } else { (words.clone(), .Some(by.clone())) }
+            assert split(text, "2026-03-10") == expected
+        }
+    }
+}
+
+test "any day that is written comes back as itself, and never as one that has passed" {
+    provide { ground.text.Icu } {
+        verify.property(seed: 89, trials: 1500) { mut t =>
+            let today = add("2024-01-01", t.pick(900).to_i64())
+            let by = add(today, t.pick(365).to_i64())
+            let (month, number) = (MONTHS[(std.num.parse_u64(by[5..7]) ?? 1) - 1].clone(), std.num.parse_u64(by[8..10]) ?? 0)
+            let said = if t.pick(2) == 0 { "$month $number" } else { "$number ${month[0..3]}" }
+            split("Sell 5 pots by $said", today) == ("Sell 5 pots", Option.Some(by.clone())) || by.ends_with("02-29")
+        }
+    }
+}
+
+test "the days of a week have seven names, in their order" {
+    let names: Vec<str> = [weekday(add("2026-12-21", i)) for i in 0i64..8]
+    assert names == ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Monday"]
+}
+
+test "days are counted as a calendar does, over months, leap years and centuries" {
+    verify.property(seed: 83, trials: 2_000) { mut t =>
+        let day = std.time.format_date(std.time.civil_from_days(t.pick(47_000).to_i64()))
+        let (a, b): (i64, i64) = (t.pick(2_000).to_i64() - 1_000, t.pick(2_000).to_i64() - 1_000)
+        let there = add(day, a)
+        assert is_day(day) && is_day(there) && between(day, there) == a && between(there, day) == -a
+        assert add(there, b) == add(day, a + b) && (there < day) == (a < 0)
+        // What is no day counts for none, and stays as it was written.
+        let odd = core.bent(mut t, day)
+        is_day(odd) || (add(odd, a) == odd && between(odd, day) == 0)
+    }
+}
+
+test "the day of a moment is the one on the wall there, also when the clocks change at midnight" {
+    provide { std.sys.Host } {
+        let zones: Vec<(str, Zone)> = []
+        for name in ["America/Toronto", "America/Havana", "Africa/Cairo", "Pacific/Apia", "Asia/Kathmandu", "Pacific/Kiritimati"] { zones.push((name.clone(), zone(name) ?? fail std.NotFound {})) }
+        verify.property(seed: 84, trials: 3_000) { mut t =>
+            let (_, z) = zones[t.pick(zones.len())]
+            let at = std.time.Timestamp { ns: (1_262_304_000 + t.pick(946_684_800).to_i64()) * 1_000_000_000 }
+            let later = std.time.Timestamp { ns: at.ns + DAY }
+            let (day, next) = (z.day(at), z.day(later))
+            // One day has up to 25 hours, and one was left out in Samoa.
+            assert day <= z.day(std.time.Timestamp { ns: at.ns + 1_000_000_000 })
+            let passed = between(day, next)
+            (passed >= 0 && passed <= 2) && std.i64.abs(between(ground.dates.iso(at)[0..10].clone(), day)) <= 1
+        }
+        let samoa = zone("Pacific/Apia") ?? fail std.NotFound {}
+        assert samoa.day(ground.dates.moment("2011-12-30T09:59:00Z") ?? fail std.NotFound {}) == "2011-12-29"
+        assert samoa.day(ground.dates.moment("2011-12-30T10:00:00Z") ?? fail std.NotFound {}) == "2011-12-31"
+    }
+}

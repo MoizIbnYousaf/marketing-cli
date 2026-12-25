@@ -15,7 +15,7 @@ Do recon first (`brand/stack.md`, fetched page source, existing tags, GTM contai
 
 ### Step 3. Choose the delivery path
 1. **Native integration first:** Free and vendor-maintained (e.g. Shopify Google/Meta channels). Name gaps it misses and avoid adding a second sender when the platform warns against duplicates.
-2. **Browser-side (free, baseline):** Pixel or GTM tags. Expect 10 to 30% loss depending on audience (ad blockers, Safari ITP, cross-device). Enable free hashed-identity matching first: Google Enhanced Conversions for web, Meta advanced matching, TikTok `ttq.identify`. Visitors who decline consent are excluded everywhere; never frame consent as recoverable loss.
+2. **Browser-side (free, baseline):** Pixel or GTM tags. Expect a loss that differs by audience (ad blockers, Safari ITP, cross-device). Enable free hashed-identity matching first: Google Enhanced Conversions for web, Meta advanced matching, TikTok `ttq.identify`. Visitors who decline consent are excluded everywhere; never frame consent as recoverable loss.
 3. **Server-side:** Recovers blocker/cookie losses and carries click IDs and hashed identity reliably. Options span direct API sends, self-hosted sGTM, and managed tools. Compare options, prices, observability, and setup effort in `server-side.md`.
 
 ### Step 4. Build it

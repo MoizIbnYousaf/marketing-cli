@@ -1,0 +1,169 @@
+/// What Studio said, taken into what the window knows.
+namespace studio
+
+const UNKNOWN: str = "Studio said something that this window cannot read. A newer one of the two may be needed."
+
+/// What could not be read is asked again after this long.
+pub const AGAIN: std.time.Duration = std.time.Duration { ns: 1_000_000_000 }
+
+@derive(std.Json)
+pub struct Front { project: str, awake: Vec<str>, moves: u64 = 0, logo: Option<Logo> = .None, setup: std.json.Value = .Null }
+@derive(std.Json)
+priv struct Refusal { error: Reason }
+@derive(std.Json)
+priv struct Reason { message: str }
+@derive(std.Json)
+priv struct News { r#type: str }
+@derive(Copy, std.Json)
+priv struct NewsOfPost { payload: PostId }
+@derive(Copy, std.Json)
+priv struct PostId { id: u64 }
+
+pub fn Studio.take_in(mut s: Studio, said: Said) {
+    s.news += 1
+    match said.ask {
+        .Hear => s.hear(said.body)
+        // A site takes its pictures down. Then the words stand there, and nobody asks again.
+        .Piece { .. } => if said.status != 0 { let _ = s.moves.got.insert(said.ask.path(), if said.status == 200 { said.body.clone() } else { "" }) }
+        // That Studio does not run is said once, by the window.
+        _ => if said.status != 0 {
+            if said.ask == .Start && said.status != 200 { s.setup.over = true; return }
+            if said.ask is .MadeOne { id } && said.status == 404 { let _ = s.made_now.gone.insert(id.clone()) }
+            if said.status == 200 && s.know(said) { let _ = s.misread.remove(said.ask.path()) }
+                else { let _ = s.misread.insert(said.ask.path(), if said.status == 200 { UNKNOWN.clone() } else { said.reason() }) }
+        }
+    }
+}
+
+const EVERYTHING: [Ask; 8] = [.Front, .Project, .Posts, .Lead, .Lines, .Rules, .Requests, .Doubts]
+
+/// Studio is open, or open again: everything is asked anew.
+pub fn Studio.opens(mut s: Studio) {
+    s.news += 1
+    s.is_down = false
+    for ask in EVERYTHING { s.asks.push(ask.clone()) }
+    s.wanted = []
+}
+
+/// False for an answer that is not as expected. It changes nothing.
+priv fn Studio.know(mut s: Studio, said: Said) -> bool {
+    match said.ask {
+        // What is not there comes with the project.
+        .Front => {
+            if (try std.json.decode<Front>(said.body)).ok() is .Some(front) {
+                if s.home.project.root is .None { s.home.project = Project { name: front.project.clone(), awake: front.awake.clone(), moves: front.moves, logo: front.logo.clone() } }
+                match front.setup {
+                    .Str { value: "over" } => s.setup.over = true
+                    .Object { .. } => { let _ = s.take_start(ground.js.compact(front.setup)) }
+                    _ => if !s.setup.over && s.setup.now is .None && !s.asks.contains(.Start) { s.asks.push(.Start) }
+                }
+            }
+            return true
+        }
+        .Start => return s.take_start(said.body)
+        .Project => if (try std.json.decode<ProjectAnswer>(said.body)).ok() is .Some(a) { s.home.project = a.data.clone(); return true }
+        .Lead => if (try std.json.decode<LeadAnswer>(said.body)).ok() is .Some(a) { s.home.lead = .Some(a.data.clone()); return true }
+        .Rules => if (try std.json.decode<RulesAnswer>(said.body)).ok() is .Some(a) { s.home.rules = a.data.clone(); s.home.has_rules = true; return true }
+        .Lines => if (try std.json.decode<SpokenAnswer>(said.body)).ok() is .Some(a) { s.take_lines(a.data); return true }
+        .LinesBefore { line } => if (try std.json.decode<SpokenAnswer>(said.body)).ok() is .Some(a) { s.take_older(line, a.data); return true }
+        .Requests => if (try std.json.decode<RequestsAnswer>(said.body)).ok() is .Some(a) { s.home.requests = a.data.clone(); return true }
+        .Doubts => if (try std.json.decode<DoubtsAnswer>(said.body)).ok() is .Some(a) { s.doubts = a.data.doubts.clone(); return true }
+        .Posts | .LeadRows { .. } => { s.take_long(long_of(said.ask, said.body)); return !s.misread.contains(said.ask.path()) }
+        .Story { post } => if (try std.json.decode<DetailAnswer>(said.body)).ok() is .Some(a) { let _ = s.since.insert(post, a.data.since()); let _ = s.stories.insert(post, a.data.clone()); return true }
+        .Results => if (try std.json.decode<ResultsAnswer>(said.body)).ok() is .Some(a) { s.results = .Some(a.data.clone()); return true }
+        .Accounts => if (try std.json.decode<AccountsAnswer>(said.body)).ok() is .Some(a) { s.accounts = .Some(a.data.clone()); s.follow_sign_in(); return true }
+        .SignIn { .. } => { if (try std.json.decode<SignInAnswer>(said.body)).ok() is .Some(a) { s.signing = .Some(Signing { row: s.signing_row.clone(), place: a.data.place.clone(), now: .Some(a.data.clone()) }) }; return true }
+        .Sources => if (try std.json.decode<SourcesAnswer>(said.body)).ok() is .Some(a) { s.sources = .Some(a.data.clone()); return true }
+        .Keys => if (try std.json.decode<KeysAnswer>(said.body)).ok() is .Some(a) { s.keys = .Some(a.data.clone()); return true }
+        .Activity => if (try std.json.decode<ActivityAnswer>(said.body)).ok() is .Some(a) { s.activity = .Some(a.data.clone()); return true }
+        .Notebook => if (try std.json.decode<NotebookAnswer>(said.body)).ok() is .Some(a) { s.take_notebook(a.data.clone()); return true }
+        .Plan => if (try std.json.decode<PlanAnswer>(said.body)).ok() is .Some(a) { s.moves.plan = .Some(a.clone()); return true }
+        .Teardowns => if (try std.json.decode<TeardownsAnswer>(said.body)).ok() is .Some(a) { s.moves.brands = a.data.clone(); return true }
+        .Canvas { name } => if (try std.json.decode<CanvasAnswer>(said.body)).ok() is .Some(a) { s.moves.canvas = .Some(OnCanvas { name: name.clone(), now: a.data.clone() }); return true }
+        .Seo => return s.know_seo(said)
+        .Aeo => return s.know_aeo(said)
+        .Answers { question } => return s.know_answers(question, said)
+        .Leads | .Company { .. } => return s.know_leads(said)
+        .Brand | .BrandFile { .. } => return s.know_brand(said)
+        .MadeList => if (try std.json.decode<MadeListAnswer>(said.body)).ok() is .Some(a) { s.made_now.list = .Some(a.data.clone()); return true }
+        .MadeOne { id } => if (try std.json.decode<MadeOneAnswer>(said.body)).ok() is .Some(a) { let _ = s.made_now.gone.remove(id); let _ = s.made_now.known.insert(id.clone(), a.data.clone()); return true }
+        .Changes { of } => return s.know_changes(of, said)
+        .Piece { .. } | .Hear => ()
+    }
+    false
+}
+
+
+/// A long answer, which was read beside the window.
+pub fn Studio.take_long(mut s: Studio, move long: Long) {
+    s.news += 1
+    match move long {
+        .Posts { posts } => {
+            s.home.posts = posts
+            s.home.has_posts = true
+            s.lay_out()
+            let _ = s.misread.remove(Ask.Posts.path())
+        }
+        .Table { table } => { s.leads.take_table(move table); s.has_rows() }
+        .Rows { rows, since } => { if s.leads.take_rows(rows, since) { s.asks.push(.LeadRows { since: "" }) }; s.has_rows() }
+        .Not { ask } => { let _ = s.misread.insert(ask.path(), UNKNOWN.clone()) }
+    }
+}
+
+/// The table has been asked for, whatever moment it was heard of up to now.
+priv fn Studio.has_rows(mut s: Studio) {
+    for i in 0..s.wanted.len() { if s.wanted[i] is .LeadRows { .. } { s.wanted[i] = .LeadRows { since: s.leads.since.clone() } } }
+    let _ = s.misread.remove(Ask.LeadRows { since: "" }.path())
+}
+
+/// What has changed is asked again.
+priv fn Studio.hear(mut s: Studio, line: str) {
+    let .Some(news) = (try std.json.decode<News>(line)).ok() else { return }
+    if news.r#type is "navigate" | "highlight" | "toast" { s.led(news.r#type, line); return }
+    let ask: Option<Ask> = match news.r#type {
+        "post-changed" => .Some(.Posts)
+        "agent-request-changed" => .Some(.Requests)
+        "agents-changed" | "cmo-changed" => .Some(.Lead)
+        "talk-changed" => .Some(.Lines)
+        // One whose words were changed since is not asked any more.
+        "doubts-changed" | "made-changed" | "marketing-plan-changed" => .Some(.Doubts)
+        "post-rules-changed" | "accounts-changed" => .Some(.Rules)
+        "awake-changed" | "project-changed" | "action-done" => .Some(.Project)
+        _ => .None
+    }
+    if ask is .Some(a) { if !s.asks.contains(a) { s.asks.push(a) } }
+    s.hear_growth(news.r#type, line)
+    match news.r#type {
+        "post-changed" => { if s.doubts.len() > 0 && !s.asks.contains(.Doubts) { s.asks.push(.Doubts) }; s.refresh(.Results); if (try std.json.decode<NewsOfPost>(line)).ok() is .Some(one) { s.refresh(.Story { post: one.payload.id }) } }
+        "accounts-changed" | "connect-changed" => { s.refresh(.Accounts); s.refresh(.Results) }
+        "post-results-changed" | "post-rules-changed" | "start-changed" | "seo-changed" | "aeo-changed" | "leads-changed" => s.refresh(.Results)
+        "activity-new" | "activity-deleted" => { s.refresh(.Activity); s.refresh(.Results) }
+        "sources-changed" => { s.refresh(.Sources); s.refresh(.Keys); s.refresh(.Leads); s.price_again() }
+        "brand-file-changed" => s.brand_changed()
+        "made-changed" => { s.refresh(.MadeList); for ask in s.wanted.clone() { if ask is .MadeOne { .. } { s.refresh(ask) } } }
+        "teardowns-changed" => { s.refresh(.Teardowns); if s.here() is .Canvas { name } { s.refresh(.Canvas { name }) } }
+        "marketing-plan-changed" => { s.refresh(.Plan); s.refresh(.Changes { of: "plan" }) }
+        _ => ()
+    }
+    // The numbers in the Notebook are those of the other pages.
+    if news.r#type is "notebook-changed" | "marketing-plan-changed" | "post-changed" | "post-results-changed" | "seo-changed" | "aeo-changed" | "leads-changed" { s.refresh(.Notebook) }
+    if news.r#type == "start-changed" {
+        if (try std.json.decode<StartChangedEvent>(line)).ok() is .Some(ev) {
+            if ev.payload.step != "cmo" { s.setup.walked = true }
+            if ev.payload.first_post is .Some(fp) && fp.state != "waits" { s.setup.connect_another = false }
+            s.setup.over = false
+            s.setup.reading = .None
+            s.setup.now = .Some(ev.payload)
+        } else if !s.asks.contains(.Start) {
+            s.asks.push(.Start)
+        }
+        s.brand_changed()
+    }
+    if news.r#type == "leads-changed" { s.leads_changed() }
+}
+
+/// Why not, in the words of Studio.
+pub fn Said.reason(said: Said) -> str {
+    let .Some(r) = (try std.json.decode<Refusal>(said.body)).ok() else { return "That did not work. Nothing changed." }
+    r.error.message.clone()
+}

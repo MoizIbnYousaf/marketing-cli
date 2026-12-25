@@ -1,0 +1,119 @@
+/// The sheet every page stands on, the bar over a page, and what the CMO says above it.
+namespace studio
+
+pub fn sheet(s: Studio, mut v: ui.View<Msg>, wide: f32, has_side: bool) {
+    // The line lies outside the sheet, so the sheet stands one point further in than its box.
+    let fills = wide <= NARROW && !has_side
+    let (edge, rim): (f32, f32) = if fills { (0.0, 0.0) } else { (5.0, 1.0) }
+    let left: f32 = if has_side { 0.0 } else { edge }
+    let shape = v.style(ui.Style { bg: .Some(s.look.sheet), border: .Some(s.look.line), border_w: rim, radius: if fills { 0.0 } else { ROUND } })
+    let room = wide - left - edge - 2.0 * rim
+    let point_foot: f32 = if s.pointing is .Some(_) { POINT_FOOT } else { 0.0 }
+    v.col("sheet-room", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: edge, right: edge, bottom: edge } }) { mut v =>
+        v.stack("sheet", ui.Box { style: shape, w: .Fill, h: .Fill, pad: ui.Insets { left: rim, top: rim, right: rim, bottom: rim + point_foot } }) { mut v =>
+            if s.is_open_above() { floating(s, mut v, has_side) }
+            match s.here() {
+                .Home => home(s, mut v, room)
+                .Posts { .. } => posts_page(s, mut v, room, has_side)
+                .Calendar { at } => calendar(s, mut v, at, room, has_side)
+                .Results => results_page(s, mut v, room)
+                .Rules => rules_page(s, mut v, room)
+                .Accounts { focus } => accounts_page(s, mut v, focus, room)
+                .Sources => sources_page(s, mut v, room)
+                .Activity => activity_page(s, mut v, room)
+                .Settings => settings_page(s, mut v, room)
+                .Notebook => { notebook_page(s, mut v, room); newer(s, mut v) }
+                .Plan { at } => plan_page(s, mut v, at, room)
+                .Canvas { name } => canvas_page(s, mut v, name, room, has_side)
+                .Seo { at } => search_page(s, mut v, at, room, has_side)
+                .Aeo { at } => aeo_page(s, mut v, at, room, has_side)
+                .Leads { at } => leads_page(s, mut v, at, room, has_side)
+                .Brand => brand_page(s, mut v, room)
+                .Made { .. } => made_page(s, mut v, room, has_side)
+                .Review => review_page(s, mut v, room, has_side)
+                .Web => { v.surface("screen", SCREEN, .Fill, .Fill); return }
+            }
+            if s.told is .Some(told) {
+                // Stands at the foot of the sheet, above any bottom controls; only the pill itself is an overlay so the page stays clickable.
+                let lift: f32 = if s.pointing is .Some(_) || s.shows_phone_bar(wide) || s.is_down || s.here() is .Posts { .. } { 64.0 } else { 0.0 }
+                v.col("told", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 24.0 + lift } }) { mut v =>
+                    over_choices(s.look, mut v, "line-${told.nth}", told.text, room - 32.0, told.is_bad, told.choices, told.press)
+                }
+            }
+        }
+        // A sibling in the column takes exactly one row. A bottom overlay
+        // inside a padded stack would cover the field and leave a gap below.
+        if s.shows_phone_bar(wide) { phone_bar(s, mut v, room) }
+    }
+}
+
+/// These pages have no bar of their own. Search and AI answers have one as soon as there is something
+/// to choose between, and Leads as soon as somebody said who fits.
+priv fn Studio.is_open_above(s: Studio) -> bool {
+    match s.here() {
+        .Home | .Results | .Rules | .Accounts { .. } | .Sources | .Activity | .Settings | .Notebook | .Plan { .. } | .Brand => true
+        .Seo { .. } | .Aeo { .. } => !s.has_sections()
+        .Leads { .. } => s.is_at_first_lead()
+        .Made { at } => at.is_empty()
+        _ => false
+    }
+}
+
+/// The buttons of a Mac window stand at its upper left. Without a side bar a page's bar begins beside them.
+priv fn Studio.bar_from(s: Studio, has_side: bool) -> f32 { if has_side || s.title_bar == 0.0 { 11.0 } else { 78.0 } }
+
+/// The bar of a page, with a line under it.
+pub fn bar(s: Studio, mut v: ui.View<Msg>, has_side: bool, body: |mut ui.View<Msg>| -> ()) {
+    v.col("bar", ui.Box { w: .Fill, h: .Fixed(BAR) }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, gap: if v.vp().w <= PHONE_WIDE_MAX { 6.0 } else { 11.0 }, align: .Center, pad: ui.Insets { left: s.bar_from(has_side), top: 0.0, right: if v.vp().w <= PHONE_WIDE_MAX { 11.0 } else { 24.0 }, bottom: 0.0 } }) { mut v =>
+            side_toggle(s.look, mut v, has_side)
+            body(mut v)
+            point_button(s, mut v)
+        }
+        line(mut v, "under", s.look)
+    }
+}
+pub const BAR: f32 = 56.0
+
+/// It floats over the page and has no line. The keyboard comes to it before it comes to the page.
+priv fn floating(s: Studio, mut v: ui.View<Msg>, has_side: bool) {
+    let look = s.look
+    // On a narrow pane the column passes directly beneath both sets of controls.
+    let narrow = v.vp().w <= PHONE_WIDE_MAX
+    let backdrop = v.style(ui.Style { overlay: true, bg: if narrow { .Some(look.sheet) } else { .None } })
+    v.row("bar", ui.Box { style: backdrop, w: .Fill, h: .Fixed(BAR), align: .Center, pad: ui.Insets { left: s.bar_from(has_side), top: 0.0, right: if narrow { 11.0 } else { 24.0 }, bottom: 0.0 } }) { mut v =>
+        side_toggle(look, mut v, has_side)
+        v.space()
+        v.row("posts", ui.Box { style: raised(look, mut v), w: .Hug, h: .Fixed(32.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 9.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+            v.on_click(.Go { to: "/posts" })
+            sign(mut v, "icon", studio.signs.LIST, 18.0, look.ink)
+            words(mut v, "name", "Posts", STRONG, 14.0, look.ink)
+        }
+        v.spacer("gap", .Fixed(11.0), .Fixed(1.0))
+        point_button(s, mut v)
+    }
+}
+
+/// Points at something for the CMO. It is on until it is pressed again.
+priv fn point_button(s: Studio, mut v: ui.View<Msg>) {
+    let is_on = s.pointing is .Some(_)
+    let side: f32 = if v.vp().w <= PHONE_WIDE_MAX { 44.0 } else { 32.0 }
+    v.row("point", ui.Box { style: if is_on { v.style(ui.Style { bg: .Some(s.look.row_on), border: .Some(s.look.line), border_w: 1.0, radius: 8.0 }) } else { raised(s.look, mut v) }, w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.PointAt)
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, "Point at something for your CMO")
+        sign(mut v, "icon", studio.signs.POINT, 18.0, if is_on { s.look.ink } else { s.look.ink_2 })
+    }
+}
+
+priv fn raised(look: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(look.paper), hover_bg: .Some(look.softer), border: .Some(look.line), border_w: 1.0, radius: 8.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.04 })
+}
+
+priv fn side_toggle(look: Look, mut v: ui.View<Msg>, is_out: bool) {
+    let side: f32 = if v.vp().w <= PHONE_WIDE_MAX { 44.0 } else { 32.0 }
+    v.row("side-toggle", ui.Box { style: raised(look, mut v), w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.ToggleSide)
+        v.describe(0u8, if is_out { "Hide the side bar" } else { "Show the side bar" })
+        sign(mut v, "icon", studio.signs.SIDE, 18.0, look.ink_2)
+    }
+}

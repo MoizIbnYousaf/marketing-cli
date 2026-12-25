@@ -1,0 +1,92 @@
+/// Search and the sources of data at the door of Studio: who may do what, what a dry run leaves alone, and that nothing
+/// is bought without a limit.
+namespace server
+
+/// Nothing goes out in these tests. Whatever tries is told that there is no way.
+layer NoWay: core.calls.Line { fn ask(_r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { fail .NotSent { why: "no way out of a test" } } }
+
+/// What came back, in one line.
+priv fn said(name: str, body: str, as_person: bool, project: str, query: str = "") -> str needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } {
+    let r = call(does(name, if as_person { body.clone() } else { signed_by(body, "codex") }, as_person, query), project)
+    "${r.status} ${r.body_text() ?? ""}"
+}
+
+test "what is watched is anybody's, and only the person turns the weekly look on" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let file = "$project/.seo/seo.json"
+            assert said("seo.set", "{\"site\":\"harbor.example\",\"country\":\"US\",\"follow\":[\"rye bread\"]}", false, project, "?dryRun=true").starts_with("200 ") && !core.disk.exists(file)
+            assert said("seo.set", "{\"site\":\"harbor.example\",\"country\":\"US\",\"follow\":[\"rye bread\"]}", false, project).starts_with("200 ")
+            let before = core.disk.text_or_none(file) ?? ""
+            assert before.contains("rye bread")
+            assert said("seo.weekly", "{\"on\":true}", false, project).starts_with("403 ") && core.disk.text_or_none(file) == .Some(before.clone())
+            assert said("seo.weekly", "{\"on\":true}", true, project).starts_with("200 ") && core.disk.text_or_none(file) != .Some(before.clone())
+            // Off can only cost less, so it is for everybody.
+            assert core.seo.read(project)?.weekly
+            let _ = said("seo.weekly", "{\"on\":false}", false, project)
+            assert said("seo.set", "{\"country\":\"Atlantis\"}", false, project).starts_with("400 ")
+            ground.files.write_whole(file, "{ half")?
+            assert said("seo.set", "{\"follow\":[\"tea\"]}", false, project).contains(".seo/seo.json is damaged") && core.disk.text_or_none(file) == .Some("{ half")
+        }
+    }
+}
+
+test "an agent can only make a limit lower, and nothing is asked without one" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            ground.files.make_folder("$project/.mktg", 0o700)?
+            assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":5}", false, project).starts_with("403 ") && core.spending.budget("dataforseo")?.limit is .None
+            assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":5}", true, project, "?dryRun=true").starts_with("200 ") && core.spending.budget("dataforseo")?.limit is .None
+            assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":5}", true, project).starts_with("200 ") && core.spending.budget("dataforseo")?.limit == .Some(5.0)
+            for more in ["6", "null"] { assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":$more}", false, project).starts_with("403 ") && core.spending.budget("dataforseo")?.limit == .Some(5.0) }
+            assert said("source.limit", "{\"source\":\"nobody\",\"limit\":1}", true, project).contains("There is no source")
+            // The book is the person's own. One that cannot be read is named and stays.
+            ground.files.write_whole("$project/${core.spending.FILE}", "{ half")?
+            assert said("source.limit", "{\"source\":\"dataforseo\",\"limit\":1}", true, project).starts_with("500 ") && core.disk.text_or_none("$project/${core.spending.FILE}") == .Some("{ half")
+        }
+    }
+}
+
+test "one check of the site at a time, and only the person sends it to their own computer" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("search")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of(["DATAFORSEO_API_KEY=me@harbor.example:made-up"]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let local = "{\"site\":\"http://localhost:4999\"}"
+            let _ = said("seo.set", "{\"site\":\"harbor.example\",\"country\":\"US\"}", true, project)
+            assert said("seo.check-site", "{}", false, project, "?dryRun=true").starts_with("200 ") && server.seo.Check.far() is .None
+            assert said("seo.check-site", "{\"pages\":3}", false, project).starts_with("200 ") && server.seo.Check.far() is .Some(_)
+            assert said("seo.check-site", "{}", true, project).starts_with("409 ")
+            assert call(http.TestReq.get("/api/seo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text()?.contains("\"checking\":{\"read\":0,\"of\":0}")
+            server.seo.Check.over(.Some("It could not be reached"))
+            assert call(http.TestReq.get("/api/seo").host("127.0.0.1:4900").bearer(TOKEN), project).body_text()?.contains("\"trouble\":\"It could not be reached\"")
+            let _ = said("seo.set", local, true, project)
+            assert !said("seo.check-site", "{}", false, project).starts_with("200 ") && said("seo.check-site", "{}", true, project).starts_with("200 ")
+        }
+    }
+}

@@ -1,0 +1,37 @@
+namespace core.dpop
+
+/// What the last question says about itself: the two readable parts of its proof.
+fn said() -> (std.json.Value, std.json.Value) needs { core.calls.Desk } {
+    let all = core.calls.Desk.asked()
+    let parts = all[all.len() - 1].split("DPoP: ")[1].split(".")
+    (readable(parts[0]), readable(parts[1]))
+}
+priv fn readable(part: str) -> std.json.Value { ground.js.or_null(std.text.from_utf8_lossy(std.enc.base64_decode_vec(std.bytes.of_str(part), .UrlNoPad) catch { std.Malformed { .. } => return .Null })) }
+fn wants(word: str) -> ground.web.Answer { core.calls.made(400, [("content-type", "application/json"), ("dpop-nonce", word.clone())], "{\"error\":\"use_dpop_nonce\"}") }
+
+test "a server that wants its word gets it once, and keeps it apart from the others" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet } { provide { core.calls.Line.Made } {
+        let (nonces, key) = (Nonces {}, ground.p256.made())
+        let ask = core.calls.Ask { url: "https://pds.example/xrpc/a?b=c#d" }
+        core.calls.Desk.says(wants("first"))
+        core.calls.Desk.says(core.calls.made(200, [("dpop-nonce", "second")], "{}"))
+        assert go(mut nonces, key, ask, "the-token").done() is .Some(_)
+        let (head, claims) = said()
+        assert core.shape.said(head, "typ") == "dpop+jwt" && core.shape.said(head, "alg") == "ES256" && core.shape.names(core.shape.child(head, "jwk")) == ["kty", "crv", "x", "y"]
+        assert core.shape.said(claims, "htu") == "https://pds.example/xrpc/a" && core.shape.said(claims, "htm") == "POST" && core.shape.said(claims, "nonce") == "first"
+        assert core.shape.said(claims, "ath") == core.steps.sha256_url("the-token")
+        // The next question starts with the newest word, and another server hears none of it.
+        core.calls.Desk.says(core.calls.made(200, [], "{}"))
+        go(mut nonces, key, ask, "")
+        assert core.shape.said(said().1, "nonce") == "second" && core.shape.said(said().1, "ath") == ""
+        core.calls.Desk.says(core.calls.made(200, [], "{}"))
+        go(mut nonces, key, core.calls.Ask { url: "https://other.example/xrpc/a" }, "")
+        assert core.shape.said(said().1, "nonce") == ""
+        // One that is never content is not asked for ever.
+        let before = core.calls.Desk.asked().len()
+        for _ in 0..3 { core.calls.Desk.says(wants("more")) }
+        assert go(mut nonces, key, ask, "") is .Reply { .. } && core.calls.Desk.asked().len() == before + 2
+        // A key that is none asks nobody.
+        assert go(mut nonces, std.Redacted.new<str>("no key"), ask, "") is .NotAsked { .. } && core.calls.Desk.asked().len() == before + 2
+    } } }
+}

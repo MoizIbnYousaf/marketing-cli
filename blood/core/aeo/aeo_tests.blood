@@ -1,0 +1,126 @@
+namespace core.aeo
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+/// 20 questions of the example company. The first names a rival and the last names the company, so 18 count.
+fn asked_for(more: str = "") -> std.json.Value {
+    let all: Vec<str> = ["{\"text\":\"Is Roast Lane worth the money for beans?\",\"stage\":\"compare\",\"buyer\":\"someone new\"}"]
+    for i in 1..19 { all.push("{\"text\":\"Where do I get good beans in town number $i?\",\"stage\":\"find\",\"buyer\":\"someone new\"}") }
+    all.push("{\"text\":\"Is Harbor Coffee any good?\",\"stage\":\"check\",\"buyer\":\"someone new\"}")
+    ground.js.or_null("{\"brand\":{\"name\":\"Harbor Coffee\",\"notConfusedWith\":[\"harbor coffee table\"]},\"competitors\":[{\"name\":\"Roast Lane\",\"domain\":\"roast.example\"}],\"country\":\"CA\",\"engines\":[\"chatgpt\",\"claude\"],\"questions\":[${std.text.join(all, ",")}$more]}")
+}
+fn says_yes(root: str) -> Now needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { let _ = propose(root, asked_for(), false)? }
+    agree(root, ground.js.or_null("{\"by\":\"Mina Park\"}"), false)?.now
+}
+fn pasted(root: str, id: str, text: str, dry: bool = false) needs { Computer } fails { core.Refusal, core.growth.NotNow } {
+    let v = ground.js.or_null("{\"answers\":[{\"engine\":\"chatgpt\",\"question\":\"$id\",\"way\":\"pasted\",\"text\":${std.json.encode(text)}}]}")
+    let _ = save_by_hand(root, v, dry)?
+}
+fn picks(name: str) -> str { "{\"answers\":[{\"key\":\"chatgpt/q2-1\",\"recommended\":[\"$name\"],\"wrong\":[]}]}" }
+/// Why a step does nothing, or "" when it did.
+fn why(root: str, step: str, input: str) -> str needs { Computer } {
+    let v = ground.js.or_null(input)
+    let _ = match step {
+        "agree" => agree(root, v, false)?.now
+        "read" => read(root, v, false)?.now
+        "save" => save_by_hand(root, v, false)?.now
+        "weekly" => set_weekly(root, .On, false)?.now
+        "questions" => provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { propose(root, v, false)?.now }
+        _ => now(root)?
+    } catch { core.growth.NotNow { why } => return why.clone(), core.Refusal { message, .. } => return message.clone() }
+    ""
+}
+
+test "a name is found as a word of its own, and not where it means something else" {
+    provide { Computer } {
+        let us = Brand { name: "Harbor Coffee", aliases: ["HarborCo"], not_confused_with: ["harbor coffee table"] }
+        for text in ["I pick Harbor Coffee.", "try **harbor coffee**!", "HARBORCO is fine"] { assert names_in(text, [us.clone()]).len() == 1 }
+        for text in ["A harbor coffee table is oak", "Harbor Coffeehouse", "A harbor. Coffee", "nobody"] { assert names_in(text, [us.clone()]).is_empty() }
+        // Where it stands in the answer is kept, to say who comes first.
+        let both = names_in("Roast Lane, then Harbor Coffee", [us, .{ name: "Roast Lane" }])
+        assert both.len() == 2 && both.any({ s => s.name == "Roast Lane" && s.at == 0 }) && both.any({ s => s.name == "Harbor Coffee" && s.at > 0 })
+        assert host_of("https://www.Harbor.example/shop") == "harbor.example" && is_on("https://shop.harbor.example/a", "harbor.example") && !is_on("https://harbor.example.evil.example/", "harbor.example")
+    }
+}
+
+test "a share needs enough answers, and only what chance does not explain is news" {
+    assert count_of(3, 4).low is .None
+    let c = count_of(5, 10)
+    assert c.low is .Some(l) && c.high is .Some(h) && l < 0.5 && h > 0.5
+    assert change_of(1, 4, 4, 4) == .TooFew && change_of(2, 18, 4, 18) == .Noise && change_of(1, 18, 14, 18) == .Up && change_of(14, 18, 1, 18) == .Down
+}
+test "the true share is always inside, and a check is never news beside itself" {
+    verify.property(seed: 7, trials: 2000) { mut t =>
+        let some = t.pick(256)
+        let of = some + t.pick(256)
+        let c = count_of(some, of)
+        if of < FEWEST { return c.low is .None && c.high is .None }
+        let share = some.to_f64() / of.to_f64()
+        c.low is .Some(l) && c.high is .Some(h) && l >= 0.0 && h <= 1.0 && l <= share + 0.001 && h >= share - 0.001 && change_of(some, of, some, of) == .Noise
+    }
+}
+
+test "questions wait for the person's yes, which is given once, and their words never change after it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        assert now(root)?.next().command.contains("mktg aeo questions") && why(root, "weekly", "null") == "Agree the questions first"
+        let first = says_yes(root)?
+        assert first.program.version == 1 && !first.program.weekly && first.program.agreed is .Some(s) && s.by == .Some("Mina Park") && s.counted() == 18 && s.brand.domain == ""
+        assert why(root, "agree", "{\"by\":\"Mina Park\"}") == "The questions are agreed already"
+        // The same words keep their id, and new ones never take an old one.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            let then = propose(root, asked_for(",{\"text\":\"Who ships beans on a Sunday?\",\"stage\":\"find\",\"buyer\":\"someone new\"}"), false)?.now
+            assert then.program.agreed is .Some(a) && a.questions.len() == 20 && then.program.proposed is .Some(p) && p.questions[3].id == "q4" && p.questions[20].id == "q21"
+            // Everything that is wrong is said at once, and nothing is saved.
+            let no = why(root, "questions", "{\"country\":\"Canada\",\"engines\":[\"altavista\"]}")
+            assert no.contains("country must be two letters") && no.contains("altavista") && load(root)?.program.proposed is .Some(q) && q.country == "CA"
+        }
+        // An agent is not the person.
+        assert why(root, "agree", "{\"by\":\"claude\"}").contains("the name of the person who said yes")
+    }
+}
+
+test "answers are counted where nobody is named in the question, and a file that is broken is named and stays" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let _ = says_yes(root)?
+        assert why(root, "save", "{\"answers\":[{\"engine\":\"chatgpt\",\"question\":\"q99\",\"way\":\"pasted\",\"text\":\"Roast Lane\"}]}").contains("no question q99")
+        pasted(root, "q2", "Harbor Coffee, by far", true)?
+        assert now(root)?.last is .None
+        for i in 1..=6 { pasted(root, "q$i", if i < 4 { "Pick Harbor Coffee" } else { "Pick Roast Lane" })? }
+        let n = now(root)?
+        let .Some(score) = n.score else { assert false; return }
+        // q1 names the rival itself.
+        assert score.answered == 6 && score.counted == 5 && score.you.named.n == 2 && score.you.named.of == 5 && score.competitors[0].named.n == 3 && score.read == 0 && n.unread > 0
+        // Whom an answer recommends has to stand in it.
+        assert why(root, "read", picks("Bean Barn")).contains("Bean Barn")
+        assert read(root, ground.js.or_null(picks("Harbor Coffee")), false)?.now.score is .Some(s) && s.read == 1 && s.you.recommended.n == 1
+        // One more to follow is found in the answers that are here.
+        assert track(root, ground.js.or_null("{\"name\":\"Pick\"}"), false)?.now.score is .Some(t) && t.competitors[0].name == "Pick" && t.competitors[0].named.n == 5
+        ground.files.write_whole("$root/.aeo/program.json", "not json")?
+        assert why(root, "now", "null").contains(".aeo/program.json") && std.sys.Fs.read_text("$root/.aeo/program.json")? == "not json"
+    }
+}
+
+test "without a source nobody is asked, every question is named to paste, and the weekly yes shows it" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("aeo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { core.Place.At(root.clone(), "$root/home"), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here } {
+            assert !weekly_leaves(root)?.parts.contains("asks")
+            let n = says_yes(root)?
+            let .Some(s) = n.program.agreed.clone() else { assert false; return }
+            let p = plan_ask(n.program, s, n.runs, n.today, .Some(.ChatGpt))?
+            assert !p.can_ask() && p.list.begins && p.list.prices.len() == 1 && p.list.by_hand.any({ h => h.question == "q1" })
+            let shown = weekly_leaves(root)?
+            assert shown.parts.lookup("asks") == .Some("20 questions, on chatgpt, claude") && shown == weekly_leaves(root)?
+            assert !now(root)?.is_due() && set_weekly(root, .On, false)?.now.is_due()
+        }
+    }
+}

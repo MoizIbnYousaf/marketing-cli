@@ -1,0 +1,151 @@
+/// Hands a post over, for [[core.Sender]]: `mktg publish` does it, and this reads what it answers.
+///
+/// One hand-over starts one command, once. What that command does not clearly say is unclear, and the store
+/// then never sends it again by itself. A post that this computer sends goes to its outbox, see [[server.direct]].
+namespace server.send
+
+pub layer Outside: core.Sender needs { core.Place, ground.text.Icu, server.command.Mktg, server.turns.Turns, std.sys.Clock, std.sys.Fs } {
+    fn send(job: core.Job) -> core.Answer { let out = hand_over(job); if job.adapter == "direct" { server.turns.Turns.outbox_changed() }; out }
+    fn problems(jobs: Vec<core.Job>) -> Vec<str> fails { core.Refusal } { misfits(jobs)? }
+    fn outbox() -> Vec<core.Waiting> fails { core.Refusal } { server.direct.read()? }
+    fn tell(verb: core.Verb, id: str, not_out: Option<str>, url: Option<str>, how: core.How) -> core.OutboxSays { let out = server.direct.tell(verb, id, not_out, url, how); if how != .Look { server.turns.Turns.outbox_changed() }; out }
+    fn cancel(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str> { take_back(adapter, id, yes, dry) }
+}
+
+/// The command has this long. After it nobody knows if the post arrived, and the posts behind it go on.
+const GIVE_UP: u64 = 300_000
+/// For a question that sends nothing.
+pub const ASK: u64 = 60_000
+
+priv fn hand_over(job: core.Job) -> core.Answer needs { ground.text.Icu, server.command.Mktg, std.sys.Clock } {
+    // The old one is let go of first, so there are never two.
+    if job.replaces is .Some(old) && server.direct.in_the_way(old) is .Some(answer) { return answer }
+    let said = server.command.Mktg.run(["publish", "--adapter", job.adapter.clone(), "--confirm", "--input", manifest(job.campaign, [item(job, job.due_at)])], .Did(job.yes.clone()), GIVE_UP)
+    if job.adapter == "direct" { server.direct.answer(job, said) } else { of_a_service(job.adapter, said) }
+}
+
+// --- What `mktg publish` is given
+
+@derive(std.Json)
+struct Manifest { name: str, items: Vec<Item> }
+@derive(std.Json)
+struct Item { @std.Json(rename: "type") kind: str = "social", adapter: str, content: str, metadata: std.json.Value }
+priv fn manifest(name: str, items: Vec<Item>) -> str { std.json.encode(Manifest { name: name.clone(), items: items.clone() }) }
+
+/// One version, in the form its way out takes. What stands in `metadata` is another list for each of them.
+priv fn item(j: core.Job, due_at: str) -> Item {
+    let (paths, alts): (Vec<str>, Vec<str>) = ([], [])
+    for m in core.shape.items(ground.js.ours(j.media)) {
+        paths.push(core.shape.said(m, "path"))
+        alts.push(core.shape.said(m, "alt"))
+    }
+    let about = std.json.object()
+    about.push("platforms", core.shape.of([j.platform.clone()]))
+    about.push("publish_at", ground.js.of(due_at))
+    if paths.len() > 0 { about.push(if j.adapter == "typefully" { "media_paths" } else { "mediaPaths" }, ground.js.of(paths)) }
+    if j.adapter == "direct" {
+        if paths.len() > 0 { about.push("mediaAlt", ground.js.of(alts)) }
+        let options = ground.js.ours(j.options)
+        let rest: Vec<str> = [n.clone() for n in core.shape.names(options) if n != "title" && n != "account"]
+        if rest.len() > 0 {
+            let settings = std.json.object()
+            settings.push(j.platform, core.shape.picked(options, rest.view_of()))
+            about.push("settings", settings.finish())
+        }
+        match j.account {
+            .Id(id) => about.push("account", ground.js.of(id))
+            .ThePersonSends => about.push("account", ground.js.of(false))
+            .Asked(.Some(name)) => about.push("account", ground.js.of(name))
+            .Asked(.None) => ()
+        }
+        // A title among the options is written for the public, so it goes before the post's own.
+        if options.get_view("title") is .Some(t) { about.push("title", t.to_owned()) } else if j.title is .Some(t) { about.push("title", ground.js.of(t)) }
+    } else if j.adapter != "typefully" && j.title is .Some(t) { about.push("title", ground.js.of(t)) }
+    Item { adapter: j.adapter.clone(), content: j.text.clone(), metadata: about.finish() }
+}
+
+// --- What a service made of it
+
+/// Refused before any request went out. A crash can come after one, so it is not here.
+pub fn never_left(code: str) -> bool { ["INVALID_ARGS", "NEEDS_YES", "SPAWN_ERROR", "NOT_IMPLEMENTED"].any({ c => c == code }) }
+
+/// The service said no, or was never asked. Anything else may have arrived.
+const SURELY_NOT: str = "HTTP 4(?!08)\\d\\d|[Ss]ocial set|social_set_id|unsupported|unconnected provider|cannot post|^Invalid media path|^Media (?:file|path)|^Unsupported media|^The attachment changed|^Typefully media|nothing (?:was|is) sent"
+const NOT_SURE: str = "unconfirmed|not confirmed"
+
+pub fn of_a_service(adapter: str, said: server.command.Said) -> core.Answer {
+    let service = core.posts.called(adapter)
+    let data = match said {
+        .Data(v) => v
+        .No { code: "STOPPED", .. } => return unsure(service, "$service did not answer in time.")
+        .No { code, message, .. } => return if never_left(code) { .NotSent { detail: message.clone() } } else { unsure(service, message) }
+    }
+    let .Some(r) = first_result(data) else { return unsure(service, "$service gave no answer.") }
+    let detail = core.shape.said(r, "detail")
+    match core.shape.said(r, "status") {
+        "sent" => if detail.starts_with("Published on ") { .Out { reference: .None, detail, url: .None } }
+            else { .Kept { reference: core.shape.said(r, "remoteId"), detail, url: .None, needs: .None } }
+        "draft-external" => .NotSent { detail: "It is only a draft on $service. Schedule it there, or it will not go out." }
+        "queued-local" => .NoAccount { detail: "$service only keeps a copy on this computer. Nothing sends it." }
+        "written-file" => .NoAccount { detail: "$service only keeps a copy on this computer. Nothing sends it." }
+        "failed" => {
+            if ground.rx.of("API key missing|_API_KEY", "").test(detail) { .NoAccount { detail: "$service is not connected. Add its key in Settings." } }
+            else if ground.rx.of(SURELY_NOT, "i").test(detail) && !ground.rx.of(NOT_SURE, "i").test(detail) { .NotSent { detail } }
+            else { unsure(service, detail) }
+        }
+        _ => unsure(service, detail)
+    }
+}
+
+/// `adapters[0].results[0]`: one item was handed over, so there is one answer.
+pub fn first_result(data: std.json.Value) -> Option<std.json.Value> { results(data).get_cloned(0) }
+priv fn results(data: std.json.Value) -> Vec<std.json.Value> {
+    if data.get_view("adapters") is .Some(.List { items: adapters }) && adapters.len() > 0
+        && adapters[0].get_view("results") is .Some(.List { items }) { items.view_of().to_vec() } else { [] }
+}
+
+/// The detail, and what the person has to do first.
+priv fn unsure(service: str, detail: str) -> core.Answer {
+    let says_so = std.text.ascii_lower_str(detail).contains(std.text.ascii_lower_str("check $service"))
+    .Unsure { reference: .None, detail: if says_so { detail.clone() } else { "$detail Check $service before you try again, it may be there already." } }
+}
+
+// --- What is asked beforehand, and taken back
+
+/// No account is nothing for whoever wrote it: the post waits for one after the yes. The words are checked all the same.
+priv fn misfits(jobs: Vec<core.Job>) -> Vec<str> needs { server.command.Mktg, std.sys.Clock } fails { core.Refusal } {
+    if jobs.len() == 0 { return [] }
+    let now = std.sys.Clock.wall()
+    let items: Vec<Item> = []
+    for j in jobs {
+        let due = ground.dates.moment(j.due_at) is .Some(at) && at.ns > now.ns
+        items.push(item(j, if due { j.due_at.clone() } else { "now" }))
+    }
+    let data = match server.command.Mktg.run(["publish", "--adapter", "direct", "--input", manifest("studio-check", items)], .None, ASK) {
+        .Data(v) => v
+        .No { message, .. } => fail not_checked(message)
+    }
+    let answers = results(data)
+    if answers.len() != jobs.len() { fail not_checked("It did not answer for every version.") }
+    let out: Vec<str> = []
+    for a in answers {
+        let detail = core.shape.said(a, "detail")
+        if core.shape.text(a, "status") == .Some("failed") && !server.direct.has_no_account(detail) {
+            let why = server.direct.in_studio(detail)
+            out.push(if why.ends_with(" Nothing was sent.") { why[0..why.len() - 18].clone() } else { why })
+        }
+    }
+    out
+}
+/// Only the reason: whoever asked says what could not be checked.
+priv fn not_checked(why: str) -> core.Refusal { core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: why.clone(), fixes: [] } }
+
+priv fn take_back(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str> needs { server.command.Mktg } {
+    let service = core.posts.called(adapter)
+    let args: Vec<str> = ["publish", "--adapter", adapter.clone(), "--cancel=$id"]
+    if !dry { args.push("--confirm") }
+    match server.command.Mktg.run(args, if dry { .None } else { .Did(yes.clone()) }, ASK) {
+        .Data(v) => if core.shape.text(v, "status") == .Some(if dry { "skipped" } else { "cancelled" }) { .Ok(()) } else { .Err(core.shape.text(v, "detail") ?? "$service did not say if it stopped.") }
+        .No { message, .. } => .Err("$message Check $service, it may still go out.")
+    }
+}

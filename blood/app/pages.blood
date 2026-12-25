@@ -1,0 +1,216 @@
+/// Which page an address opens, and what that page has to know before it can be drawn.
+///
+/// A page that is new here gets a name in `Here`, its address in `page_of`, what it asks in `wants`,
+/// and its drawing in `sheet`. Every other address opens today's web screen.
+namespace studio
+
+@derive(Eq)
+pub enum Here {
+    Home
+    /// The number of a post, the name of a group, or nothing.
+    Posts { at: str }
+    /// "2026-12", "2026-12-21", or nothing for the week from today.
+    Calendar { at: str }
+    Results
+    Rules
+    /// Optional platform id focused via `/accounts/<platform>`.
+    Accounts { focus: str }
+    Sources
+    Activity
+    Settings
+    Notebook
+    /// The name of a move, or nothing.
+    Plan { at: str }
+    /// A brand that was taken apart, by its website, or "together" for all of them.
+    Canvas { name: str }
+    /// The section of the page, or nothing for the first.
+    Seo { at: str }
+    /// The same, or one question by its id.
+    Aeo { at: str }
+    /// "" for today, "find", "all", a company as "all/<id>", or "who".
+    Leads { at: str }
+    Brand
+    /// What the CMO made: "" for all of it, one by its id, or "<id>/changed".
+    Made { at: str }
+    /// Dedicated Review Stage: stacked triage deck + markup + feedback composer.
+    Review
+    Web
+}
+
+pub fn page_of(path: str) -> Here {
+    if path == HOME { return .Home }
+    let way = path.splitn("/", 3)
+    if way.len() < 2 { return .Web }
+    let at = if way.len() == 3 { way[2].clone() } else { "" }
+    match way[1] {
+        "posts" => .Posts { at }
+        "calendar" => .Calendar { at }
+        "results" => .Results
+        "rules" => .Rules
+        "accounts" => .Accounts { focus: at }
+        "sources" => .Sources
+        "activity" => .Activity
+        "settings" => .Settings
+        "notebook" => .Notebook
+        // A website there is a brand that was taken apart, and has a canvas of its own.
+        "plan" => if at == "together" || at.contains(".") { .Canvas { name: at } } else { .Plan { at } }
+        "seo" => .Seo { at }
+        "aeo" => .Aeo { at }
+        "leads" => .Leads { at }
+        "made" => .Made { at }
+        "review" => .Review
+        "brand" => if at.is_empty() { .Brand } else { .Web }
+        _ => .Web
+    }
+}
+
+/// `on_web` keeps the web screen of an address that has a page here, for what only that can do.
+pub fn Studio.here(s: Studio) -> Here { if s.on_web { .Web } else { page_of(s.path) } }
+
+/// What a page cannot be drawn without.
+pub fn Here.first(h: Here) -> Option<Ask> {
+    match h {
+        .Home | .Posts { .. } | .Calendar { .. } | .Review => .Some(.Posts)
+        .Results => .Some(.Results)
+        .Rules => .Some(.Rules)
+        .Accounts { .. } => .Some(.Accounts)
+        .Sources => .Some(.Sources)
+        .Activity => .Some(.Activity)
+        .Settings => .Some(.Accounts)
+        .Notebook => .Some(.Notebook)
+        .Plan { .. } => .Some(.Plan)
+        .Canvas { name } => .Some(.Canvas { name: name.clone() })
+        .Seo { .. } => .Some(.Seo)
+        .Aeo { .. } => .Some(.Aeo)
+        .Leads { .. } => .Some(.Leads)
+        .Brand => .Some(.Brand)
+        .Made { at } => if at.is_empty() { .Some(.MadeList) } else { .Some(.MadeOne { id: (at.split("/"))[0].clone() }) }
+        .Web => .None
+    }
+}
+
+/// The same, as long as it has not come.
+pub fn Studio.missing(s: Studio) -> Option<Ask> {
+    let first = s.here().first()
+    let is_here = match first {
+        .None => true
+        .Some(ask) => match ask {
+            .Posts => s.home.has_posts, .Results => s.results is .Some(_), .Rules => s.home.has_rules, .Accounts => s.accounts is .Some(_)
+            .Sources => s.sources is .Some(_), .Activity => s.activity is .Some(_)
+            .Notebook => s.book.now is .Some(_), .Plan => s.moves.plan is .Some(_), .Seo => s.seo is .Some(_), .Aeo => s.aeo is .Some(_)
+            .Canvas { name } => s.canvas_of(name) is .Some(_), .Leads => s.leads.now is .Some(_), .Brand => s.brand.now is .Some(_), .MadeList => s.made_now.list is .Some(_), .MadeOne { id } => s.made_now.known.lookup(id) is .Some(_) || s.made_now.gone.contains(id), _ => true
+        }
+    }
+    if !is_here { return first }
+    if s.here() is .Leads { at } { s.leads.missing(at) } else { .None }
+}
+
+/// What the open page shows beside what every page knows.
+priv fn Studio.wants(s: Studio) -> Vec<Ask> {
+    match s.here() {
+        // Only the history of a post says whether the person had its words before.
+        .Home => {
+            let out: Vec<Ask> = [.Story { post: id } for id in s.drawn_cards() if s.post(id) is .Some(p) && s.is_open(p) && p.versions.any({ w => p.is_written_anew(w) })]
+            if s.in_setup() { out.push(.Accounts) }
+            out
+        }
+        .Posts { .. } => if s.open_post() is .Some(post) { [.Story { post: post.id }] } else { [] }
+        .Review => if s.review_active_post() is .Some(post) { [.Story { post: post.id }] } else { [] }
+        .Results => [.Results]
+        .Rules => [.Sources]
+        .Accounts { .. } => [.Accounts]
+        .Sources => [.Sources]
+        .Activity => [.Activity]
+        .Settings => [.Accounts, .Keys]
+        .Notebook => [.Notebook]
+        .Plan { .. } => [.Plan, .Teardowns, .Changes { of: "plan" }]
+        .Canvas { name } => s.canvas_wants(name)
+        .Seo { .. } => [.Seo]
+        .Aeo { at } => aeo_wants(at)
+        .Leads { at } => s.leads.wants(at)
+        .Brand => s.brand_wants()
+        .Made { at } => if at.is_empty() { let next = s.made_first(); if next.is_empty() { [.MadeList] } else { [.MadeList, .MadeOne { id: next }] } } else { [.MadeOne { id: s.made_id() }, .MadeList] }
+        _ => []
+    }
+}
+
+/// After each turn: what the page that is open now shows is asked once, and again whenever the page is opened.
+pub fn Studio.arrive(mut s: Studio) {
+    s.hold()
+    let wanted = s.wants()
+    for ask in wanted { if !s.wanted.contains(ask) { s.asks.push(ask.clone()) } }
+    s.wanted = move wanted
+    s.meet_move()
+    s.meet_made()
+    s.meet_accounts()
+}
+
+/// Asks once more, if the open page shows it.
+pub fn Studio.refresh(mut s: Studio, ask: Ask) { if s.wanted.contains(ask) && !s.asks.contains(ask) { s.asks.push(ask.clone()) } }
+
+@derive(Copy, Eq)
+pub enum Group { NeedsYou, InProgress, Closed }
+
+pub const GROUPS: [Group; 3] = [.NeedsYou, .InProgress, .Closed]
+
+/// As it stands in the address.
+pub fn Group.id(g: Group) -> str { match g { .NeedsYou => "needs-you", .InProgress => "in-progress", .Closed => "closed" } }
+pub fn Group.called(g: Group) -> str { match g { .NeedsYou => "Needs you", .InProgress => "In progress", .Closed => "Closed" } }
+
+/// An approved post is in progress until it is out: it can still be stopped.
+pub fn Post.group(p: Post, now: std.time.Timestamp) -> Group {
+    if p.needs_person(now) { .NeedsYou } else if p.status == .Working || p.status == .Scheduled { .InProgress } else { .Closed }
+}
+
+/// The numbers of the posts in a group, in their order. `also`: one that stays in this group although it moved on.
+pub fn in_group(posts: Vec<Post>, group: Group, also: Option<u64>, now: std.time.Timestamp) -> Vec<u64> {
+    let at = [i for i in 0..posts.len() if posts[i].group(now) == group || also == .Some(posts[i].id)]
+    if group == .Closed { at.sort_by { a, b => match posts[b].updated_at.cmp(posts[a].updated_at) { .Equal => posts[b].id.cmp(posts[a].id), other => other } } }
+        else { at.sort_by { a, b => by_due(posts[a], posts[b]) } }
+    [posts[i].id for i in at]
+}
+pub fn count_in(posts: Vec<Post>, group: Group, now: std.time.Timestamp) -> u64 { [() for p in posts if p.group(now) == group].len() }
+
+/// A post that moves on stays in the group it was opened from, so nothing jumps under the pointer.
+@derive(Copy)
+pub struct Held { post: Option<u64> = .None, group: Group = .NeedsYou }
+
+/// The post the address names.
+pub fn Studio.picked(s: Studio) -> Option<u64> { if s.here() is .Posts { at } { (try std.num.parse_u64(at)).ok() } else { .None } }
+
+/// Which group the list shows.
+priv fn Studio.hold(mut s: Studio) {
+    let .Posts { at } = s.here() else { return }
+    if !s.home.has_posts { return }
+    let now = s.clock.now
+    let was = s.held
+    if s.picked() is .Some(id) {
+        let .Some(post) = s.post(id) else { return }
+        let group = post.group(now)
+        // Opening a draft can race its ready event. Join the review queue when
+        // it arrives. A decision still leaves the row under the pointer.
+        if was.post != .Some(id) || (group == .NeedsYou && was.group != group) {
+            s.held = Held { post: .Some(id), group }
+        }
+    } else {
+        let named = GROUPS.find_index({ g => g.id() == at })
+        let full = GROUPS.find_index({ g => count_in(s.home.posts, g, now) > 0 })
+        s.held = Held { group: GROUPS[named ?? full ?? 0] }
+    }
+    if s.held.group != was.group || s.held.post != was.post { s.news += 1 }
+}
+
+/// The list beside the open post.
+pub fn Studio.listed(s: Studio) -> Vec<u64> { in_group(s.home.posts, s.held.group, s.held.post, s.clock.now) }
+
+/// The post beside the list: the one that was picked, or the first.
+pub fn Studio.open_post(s: Studio) -> Option<Post> { if s.picked() is .Some(id) { s.post(id) } else if s.listed().get_cloned(0) is .Some(id) { s.post(id) } else { .None } }
+
+/// The one before the open post in its list, or after it.
+pub fn Studio.next_post(s: Studio, step: i64) -> Option<u64> {
+    let .Some(post) = s.open_post() else { return .None }
+    let all = s.listed()
+    let .Some(at) = all.find_index({ id => id == post.id }) else { return .None }
+    let to = at.to_i64() + step
+    if to < 0 || to >= all.len().to_i64() { .None } else { .Some(all[to.to_u64()]) }
+}

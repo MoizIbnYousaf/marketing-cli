@@ -1,0 +1,75 @@
+/// Copies the skills into the folder of an app that has no plugin for them (Cline, Windsurf). A folder somebody changed,
+/// or that marketing-cli did not write, is left as it is and named.
+namespace core.copies
+
+@derive(std.Json)
+pub struct Copies { pub updated: Vec<str> = [], pub unchanged: Vec<str> = [], pub kept: Vec<core.cleanup.Kept> = [] }
+
+/// What a copy would do. `at`: the folder of skills from the home folder.
+pub fn look(ours: core.published.Ours, home: str, at: str) -> Copies needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let folder = "$home/$at"
+    let out = Copies {}
+    if core.cleanup.is_link(folder) {
+        out.kept.push(.{ name: at.clone(), path: folder, reason: "it is a link to another folder" })
+        return out
+    }
+    for name in ours.skills() {
+        match at_place(ours, folder, name) {
+            .Fine => out.unchanged.push(name.clone())
+            .Theirs { why } => out.kept.push(.{ name: name.clone(), path: "$folder/$name", reason: why.clone() })
+            .Old | .Gone => out.updated.push(name.clone())
+        }
+    }
+    out
+}
+
+enum Now { Gone, Old, Fine, Theirs { why: str } }
+priv fn at_place(ours: core.published.Ours, folder: str, name: str) -> Now needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    if !core.cleanup.is_there("$folder/$name") { return .Gone }
+    match ours.skill("$folder/$name", name) { .Not { why } => .Theirs { why: why.clone() }, .Ours { current } => if current { .Fine } else { .Old } }
+}
+
+/// Does it. One at a time, so two that begin together do not take the half copy of the other for a whole one.
+pub fn copy(ours: core.published.Ours, home: str, at: str) -> Copies needs { ground.files.Turns } fails { core.Refusal } {
+    let folder = "$home/$at"
+    let first = look(ours, home, at)
+    if first.updated.is_empty() { return first }
+    try {
+        ground.files.make_folder(folder, 0o777)?
+        ground.files.Turn { lock: "$folder/.mktg-copying", minutes: 5, ms: 30_000 }.run({ =>
+            let now = look(ours, home, at)
+            for name in now.updated { put(ours, folder, name)? }
+            now
+        })?
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail core.io(folder, "somebody else is copying the skills there. Try again in a moment")
+        std.sys.IoError { kind, path } => fail core.io(if path == "" { folder } else { path }, core.disk.why(kind))
+    }
+}
+
+/// Beside its place first, so a copy that stopped never leaves half a skill, and the old one goes when the new one is there.
+priv fn put(ours: core.published.Ours, folder: str, name: str) needs { ground.files.Turns } fails { std.sys.IoError } {
+    let (path, new, old) = ("$folder/$name", "$folder/.mktg-$name", "$folder/.mktg-old-$name")
+    clear(new)?
+    clear(old)?
+    copied("${ours.package}/skills/$name", new)?
+    // Somebody may have changed it in the meantime.
+    match at_place(ours, folder, name) {
+        .Theirs { .. } => { clear(new)?; return }
+        .Gone => {}
+        _ => std.sys.Fs.rename(path, old)?
+    }
+    std.sys.Fs.rename(new, path) catch { e => {
+        if core.cleanup.is_there(old) { std.sys.Fs.rename(old, path)? }
+        fail e
+    } }
+    clear(old)?
+}
+priv fn clear(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { if core.cleanup.is_there(path) { std.sys.Fs.remove_tree(path)? } }
+
+priv fn copied(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.make_folder(to, 0o777)?
+    for e in std.sys.Fs.list(from)? {
+        if e.kind == .Dir { copied("$from/${e.name}", "$to/${e.name}")? } else if e.kind == .File { let _ = std.sys.Fs.copy_file_with("$from/${e.name}", "$to/${e.name}", .{})? }
+    }
+}

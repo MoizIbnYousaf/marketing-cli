@@ -1,0 +1,65 @@
+/// The marketing plan: `/api/marketing-plan` and its actions. It is kept in `marketing/growth.json`, the file that
+/// `mktg grow` works on in a terminal, and is changed by the same steps. The rules are [[core.growth]].
+namespace server.plan
+
+const READ: str = "GET /api/marketing-plan has the plan as it stands"
+
+bundle Keeps = { core.World, ground.cmem.CMemory, ground.files.Turns, server.live.Shows }
+
+priv fn load() -> core.growth.Growth needs { core.World } fails { core.Refusal } {
+    core.growth.load(core.Place.root()) catch { r => fail server.answer.broken(r, "Fix the file it names, or delete it to start again") }
+}
+
+/// With what they agreed to beside it. `null` while there is neither a goal nor a move.
+pub fn show(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(load()?.plan_shown(core.days.today())))? }
+
+priv fn take(a: server.asked.Asked, step: core.growth.Step, id: Option<str>, input: std.json.Value) -> core.growth.Took needs { Keeps } fails { core.Refusal } {
+    let _ = load()?
+    // No step of the plan asks for the skills, or begins the page of what was learned.
+    let from = core.growth.Around { home: core.Place.home(), skills: [], blank: "" }
+    let did = core.growth.take(core.Place.root(), from, step, id, input, a.dry) catch { r => fail server.answer.of_core(r, READ) }
+    if !a.dry { server.live.show("marketing-plan-changed", server.live.Nothing {}) }
+    did
+}
+
+/// The CMO writes the whole plan, or adds one move to it.
+pub fn write(a: server.asked.Asked, step: core.growth.Step) -> http.Response needs { Keeps } fails { core.Refusal } {
+    a.changed(200, std.json.encode(take(a, step, .None, a.input())?.after.plan_view()))?
+}
+
+/// The address is for the person alone. The list of actions stops an agent by itself.
+pub fn press(a: server.asked.Asked, name: Option<str>) -> http.Response needs { Keeps } fails { core.Refusal } {
+    a.only_the_person("answer a move of the plan", "${server.screen.open_for("plan")}. ${core.pass_on("plan.answer")}")?
+    answer(a, name)?
+}
+
+/// The person's, or their words passed on. The CMO hears of it from the person only: an agent that passes it on knows it.
+/// `name`: how the person is called.
+pub fn answer(a: server.asked.Asked, name: Option<str>) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let id = a.name.clone()
+    let there = load()?.plan
+    if !(there is .Some(p) && p.moves.view_of().any({ m => m.id == id })) {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no move \"${ground.text.first_units(id, 64)}\" in the plan", fixes: [READ.clone()] }
+    }
+    let by = if a.theirs is .Some(y) { y.by.clone() } else { name.clone() ?? "The owner" }
+    let input = core.shape.with(core.shape.picked(a.body, ["answer", "words"]), "by", .Str { value: by })
+    if a.theirs is .Some(y) && a.maybe("words") is .None { input = core.shape.with(input, "words", .Str { value: y.said.clone() }) }
+    let did = take(a, .Answer, .Some(id.clone()), input)?
+    if !a.dry && !a.is_passed_on() { tell_the_cmo(id, a, did) catch { r => fail server.answer.not_told(r) } }
+    a.changed(200, std.json.encode(did.after.plan_view()))?
+}
+
+/// What their answer asks of the CMO: a change to a move, or to go on now that nothing waits for them. An agent named the
+/// move, so its name goes along as what it is about.
+priv fn tell_the_cmo(id: str, a: server.asked.Asked, did: core.growth.Took) needs { core.World } fails { core.Refusal } {
+    if a.must("answer") == "feedback" {
+        // Pressed twice, or sent again because its answer was lost, it is one wish.
+        if did.after.plan is .Some(p) { for m in p.moves { if m.id == id && !said_before(did.before, m) { core.requests.press("Change this in the marketing plan: ${a.must("words")}", .Some(about(m)))? } } }
+    } else if !is_agreed(did.before) && is_agreed(did.after) {
+        if did.after.agreed() is .Some(next) { core.requests.press("I answered every move of the marketing plan. Start with this one", .Some(about(next)))? }
+        else { core.requests.press("I left out every move of the marketing plan. Ask me what I would rather do, and write another one", .None)? }
+    }
+}
+priv fn said_before(g: core.growth.Growth, m: core.growth.Planned) -> bool { g.plan is .Some(p) && p.moves.view_of().any({ old => old.id == m.id && std.json.encode(old.answer) == std.json.encode(m.answer) }) }
+priv fn is_agreed(g: core.growth.Growth) -> bool { g.plan_view() is .Some(v) && v.state == "agreed" }
+priv fn about(m: core.growth.Planned) -> core.requests.About { .{ page: "plan/${m.id}", label: m.title.clone(), words: .None, post: .None } }

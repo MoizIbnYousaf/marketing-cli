@@ -1,0 +1,401 @@
+/// Leads: who to write to today, and behind it how they are found, the whole table, and who fits.
+///
+/// `leads_data.blood` has what Studio says, `leads_rows.blood` what is looked at in the table, and
+/// one file each the parts of the page: today, find, who, table, company.
+namespace studio
+
+/// What the person decides here. One name is one thing that Studio does.
+@derive(Eq)
+pub enum LeadsDecision {
+    /// What a search or an answer would take, said before it is bought. It asks nobody and keeps nothing.
+    PriceOfFind { ask: Wish }
+    PriceOfFill { of: ToFill }
+    Find { ask: Wish }
+    Fill { of: ToFill }
+    Stop
+    /// Puts what was found into the table, without these.
+    Keep { leave_out: Vec<str> }
+    /// A list in a file of the person's own, and one company by its site.
+    Bring { text: str, name: str }
+    Add { site: str }
+    /// Who fits. A change takes the yes away, and `Agree` gives it.
+    Who { who: str, not: Option<str>, checks: Vec<Check> }
+    Agree
+    From { who: Sender }
+    /// They sent the message themselves.
+    Sent { id: str }
+    Mark { id: str, state: str, note: Option<str> }
+    No { id: str }
+    Answer { id: str, column: str, value: std.json.Value }
+    /// A question about every company, and out with it again, with every answer.
+    Column { ask: str }
+    TakeOut { column: str }
+    /// They never come back.
+    Forget { who: str }
+    /// Those that nobody touched for a year.
+    Delete
+    /// The table as a file in the project.
+    Export
+}
+
+/// Who to look for: a sentence, or the sites of companies they should be like. `changed` has the
+/// words that the person put in the place of what the sentence was read as.
+@derive(Eq)
+pub struct Wish { way: str, say: str, changed: Vec<Changed> = [] }
+@derive(Eq)
+pub struct Changed { word: str, to: str }
+/// Which cells are filled in. Nothing named: every one that misses.
+@derive(Eq)
+pub struct ToFill { columns: Vec<str> = [], rows: Vec<str> = [], again: bool = false }
+
+/// What Studio would do, and what each source would take for it.
+@derive(std.Json)
+pub struct FillPlan { rows: u64, more: u64 = 0, price: Vec<Price> = [] }
+@derive(std.Json)
+pub struct FindPlan { ask: str, filters: Filters, price: Vec<Price> = [] }
+@derive(std.Json)
+priv struct SavedAs { file: str }
+
+/// The answer to "what would it take?".
+pub enum Quote<T> { Plan { plan: T }, No { why: str }, OnPage }
+
+priv fn quote_of<T: std.Json + Clone>(word: Word) -> Quote<T> {
+    match word {
+        .Data { body } => if (try std.json.decode<T>(body)).ok() is .Some(plan) { .Plan { plan: plan.clone() } } else { .No { why: "Studio said something that this window cannot read" } }
+        .OnPage => .OnPage
+        _ => .No { why: word.why() }
+    }
+}
+
+/// The menus of this page. The one that is open stands in `LeadsDesk.menu`.
+@derive(Eq)
+pub enum LeadsMenu {
+    States
+    /// More for the table.
+    Table
+    /// The price, and the press that buys.
+    Fill { of: ToFill }
+    Head { column: str }
+    /// What the person can say about a company.
+    Stand { id: str }
+    /// A word that the search was read as.
+    Word { word: str, now: str }
+    /// What they know about a company themselves.
+    Known { id: str, column: str, ask: str, now: str }
+    Check { say: str }
+}
+
+pub enum LeadsMsg {
+    Open { menu: LeadsMenu, at: ui.Id, is_left: bool }
+    /// Begins to find in one of the five ways.
+    Way { way: str }
+    /// The same from the first page of all.
+    BeginWith { way: str }
+    /// A press in one of the menus.
+    Do { what: LeadsDecision }
+    /// Puts another word in the place of the one that is open, as it is typed.
+    SaveWord
+    Say { text: str }
+    /// Nothing was typed for a moment, so the price is asked.
+    Paused { nth: u64 }
+    Change { word: str, to: str }
+    Tick { nth: u64 }
+    Keep
+    /// Saves what is typed in a field of this page.
+    SaveWho
+    SaveNot
+    SaveFrom
+    SaveSite
+    SaveColumn
+    SaveKnown
+    DropCheck { say: str }
+    /// The first words of all: whom they sell to.
+    Begin
+    /// Looks through the table. `field` takes the keyboard after a press that is not in it.
+    Look { text: str, field: ui.Id = ui.Id.none() }
+    Only { state: str }
+    /// The table with only the companies that stand there, from Today.
+    Slice { state: str }
+    Sort { by: Option<Sorted> }
+    ShowAll
+    Wheel { dx: f32, dy: f32, x: f32, y: f32, grid: Grid }
+    /// Where the pointer is in the table.
+    Under { at: Option<(f32, f32)> }
+    /// The keyboard came to the table.
+    Arrive { grid: Grid }
+    Choose { at: Spot, grid: Grid }
+    /// The keyboard has rested on a cell for a moment.
+    Rested { nth: u64 }
+}
+
+/// What the window knows of the leads, and what the person looks at and writes there.
+pub struct LeadsDesk {
+    now: Option<Overview> = .None
+    table: LeadTable = LeadTable {}
+    /// The table was heard of up to here.
+    since: str = ""
+    /// The companies that were opened, or whose answer was chosen.
+    known: Vec<WholeLead> = []
+    rests_on: Option<str> = .None
+    look: Sight = Sight {}
+    menu: Option<LeadsMenu> = .None
+    price: Option<Quote<FillPlan>> = .None
+    wish: Wish = Wish { way: "companies", say: "" }
+    reading: Option<Quote<FindPlan>> = .None
+    /// Counts the keys, so only the last one asks.
+    presses: u64 = 0
+    /// What was found and is left out, by its place in the list of this search.
+    left_out: Vec<u64> = []
+    left_of: str = ""
+    /// What is left of the name of a company that was found without a site.
+    names: std.BTreeMap<str, str> = std.BTreeMap.new()
+}
+
+pub fn LeadsDesk.wants(d: LeadsDesk, at: str) -> Vec<Ask> {
+    let out: Vec<Ask> = [.Leads]
+    if at == "all" || at.starts_with("all/") { out.push(.LeadRows { since: d.since.clone() }) }
+    if lead_in(at) is .Some(id) { out.push(.Company { id }) }
+    if at == "all" && d.rests_on is .Some(id) { out.push(.Company { id: id.clone() }) }
+    out
+}
+
+/// What the page still has to hear before it is whole.
+pub fn LeadsDesk.missing(d: LeadsDesk, at: str) -> Option<Ask> {
+    let has_rows = if d.now is .Some(now) { now.rows > 0 } else { false }
+    if (at == "all" || at.starts_with("all/")) && has_rows && !d.table.is_here { .Some(.LeadRows { since: "" }) } else { .None }
+}
+
+/// The company that is open over the table.
+pub fn Studio.open_lead(s: Studio) -> Option<str> { if s.here() is .Leads { at } { lead_in(at) } else { .None } }
+
+pub fn LeadsDesk.whole(d: LeadsDesk, id: str) -> Option<WholeLead> { d.known.get_cloned(d.known.find_index({ w => w.id == id }) ?? d.known.len()) }
+
+pub fn Studio.know_leads(mut s: Studio, said: Said) -> bool {
+    match said.ask {
+        .Leads => if (try std.json.decode<LeadsAnswer>(said.body)).ok() is .Some(a) {
+            let was = s.leads.now.clone()
+            s.leads.now = .Some(a.data.clone())
+            if a.data.search is .Some(found) && found.id != s.leads.left_of { s.leads.left_of = found.id.clone(); s.leads.left_out = [] }
+            // A row keeps its place while the table fills. It is put in order again when that is done.
+            let is_other = if was is .Some(w) { (w.run is .Some(_)) != (a.data.run is .Some(_)) || std.json.encode(w.columns) != std.json.encode(a.data.columns) } else { true }
+            if is_other { s.leads.put_in_order() }
+            return true
+        }
+        .Company { id } => if (try std.json.decode<WholeAnswer>(said.body)).ok() is .Some(a) {
+            s.leads.known = [w.clone() for w in s.leads.known if w.id != id]
+            // Those that were looked at long ago are asked again.
+            if s.leads.known.len() > 20 { let _ = (try s.leads.known.remove(0)).ok() }
+            s.leads.known.push(WholeLead { id: id.clone(), ..a.data.clone() })
+            return true
+        }
+        _ => ()
+    }
+    false
+}
+
+pub fn Studio.leads_changed(mut s: Studio) {
+    let shown = s.here()
+    if shown is .Leads { at } { for ask in s.leads.wants(at) { s.refresh(ask) } }
+    s.leads.known = [w.clone() for w in s.leads.known if s.wanted.contains(.Company { id: w.id.clone() })]
+}
+
+pub fn Studio.on_leads(mut s: Studio, move msg: LeadsMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Open { menu, at, is_left } => s.open_leads(menu, at, is_left)
+        .Way { way } => { s.begin_with(way, ""); let _ = s.typed.remove("lead-site") }
+        .BeginWith { way } => { s.path = "/leads/find"; s.begin_with(way, "") }
+        .Say { text } => {
+            s.leads.wish = Wish { way: s.leads.wish.way.clone(), say: text }
+            s.leads.presses += 1
+            if s.leads.wish.can_be_read() { cmds.after(PAUSE, .Leads { what: .Paused { nth: s.leads.presses } }) } else { s.leads.reading = .None }
+        }
+        .Paused { nth } => if nth == s.leads.presses { s.ask_price() }
+        .Change { word, to } => s.change_word(word, to)
+        .Do { what } => { s.menu = .None; s.do_once(.Leads { what }) }
+        .SaveWord => if s.leads.menu is .Some(open) { if open is .Word { word, now } {
+            let to = s.typed_here("lead-word")
+            if to.is_empty() || to == now { return }
+            s.change_word(word, to)
+        } }
+        .Tick { nth } => if s.leads.left_out.find_index({ n => n == nth }) is .Some(at) { let _ = (try s.leads.left_out.remove(at)).ok() } else { s.leads.left_out.push(nth) }
+        .Keep => if s.leads.now is .Some(now) { if now.search is .Some(found) { s.do_once(.Leads { what: .Keep { leave_out: s.leads.leaves_out(found) } }) } }
+        .Begin => { let who = s.typed_here("lead-begin"); if !who.is_empty() { s.do_once(.Leads { what: .Who { who, not: .None, checks: [] } }) } }
+        .SaveWho => s.save_fit("lead-who") { fit, who => Fit { who: who.clone(), ..fit.clone() } }
+        .SaveNot => s.save_fit("lead-not") { fit, not => Fit { not: .Some(not.clone()), ..fit.clone() } }
+        .DropCheck { say } => { s.menu = .None; if s.leads.fit() is .Some(fit) { s.decide_fit(Fit { checks: [c.clone() for c in fit.checks if c.say != say], ..fit.clone() }) } }
+        .SaveFrom => s.do_once(.Leads { what: .From { who: s.sender_typed() } })
+        .SaveSite => { let site = s.typed_here("lead-site"); if !site.is_empty() { s.do_once(.Leads { what: .Add { site } }) } }
+        .SaveColumn => { let ask = s.typed_here("lead-column"); if !ask.is_empty() { s.do_once(.Leads { what: .Column { ask } }) } }
+        .SaveKnown => if s.leads.menu is .Some(open) { if open is .Known { id, column, now, .. } {
+            let said = s.typed_here("lead-known")
+            if !said.is_empty() && said != now { s.do_once(.Leads { what: .Answer { id: id.clone(), column: column.clone(), value: .Str { value: said } } }) }
+        } }
+        .Look { text, field } => { if !field.is_none() { s.takes = .Some(field) }; s.leads.look.find = text; s.leads.look.y = 0.0; s.leads.look.chosen = .None; s.leads.put_in_order() }
+        .Only { state } => { s.menu = .None; s.leads.look.state = state; s.leads.look.y = 0.0; s.leads.look.chosen = .None; s.leads.put_in_order() }
+        .Slice { state } => { s.leads.look.state = state; s.leads.look.y = 0.0; s.leads.look.chosen = .None; s.leads.put_in_order(); s.path = TABLE_AT }
+        .Sort { by } => { s.menu = .None; s.leads.look.sort = by; s.leads.put_in_order() }
+        .ShowAll => { s.leads.look = Sight { sort: s.leads.look.sort.clone() }; s.leads.put_in_order() }
+        .Wheel { dx, dy, x, y, grid } => { s.leads.look.pointer = .Some((x, y)); s.leads.look.scroll(dx, dy, grid) }
+        .Under { at } => s.leads.look.pointer = at
+        .Arrive { grid } => if s.leads.look.at(grid) is .None { s.choose(Spot { row: grid.least(), col: 0 }, grid, mut cmds) }
+        .Choose { at, grid } => s.choose(at, grid, mut cmds)
+        .Rested { nth } => if nth == s.leads.presses && s.leads.look.chosen is .Some(at) { s.leads.rests_on = s.leads.id_at(at) }
+    }
+}
+const PAUSE: std.time.Duration = std.time.Duration { ns: 300_000_000 }
+const REST: std.time.Duration = std.time.Duration { ns: 80_000_000 }
+
+/// What is typed in a field, without the room around it.
+fn Studio.typed_here(s: Studio, what: str) -> str { (s.typed.lookup(what) ?? "").trim().clone() }
+
+fn LeadsDesk.fit(d: LeadsDesk) -> Option<Fit> { if d.now is .Some(now) { now.fit.clone() } else { .None } }
+
+priv fn Studio.change_word(mut s: Studio, word: str, to: str) {
+    s.menu = .None
+    let changed = [c.clone() for c in s.leads.wish.changed if c.word != word]
+    changed.push(Changed { word: word.clone(), to: to.clone() })
+    s.leads.wish = Wish { changed, ..s.leads.wish.clone() }
+    s.ask_price()
+}
+
+/// The chosen cell, and what it says once the keyboard rests there.
+priv fn Studio.choose(mut s: Studio, at: Spot, grid: Grid, mut cmds: ui.Cmds<Msg>) {
+    s.leads.look.choose(at, grid)
+    s.leads.rests_on = .None
+    s.leads.presses += 1
+    cmds.after(REST, .Leads { what: .Rested { nth: s.leads.presses } })
+}
+
+/// Opens one of the menus. What stands in its field, and what it would take, is made ready.
+priv fn Studio.open_leads(mut s: Studio, menu: LeadsMenu, at: ui.Id, is_left: bool) {
+    s.sure = .None
+    s.leads.menu = .Some(menu.clone())
+    s.leads.price = .None
+    s.menu = .Some(Opened { menu: .Leads, at: .Some(at), is_left })
+    match menu {
+        .Fill { of } => s.ask_fill(of)
+        .Head { column } => if s.leads.asks_for(column) { s.ask_fill(ToFill { columns: [column.clone()], again: true }) }
+        .Word { now, .. } => { let _ = s.typed.insert("lead-word", now.clone()) }
+        .Known { now, .. } => { let _ = s.typed.insert("lead-known", now.clone()) }
+        _ => ()
+    }
+}
+
+/// A question that was asked a moment ago is not asked twice.
+priv fn Studio.ask_fill(mut s: Studio, of: ToFill) {
+    let what = Decision.Leads { what: .PriceOfFill { of: of.clone() } }
+    if !s.is_on_its_way(what) { s.decide(what.clone(), .None) }
+}
+priv fn Studio.ask_price(mut s: Studio) {
+    if !s.leads.wish.can_be_read() { s.leads.reading = .None; return }
+    let what = Decision.Leads { what: .PriceOfFind { ask: s.leads.wish.clone() } }
+    if !s.is_on_its_way(what) { s.decide(what.clone(), .None) }
+}
+
+/// A limit or a connection is another one, so the price that stands on the page is asked once more.
+pub fn Studio.price_again(mut s: Studio) { if s.leads.reading is .Some(_) { s.ask_price() } }
+
+/// A way to begin, with these words in its field.
+pub fn Studio.begin_with(mut s: Studio, way: str, say: str) {
+    s.leads.wish = Wish { way: way.clone(), say: say.clone() }
+    s.leads.reading = .None
+    s.leads.presses += 1
+    s.ask_price()
+}
+
+/// The person's own words about who fits are their yes, so that follows as soon as they are kept.
+priv fn Studio.decide_fit(mut s: Studio, fit: Fit) { s.do_once(.Leads { what: .Who { who: fit.who.clone(), not: fit.not.clone(), checks: fit.checks.clone() } }) }
+
+priv fn Studio.save_fit(mut s: Studio, field: str, change: |Fit, str| -> Fit) {
+    let said = s.typed_here(field)
+    let was = s.leads.fit()
+    if said.is_empty() { return }
+    let next = change(was ?? Fit { who: "" }, said)
+    if was != .Some(next.clone()) { s.decide_fit(next) }
+}
+
+/// These only ask, so nothing on the page changes, and a "no" stands where the price would.
+pub fn LeadsDecision.is_question(w: LeadsDecision) -> bool { w is .PriceOfFind { .. } | .PriceOfFill { .. } }
+
+/// What became of a decision here.
+pub fn Studio.leads_settled(mut s: Studio, what: LeadsDecision, word: Word) {
+    match what {
+        .PriceOfFind { ask } => { if ask == s.leads.wish { s.leads.reading = .Some(quote_of<FindPlan>(word)) }; return }
+        .PriceOfFill { of } => { if s.leads.fills() is .Some(open) { if open == of { s.leads.price = .Some(quote_of<FillPlan>(word)) } }; return }
+        _ => ()
+    }
+    if !word.is_kept() { return }
+    let emptied: Vec<str> = match what {
+        .Find { .. } => { s.leads.wish = Wish { way: s.leads.wish.way.clone(), say: "" }; s.leads.reading = .None; [] }
+        .Fill { .. } | .TakeOut { .. } => { s.menu = .None; [] }
+        .Answer { .. } => { s.menu = .None; ["lead-known"] }
+        .Keep { .. } | .Forget { .. } => { if s.here() is .Leads { .. } { s.path = "/leads/all" }; [] }
+        .Who { who, .. } => {
+            s.decide(.Leads { what: .Agree }, .None)
+            if s.has_begun_leads() { ["lead-who", "lead-not"] } else {
+                s.path = "/leads/find"
+                s.begin_with("companies", who)
+                ["lead-begin"]
+            }
+        }
+        .From { .. } => ["lead-name", "lead-business", "lead-address", "lead-reason"]
+        .Add { .. } => ["lead-site"]
+        .Column { .. } => ["lead-column"]
+        .Export => { if word is .Data { body } { if (try std.json.decode<SavedAs>(body)).ok() is .Some(made) { s.tell("Saved as ${made.file}.", .None, false) } }; [] }
+        _ => []
+    }
+    for field in emptied { let _ = s.typed.remove(field) }
+}
+
+/// What the open menu would fill in.
+fn LeadsDesk.fills(d: LeadsDesk) -> Option<ToFill> {
+    let .Some(menu) = d.menu else { return .None }
+    match menu {
+        .Fill { of } => .Some(of.clone())
+        .Head { column } => .Some(ToFill { columns: [column.clone()], again: true })
+        _ => .None
+    }
+}
+
+/// Whether somebody said who fits, found somebody, or looked.
+pub fn Studio.has_begun_leads(s: Studio) -> bool {
+    let .Some(now) = s.leads.now else { return true }
+    now.fit is .Some(_) || now.rows > 0 || now.search is .Some(_)
+}
+
+/// The first words of all stand on a page of their own, without the parts of the others.
+pub fn Studio.is_at_first_lead(s: Studio) -> bool { if s.here() is .Leads { at } { at != "find" && !s.has_begun_leads() } else { false } }
+
+pub fn leads_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side: bool) {
+    if s.is_at_first_lead() {
+        page(mut v, "leads-first", room, false) { mut v, column => welcome_leads(s, mut v, column) }
+        return
+    }
+    let is_table = at == "all" || at.starts_with("all/")
+    let has_rows = if s.leads.now is .Some(now) { now.rows > 0 } else { false }
+    v.col("leads", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bar(s, mut v, has_side) { mut v =>
+            let n = if s.leads.now is .Some(now) { count(now.rows) } else { "" }
+            sections(mut v, s.look, [
+                Section { name: "Today", to: "/leads", is_here: at.is_empty() }, Section { name: "Find", to: "/leads/find", is_here: at == "find" }
+                Section { name: "Table", to: "/leads/all", is_here: is_table, count: n }, Section { name: "Who fits", to: "/leads/who", is_here: at == "who" }
+            ])
+            v.space()
+        }
+        if is_table && has_rows { leads_table(s, mut v, room); return }
+        page(mut v, "leads-page", room, true) { mut v, column =>
+            unread(s, mut v)
+            let .Some(now) = s.leads.now else { return }
+            let who = if at != "who" && now.fit is .Some(fit) { fit.who.clone() } else { "" }
+            top(mut v, s.look, who, if at == "find" { "Find companies" } else if at == "who" { "Who fits" } else if is_table { "The table is empty" } else { now.said_today() }, [], column)
+            match at { "find" => find_leads(s, mut v, now, column), "who" => who_fits(s, mut v, now, column), _ => leads_today(s, mut v, now, column) }
+        }
+    }
+}
+
+priv fn Overview.said_today(now: Overview) -> str {
+    let ready = [() for p in now.today if p.message is .Some(_)].len()
+    if ready > 0 { "Write to ${companies(ready)} today" }
+        else if now.rows == 0 { "Nobody found yet" }
+        else if now.today.len() > 0 { "No message is ready yet" } else { "Nobody to write to today" }
+}

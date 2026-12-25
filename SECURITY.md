@@ -28,7 +28,7 @@ Every input passes through a validation pipeline before reaching any file system
 - Rejects absolute paths (`/etc/passwd` → blocked)
 - Rejects traversal (`../../.ssh/id_rsa` → blocked)
 - Rejects symlink escapes (symlink pointing outside root → blocked)
-- All file writes are constrained to `brand/`, `marketing/`, and `.mktg/`
+- What `mktg` keeps goes into `brand/`, `marketing/`, `teardowns/`, `.seo/`, `.aeo/` and `.mktg/`
 
 **`detectDoubleEncoding(input)`**: Catches percent-encoding bypass attempts.
 
@@ -61,6 +61,22 @@ Every input passes through a validation pipeline before reaching any file system
 ### Combined pipeline
 
 **`validatePathInput(input)`**: Chains all path-relevant validators in sequence: control character rejection, double-encoding detection, then sandbox path resolution. One call, all checks.
+
+## Your yes
+
+What goes public, reaches people, changes an account or costs money needs a yes from the person. `src/core/yes/gate.ts` asks for it in every command, and `marketing/yes.json` in the project keeps what was agreed: when, who, their words, what it covered and what came of it. For an account and the timer, which belong to the whole computer, it is `~/.mktg/yes/yes.json`.
+
+**What this does.** It stops mistakes: a wrong account, a changed text, a second send, an agent that went ahead. It also shows afterwards what was agreed.
+
+**What it does not do.** It cannot tell a true yes from an invented one. An agent that passes on words nobody said will be believed, and so will a program that types `yes` into a terminal. A program on the same computer that wants to lie can lie, or use your keys without mktg. The record then holds the words it claimed, so you can see them. Words that you wrote in the talk on Home are refused as a yes for a day, because the talk does not show what leaves. That stops an agent that takes them for one, and not an agent that puts them in other words.
+
+- A hash over everything that leaves decides whether a yes still holds. The record keeps short lines, and no email address of a recipient.
+- An approval in `marketing/growth.json` counts only on the computer where it was given. It carries a mark made with a key in `~/.mktg/yes/`, so a project from somebody else cannot bring its own.
+- A project's `.env.local` cannot set a standing yes, or say that a yes came from Studio.
+- A yes given in Studio goes along with the one command that Studio starts, and holds for no other.
+- What is the person's to do in Studio takes a yes from an agent by the same rule, and Activity shows their words. Four things take none and are only in the window: connecting an account, letting posts go out without asking, a higher monthly limit, and what they have seen.
+- `mktg seo`, `mktg aeo` and `mktg leads` spend inside a monthly limit instead. Only the person can raise it, in Studio, and without one nothing paid is asked. It is in `~/.mktg/spending.json`.
+- Scripts inside a skill, such as the Typefully one, are not `mktg` commands and ask for nothing.
 
 ## Exit codes
 

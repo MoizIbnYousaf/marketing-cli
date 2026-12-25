@@ -1,0 +1,65 @@
+/// Draws the canvas. Your own piece stands first, then columns by what the pieces have in common, then the plays, then
+/// every finding with its source. Pictures stay at their source: the page links to them and shows the words when one is
+/// gone.
+namespace core.teardown
+
+priv fn esc(s: str) -> str { core.web_page.esc(s) }
+/// With a point between them, without those that say nothing.
+priv fn dotted(parts: [str]) -> str { let all: Vec<str> = [p.clone() for p in parts if p != ""]; std.text.join(all, " · ") }
+
+priv fn card(s: Shown) -> str {
+    let (class, shot) = if s.picture is .Some(at) { ("card", "<img src=\"${esc(at)}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\">") } else { ("card worded", "") }
+    let (whose, first): (str, str) = (s.brand.clone() ?? "", if s.facts.len() > 0 { s.facts[0].clone() } else { "" })
+    let all: Vec<str> = [whose.clone(), s.label.clone()]
+    for f in s.facts { all.push(f.clone()) }
+    let (like_title, id) = if s.why is .None { (" same", " · <b>${esc(s.id)}</b>") } else { ("", "") }
+    "<li><a class=\"$class\" href=\"${esc(s.url)}\" target=\"_blank\" rel=\"noreferrer noopener\">
+<span class=\"shot\">$shot<span class=\"said\">${esc(s.title)}</span></span>
+<span class=\"why$like_title\">${esc(s.why ?? s.title)}</span><span class=\"tiny\">${esc(dotted([whose.clone(), s.label.clone(), first.clone()]))}$id</span>
+<span class=\"more\" hidden><span data-title>${esc(s.title)}</span><span data-words>${esc(s.words ?? "")}</span><span data-facts>${esc(dotted(all))}</span></span></a></li>"
+}
+priv fn your_column(y: You) -> str {
+    let picture = if y.picture is .Some(at) { "<img src=\"${esc(at)}\" alt=\"\" referrerpolicy=\"no-referrer\">" } else { "" }
+    "<section class=\"column yours\" aria-label=\"Yours\">
+<h3>${esc(y.brand)}</h3><p class=\"note\">Yours, to hold everything else against</p>
+<div class=\"own\">$picture<p>${esc(y.say ?? y.what)}</p></div>
+<p class=\"why\">${esc(y.what)}</p><p class=\"tiny\">For ${esc(y.buyers)}</p></section>"
+}
+priv fn column(c: ShownColumn) -> str {
+    let cards: Vec<str> = [card(s) for s in c.shown]
+    "<section class=\"column\"><h3>${esc(c.title)}</h3><p class=\"note\">${esc(c.note ?? "")}</p><ul class=\"cards\" tabindex=\"0\" aria-label=\"${esc(c.title)}\">${std.text.join(cards, "\n")}</ul></section>"
+}
+priv fn drawn_said(s: Said) -> str {
+    let whose = if s.brand is .Some(b) { "${esc(b)} · " } else { "" }
+    let source = if s.url is .Some(url) && s.site is .Some(site) { " · ${core.web_page.out(url, site)}" } else { "" }
+    "<li>${esc(s.text)} <span class=\"tiny\">$whose${if s.seen { "Seen" } else { "Worked out" }}$source · ${s.day}</span></li>"
+}
+priv fn play(p: ShownPlay) -> str {
+    let leave = if p.leave is .Some(l) { "<dt>Leave</dt><dd>${esc(l)}</dd>" } else { "" }
+    let proof: Vec<str> = [drawn_said(s) for s in p.proof]
+    "<li class=\"play\"><div><h3>${esc(p.title)}</h3><p>${esc(p.what)}</p></div>
+<dl><dt>Copy</dt><dd>${esc(p.copy)}</dd><dt>Change</dt><dd>${esc(p.change)}</dd>$leave</dl>
+<ul class=\"proof\">${std.text.join(proof, "")}</ul></li>"
+}
+/// Nothing at all when it would be empty.
+priv fn part(name: str, title: str, inside: Vec<str>, tag: str, between: str) -> str { if inside.is_empty() { "" } else { "<section class=\"$name\"><h2>$title</h2><$tag>${std.text.join(inside, between)}</$tag></section>" } }
+
+pub fn board(c: Canvas) -> str needs { ground.hash.CommonCrypto } {
+    let columns: Vec<str> = [column(one) for one in c.columns]
+    let plays: Vec<str> = [play(p) for p in c.plays]
+    let brands: Vec<str> = ["<li><a href=\"${esc(b.domain)}/index.html\">${esc(b.name)}</a> <span class=\"tiny\">${esc(b.say)}</span></li>" for b in c.brands]
+    let gaps: Vec<str> = []
+    for g in c.gaps { gaps.push("<li>${esc(g.what)}<span class=\"tiny\">${esc(g.why)}${if g.link is .Some(at) { ". ${core.web_page.out(at, "Look yourself")}" } else { "" }}</span></li>") }
+    let found: Vec<str> = []
+    for f in c.found { let lines: Vec<str> = [drawn_said(s) for s in f.said]; found.push("<section><h3>${f.title}</h3><ul>${std.text.join(lines, "")}</ul></section>") }
+    let (own, width) = if c.you is .Some(y) { (your_column(y), c.columns.len() + 1) } else { ("", c.columns.len()) }
+    let sells = if c.sells is .Some(s) { "<p class=\"in\">${esc(s)}</p>" } else { "" }
+    core.web_page.with_script(c.title, .{ css: BOARD_CSS, script: BOARD_SCRIPT }, "<header><h1>${esc(c.title)}</h1>$sells<p class=\"tiny\">${esc(dotted(c.facts))}</p></header>
+<div class=\"wall\" style=\"--n:$width\">$own${std.text.join(columns, "\n")}</div>
+${part("plays", "What to take from it", plays, "ul", "\n")}
+${part("boards", "Each brand on its own", brands, "ul", "")}
+${part("gaps", "What we could not see", gaps, "ul", "")}
+${part("found", "Everything we found", found, "div", "\n")}
+<footer class=\"tiny\">Words and pictures belong to the people who made them, and the pictures stay on their pages. Take the idea, never the words, the pictures or the name.</footer>
+<dialog aria-label=\"One piece\"><div class=\"big\"></div><div class=\"tell\"><p class=\"tiny\" data-facts></p><h2 data-title></h2><p data-words></p><p class=\"because\" data-why></p><p class=\"does\"><a class=\"pill first\" target=\"_blank\" rel=\"noreferrer noopener\">Open the source</a><button class=\"pill\" type=\"button\">Close</button></p></div></dialog>")
+}

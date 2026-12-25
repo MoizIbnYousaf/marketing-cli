@@ -1,0 +1,271 @@
+namespace ground.files
+
+test "all files are replaced, with their folders made" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("learn-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.join("brand/voice.md")?
+        let b = tmp.join("brand/deep/index.json")?
+        write_all_whole([Whole { path: a.clone(), content: "one" }, Whole { path: b.clone(), content: "two" }], true)?
+        assert std.sys.Fs.read_text(a)? == "one"
+        assert std.sys.Fs.read_text(b)? == "two"
+        assert std.sys.Fs.stat(b)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.stat(tmp.join("brand/deep")?)?.mode & 0o777 == 0o700
+        write_whole(a, "three")?
+        assert std.sys.Fs.read_text(a)? == "three"
+        assert std.sys.Fs.list(tmp.join("brand")?)?.len() == 2
+    }
+}
+
+test "when one cannot be written nothing changes and nothing is left behind" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("learn-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.join("a.md")?
+        write_whole(a, "old")?
+        // A file stands where a folder is needed.
+        let bad = tmp.join("a.md/b.md")?
+        let failed = (try write_all_whole([Whole { path: a.clone(), content: "new" }, Whole { path: bad, content: "x" }], false)).is_err()
+        assert failed
+        assert std.sys.Fs.read_text(a)? == "old"
+        assert std.sys.Fs.list(tmp.path())?.len() == 1
+    }
+}
+
+test "what one file refuses, the others do not get either" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (a, b, c) = (tmp.join("a.md")?, tmp.join("b.md")?, tmp.join("c.md")?)
+        write_whole(a, "old a")?
+        write_whole(b, "old b")?
+        let is_refused = if std.os.macos() {
+            // It can be read, and a file beside it can be written, but nothing can be moved over it.
+            chflags("uchg", b)
+            let bad = (try write_all_whole([Whole { path: c.clone(), content: "new c" }, Whole { path: a.clone(), content: "new a" }, Whole { path: b.clone(), content: "new b" }], false)).is_err()
+            chflags("nouchg", b)
+            bad
+        } else {
+            // On unprivileged Linux there is no chflags; stage c and a on disk and fail the final rename so move_all rolls both back.
+            let (tmp_c, _) = write_beside(c, std.bytes.of_str("new c"), 0o666, false)?
+            let (tmp_a, _) = write_beside(a, std.bytes.of_str("new a"), 0o666, false)?
+            let missing_b = std.path.OsPath.from_str(tmp.join(".missing-b.tmp")?)
+            let pieces = [Piece { path: c.clone(), bytes: std.bytes.of_str("new c") }, Piece { path: a.clone(), bytes: std.bytes.of_str("new a") }, Piece { path: b.clone(), bytes: std.bytes.of_str("new b") }]
+            (try move_all([tmp_c, tmp_a, missing_b], pieces)).is_err()
+        }
+        assert is_refused
+        assert std.sys.Fs.read_text(a)? == "old a"
+        assert std.sys.Fs.read_text(b)? == "old b"
+        assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}
+fn chflags(how: str, path: str) needs { std.sys.Process } { assert ground.programs.run("/usr/bin/chflags", [how.clone(), path.clone()], 10_000, .None).code == .Some(0u8) }
+
+test "a file keeps its mode" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("page.md")?
+        write_all_whole([Whole { path: path.clone(), content: "one" }], true)?
+        write_whole(path, "two")?
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+    }
+}
+
+test "four that change one file at once are all in it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("notes/list.md")?
+        scope {
+            let a = fork { add(path, "a") }
+            let b = fork { add(path, "b") }
+            let c = fork { add(path, "c") }
+            let d = fork { add(path, "d") }
+            a.join_ok(); b.join_ok(); c.join_ok(); d.join_ok()
+        }
+        let there = std.sys.Fs.read_text(path)?
+        for who in ["a", "b", "c", "d"] { for i in 0..10 { assert there.contains("$who$i\n") } }
+        // What said whose turn it is has gone.
+        assert std.sys.Fs.list(tmp.join("notes")?)?.len() == 1
+    }
+}
+fn add(path: str, who: str) needs { Turns } {
+    for i in 0..10 { let _ = (try change(path, false, { now => .Put { text: "${if now is .Some(n) { n.text()? } else { "" }}$who$i\n", told: () } })).ok() }
+}
+
+test "a change clears away what a program that was killed left beside the file" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("accounts.json")?
+        let mine = "accounts.json.${std.sys.Process.pid()}.0a1b2c3d.tmp"
+        let stay = [mine, "accounts.json.old", "accounts.json.99999999.tmp", "other.json.99999999.0a1b2c3d.tmp"]
+        for name in stay { write_whole(tmp.join(name)?, "a key")? }
+        for name in ["accounts.json.99999999.0a1b2c3d.tmp", ".accounts.json.blood-tmp-99999999-6772701067509821208"] { write_whole(tmp.join(name)?, "a key")? }
+        let _ = change(path, true, { _ => .Put { text: "{}", told: () } })?
+        let left: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(tmp.path())?]
+        assert left.len() == 5
+        for name in stay { assert left.contains(name) }
+        // The same for its lock, and for who was clearing that one away.
+        for name in ["..accounts.json.turn.blood-tmp-99999999-1", "..accounts.json.turn.takeover.blood-tmp-99999999-2"] { write_whole(tmp.join(name)?, "99999999 dead")? }
+        in_turn(path, { => })?
+        assert std.sys.Fs.list(tmp.path())?.len() == 5
+    }
+}
+
+test "only a file that is not there counts as empty" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("keys")?
+        write_whole(path, "FIRST=1\n")?
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 0)?
+        assert (try change(path, true, { _ => .Put { text: "SECOND=2\n", told: () } })).is_err()
+        std.sys.set_file_mode(fd, 0o600)?
+        assert std.sys.Fs.read_text(path)? == "FIRST=1\n"
+        // One byte that is no UTF-8: whoever looks may see the rest, whoever writes it back would spoil it.
+        let bytes: [u8] = [67, 97, 102, 233]
+        std.sys.Fs.write(path, bytes.to_vec())?
+        assert (try change(path, true, { now => .Put { text: if now is .Some(n) { n.text()? } else { "" }, told: () } })).is_err()
+        assert std.sys.Fs.read(path)? == bytes.to_vec()
+        assert (try look(tmp.path())).is_err()
+    }
+}
+test "what was opened is read, also when its name leads elsewhere by now" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (inside, outside) = (tmp.join("project/page.md")?, tmp.join("secret.md")?)
+        write_whole(inside, "ours")?
+        write_whole(outside, "theirs")?
+        let .Some(o) = open(inside)? else { assert false; return }
+        defer o.close()
+        std.sys.Fs.remove(inside)?
+        std.sys.Fs.symlink(outside, inside)?
+        assert std.text.from_utf8_lossy(o.part(0, 100)?) == "ours"
+        // And a link is followed, but says where it led.
+        let .Some(there) = look(inside)? else { assert false; return }
+        assert there.shown() == "theirs" && there.real.ends_with("/secret.md")
+        assert !there.real.contains("project")
+    }
+}
+
+test "of four that make a secret at once all have the same" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for round in ["one", "two"] {
+            let path = tmp.join("$round/token")?
+            // What a crash left behind is no secret.
+            if round == "two" { write_whole(path, "")? }
+            let all: Vec<str> = []
+            scope {
+                let a = fork { made(path) }
+                let b = fork { made(path) }
+                let c = fork { made(path) }
+                let d = fork { made(path) }
+                all = [a.join_ok(), b.join_ok(), c.join_ok(), d.join_ok()]
+            }
+            let there = std.sys.Fs.read_text(path)?
+            assert there.len() == 64 && all.all({ one => one == there })
+            assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+        }
+    }
+}
+fn made(path: str) -> str needs { Turns } { (try secret(path, { s => if s.len() == 64 { .Some(s.clone()) } else { .None } })).ok() ?? "none" }
+
+test "a copy says what was copied, in pieces, and is its owner's alone" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-copy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bytes = Vec.zeroed_u8(PIECE + 7)
+        bytes[PIECE] = 9
+        std.sys.Fs.write("${tmp.path()}/film.mov", bytes)?
+        for (name, content) in [("empty", ""), ("small", "Two new teas.")] { std.sys.Fs.write("${tmp.path()}/$name", std.bytes.of_str(content))? }
+        for name in ["empty", "small", "film.mov"] {
+            let o = ground.files.open("${tmp.path()}/$name")? ?? fail std.NotFound {}
+            let sum = try o.sum()
+            let copied = try o.copied("${tmp.path()}/$name.copy")
+            let again = try o.copied("${tmp.path()}/none/$name.copy")
+            o.close()
+            let whole = std.sys.Fs.read("${tmp.path()}/$name.copy")?
+            assert sum? == ground.hash.sha256(whole) && copied? == ground.hash.sha256(whole) && again.is_err()
+            assert std.sys.Fs.stat("${tmp.path()}/$name.copy")?.mode & 0o777 == 0o600
+        }
+        assert std.sys.Fs.list(tmp.path())?.len() == 6
+    }
+}
+
+test "a place is the same whichever links lead there, as far as there is one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-real")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = real(tmp.path())
+        std.sys.Fs.create_dir("$root/harbor")?
+        write_whole("$root/harbor/menu.md", "Tea")?
+        std.sys.Fs.symlink("harbor", "$root/short")?
+        std.sys.Fs.symlink("$root/short", "$root/whole")?
+        std.sys.Fs.symlink("round", "$root/round")?
+        for (given, there) in [("whole/menu.md", "harbor/menu.md"), ("short/../short/./menu.md", "harbor/menu.md"), ("short/new/not-yet.md", "harbor/new/not-yet.md"), ("harbor", "harbor")] {
+            std.test.assert_eq(given, real("$root/$given"), "$root/$there")
+        }
+        // A link to itself leads nowhere, and that ends.
+        std.test.assert_eq("round", real("$root/round/x"), "$root/round/x")
+    }
+}
+
+test "files that were made beside their places all get there, or none does and the old ones stay" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path().clone()
+        for round in 0..2u64 {
+            write_whole("$at/a", "old a")?
+            write_whole("$at/new-a", "new a")?
+            write_whole("$at/new-b", "new b")?
+            // The second one has no folder to go to in the first round.
+            let to = if round == 0 { "$at/none/b" } else { "$at/b" }
+            let moved = try move_in([("$at/new-a", "$at/a"), ("$at/new-b", to.clone())])
+            assert moved.is_ok() == (round == 1)
+            assert std.sys.Fs.read_text("$at/a")? == if round == 0 { "old a" } else { "new a" }
+            if round == 0 { assert std.sys.Fs.read_text("$at/new-a")? == "new a" && std.sys.Fs.list(at)?.len() == 3 }
+        }
+        assert std.sys.Fs.read_text("$at/b")? == "new b" && std.sys.Fs.list(at)?.len() == 2
+    }
+}
+
+test "a folder for one piece of work is gone afterwards, however it went" {
+    provide { std.sys.Host, std.os.Libc, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for fails in [false, true] {
+            let went: Option<str> = try folder_for(tmp.path(), ".work-", { at =>
+                assert at.starts_with("${tmp.path()}/.work-") && std.sys.Fs.stat(at)?.mode & 0o777 == 0o700
+                write_whole("$at/deep/a", "a")?
+                if fails { fail std.sys.IoError { kind: .NotFound, path: "" } }
+                std.sys.Fs.read_text("$at/deep/a")?
+            })
+            assert (went is .Some(_)) == !fails && std.sys.Fs.list(tmp.path())?.is_empty()
+        }
+    }
+}
+
+test "any stretch of a file comes whole and in order, also past its end" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-files")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bytes = Vec.zeroed_u8(PIECE * 2 + 5)
+        for at in [0u64, PIECE - 1, PIECE, PIECE * 2 + 4] { bytes[at] = 7 }
+        std.sys.Fs.write("${tmp.path()}/film.mov", bytes)?
+        let o = open("${tmp.path()}/film.mov")? ?? fail std.NotFound {}
+        defer o.close()
+        for (from, to) in [(0u64, 0u64), (0, 1), (3, PIECE + 3), (0, PIECE * 2 + 5), (PIECE * 2, PIECE * 9), (PIECE * 8, PIECE * 9)] {
+            let got: Vec<u8> = []
+            o.between(from, to, { piece => for b in piece { got.push_byte(b) } })?
+            assert got == bytes[std.num.min(from, bytes.len())..std.num.min(to, bytes.len())].to_vec()
+        }
+    }
+}

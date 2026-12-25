@@ -1,0 +1,146 @@
+/// Where the parts of mktg lie that are no program: the skills, and the manifests that list them and the services.
+namespace mktg.place
+
+pub shareable service Package {
+    fn root() -> str
+    /// This program itself.
+    fn program() -> str
+}
+
+/// Those parts as they travel in this program.
+pub shareable extern service Files {
+    fn start() -> u64 = "mktg_package_start"
+    fn size() -> u64 = "mktg_package_size"
+}
+
+/// `root`: as [[around]] found it. Without one the program lays its own out, the first time that a command asks: an
+/// agent opens a skill and runs its scripts by their path.
+pub layer At(root: Option<str>, program: str, home: str, temporary: str): Package needs { Files, ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    let known: std.sync.Mutex<Option<str>> = std.sync.Mutex.new<Option<str>>(.None)
+    fn root() -> str { if root is .Some(there) { there.clone() } else { once(known, home, temporary) } }
+    fn program() -> str { program.clone() }
+}
+
+priv fn once(known: std.sync.Mutex<Option<str>>, home: str, temporary: str) -> str needs { Files, ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    if std.sync.Mutex.with(known, { k => k.clone() }) is .Some(there) { return there }
+    let there = own(home, temporary)
+    std.sync.Mutex.with(known, { mut k => k = .Some(there.clone()) })
+    there
+}
+
+/// `MKTG_CLI_ROOT`, or the marketing-cli package that this program came in. A project's `.env.local` cannot set that
+/// name, and a project lists its own skills in a file of the same name, so that file alone makes no package.
+pub fn around(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("MKTG_CLI_ROOT") is .Some(set) && core.disk.is_file("$set/${core.skills.MANIFEST}") { return .Some(set) }
+    let dir = std.path.parent(program) ?? ""
+    while dir != "" && dir != "/" {
+        if core.disk.is_file("$dir/${core.skills.MANIFEST}") && core.shape.text(core.disk.json_or_null("$dir/package.json"), "name") == .Some("marketing-cli") { return .Some(dir) }
+        dir = std.path.parent(dir) ?? ""
+    }
+    .None
+}
+
+/// `~/.mktg/.package/<hash>`, with every file in it. One that is missing or has another size is put there again, so it
+/// does not matter how the last one ended, or how many begin at once.
+fn own(home: str, temporary: str) -> str needs { Files, ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    let pack = ground.pack.open(Files.start(), Files.size())
+    assert pack is .Some(_)
+    let files = pack ?? ground.pack.empty()
+    let name = ground.hash.sha256(ground.cmem.bytes_at(Files.start(), Files.size()))[0..16].clone()
+    let trouble: Vec<str> = []
+    let places: Vec<str> = if home == "" { [] } else { [std.path.join(home, ".mktg/.package")] }
+    // An agent app may keep a command from writing in the home folder. Nobody else may write where this one goes then.
+    if core.disk.is_own_folder(temporary) { places.push(std.path.join(temporary, "mktg-package")) }
+    for above in places {
+        let there = "$above/$name"
+        let is_new = !core.disk.is_folder(there)
+        try {
+            ground.files.make_folder(above, 0o700)?
+            for file in files.names { if core.disk.size("$there/$file") != files.size(file) { ground.files.lay_out("$there/$file", files.file(file) ?? [])? } }
+            if is_new { leave_one_more(above, name) }
+            return there
+        } catch { std.sys.IoError { kind, .. } => trouble.push("$above: ${core.disk.why(kind)}") }
+    }
+    // The command says next that the skills are not there.
+    std.sys.Stdio.eprintln("The skills of mktg cannot be put on this computer. ${std.text.join(trouble, ". ")}")
+    name
+}
+
+/// An agent may still work with the paths of the version before this one. Older ones go.
+priv fn leave_one_more(above: str, name: str) needs { std.os.Libc, std.sys.Fs } {
+    let others: Vec<(i64, str)> = []
+    for e in std.sys.Fs.list(above) catch { std.sys.IoError { .. } => return } {
+        let there = std.sys.Fs.lstat("$above/${e.name}") catch { std.sys.IoError { .. } => continue }
+        if e.name != name && there.kind is .Dir { others.push((there.modified.ns, e.name.clone())) }
+    }
+    others.sort()
+    // One that cannot be taken away does no harm, and the next version tries again.
+    for i in 1..others.len() { std.os.remove_all("$above/${others[i - 1].1}") ?? () }
+}
+
+/// The `mktg` that Studio starts: the one of the package that somebody named, or this program.
+pub fn command(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("MKTG_CLI_ROOT") is .Some(set) && core.disk.is_file("$set/bin/mktg") { "$set/bin/mktg" } else { program.clone() }
+}
+
+/// The settings of the shell and these, without the keys to Studio.
+priv fn settings(set: Vec<(str, str)>) -> std.sys.EnvMap needs { std.sys.Env } {
+    let patch = std.sys.EnvPatch.new().unset_all(["MKTG_STUDIO_TOKEN", "MKTG_STUDIO_TOKEN_PATH", "MKTG_STUDIO_TOKEN_DIR"])
+    for (name, value) in set { patch = patch.clone().set(name, value) catch { std.Malformed { .. } => continue } }
+    std.sys.Env.snapshot().apply(patch)
+}
+
+/// The same as a list of `NAME=value`, for a program that is started and read.
+pub fn settings_of_programs() -> Vec<str> needs { std.sys.Env } { ground.programs.env_of(settings([])) }
+
+/// Goes on as another program. It comes back only when that program is not there.
+pub fn become(argv: Vec<str>, set: Vec<(str, str)>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } {
+    let path = if argv[0].contains("/") { argv[0].clone() } else { std.sys.which(argv[0], .BinaryOnly) ?? argv[0].clone() }
+    std.sys.exec_replace(path, argv, settings(set)) catch { std.os.Errno { code } => std.sys.Stdio.eprintln("$path did not start: ${(std.os.Errno { code }).message()}") }
+    127
+}
+
+/// Runs another program in this terminal until it ends, and answers with its exit code. What stops this one stops it too.
+pub fn beside(argv: Vec<str>, set: Vec<(str, str)>) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    cmd.env = .Some(ground.programs.env_of(settings(set)))
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Inherit
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    options.own_group = false
+    try {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        // This program is over then, and the system closes it.
+        defer signals.close() ?? ()
+        let c = std.sys.spawn_io(cmd, options)?
+        let last = loop {
+            match std.sys.Signals.wait(signals, .Some(100_000_000)) ?? .None {
+                // It may have ended in this moment.
+                .Some(.Term) => std.sys.Process.kill(std.sys.IoChild.pid(c).to_u64(), 15) ?? ()
+                .Some(_) => std.sys.Process.kill(std.sys.IoChild.pid(c).to_u64(), 2) ?? ()
+                .None => {}
+            }
+            if (std.sys.IoChild.try_wait(mut c) ?? .None) is .Some(_) { break try std.sys.IoChild.close_exit(move c) }
+        }
+        if last? is .Code(code) { code } else { 0 }
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("${argv[0]} did not start: ${core.disk.why(kind)}"); 1 } }
+}
+
+/// Starts this program once more, which goes on when this one ends. It says nothing to anybody. When it cannot start,
+/// whoever waits does its work.
+pub fn leave_behind(args: [str]) needs { Package, std.sys.Process } {
+    let cmd = std.sys.command(Package.program())
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    let c = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return }
+    ground.programs.let_go(move c) ?? ()
+}
+
+/// The person's own folder.
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }

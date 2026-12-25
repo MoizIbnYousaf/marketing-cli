@@ -1,0 +1,50 @@
+/// How the posts did that this computer sent: asked with `mktg outbox results` when it is time for one, one post
+/// after the other. Whose turn it is and what is kept is [[core.readings]]'s.
+namespace server.results
+
+/// It will not have an answer later either: the platform reports nothing, or the post is not known there.
+const NEVER: str = "does not report results|^This post is not out|^The person posted this one|no longer has this"
+const TRIES: u32 = 3
+const TRY_AGAIN: i64 = 20 * 60 * 1_000_000_000
+
+/// A post whose numbers could not be read since the last time it worked. `until`: by the clock of its posts.
+struct Failed { outbox: str, times: u32, until: i64 }
+
+/// `database`: a connection of its own.
+pub fn work(database: str) needs { server.sending.Beside } {
+    provide { core.tables.Kept(database.clone()), server.live.Screens } { go_on() }
+}
+
+priv fn go_on() needs { core.World, server.command.Mktg, std.sys.Stdio } {
+    let failed: Vec<Failed> = []
+    let rest = server.sending.Patience {}
+    while !std.tasks.scope_cancelled() {
+        if std.sys.Clock.now() >= rest.until {
+            try { read(mut failed)?; rest = server.sending.Patience {} } catch { r => { server.sending.say("The results of a post", r); rest.badly(std.sys.Clock.now()) } }
+        }
+        std.time.sleep(std.time.seconds(5))
+    }
+}
+
+/// The results of one post, when it is time for one.
+fn read(mut failed: Vec<Failed>) needs { core.World, server.command.Mktg } fails { core.Refusal } {
+    let now = std.sys.Clock.wall().ns
+    let .Some(due) = core.readings.next([f.outbox.clone() for f in failed if f.until > now])? else { return }
+    match server.command.Mktg.run(["outbox", "results", due.outbox.clone()], .None, 60_000) {
+        .Data(v) => {
+            failed = [f.clone() for f in failed if f.outbox != due.outbox]
+            core.readings.keep(due, core.readings.Numbers { likes: number(v, "likes"), replies: number(v, "replies"), reposts: number(v, "reposts"), views: number(v, "views") })?
+        }
+        .No { code: "NOT_FOUND", .. } => core.readings.close(due)?
+        .No { code: "NO_RESULTS", message, .. } => {
+            if ground.rx.of(NEVER, "").test(message) { return core.readings.close(due)? }
+            // No connection, or a sign-in that ended. After a few tries the next time gets its own.
+            let times: u32 = 1
+            for f in failed { if f.outbox == due.outbox { times = f.times + 1 } }
+            failed = [f.clone() for f in failed if f.outbox != due.outbox]
+            if times < TRIES { failed.push(Failed { outbox: due.outbox.clone(), times, until: now + TRY_AGAIN }) } else { core.readings.keep(due, core.readings.Numbers {})? }
+        }
+        .No { code, message, .. } => fail core.Refusal { code, exit: 1, message, fixes: [] }
+    }
+}
+priv fn number(answer: std.json.Value, name: str) -> Option<f64> { answer.get_view("reading")?.get_view(name)?.as_f64() }

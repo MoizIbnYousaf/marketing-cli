@@ -2,9 +2,7 @@
 
 ## Reuse existing material
 
-Start with the user’s current request and approved examples. When the Marketing plugin is connected, use the named Marketing Space and read its overview. Look for the brand voice, current product guide, audience and existing launch content. A Space can hold a proposal long after the scheduler has changed. Check clickable product controls against the current build and dates against the provider. Resolve a mismatch before a live change.
-
-When that connection is unavailable, use the same evidence from project files, signed-in tools or user-supplied material. Explain any specific gap that changes a recommendation. Keep brand assets, accounts, customer lists and approval records separate between projects. A new project can start from the brief alone.
+Start with the user's current request and approved examples. Look for the brand voice, product guide, audience and earlier launch content in `brand/`, in `mktg brand refs list --json` and in what they give you. A saved plan can be older than the schedule: check dates against the place that sends the posts, and product details against the current build. Resolve a mismatch before a live change. Explain any gap that changes a recommendation. Keep brand assets, accounts, customer lists and approval records separate between projects. A new project can start from the brief alone.
 
 ## Improve the whole sequence
 

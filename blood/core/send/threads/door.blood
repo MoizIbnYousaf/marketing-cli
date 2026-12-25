@@ -1,0 +1,34 @@
+/// The key for Threads: what it may do, how long it works, and keeping it alive.
+namespace core.threads
+
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (key, secret) = (core.signins.typed(values, "key"), core.signins.typed(values, "app_secret"))
+    if core.meta.no_key(key) { fail core.signins.no(core.meta.NO_KEY) }
+    if secret != "" && !ground.rx.of(r"^[\x21-\x7e]{16,}$", "").test(secret) { fail core.signins.no("That is not an app secret. It is next to the Threads app ID in the settings of your Meta app.") }
+    let lasting = checked(key, secret)?
+    let who = desk(lasting.key, "").get("/me?fields=id,username")
+    let (.Some(user), .Some(username)) = (core.meta.number_in(who, "id"), core.meta.field(who, ["username"])) else { fail core.signins.no(core.meta.failed(NAME, who, true).why()) }
+    .{ id: "threads:$user", name: "@$username", sign_in_until: .Some(lasting.until.clone()), facts: core.senders.facts([("user", user), ("username", username)]), keys: core.signins.keys([("key", lasting.key.clone())]) }
+}
+
+/// What this key may do and how long it works. A key that ends within two days is traded for one that lasts 60.
+priv fn checked(key: str, secret: str) -> core.meta.Key needs { core.steps.Sends } fails { core.accounts.No } {
+    let came = desk(key, "").get("/debug_token?input_token=${core.calls.escaped(key)}")
+    let about = core.shape.child(core.meta.good(came) ?? std.json.Value.Null, "data")
+    if !core.shape.is_object(about) { fail core.signins.no(core.meta.failed(NAME, came, true).why()) }
+    if about.get_view("is_valid") is .Some(v) && v.as_bool() == .Some(false) { fail core.signins.no("$NAME no longer accepts this key. Make a new one in your Meta app.") }
+    let there = core.shape.texts(about, "scopes")
+    let missing: Vec<str> = [r.clone() for r in RIGHTS if about.get_view("scopes") is .Some(.List { .. }) && !there.contains(r)]
+    if !missing.is_empty() { fail core.signins.no("This key may not post. In your Meta app, open the Threads use case, add ${std.text.join(missing, " and ")}, and make a new key.") }
+    let left = core.shape.count(about, "expires_at").to_i64() * 1000 - core.steps.now_ms()
+    if left > 2 * core.steps.DAY { return .{ key: key.clone(), until: core.steps.from_now(left) } }
+    if secret == "" { fail core.signins.no("This key stops working soon. Fill in the app secret too, and mktg trades it for one that lasts 60 days.") }
+    let traded = core.calls.Ask { method: "GET", url: "${home()}/access_token?grant_type=th_exchange_token&client_secret=${core.calls.escaped(secret)}&access_token=${core.calls.escaped(key)}" }.go()
+    core.meta.key_in(traded) ?? fail core.signins.no(core.meta.failed(NAME, traded, true).why())
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> needs { core.steps.Sends } {
+    let now = core.meta.fresh(a, renewing())
+    .{ answer: core.meta.check(desk_of(now), "/me?fields=id"), renewed: core.steps.changed(a, now) }
+}
+pub fn renew(a: core.accounts.Account) -> Option<core.accounts.Account> needs { core.steps.Sends } { core.steps.changed(a, core.meta.fresh(a, renewing())) }

@@ -1,0 +1,108 @@
+/// Every order in which two changes of the outbox and one look at it can fall together.
+namespace server.turns
+
+/// What the outbox has, what the store says of it, and the list that the look read.
+@derive(Copy)
+struct World { outbox: u64 = 0, store: u64 = 0, list: Option<u64> = .None, since: Option<u64> = .None, may: bool = false, wrong: bool = false }
+
+/// The steps of one, in their order. A change: begin, the outbox, the store, end. The look: is it quiet, read, may I, write, done.
+const STEPS: [u64; 3] = [4, 4, 5]
+
+/// Runs one order. `asks`: the look asks before it writes, as it has to. False when it wrote an old list over a newer store.
+priv fn is_right(order: [u64], asks: bool) -> bool needs { Turns } {
+    let w = World {}
+    let at: [u64; 3] = [0, 0, 0]
+    for who in order {
+        let step = at[who]
+        at[who] = step + 1
+        if who < 2 {
+            match step {
+                0 => Turns.begin()
+                1 => w.outbox += 1
+                2 => w.store = w.outbox
+                _ => Turns.end()
+            }
+        } else {
+            match step {
+                0 => w.since = Turns.now()
+                1 => if w.since is .Some(_) || !asks { w.list = .Some(w.outbox) }
+                2 => w.may = if asks && w.since is .Some(n) { Turns.settle(n) } else { false }
+                3 => if w.list is .Some(l) && (w.may || !asks) {
+                    if l != w.outbox || w.store > l { w.wrong = true }
+                    w.store = l
+                }
+                _ => if w.may { Turns.settled() }
+            }
+        }
+    }
+    !w.wrong
+}
+
+/// All orders from here on. A change cannot begin while the posts are brought in line, so there is no such order.
+priv fn walk(mut order: Vec<u64>, asks: bool, mut seen: u64, mut wrong: u64) needs { std.sys.Clock } {
+    let done: [u64; 3] = [0, 0, 0]
+    for who in order { done[who] += 1 }
+    let is_over = true
+    for who in 0..3 {
+        if done[who] == STEPS[who] { continue }
+        is_over = false
+        if who < 2 && done[who] == 0 && asks && (done[2] == 3 || done[2] == 4) { continue }
+        order.push(who)
+        walk(mut order, asks, mut seen, mut wrong)
+        let _ = (try order.pop()).ok()
+    }
+    if is_over {
+        seen += 1
+        provide { Turns.Kept } { if !is_right(order, asks) { wrong += 1 } }
+    }
+}
+
+test "an old list of the outbox is never written over a newer post, in any order" {
+    provide { std.sys.Host } {
+        let (seen, wrong): (u64, u64) = (0, 0)
+        walk(mut [], true, mut seen, mut wrong)
+        assert seen > 1_000 && wrong == 0
+        // Without the question it goes wrong in many of them, so this test would see it.
+        let (seen, wrong): (u64, u64) = (0, 0)
+        walk(mut [], false, mut seen, mut wrong)
+        assert seen > 1_000 && wrong > 100
+    }
+}
+
+test "nothing begins while the posts are brought in line, and it goes on after that" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, Turns.Kept } {
+        let since = Turns.now() ?? 9
+        assert Turns.settle(since)
+        let began = std.sync.Atomic.new<bool>(false)
+        scope {
+            let other = fork { Turns.begin(); began.store(true, .Release); Turns.end() }
+            for _ in 0..1_000 { assert !began.load(.Acquire) }
+            Turns.settled()
+            other.join_ok()
+        }
+        assert began.load(.Acquire) && Turns.over() == 1
+        assert !Turns.settle(since)
+    }
+}
+
+test "a file is Studio's own work from the first change under way until the last is over" {
+    provide { std.sys.Clock.Test, Turns.Kept } {
+        let start = std.sys.Clock.wall()
+        assert !Turns.is_own(start)
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        Turns.begin()
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        Turns.begin()
+        let between = std.sys.Clock.wall()
+        assert Turns.is_own(between) && !Turns.is_own(start)
+        Turns.end()
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        let last = std.sys.Clock.wall()
+        Turns.end()
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        assert Turns.is_own(between) && Turns.is_own(last) && !Turns.is_own(start) && !Turns.is_own(std.sys.Clock.wall())
+        // It does not grow for ever, and what is long over is forgotten first.
+        for _ in 0..500 { Turns.begin(); std.sys.Clock.TestControl.advance(std.time.seconds(1)); Turns.end(); std.sys.Clock.TestControl.advance(std.time.seconds(1)) }
+        assert !Turns.is_own(last) && Turns.is_own(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 1_500_000_000 })
+    }
+}

@@ -1,0 +1,226 @@
+/// The look from outside: what anybody can see of them. The program reads what a program can, side by side and within
+/// fifteen seconds, and leaves the rest to the agent. It costs nothing and changes no gap that waits.
+namespace core.notebook
+
+// --- The page until an agent writes a better one
+
+const FIRST_POST: str = "first-post"
+const POST_IS_OUT: str = "Your first post is out. "
+
+/// `waits`: the gap they have heard and not answered. It stays as it is.
+struct ReadSoFar { site: SiteSeen, profiles: Vec<ProfileSeen> = [], waits: Option<Offer> = .None }
+
+/// What has been read so far, and nothing more than that, with its proof.
+priv fn ReadSoFar.headline(r: ReadSoFar, first_post: Option<Proof>, today: str) -> (Line, ground.by_name.ByName<Proof>) {
+    let (ids, proof): (Vec<str>, ground.by_name.ByName<Proof>) = ([], ground.by_name.ByName.new())
+    if first_post is .Some(p) { ids.push(FIRST_POST.clone()); proof.insert(FIRST_POST.clone(), p.clone()) }
+    ids.push("read")
+    let opened = if first_post is .Some(_) { POST_IS_OUT } else { "" }
+    let text = if r.site.walk is .Some(w) {
+        let n: u64 = 0
+        for s in w.seen { if s.page is .Some(_) { n += 1 } }
+        if n == 0 { proof.insert("read", .Nothing { looked: "a page of your site that I can read", url: .Some(w.start.clone()), at: today.clone() }); "I could not read your site yet." } else {
+            proof.insert("read", .Look { text: "$n ${if n == 1 { "page" } else { "pages" }} read.", url: w.start.clone(), at: today.clone(), checked: true })
+            let read = [p.clone() for p in r.profiles if p.seen.text is .Some(_)]
+            let others = if read.get_cloned(0) is .Some(first) {
+                let names: Vec<str> = [core.places.name(p.platform) for p in read]
+                ids.push("profiles")
+                proof.insert("profiles", .Look { text: "${read.len()} read: ${std.text.join(names, ", ")}.", url: first.seen.url.clone(), at: first.seen.at.clone(), checked: true })
+                " and ${core.numbers.in_words(read.len())} ${if read.len() == 1 { "profile" } else { "profiles" }}, and nothing else yet."
+            } else { " and nothing else yet." }
+            "I have read ${core.numbers.in_words(n)} ${if n == 1 { "page" } else { "pages" }} of your site$others"
+        }
+    } else { proof.insert("read", .Nothing { looked: "what is in this folder", url: .None, at: today.clone() }); "I have read this folder and nothing else yet." }
+    (.{ text: "$opened$text", proof: ids, on: today.clone() }, proof)
+}
+
+const DAYS_BETWEEN_GAPS: i64 = 7
+priv fn ReadSoFar.page(r: ReadSoFar, before: Option<Page>, a: Around) -> Page needs { std.sys.Clock } {
+    let old = before.clone()
+    let first_post: Option<Proof> = if old is .Some(p) { p.proof.lookup(FIRST_POST) } else { .None }
+    let (headline, proof) = r.headline(first_post, a.today)
+    let page = Page {
+        rev: 1.0, saved_at: core.now(), saved_by: "mktg", headline, offers: [], blocks: [], names: ground.by_name.ByName.new(), parts: ground.by_name.ByName.new(), answers: ground.by_name.ByName.new(), moving: [], customers: .None, ended: [], proof
+    }
+    if old is .Some(p) { page.rev = p.rev + 1.0; page.answers = p.answers.clone(); page.moving = p.moving.clone(); page.customers = p.customers.clone(); page.ended = p.ended.clone() }
+
+    let gaps = r.site.gaps(a.today)
+    for g in gaps { page.parts.insert(g.part.clone(), g.judged(a.today)); page.proof.insert(g.proof_id(), g.seen.clone()) }
+    // Something went out from here, so they are not quiet.
+    if first_post is .None && a.number("posts.out") is .None && quiet_since(r.profiles, a.today) is .Some(last) {
+        page.parts.insert("posts", .{
+            verdict: .Leaks, why: "Nothing new from you since ${core.days.plain(last, a.today)}.", costs: .Some("Somebody who looks you up cannot tell whether you are still there.")
+            proof: [p.seen.id.clone() for p in r.profiles], on: a.today.clone(), by: .Some("mktg")
+        })
+        for p in r.profiles { page.proof.insert(p.seen.id.clone(), .Look { text: p.seen.text.clone() ?? "", url: p.seen.url.clone(), at: p.seen.at.clone(), checked: true }) }
+    }
+
+    if r.waits is .Some(offer) {
+        page.offers = [offer.clone()]
+        if old is .Some(p) && p.parts.lookup(offer.part) is .Some(held) {
+            for id in held.proof { if p.proof.lookup(id) is .Some(one) { page.proof.insert(id.clone(), one) } }
+            page.parts.insert(offer.part.clone(), held)
+        }
+        return page.without_unused()
+    }
+    // One gap a week, and nothing again that they have answered.
+    let asked = page.last_answer_on(a.growth)
+    if asked == "" || core.days.between(asked, a.today) >= DAYS_BETWEEN_GAPS {
+        for g in gaps { if !page.answers.contains(g.part) && !page.is_agreed(a.growth, g.part) { page.offers = [g.offer.clone()]; break } }
+    }
+    page.without_unused()
+}
+
+/// One change to the page while no agent has written it. One that an agent has saved stays as it is.
+priv fn change_ours(root: str, a: Around, f: |Option<Page>| -> Page from { f }) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    turn().run(root, false, { =>
+        let before = load(root)?
+        if before is .Some(p) && p.saved_by != "mktg" { return }
+        let page = f(before)
+        let faults = page.faults(.{ before: .None, today: a.today.clone(), growth: a.growth.clone(), unread: [] })
+        if faults.len() > 0 { fail core.invalid(std.text.join(faults, "\n"), []) }
+        page.save(root, a)?
+    })?
+}
+
+/// The page made from what the set-up has read, before any agent has written one. It may be made again when more is known.
+pub fn save_first_page(root: str, home: str, site: SiteSeen) needs { Changes } fails { core.Refusal } {
+    let a = around(root, home)
+    change_ours(root, a, { before => ReadSoFar { site: site.clone() }.page(before, a) })?
+}
+
+/// Their first post is out, often days after the set-up has read their site.
+pub fn note_first_post(root: str, home: str, post: Proof) needs { Changes } fails { core.Refusal } {
+    let .Some(saved) = load(root)? else { return }
+    if saved.headline.proof.contains(FIRST_POST) { return }
+    let a = around(root, home)
+    change_ours(root, a, { before =>
+        let page = before.clone() ?? saved.clone()
+        let ids: Vec<str> = [FIRST_POST.clone()]
+        ids.append_cloned(page.headline.proof)
+        page.rev += 1.0
+        page.saved_at = core.now()
+        page.headline = .{ text: "$POST_IS_OUT${page.headline.text}", proof: ids, on: a.today.clone() }
+        page.proof.insert(FIRST_POST.clone(), post.clone())
+        page
+    })?
+}
+
+// --- Whom to look at
+
+/// One of those that are like them, kept by `mktg teardown like-yours`.
+struct Alike { brand: str, domain: str, url: str }
+/// `address`: `.None` when the set-up has looked for one and found none.
+struct Whom { address: Option<str>, name: str, can_change: bool, profiles: Vec<core.profiles.Profile>, alike: Vec<Alike> }
+
+const MOST_ALIKE: u64 = 3
+const LIKE_YOURS: str = "teardowns/like-yours.json"
+/// What a folder has at its top when the pages of a site are made in it.
+const MADE_HERE: [str; 15] = ["index.html", "public/index.html", "src/pages", "src/app", "app/layout.tsx", "app/routes", "pages/index.tsx", "astro.config.mjs", "astro.config.ts", "svelte.config.js", "nuxt.config.ts", "hugo.toml", "_config.yml", "eleventy.config.js", ".eleventy.js"]
+/// Whether the agent can change the site from here. When nobody can tell, they are told that they change it themselves.
+pub fn is_made_in(folder: str) -> bool needs { std.sys.Fs } { MADE_HERE.any({ path => core.disk.exists("$folder/$path") }) }
+
+priv fn whom(root: str) -> Whom needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let set_up = core.disk.json_or_null("$root/${core.start.FILE}")
+    let source = core.shape.child(set_up, "source")
+    let facts = core.shape.child(core.shape.child(set_up, "read"), "facts")
+    // Whose set-up gave a profile has no site there: such a page shows nothing to a program.
+    let given = core.shape.text(source, "url")
+    if given is .Some(url) && core.profiles.of(url, false) is .Some(p) && p.platform != "github" { given = .None }
+    // Damaged settings are told by whoever needs them. Here they name no site.
+    let set: Option<str> = if (try core.seo.read(root)) is .Ok(s) { s.site.clone() } else { .None }
+    let known = core.shape.text(core.shape.child(facts, "address"), "value") ?? given ?? set ?? ""
+    let address = core.site.address.whole(known)
+    if address is .None && !core.shape.is_object(facts) { fail core.invalid("I do not know their site yet. Give it to mktg start, or save it with: mktg seo set --site example.com", []) }
+
+    let out = Whom { address, name: core.start.name(root), can_change: is_made_in(core.project.resolve(root, core.shape.text(source, "folder") ?? ".")), profiles: [], alike: [] }
+    for p in core.shape.list(facts, "profiles") {
+        let one = core.profiles.Profile { platform: core.shape.said(p, "platform"), url: core.shape.said(p, "url") }
+        if core.address.is_web(one.url) && can_look(one) { out.profiles.push(one) }
+    }
+    for k in core.shape.list(core.disk.json_or_null("$root/$LIKE_YOURS"), "keep") {
+        if out.alike.len() < MOST_ALIKE && core.address.is_web(core.shape.said(k, "url")) { out.alike.push(.{ brand: core.shape.said(k, "brand"), domain: core.shape.said(k, "domain"), url: core.shape.said(k, "url") }) }
+    }
+    out
+}
+
+/// For a dry run: what a look would ask.
+pub fn would_look(root: str) -> str needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let w = whom(root)?
+    let what: Vec<str> = []
+    if w.address is .Some(a) { what.push("up to $MOST_PAGES pages of $a") }
+    if w.profiles.len() > 0 { what.push(core.say.count(w.profiles.len(), "profile", "profiles")) }
+    if w.alike.len() > 0 { what.push("the front page of ${core.say.count(w.alike.len(), "other", "others")}") }
+    "Read ${if what.len() == 0 { "nothing, because there is no address" } else { std.text.join(what, ", ") }}, one a second for each site. Free"
+}
+
+// --- Looking
+
+pub bundle Looks = { Changes, core.site.walk.Reads, ground.names.Names, std.tasks.Tasks }
+
+priv fn look_at_alike(one: Alike, today: str) -> Vec<Seen> needs { core.site.visit.Web } {
+    let v = core.site.visit.visitor_for(.None, BUDGET_MS)
+    let .Some(got) = core.site.walk.one_page(one.url, mut v) else { return [] }
+    let (name, front) = (core.say.one_line(one.brand, 40), front_of(got.body))
+    let out: Vec<Seen> = []
+    if front.line is .Some(line) { out.push(fact(.{ id: one.domain.clone(), part: "page", text: "The heading of $name: \"$line\"", url: got.address.clone(), today: today.clone() })) }
+    if front.price is .Some(price) { out.push(fact(.{ id: "${one.domain}-price", part: "price", text: "A sum of money at $name: \"$price\"", url: got.address.clone(), today: today.clone() })) }
+    out
+}
+
+priv fn look(root: str, home: str, w: Whom) -> Looked needs { Looks } fails { core.Refusal } {
+    let today = core.days.today()
+    // The profiles on their first page are read while the other pages still are.
+    let linked: std.sync.Channel<Vec<core.profiles.Profile>> = std.sync.Channel.new(0)
+    let (site, theirs, mail, others) = scope {
+        let site = fork {
+            let v = core.site.visit.visitor_for(.None, BUDGET_MS)
+            let seen: Option<SiteLook> = if w.address is .Some(a) { .Some(look_at_site(a, mut v, today, { found => linked.send(found.clone()).ok() ?? () })) } else { .None }
+            std.sync.Channel.close(linked)
+            seen
+        }
+        let theirs = fork {
+            let all = linked.recv() catch { std.sync.ChannelClosed { .. } => [] }
+            // What the set-up knows wins from what a page links to.
+            let ours = [p.clone() for p in all if can_look(p) && !w.profiles.view_of().any({ known => known.platform == p.platform })]
+            ours.append_cloned(w.profiles)
+            std.tasks.par_map(ours, { p => let v = core.site.visit.visitor_for(.None, BUDGET_MS); look_at_profile(p, mut v, today) })
+        }
+        let mail = fork { if w.address is .Some(a) { look_at_mail(a, today) } else { Option<Seen>.None } }
+        let others = fork { std.tasks.par_map(w.alike, { one => look_at_alike(one, today) }) }
+        (site.join_ok(), theirs.join_ok(), mail.join_ok(), others.join_ok())
+    }
+    std.sync.Channel.release(linked)
+
+    let looked = Looked { at: core.now(), seen: if site is .Some(s) { s.seen.clone() } else { [] } }
+    for p in theirs { looked.seen.push(p.seen.clone()) }
+    if mail is .Some(m) { looked.seen.push(m) }
+    for o in others { looked.seen.append_cloned(o) }
+    core.project.write_all(root, [(LOOKED.clone(), core.project.pretty(std.json.encode(looked)))])?
+
+    let a = around(root, home)
+    let seen = SiteSeen { walk: if site is .Some(s) { .Some(s.walk.clone()) } else { .None }, name: w.name.clone(), can_change: w.can_change }
+    change_ours(root, a, { before =>
+        let waits: Option<Offer> = .None
+        if before is .Some(p) { for o in p.offers { if waits is .None && !p.is_agreed(a.growth, o.part) { waits = .Some(o.clone()) } } }
+        ReadSoFar { site: seen.clone(), profiles: theirs.clone(), waits }.page(before, a)
+    })?
+    looked
+}
+
+@derive(std.Json)
+pub struct LookAnswer { pub looked: Vec<Seen>, pub next: core.next.Step }
+
+/// One look a day is enough, unless `again`. Whoever comes while one goes on gets what it saw. `begins`: the page says
+/// from then on that a look goes on.
+pub fn look_around(root: str, home: str, again: bool, begins: || -> ()) -> LookAnswer needs { Looks } fails { core.Refusal } {
+    let turn = core.project.Turn { lock: LOOK_LOCK.clone(), busy: "A look is going on. It takes fifteen seconds. Ask again then" }
+    let looked = turn.run(root, false, { =>
+        if !again && last_look(root) is .Some(last) && core.days.of(last.at) == core.days.today() { return last }
+        let w = whom(root)?
+        begins()
+        look(root, home, w)?
+    })?
+    let rev = if load(root)? is .Some(p) { p.rev } else { 0.0 }
+    LookAnswer { looked: looked.seen.clone(), next: look_step(looked.seen, rev) }
+}

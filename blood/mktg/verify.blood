@@ -1,0 +1,29 @@
+/// `mktg verify`: runs the test suites of marketing-cli itself and adds up what came out ([[core.suites]]).
+namespace mktg.verify
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let how = core.suites.How { only: c.names("--suite"), at_once: 1, fail_fast: c.has("--fail-fast") }
+    if c.text("--parallel") is .Some(text) {
+        how.at_once = ground.text.count(text) ?? 0
+        if how.at_once < 1 || how.at_once > 32 { fail core.invalid("--parallel must be a positive integer in [1, 32]; got '$text'", ["Example: --parallel 4"]) }
+    }
+    if c.text("--capture") is .Some(folder) {
+        core.say.refuse_control(folder, "capture")?
+        if folder.contains("..") { fail core.invalid("--capture path rejected: traversal ('..') not allowed in '$folder'", ["Use an absolute path or a ./-relative path inside your project"]) }
+        how.keep_in = .Some(c.at(folder))
+    }
+    let l = core.suites.layout(mktg.place.Package.root())?
+    if c.shared.dry { return .{ json: std.json.encode(core.suites.planned(l, how)?) } }
+    let r = core.suites.verify(l, how, mktg.place.home())?
+    if r.wrong() > 0 {
+        fail core.Refusal {
+            code: "SUITE_FAILED", exit: 4, message: "verify: ${r.counts.failed ?? 0} failed, ${r.counts.errored ?? 0} errored (of ${r.wrong() + (r.counts.passed ?? 0)} executed)"
+            fixes: [
+                if r.execution is .Some(e) { "Summary: ${e.summary_path}" } else { "" }, "Re-run a specific suite: mktg verify --json --suite <name>"
+                if how.keep_in is .Some(folder) { "Captured stdout/stderr in $folder" } else { "Re-run with --capture <dir> for full logs" }
+            ]
+        }
+    }
+    .{ json: std.json.encode(r) }
+}

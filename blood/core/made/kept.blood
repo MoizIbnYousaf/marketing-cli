@@ -1,0 +1,74 @@
+/// What Studio keeps of a page it showed, in `.mktg/made/<id>/`: `state.json`, and the text of its last versions, so that
+/// the person can see what changed.
+namespace core.made
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Came { pub version: str, pub at: str }
+/// `stamp`: the size and the time of the file then, so the list knows whether it still holds.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Checked { pub version: str, pub stamp: str, pub state: core.page_says.State }
+/// `seen`: the version that the person said they have seen. `versions`: oldest first.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Kept { pub path: str, pub seen: Option<str>, pub versions: Vec<Came>, pub look: Option<Checked> }
+
+const MOST_VERSIONS: u64 = 5
+pub fn is_id(id: str) -> bool { ground.rx.of("^asset_[0-9a-f]{16}$$", "").test(id) }
+
+/// Nothing when there is none, or none that can be read here: it is only a memory, and starts again.
+pub fn kept(root: str, id: str) -> Option<Kept> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    if !is_id(id) { return .None }
+    let text = core.project.read_text(root, file(id)) catch { core.Refusal { .. } => return .None }
+    let k = ground.js.decoded<Kept>(text?)?
+    let is_mark = ground.rx.of("^[0-9a-f]{16}$$", "")
+    let marks = [v.version.clone() for v in k.versions]
+    if k.seen is .Some(seen) { marks.push(seen.clone()) }
+    if core.content.id_of(k.path) == id && marks.all({ m => is_mark.test(m) }) { .Some(k) } else { .None }
+}
+
+/// The text of a version that is kept.
+pub fn kept_text(root: str, id: str, version: str) -> Option<str> needs { std.sys.Fs } {
+    // It is only a memory. Without it nobody hears what changed.
+    core.project.read_text(root, "$KEPT/$id/$version.html") catch { core.Refusal { .. } => .None }
+}
+
+/// What is new about a version. `seen`: the person has seen this one, whichever it is.
+pub struct News { pub seen: Option<str> = .None, pub look: Option<core.page_says.State> = .None }
+
+/// The version the person has seen is never the one that goes.
+fn after(before: Option<Kept>, now: Version, news: News, at: str) -> Kept {
+    let k = before.clone() ?? Kept { path: now.file.path.clone(), seen: .None, versions: [], look: .None }
+    k.path = now.file.path.clone()
+    if news.seen is .Some(_) { k.seen = news.seen.clone() }
+    if now.html is .Some(_) && !k.has(now.version) { k.versions.push(Came { version: now.version.clone(), at: at.clone() }) }
+    while k.versions.len() > MOST_VERSIONS {
+        let oldest = k.versions[if k.seen == .Some(k.versions[0].version.clone()) { 1 } else { 0 }].version.clone()
+        k.versions.retain({ v => v.version != oldest })
+    }
+    if news.look is .Some(state) { k.look = .Some(Checked { version: now.version.clone(), stamp: stamp(now.file.there), state }) }
+    k
+}
+pub fn Kept.has(k: Kept, version: str) -> bool { k.versions.any({ v => v.version == version }) }
+
+/// Keeps this version, with what is new about it. A full or a locked disk loses the memory of the page, and says so in the
+/// second part. The page itself is still shown.
+pub fn keep(root: str, now: Version, news: News) -> (Kept, Option<core.Refusal>) needs { ground.files.Turns, ground.text.Icu } {
+    // Nearly every call has nothing new to say, and then nobody waits for a turn.
+    let before = kept(root, now.id)
+    let same = after(before, now, news, core.now())
+    if before == .Some(same.clone()) { return (same, .None) }
+    try { (core.project.in_turn(root, file(now.id), false, { => written(root, now, news)? })?, .None) } catch { r => (same, .Some(r)) }
+}
+priv fn file(id: str) -> str { "$KEPT/$id/state.json" }
+
+priv fn written(root: str, now: Version, news: News) -> Kept needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let before = kept(root, now.id)
+    let next = after(before, now, news, core.now())
+    let old: Vec<Came> = if before is .Some(b) { b.versions.clone() } else { [] }
+    // None of it belongs in the person's Git, and nothing else says so there. The file that names the others is last.
+    let files: Vec<(str, str)> = [("$KEPT/.gitignore", "*\n")]
+    if now.html is .Some(html) && !old.any({ v => v.version == now.version }) { files.push(("$KEPT/${now.id}/${now.version}.html", html.clone())) }
+    files.push((file(now.id), core.project.pretty(std.json.encode(next))))
+    core.project.write_all(root, files)?
+    for v in old { if !next.has(v.version) { ground.files.clear("$root/$KEPT/${now.id}/${v.version}.html") } }
+    next
+}

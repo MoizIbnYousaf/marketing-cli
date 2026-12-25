@@ -1,0 +1,301 @@
+/// AI answers: whether the engines recommend the person, and what the person decides there.
+/// The words are those of `studio/ui/screens/aeo`.
+namespace studio
+
+@derive(std.Json)
+pub struct AeoAnswer { data: Aeo }
+
+@derive(std.Json)
+pub struct Aeo {
+    program: Program
+    /// The questions that are asked and never counted: "names you" or "names a competitor".
+    aside: Map<str, str> = Map.new()
+    /// How many questions an earlier version left here.
+    older: f64 = 0.0
+    check: Option<LastCheck> = .None
+    score: Option<Score> = .None
+    comparison: Option<Comparison> = .None
+    fixes: Vec<Fix> = []
+    unread: f64 = 0.0
+    planned: Option<Planned> = .None
+    next: AeoNext
+    /// What goes on right now: "asking" or "looking".
+    busy: Option<str> = .None
+    stopped: Vec<Stop> = []
+    trouble: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Program { agreed: Option<Agreed> = .None, proposed: Option<Proposed> = .None, weekly: bool = false }
+@derive(std.Json)
+pub struct Agreed { brand: BrandName, competitors: Vec<BrandName>, country: str, engines: Vec<str>, questions: Vec<Question>, by: str, on: str }
+@derive(std.Json)
+pub struct Proposed { competitors: Vec<BrandName>, country: str, engines: Vec<str>, questions: Vec<Question> }
+@derive(std.Json)
+pub struct BrandName { name: str, domain: str, aliases: Vec<str> = [] }
+/// `stage` is "learn", "find", "compare" or "check".
+@derive(std.Json)
+pub struct Question { id: str, text: str, stage: str, buyer: str }
+
+@derive(std.Json)
+pub struct LastCheck { on: str, asks: f64, left: f64, look: Option<Seen> = .None }
+/// Whether AI can open the site, and who is named on the pages it cites.
+@derive(std.Json)
+pub struct Seen { readers: Vec<Reader>, pages: Vec<SeenPage> }
+@derive(std.Json)
+pub struct Reader { agent: str, of: str, does: str, state: str, say: str }
+@derive(std.Json)
+pub struct SeenPage { url: str, read: bool, names: Vec<str> }
+
+/// So many of so many. The true share lies between the last two, where enough was counted.
+@derive(Copy, std.Json)
+pub struct Count { n: f64, of: f64, low: Option<f64> = .None, high: Option<f64> = .None }
+@derive(std.Json)
+pub struct Standing { name: str, named: Count, cited: Count, recommended: Count, place: Option<f64> = .None }
+@derive(std.Json)
+pub struct EngineStanding { engine: str, named: Count, cited: Count, recommended: Count }
+@derive(std.Json)
+pub struct Score {
+    /// The answers that count, and those that somebody has read.
+    counted: f64
+    read: f64
+    you: Standing
+    competitors: Vec<Standing>
+    engines: Vec<EngineStanding>
+    untracked: Vec<Stranger>
+    repeated: Repeated
+    pages: Vec<CitedPage>
+    questions: Vec<QuestionScore>
+}
+@derive(std.Json)
+pub struct Stranger { name: str, answers: f64, questions: f64 }
+/// Asked more than once, and how many of them named the person only some of the time.
+@derive(Copy, std.Json)
+pub struct Repeated { of: f64, mixed: f64 }
+@derive(std.Json)
+pub struct CitedPage { url: str, title: Option<str>, answers: f64, yours: bool, competitor: Option<str> }
+@derive(std.Json)
+pub struct QuestionScore { id: str, text: str, stage: str, buyer: str, cells: Vec<Cell> }
+/// What one engine did with a question. `recommended` is nothing until its answers are read.
+@derive(std.Json)
+pub struct Cell { engine: str, answers: f64, named: f64, recommended: Option<f64>, others: Vec<str> }
+
+@derive(std.Json)
+pub struct Comparison { days: f64, named: Change, cited: Change, recommended: Change, engines: Vec<EngineChange> }
+/// `is` is "up", "down", "noise" or "too few".
+@derive(std.Json)
+pub struct Change { before: Count, is: str }
+@derive(std.Json)
+pub struct EngineChange { engine: str, named: Change }
+
+@derive(std.Json)
+pub struct Fix {
+    @std.Json(rename_all: "camelCase") id: str
+    /// "wrong", "closed", "page", "yours" or "missing".
+    kind: str
+    name: str
+    why: str
+    @std.Json(rename: "do") does: str
+    who: str
+    questions: Vec<str>
+    evidence: Vec<str>
+    in_plan: Option<str> = .None
+}
+@derive(std.Json)
+pub struct AeoNext { step: str, say: str, @std.Json(rename: "do") does: str = "" }
+/// Why something was not asked.
+@derive(std.Json)
+pub struct Stop { engines: Vec<str>, say: str, fix: Option<str>, link: Option<str> }
+
+@derive(std.Json)
+priv struct AnswersAnswer { data: Answers }
+@derive(std.Json)
+pub struct Answers { question: str = "", answers: Vec<Reply> }
+/// What one engine said once. `key` ends in "-2" when it was asked again.
+@derive(std.Json)
+pub struct Reply {
+    key: str
+    engine: str
+    at: str
+    state: str
+    say: Option<str>
+    judged: Option<Judged>
+    sources: Vec<Cited>
+    names: Vec<Name>
+    /// Nothing when the words are on another computer.
+    text: Option<str>
+}
+@derive(std.Json)
+pub struct Judged { recommended: Vec<Name>, wrong: Vec<Wrong> }
+@derive(std.Json)
+pub struct Wrong { says: str, truth: str, from: Option<str> }
+@derive(std.Json)
+pub struct Cited { url: str, title: Option<str> }
+/// A brand, and where in the plain words it is named first, as a browser counts letters.
+@derive(std.Json)
+pub struct Name { name: str, at: f64 = 0.0 }
+
+/// What asking every question once would cost, before anybody is asked.
+@derive(Eq)
+pub struct PriceList { say: str, engines: Vec<EnginePrice> }
+/// `can` is false when nobody here can ask this engine, and `say` why.
+@derive(Eq)
+pub struct EnginePrice { name: str, answers: f64, can: bool, say: str }
+/// The price as far as it is known.
+pub enum Asking {
+    Not
+    Known { list: PriceList }
+    /// Only Studio's own page says it.
+    OnPage
+    No { why: str }
+}
+
+/// What a press here decides.
+@derive(Eq)
+pub enum AeoDo {
+    /// Yes to the questions that wait, but for these.
+    Agree { without: Vec<str> }
+    /// What it would cost to ask. Nothing is done.
+    Price
+    /// Asks the engines, for the price that was shown.
+    Ask { price: str }
+    Look
+    Save { engine: str, question: str, text: str }
+    Weekly { is_on: bool }
+    Follow { name: str, domain: str }
+}
+
+pub const AEO_PARTS: [(str, str); 5] = [("", "Who they pick"), ("questions", "Questions"), ("fixes", "Fixes"), ("pages", "Pages"), ("setup", "Setup")]
+
+/// One question has a page of its own, which also shows the answers.
+pub fn aeo_wants(at: str) -> Vec<Ask> { if AEO_PARTS.any({ p => p.0 == at }) { [.Aeo] } else { [.Aeo, .Answers { question: at.clone() }] } }
+
+pub fn Studio.know_aeo(mut s: Studio, said: Said) -> bool {
+    let .Some(answer) = (try std.json.decode<AeoAnswer>(said.body)).ok() else { return false }
+    // The price is looked up when its card is there, and nobody is asked before the press.
+    if !answer.data.shows_price() { s.asking = .Not } else if !s.is_aeo(.Price) { s.decide(.Aeo { what: .Price }, .None) }
+    s.aeo = .Some(answer.data.clone())
+    true
+}
+
+/// Whether a card on this page asks the engines.
+fn Aeo.shows_price(now: Aeo) -> bool {
+    if now.busy is .Some(_) || now.program.agreed is .None { return false }
+    now.next.step == "ask" || (if now.check is .Some(c) { c.left > 0.0 } else { false })
+}
+
+pub fn Studio.know_answers(mut s: Studio, question: str, said: Said) -> bool {
+    let .Some(answer) = (try std.json.decode<AnswersAnswer>(said.body)).ok() else { return false }
+    let all = answer.data.clone()
+    for one in mut all.answers { if one.text is .Some(markdown) { one.text = .Some(trimmed(plain_text(markdown))) } }
+    all.question = question.clone()
+    s.answers = .Some(all)
+    true
+}
+
+pub fn Studio.priced(mut s: Studio, word: Word) {
+    s.asking = match word {
+        .Priced { list } => .Known { list: list.clone() }
+        .OnPage => .OnPage
+        _ => .No { why: word.why() }
+    }
+}
+
+/// What became of it.
+pub fn Studio.aeo_did(mut s: Studio, what: AeoDo, word: Word) {
+    if word is .Said { what: said } { s.tell(ended(said), .None, false) }
+    if !word.is_kept() { return }
+    match what {
+        .Agree { .. } => for id in s.left_out() { let _ = s.opened.remove(without(id)) }
+        .Follow { name, .. } => { let _ = s.typed.remove(RIVAL_FIELD); let _ = s.typed.remove(stranger_field(name)); let _ = s.opened.remove(stranger_field(name)) }
+        .Save { question, .. } => { let _ = s.typed.remove(paste_field(question)) }
+        _ => ()
+    }
+}
+
+pub const RIVAL_FIELD: str = "aeo-follow"
+/// What should change about the questions, and how the CMO is asked for it.
+pub const CHANGE_FIELD: str = "aeo-change"
+pub const CHANGE_QUESTIONS: str = "Change the questions for AI: "
+pub fn stranger_field(name: str) -> str { "aeo-follow-$name" }
+pub fn paste_field(question: str) -> str { "aeo-paste-$question" }
+
+/// What a line that is typed here asks for.
+pub fn aeo_line(what: str, text: str) -> Option<Decision> {
+    if what == CHANGE_FIELD { return .Some(.Ask { what: ToAsk { text: "$CHANGE_QUESTIONS$text" } }) }
+    if what == RIVAL_FIELD {
+        // "Rival rival.com": a last word with a dot in it is the site.
+        let words = [w.clone() for w in text.replace("\t", " ").replace("\u{A0}", " ").split(" ") if !w.is_empty()]
+        let last = if words.len() > 0 { words[words.len() - 1].clone() } else { "" }
+        let has_site = if ground.text.place(last, ".") is .Some(at) { at > 0 && at + 1 < last.len() } else { false }
+        let domain = if has_site { last } else { "" }
+        if has_site { words.truncate(words.len() - 1) }
+        return .Some(.Aeo { what: .Follow { name: if words.len() > 0 { std.text.join(words, " ") } else { domain.clone() }, domain } })
+    }
+    if what.starts_with("$RIVAL_FIELD-") { return .Some(.Aeo { what: .Follow { name: what[RIVAL_FIELD.len() + 1..what.len()].clone(), domain: text.clone() } }) }
+    .None
+}
+
+/// A question that the person takes out before the yes is kept as an open line of this name.
+pub fn without(question: str) -> str { "without-$question" }
+pub fn Studio.left_out(s: Studio) -> Vec<str> {
+    let .Some(now) = s.aeo else { return [] }
+    if now.program.proposed is .Some(p) { [q.id.clone() for q in p.questions if s.opened.contains(without(q.id))] } else { [] }
+}
+
+const ENGINES: [(str, str); 7] = [
+    ("chatgpt", "ChatGPT"), ("gemini", "Gemini"), ("google-ai-overview", "Google AI Overviews"), ("google-ai-mode", "Google AI Mode")
+    ("copilot", "Copilot"), ("claude", "Claude"), ("perplexity", "Perplexity")
+]
+pub fn engine_name(id: str) -> str {
+    for (known, name) in ENGINES { if known == id { return name.clone() } }
+    capital(id)
+}
+pub fn engine_names(ids: Vec<str>) -> str { list([engine_name(id) for id in ids]) }
+
+/// In the order a buyer comes to them.
+pub const STAGES: [(str, str); 4] = [("learn", "Learning how"), ("find", "Looking for the best one"), ("compare", "Comparing"), ("check", "About you by name")]
+pub fn stage_name(id: str) -> str {
+    for (known, name) in STAGES { if known == id { return name.clone() } }
+    capital(id)
+}
+/// Why a question is asked and never counted.
+pub fn aside_says(why: str) -> str { if why == "names a competitor" { "It names a competitor, so it is asked and never counted" } else { "It names you, so it is asked and never counted" } }
+
+/// "16 of 69".
+pub fn Count.part(c: Count) -> str { "${much(c.n)} of ${much(c.of)}" }
+
+/// "Harbor Coffee, United States. ChatGPT and Perplexity".
+pub fn Agreed.about(a: Agreed) -> str { "${a.brand.name}, ${country_name(a.country)}. ${engine_names(a.engines)}" }
+
+pub fn Aeo.headline(now: Aeo) -> str {
+    let .Some(score) = now.score else { return "Nobody has asked AI about you yet" }
+    if score.counted == 0.0 { "Nobody has asked AI about you yet" }
+        else if score.you.recommended.of > 0.0 { "AI recommends you in ${score.you.recommended.part()} answers" }
+        else { "AI names you in ${score.you.named.part()} answers" }
+}
+
+/// Wrong where buyers see it today. The rest could win an answer.
+pub fn Fix.is_wrong(f: Fix) -> bool { f.kind == "wrong" || f.kind == "closed" }
+
+pub fn Cell.mark(c: Cell) -> Heard {
+    if c.answers == 0.0 { .Nothing } else if (c.recommended ?? 0.0) > 0.0 { .Picked } else if c.named > 0.0 { .Named } else { .Absent }
+}
+pub fn Heard.says(m: Heard) -> str { match m { .Picked => "recommends you", .Named => "names you", .Absent => "does not name you", .Nothing => "gave no answer" } }
+
+/// Whom the engines pick when they are asked this, three at most.
+pub fn QuestionScore.picks(q: QuestionScore, brand: str) -> str {
+    if q.cells.all({ c => c.recommended is .None }) { return if q.cells.any({ c => c.answers > 0.0 }) { "Not read yet" } else { "No answer" } }
+    let names: Vec<str> = if q.cells.any({ c => (c.recommended ?? 0.0) > 0.0 }) { [brand.clone()] } else { [] }
+    for c in q.cells { for name in c.others { if names.len() < 3 && !names.contains(name) { names.push(name.clone()) } } }
+    if names.len() > 0 { list(names) } else { "Nobody is picked" }
+}
+
+/// Whose page it is, or who is named on it.
+pub fn CitedPage.whose(p: CitedPage, seen: Option<Seen>, brand: str) -> str {
+    if p.yours { return "Yours" }
+    if p.competitor is .Some(name) { return name.clone() }
+    let .Some(look) = seen else { return "" }
+    let .Some(at) = look.pages.find_index({ one => one.url == p.url }) else { return "" }
+    if !look.pages[at].read { "" } else if look.pages[at].names.contains(brand) { "Names you" } else { "Not you" }
+}

@@ -1,0 +1,65 @@
+/// Hashes, seals and chance from the system (CommonCrypto on macOS, OpenSSL libcrypto on Linux),
+/// for everything that guards a yes, a key or an account.
+namespace ground.hash
+
+pub shareable extern service CommonCrypto {
+    fn sha256(@ptr data: [u8], len: u64, @ptr mut out: [u8]) = "ground_sha256"
+    fn begin(@ptr mut state: [u64]) -> i32 = "ground_sha256_init"
+    fn more(@ptr mut state: [u64], @ptr data: [u8], len: u64) -> i32 = "ground_sha256_update"
+    fn end(@ptr mut out: [u8], @ptr mut state: [u64]) -> i32 = "ground_sha256_final"
+    fn hmac(@ptr key: [u8], key_len: u64, @ptr data: [u8], len: u64, @ptr mut out: [u8]) = "ground_hmac_sha256"
+    fn chance(@ptr mut out: [u8], n: u64) -> i32 = "ground_random_bytes"
+    /// Monotonic uptime clock including sleep. A lock needs both, and one more service would go through the hands of everybody who changes a file.
+    fn clock() -> u64 = "ground_clock_monotonic_ns"
+}
+
+/// The hash as 64 small hex digits, as `src/core/sha256.ts`.
+pub fn sha256(data: [u8]) -> str needs { CommonCrypto } {
+    let out: [u8; 32] = [0u8; 32]
+    CommonCrypto.sha256(data, data.len(), mut out)
+    std.enc.hex_32(out)
+}
+
+/// The same as a page's own policy writes it (CSP, `'sha256-…'`).
+pub fn sha256_base64(data: [u8]) -> str needs { CommonCrypto } {
+    let out: [u8; 32] = [0u8; 32]
+    CommonCrypto.sha256(data, data.len(), mut out)
+    std.enc.base64_str(out, .Standard)
+}
+
+/// The same for what comes in pieces, such as a long video. 128 bytes fits both `CC_SHA256_CTX` and OpenSSL `SHA256_CTX`.
+pub struct Running { priv state: [u64; 16] }
+pub fn begin() -> Running needs { CommonCrypto } {
+    let r = Running { state: [0u64; 16] }
+    let _ = CommonCrypto.begin(mut r.state)
+    r
+}
+pub fn Running.more(mut r: Running, data: [u8]) needs { CommonCrypto } { let _ = CommonCrypto.more(mut r.state, data, data.len()) }
+pub fn Running.end(mut r: Running) -> str needs { CommonCrypto } {
+    let out: [u8; 32] = [0u8; 32]
+    let _ = CommonCrypto.end(mut out, mut r.state)
+    std.enc.hex_32(out)
+}
+
+/// `createHmac("sha256", key).update(data).digest("hex")`.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> str needs { CommonCrypto } {
+    let out: [u8; 32] = [0u8; 32]
+    CommonCrypto.hmac(key, key.len(), data, data.len(), mut out)
+    std.enc.hex_32(out)
+}
+
+/// `n` bytes nobody can guess, as hex. A system without any stops the program here.
+pub fn random_hex(n: u64) -> str needs { CommonCrypto } {
+    let out = Vec.zeroed_u8(n)
+    let failed = CommonCrypto.chance(mut out.slice_mut(0, n), n)
+    assert failed == 0
+    std.enc.hex_str(out)
+}
+
+/// Whether two texts are the same, in the same time wherever they differ.
+pub fn same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let differ: u8 = 0
+    for i in 0..a.len() { differ = differ | (a.byte(i) ^ b.byte(i)) }
+    differ == 0
+}

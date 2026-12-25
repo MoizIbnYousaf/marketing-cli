@@ -1,0 +1,336 @@
+/// `mktg accounts`: how posts get to each place, and the accounts that this computer posts with by itself.
+///
+/// connect, wait and answer lead a person through a sign-in, one place at a time ([[core.connecting]]). Keys are typed by
+/// a person into a terminal or Marketing Studio, or come from the environment. Never from a flag or from --input: those
+/// end up in histories and in the logs of agents.
+namespace mktg.accounts
+
+pub bundle Way = { core.connecting.Around, core.gate.Asking, ground.terminal.Typing, mktg.local.Near }
+
+/// Longer than that no agent app keeps a command.
+const LONGEST_WAIT_S: i64 = 45
+/// For a person in their own terminal, who sees that it waits.
+const PERSON_WAITS_MS: i64 = 300_000
+const LISTENS_WITHIN_MS: i64 = 10_000
+const IDS: str = "Ids: mktg accounts list --json"
+
+/// `stays`: this program waits for the browser itself, so no other one is left behind.
+layer Outside(cwd: str, stays: bool): core.connecting.World needs { mktg.local.Near, std.sys.Net } {
+    fn opener() -> Option<str> { ground.desktop.opener_fingerprint() }
+    fn open(url: str) -> bool { ground.desktop.open_account(url) }
+    fn behind(id: str) {
+        if stays { return }
+        mktg.place.leave_behind(["accounts", "wait", id.clone(), "--behind"])
+        // A page can send the browser straight back, so nobody gets its address before somebody listens.
+        let .Some(port) = core.connecting.port() else { return }
+        let until = core.steps.now_ms() + LISTENS_WITHIN_MS
+        while core.steps.now_ms() < until && ground.door.is_free(port) { core.steps.pause(20) }
+    }
+    fn studio() -> Option<str> { if mktg.local.port(cwd) is .Some(p) { .Some("http://127.0.0.1:$p") } else { .None } }
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? "list"
+    if c.has("--expect-account") && what != "add" { fail core.invalid("--expect-account only applies to accounts add.", ["mktg schema accounts --json"]) }
+    if what == "ways" { return ways(c)? }
+    let target = c.words.get_cloned(1)
+    if c.words.len() > 2 {
+        // The words are not repeated: one of them may be a key.
+        fail core.invalid("${core.say.count(c.words.len() - 2, "word", "words")} too many after $what ${target ?? ""}",
+            ["Keys are never given on the command line. If one of them was a key, your terminal keeps it in its history: make a new key"])
+    }
+    provide { Outside(c.shared.cwd.clone(), what == "add") } {
+        match what {
+            "list" => list(c)?
+            "check" => check(c, target)?
+            "connect" => connect(c, target)?
+            "wait" | "answer" => {
+                let id = target ?? fail core.invalid("Say which sign-in, by the id that connect gave.", ["mktg accounts connect <place> --json"])
+                if what == "wait" { wait(c, id)? } else { answer(c, id)? }
+            }
+            "add" => add(c, target)?
+            "remove" => remove(c, target)?
+            _ => fail core.invalid("Unknown subcommand ${std.json.encode(what.clone())}", ["mktg accounts list | check | ways | connect <place> | wait <connect> | answer <connect> | add <place> | remove <account>"])
+        }
+    }
+}
+
+// --- What is connected
+
+/// `sign_in_soon`: they have to sign in again within a week, or already. Not for one that renews itself.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shown { id: str, platform: str, name: str, connected_at: str, sign_in_until: Option<str>, facts: Map<str, str>, sign_in_soon: bool }
+priv fn shown(a: core.accounts.Account) -> Shown needs { std.sys.Clock } {
+    .{
+        id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), connected_at: a.connected_at.clone(), sign_in_until: a.sign_in_until.clone(), facts: a.facts.clone()
+        sign_in_soon: a.stands() is .Ends | .Ended
+    }
+}
+
+/// What a person can connect, with the steps for it. `kept`: what they gave last time still holds.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Platform {
+    id: str, name: str, connect_with: str, sign_in: core.senders.How, steps: Vec<Step>, @std.Json(omit_empty) key_steps: Option<Vec<Step>>, how_to: str
+    takes: str, options: std.json.Value, roads: Vec<core.places.Way>, fields: Vec<Field>
+}
+@derive(std.Json)
+struct Step { do: str, page: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Field { name: str, label: str, help: str, secret: bool, required: bool, kept: bool, with_key: bool, env: str }
+@derive(std.Json)
+struct List { accounts: Vec<Shown>, warnings: Vec<str>, platforms: Vec<Platform> }
+
+priv fn steps(all: [core.senders.Step]) -> Vec<Step> { [Step { do: s.does.clone(), page: s.page.clone() } for s in all] }
+
+priv fn platform(s: core.senders.About, accounts: [core.accounts.Account], with_key: bool) -> Platform needs { std.sys.Env, std.sys.Clock } {
+    let place = core.places.of(s.id) ?? core.places.PLACES[0].clone()
+    let (roads, kept, options) = (core.ways.available(place, accounts, .None).roads, core.connecting.kept_fields(s, accounts), std.json.object())
+    // A developer page is in no answer that nobody asked for.
+    let is_hidden = s.sign_in == .App && !with_key && !accounts.any({ a => a.platform == s.id })
+    if !is_hidden { for (name, means) in s.options { options.push(name, .Str { value: means.clone() }) } }
+    let fields: Vec<Field> = []
+    if !is_hidden {
+        for f in s.fields {
+            fields.push(.{
+                name: f.name.clone(), label: f.label.clone(), help: f.help.clone(), secret: f.secret, required: f.usual is .None, kept: kept.contains(f.name), with_key: f.with_key
+                env: env_name(s.id, f.name)
+            })
+        }
+    }
+    .{
+        id: s.id.clone(), name: s.name.clone(), connect_with: if place.press { "browser" } else { "fields" }, sign_in: s.sign_in, steps: steps(s.steps)
+        key_steps: if is_hidden || s.key_steps.is_empty() { .None } else { .Some(steps(s.key_steps)) }, how_to: core.senders.paragraph(s.steps)
+        takes: if is_hidden { place.takes_on(roads[0].road) } else { s.takes.clone() }, options: options.finish(), roads, fields
+    }
+}
+
+priv fn list(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let known = core.accounts.all(home)?
+    let accounts: Vec<Shown> = [shown(a) for a in known]
+    let warnings: Vec<str> = if core.accounts.is_exposed(home) { ["Others on this computer can read your keys. Fix it: chmod 600 ~/.mktg/send/accounts.json"] } else { [] }
+    let (platforms, lines, by_hand): (Vec<Platform>, Vec<str>, Vec<str>) = ([], [], [])
+    for id in core.senders.ALL {
+        let Some(s) = core.senders.about(id) else { continue }
+        let names: Vec<str> = ["${a.name}${if a.sign_in_soon { c.shared.yellow(" (sign in again soon)") } else { "" }}" for a in accounts if a.platform == id]
+        if s.sign_in == .App && names.is_empty() { by_hand.push(s.name.clone()); platforms.push(platform(s, known, c.has("--with-key"))); continue }
+        lines.push(if names.is_empty() { "  ${c.shared.dim("\u{25cb}")} ${c.shared.bold(s.name)}  ${c.shared.dim("mktg accounts connect $id")}" } else { "  ${c.shared.green("\u{25cf}")} ${c.shared.bold(s.name)}  ${std.text.join(names, ", ")}" })
+        platforms.push(platform(s, known, c.has("--with-key")))
+    }
+    if by_hand.len() > 0 { lines.push("\n  Nothing to connect for ${std.text.join(by_hand, ", ")}. Your agent gets the post ready, and you send it.") }
+    for w in warnings { lines.push("  ${c.shared.yellow("!")} $w") }
+    .{ json: ground.js.compact(ground.js.of(List { accounts, warnings, platforms })), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+
+// --- Whether it still works
+
+/// `state`: fine, ends (within a week), ended, or unknown when the place did not answer.
+@derive(std.Json)
+struct Checked { id: str, platform: str, name: str, state: str, until: Option<str>, why: Option<str>, next: Option<core.next.Step> }
+@derive(std.Json)
+struct Checks { accounts: Vec<Checked>, next: core.next.Step }
+
+priv fn checked(home: str, known: core.accounts.Account, posts: [core.sending.Post], asks: bool) -> Checked needs { Way } fails { core.Refusal } {
+    let said: Option<core.platforms.SignIn> = if asks { core.accounts.check(home, known.id)? } else { .None }
+    // It may have been renewed, or ended, by that very question.
+    let a = core.accounts.of(core.accounts.all(home)?, known.id) ?? known
+    let ending: Option<core.accounts.Ending> = if a.ending(posts) is .Some(e) && e.stands is .Ends | .Ended { .Some(e) } else { .None }
+    let (works, why): (bool, Option<str>) = match said {
+        .Some(.Works) => (true, .None)
+        .Some(.Over { detail }) | .Some(.NobodyKnows { detail }) => (false, .Some(detail.clone()))
+        .None => (false, if asks { .Some("A post is going out there right now, so it was not asked.") } else { .None })
+    }
+    .{
+        id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), state: if ending is .Some(e) { if e.stands == .Ended { "ended" } else { "ends" } } else if works { "fine" } else { "unknown" }
+        until: a.sign_in_until.clone(), why, next: if ending is .Some(e) { .Some(e.next()) } else { .None }
+    }
+}
+priv fn check(c: mktg.call.Call, id: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let mine: Vec<core.accounts.Account> = [a.clone() for a in core.accounts.all(home)? if id is .None || id == .Some(a.id.clone())]
+    if id is .Some(one) && mine.is_empty() { fail core.accounts.none_as(one) }
+    let posts = core.sending.read(home)?.posts
+    let (accounts, lines): (Vec<Checked>, Vec<str>) = ([], [])
+    let first: Option<core.next.Step> = .None
+    for a in mine {
+        let one = checked(home, a, posts, !c.shared.dry)?
+        let says = if one.next is .Some(n) { n.say ?? "" } else if one.state == "fine" { "works${if one.until is .Some(at) { " until ${core.days.plain_at(at)}" } else { "" }}." } else { one.why ?? "not asked." }
+        lines.push("  ${core.places.name(one.platform)} ${one.name}: $says")
+        if first is .None { first = one.next.clone() }
+        accounts.push(one)
+    }
+    if lines.is_empty() { lines.push("  No account is connected.") }
+    let next = first ?? core.next.Step { id: "connect", who: "agent", say: .None, do: [], command: .Some("mktg start --json") }
+    .{ json: ground.js.compact(ground.js.of(Checks { accounts, next })), display: .Some("\n${std.text.join(lines, "\n")}\n") }
+}
+
+// --- Connecting, step by step for an agent
+
+priv fn all_places() -> str { "Places: ${std.text.join([p.id.clone() for p in core.places.PLACES], ", ")}" }
+priv fn answered(a: core.connecting.Answer) -> mktg.output.Done {
+    let said: Vec<str> = []
+    if a.next.say is .Some(s) { said.push(s.clone()) }
+    if a.next.command is .Some(run) { said.push(run.clone()) }
+    .{ json: ground.js.compact(ground.js.of(a)), display: .Some(std.text.join(said, "\n\n")) }
+}
+
+priv fn ways(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let (places, wrong): (Vec<core.places.Place>, Vec<str>) = ([], [])
+    for word in c.rest() { for part in word.split(",") {
+        let name = ground.text.trim(part)
+        if name == "" { continue }
+        if core.places.of(name) is .Some(p) { places.push(p) } else { wrong.push(name) }
+    } }
+    if wrong.len() > 0 { fail core.invalid("mktg knows no place called ${std.text.join(wrong, " or ")}.", [all_places()]) }
+    let home = mktg.place.home()
+    let post: Option<core.sending.Post> = .None
+    if c.text("--post") is .Some(id) {
+        post = .Some(core.sending.one(home, id) ?? fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no post ${std.json.encode(id.clone())} in the outbox.", fixes: ["mktg outbox --json"] })
+    }
+    let out = core.ways.all(home, if places.is_empty() { core.places.PLACES.to_vec() } else { places }, c.shared.cwd, post)?
+    .{ json: ground.js.compact(ground.js.of(out)) }
+}
+
+priv fn connect(c: mktg.call.Call, given: Option<str>) -> mktg.output.Done needs { core.connecting.Way } fails { core.Refusal } {
+    let place = given ?? fail core.invalid("Say which place.", [all_places()])
+    let road: Option<core.places.Road> = .None
+    if c.text("--road") is .Some(name) { road = .Some(core.places.road(name) ?? fail core.invalid("--road is direct or by-hand.", ["mktg accounts ways $place --json"])) }
+    answered(core.connecting.connect(mktg.place.home(), .{ place: place.clone(), project: c.shared.cwd.clone(), post: c.text("--post"), road, again: c.text("--again"), another: c.has("--another"), dry: c.shared.dry })?)
+}
+
+priv fn wait(c: mktg.call.Call, id: str) -> mktg.output.Done needs { core.connecting.Way } fails { core.Refusal } {
+    let (home, behind) = (mktg.place.home(), c.has("--behind"))
+    if behind { core.connecting.listen(home, id)? }
+    let asked = c.text("--seconds") ?? "$LONGEST_WAIT_S"
+    let seconds = std.num.parse_f64(asked) catch { std.Malformed { .. } => -1.0 }
+    if !(seconds >= 0.0 && seconds <= LONGEST_WAIT_S.to_f64()) { fail core.invalid("--seconds is a number from 0 to $LONGEST_WAIT_S.", ["mktg accounts wait $id --seconds $LONGEST_WAIT_S --json"]) }
+    let looks = c.shared.dry || behind
+    answered(core.connecting.follow(home, id, if looks { 0 } else { (seconds * 1000.0).to_i64() }, !looks && !c.has("--no-open"))?)
+}
+
+priv fn answer(c: mktg.call.Call, id: str) -> mktg.output.Done needs { core.connecting.Way } fails { core.Refusal } {
+    let command = "mktg accounts answer $id --input - --json"
+    // What came is not repeated: it can hold half of a sign-in.
+    let needs = core.invalid("answer needs what the person sent, as {\"pasted\":\"...\"} on --input -", [command])
+    let given = c.any_input("", []) catch { core.Refusal { .. } => fail needs }
+    let .Some(.Str { value }) = (given ?? .Null).get_view("pasted") else { fail needs }
+    let home = mktg.place.home()
+    answered(if c.shared.dry { core.connecting.follow(home, id, 0, false)? } else { core.connecting.answer(home, id, value)? })
+}
+
+// --- Connecting in one go, for a person in their own terminal and for Studio
+
+/// MKTG_BLUESKY_PASSWORD. For a password manager such as `op run`, and for Marketing Studio.
+priv fn env_name(platform: str, field: str) -> str {
+    ground.rx.of("[^A-Z0-9]", "g").replace_all(std.text.ascii_upper_str("MKTG_${platform}_$field"), { _ => "_" })
+}
+priv fn from_env(platform: str, field: str) -> str needs { std.sys.Env } { ground.text.trim(std.sys.Env.var(env_name(platform, field)) ?? "") }
+
+/// What the person does to fill it in, in one paragraph.
+priv fn way_in(s: core.senders.About, with_key: bool) -> str { core.senders.paragraph(if (with_key || s.sign_in == .App) && !s.key_steps.is_empty() { s.key_steps } else { s.steps }) }
+
+priv fn ask(f: core.senders.Field, kept: bool) -> str needs { Way } {
+    let hint = if kept { " [Enter keeps the one from last time]" } else if f.usual is .Some(u) { if u == "" { " [Enter leaves it empty]" } else { " [$u]" } } else { "" }
+    mktg.output.aside("  ${f.label}$hint\n  ${f.help}")
+    ground.text.trim(ground.terminal.line(f.secret) ?? "")
+}
+
+/// What was filled in, and the labels of what is missing. First comes what is in the environment, then the person when
+/// there is one, then what was given last time. With a key nothing may stay empty, and a key in the environment says as
+/// much as asking for that way.
+priv fn filled(s: core.senders.About, person: bool, kept: Map<str, str>, wants_key: bool) -> (Map<str, str>, Vec<str>) needs { Way } {
+    let with_key = wants_key || s.fields.any({ f => f.with_key && f.secret && from_env(s.id, f.name) != "" })
+    let (values, missing, greeted): (Map<str, str>, Vec<str>, bool) = (Map.new(), [], false)
+    for f in s.fields {
+        let value = from_env(s.id, f.name)
+        if value == "" && person && (with_key || !f.with_key) {
+            if !greeted { mktg.output.aside("\n  ${way_in(s, with_key)}\n"); greeted = true }
+            value = ask(f, kept.contains(f.name))
+        }
+        if f.secret && value != "" { core.calls.Keys.remember(value) }
+        if value != "" { values.insert(f.name.clone(), value) }
+        else if kept.lookup(f.name) is .Some(old) { values.insert(f.name.clone(), old) }
+        else if f.usual is .Some(u) && !(with_key && u == "") { values.insert(f.name.clone(), u.clone()) }
+        else { missing.push(ground.text.lower(f.label)) }
+    }
+    (values, missing)
+}
+
+/// The sign-in of connect, wait and answer in one go, for a person who sees that it waits.
+priv fn sign_in(home: str, at: core.places.Place, values: Map<str, str>, project: str, person: bool, expected: Option<str>) -> core.accounts.Account needs { Way, core.connecting.World } fails { core.Refusal, core.accounts.No } {
+    let begun = core.connecting.begin(home, at, project, .None, .None, values, expected)?
+    let id = begun.connect ?? ""
+    if person && begun.link is .Some(l) {
+        // Keep the provider query out of pane history. A paste-only sign-in
+        // still needs its link, which the next step already supplies.
+        if ground.desktop.in_pane() {
+            if begun.state == .Waiting { mktg.output.aside("Opening the sign-in page.") }
+        } else { mktg.output.aside("The sign-in page. If nothing opens, open it yourself:\n$l") }
+    }
+    let now = core.connecting.follow(home, id, if begun.state == .Waiting { PERSON_WAITS_MS } else { 0 }, true)?
+    while person && now.state == .Paste {
+        mktg.output.aside("\n  ${now.next.say ?? begun.next.say ?? ""}\n")
+        let Some(text) = ground.terminal.line(false) else { break }
+        now = core.connecting.answer(home, id, text) catch { r => {
+            mktg.output.aside("  ${r.message}")
+            core.connecting.follow(home, id, 0, false)?
+        } }
+    }
+    if now.state == .Connected && now.account is .Some(a) && core.accounts.of(core.accounts.all(home)?, a.id) is .Some(account) { return account }
+    fail core.signins.no(now.why ?? if now.state == .Paste { now.next.say ?? begun.next.say ?? "" } else { "Nobody signed in within five minutes, so nothing was connected. Try again when you are ready." })
+}
+
+@derive(std.Json)
+struct Connected { connected: Shown }
+
+priv fn add(c: mktg.call.Call, platform: Option<str>) -> mktg.output.Done needs { Way, core.connecting.World } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let about: Option<core.senders.About> = if platform is .Some(p) { core.senders.about(p) } else { .None }
+    let s = about ?? fail core.invalid(if platform is .Some(p) { "mktg cannot post to ${std.json.encode(p.clone())} by itself." } else { "Say which platform to connect." }, ["Platforms: ${std.text.join(core.senders.ALL.to_vec(), ", ")}"])
+    let at = core.places.of(s.id) ?? fail core.invalid("Say which platform to connect.", [])
+    let expected = c.text("--expect-account")
+    if c.has("--expect-account") && (c.each("--expect-account").len() != 1 || !core.connecting.accepts_identity(s.id, expected ?? "")) {
+        fail core.invalid("Give one public account ID starting with ${s.id}: or an @handle for X or Instagram.", ["mktg schema accounts --json"])
+    }
+    let known = core.accounts.all(home)?
+    let with_key = c.has("--with-key")
+    // An app of their own only when they ask for it, give what it needs, or have one already.
+    let is_theirs = expected.is_some() || with_key || known.any({ a => a.platform == s.id }) || s.fields.any({ f => from_env(s.id, f.name) != "" })
+    if s.sign_in == .App && !is_theirs { return answered(core.connecting.connect(home, .{ place: s.id.clone(), project: c.shared.cwd.clone(), dry: c.shared.dry })?) }
+    let constraint = if expected is .Some(id) { " --expect-account ${core.accounts.quoted(id)}" } else { "" }
+    if with_key && s.key_steps.is_empty() { fail core.invalid("${s.name} has one way to connect.", ["mktg accounts add ${s.id}$constraint"]) }
+    let person = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && !c.shared.json && !c.shared.dry
+    let (values, missing) = filled(s, person, core.connecting.kept_fields(s, known), with_key && s.sign_in != .App)
+    if missing.len() > 0 {
+        fail core.Refusal {
+            code: "NEEDS_PERSON", exit: 2, message: "${s.name} needs ${std.text.join(missing, " and ")} from the person."
+            fixes: ["Ask them to run this in their own terminal: mktg accounts add ${s.id}${if with_key { " --with-key" } else { "" }}$constraint", way_in(s, with_key), "Do not ask for a password or key in chat."]
+        }
+    }
+    if c.shared.dry { return .{ json: ground.js.compact(ground.js.of(List { accounts: [], platforms: [], warnings: ["Would connect ${s.name} with what is in the environment."] })) } }
+    let is_typed = !at.press || s.fields.any({ f => f.with_key && f.secret && (values.lookup(f.name) ?? "") != "" })
+    let account = try { if is_typed { with_a_key(home, s.id, values, c.shared.cwd, expected)? } else { sign_in(home, at, values, c.shared.cwd, person, expected)? } } catch {
+        core.accounts.No { why } => fail core.Refusal { code: "CONNECT_FAILED", exit: 4, message: why.clone(), fixes: [way_in(s, with_key)] }
+        _ => ?
+    }
+    .{ json: ground.js.compact(ground.js.of(Connected { connected: shown(account) })), display: .Some("\n  ${c.shared.green("\u{2713}")} ${s.name} is connected as ${c.shared.bold(account.name)}.\n") }
+}
+priv fn with_a_key(home: str, place: str, values: Map<str, str>, project: str, expected: Option<str>) -> core.accounts.Account needs { core.connecting.Way } fails { core.Refusal, core.accounts.No } {
+    let new = core.signins.SignIns.connect(place, values)?
+    if !core.accounts.has_provider_id(place, new.id) { fail core.signins.no(core.connecting.WRONG_PROVIDER) }
+    if !core.connecting.matches_identity(place, expected, new) { fail core.signins.no(core.connecting.DIFFERENT_ACCOUNT) }
+    let a = core.accounts.save(home, place, new)?
+    core.connecting.key_arrived(home, a, project)?
+    a
+}
+
+// --- Forgetting one
+
+priv fn remove(c: mktg.call.Call, given: Option<str>) -> mktg.output.Done needs { Way } fails { core.Refusal } {
+    let id = given ?? fail core.invalid("Say which account, by its id.", [IDS])
+    let home = mktg.place.home()
+    .{ json: std.json.encode(if c.shared.dry { core.removal.look(home, id)? } else { core.removal.remove(home, id, c.yes())? }) }
+}

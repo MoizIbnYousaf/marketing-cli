@@ -1,0 +1,52 @@
+/// The brand files are the person's own words: they go back to the templates only when all of them are kept.
+namespace server.brand_start
+
+test "nothing is emptied unless every byte is kept, and whatever goes wrong puts the old files back" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("reset")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        let brand = "$root/brand"
+        ground.files.write_whole("$brand/audience.md", "Early risers\n")?
+        ground.files.write_whole("$brand/references/deep/voice.md", "Plain\n")?
+        std.sys.Fs.write("$brand/logo.bin", [0xffu8, 0x00u8, 0xfeu8])?
+
+        // A template is missing: what was there stays.
+        provide { Blanks.Of([("audience.md", "# Audience\n")]) } { assert (try started_again(root)) is .Err(core.Refusal { code: "UPSTREAM_FAILED", .. }) }
+        assert core.disk.text("$brand/audience.md")? == .Some("Early risers\n") && core.disk.names(root)? == [".mktg", "brand"] && core.disk.names("$root/$BACKUPS")?.len() == 0
+
+        provide { Blanks.Of([(f.name.clone(), "# Empty\n") for f in core.brand.files()]) } {
+            let (kept, names) = started_again(root)?
+            let .Some(k) = kept else { assert false; return }
+            assert names.len() == core.brand.files().len() && k.files == 3 && k.bytes == 22
+            assert core.disk.text("$root/${k.folder}/brand/references/deep/voice.md")? == .Some("Plain\n") && std.sys.Fs.read("$root/${k.folder}/brand/logo.bin")? == [0xffu8, 0x00u8, 0xfeu8]
+            assert core.disk.text("$brand/audience.md")? == .Some("# Empty\n") && !core.disk.exists("$brand/logo.bin") && core.disk.names(root)? == [".mktg", "brand"]
+
+            // What a link points at would not be kept, and what cannot be read cannot be counted.
+            std.sys.Fs.symlink("/etc/hosts", "$brand/hosts.md")?
+            assert (try started_again(root)) is .Err(core.Refusal { .. }) && core.disk.exists("$brand/hosts.md")
+            std.sys.Fs.remove("$brand/hosts.md")?
+            ground.files.write_whole("$brand/audience.md", "Mine\n")?
+            assert ground.programs.run("/bin/chmod", ["000", brand.clone()], 5_000, .None).code == .Some(0)
+            let answer = try started_again(root)
+            assert ground.programs.run("/bin/chmod", ["755", brand.clone()], 5_000, .None).code == .Some(0)
+            assert answer is .Err(core.Refusal { .. }) && core.disk.text("$brand/audience.md")? == .Some("Mine\n") && core.disk.names("$root/$BACKUPS")?.len() == 1
+        }
+    }
+}
+
+test "what a stopped reset left goes back, the newest of it, and never over files that are there" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("stopped")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        let brand = "$root/brand"
+        ground.files.write_whole("$root/.brand-previous-1.tmp/voice-profile.md", "Older\n")?
+        ground.files.write_whole("$root/.brand-previous-0.tmp/voice-profile.md", "Newest\n")?
+        ground.files.write_whole("$root/.brand-reset-0.tmp/voice-profile.md", "# Empty\n")?
+        core.brand.put_back(root)?
+        assert core.disk.text("$brand/voice-profile.md")? == .Some("Newest\n") && core.disk.names(root)? == [".brand-previous-1.tmp", "brand"]
+        core.brand.put_back(root)?
+        assert core.disk.text("$brand/voice-profile.md")? == .Some("Newest\n") && core.disk.names(root)? == [".brand-previous-1.tmp", "brand"]
+    }
+}

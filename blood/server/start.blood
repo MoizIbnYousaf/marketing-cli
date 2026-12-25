@@ -1,0 +1,251 @@
+/// Puts the server together, and runs it until Ctrl+C or a `kill`.
+namespace server.start
+
+/// The largest body that is read at all. What an address takes is less, and [[server.body.read]] says so in JSON: four
+/// pictures of 10 MB in base64 are the most.
+const MOST_BODY: u64 = 134_217_728
+
+pub bundle Computer = {
+    core.page_check.Scripts, core.stock.File, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.Names, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, server.near.Near, server.table.Inside,
+    std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+}
+
+pub fn run(at: server.Places, shell: Vec<str>, asked: server.opening.Asked) needs { Computer } fails { core.Refusal, server.Stopped } {
+    let project = at.project
+    if !core.disk.is_folder(project) { fail server.Stopped { why: "Studio could not start: there is no folder $project. Go to the folder of your project, then open Studio again." } }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/"
+    let port = ground.text.count(std.sys.Env.var_non_empty("STUDIO_PORT") ?? "3001") ?? 0
+    if port == 0 || port > 65_535 { fail core.invalid("STUDIO_PORT is not a port", ["Set it to a number such as 3001"]) }
+    let folder = server.place.folder(home)
+    server.place.prepare(folder)?
+    let file = server.guard.token_file(home)
+    let token = server.guard.token(file)?
+    let sealed = std.Redacted.new<str>(token.expose().to_owned())
+    let is_open = std.sys.Env.var("MKTG_STUDIO_AUTH") == .Some("disabled")
+    if is_open { std.sys.Stdio.eprintln("WARNING: MKTG_STUDIO_AUTH=disabled. Every address is open to every program. For tests only.") }
+    if std.sys.Env.var("MKTG_STUDIO_DEBUG") == .Some("1") { std.sys.Stdio.eprintln("auth token: $file") }
+    let (listen, names) = server.address.from(std.sys.Env.var_non_empty("DASHBOARD_HOST"))?
+    let database = if std.sys.Env.var_non_empty("MKTG_STUDIO_DB") is .Some(other) { std.path.join(std.sys.cwd() ?? project, other) } else { core.tables.file(project) }
+    let app = server.routes.App {
+        table: server.table.read(), screens: if at.package != "" && core.disk.is_folder(std.path.join(at.package, "studio/dist/ui")) { std.path.join(at.package, "studio/dist/ui") } else { "" }, first: first_name(project), database: database.clone()
+        session: if asked.session is .Some(_) { asked.session.clone() } else { std.sys.Env.var_non_empty("MKTG_STUDIO_SESSION") }
+        intent: if asked.intent is .Some(_) { asked.intent.clone() } else { std.sys.Env.var_non_empty("MKTG_STUDIO_INTENT") }
+    }
+    try {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        // The program is over then, and the system closes it.
+        defer signals.close() ?? ()
+        let pools = server.lanes.pools()?
+        defer pools.release()
+        provide { core.tables.Kept(database.clone()) } {
+            // A second Studio stops here, before anything it does by itself, such as sending a post.
+            let v4_addr = match listen { .V4(a) => a, .V6Loopback => http.LOOPBACK }
+            let tick = if server.near.Near.is_there() { 25u64 } else { 100u64 }
+            let config = http.ServerConfig { addr: v4_addr, port: port.to_u16(), config: http.Config { max_body: MOST_BODY }, tick_ms: .Some(tick), drain_ms: 1_000 }
+            let (bound, handle) = server.address.bind(v4_addr, port.to_u16(), move config)?
+            defer handle.release()
+            errdefer bound.close()
+            provide {
+                server.bell.Bell.Of(handle), http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.near.Listens, http.Ticker.None, http.PipeLane.None, server.limit.Limit.Kept
+                server.live.Screens, core.Stock.Own, core.Place.At(project.clone(), home.clone()), core.Seal.With(sealed), server.settings.Shell.Of(shell.clone()), server.command.Callers.Kept, server.command.Mktg.In(at.command.clone())
+                server.guard.Door.With(server.guard.At { port: port.to_u16(), names, file: file.clone(), is_open }, token), server.wait.Room.Kept, server.ways.Ways.Kept, server.turns.Turns.Kept, server.sending.Runs.One, server.posts.Stopping.Kept
+                server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of(at.blanks.clone()), server.brand_start.Wishes.Kept, server.films.Films.Kept
+                server.send.Outside, server.ways.Looked, server.sending.Dropped.Kept, server.sending.Later, server.awake.Rows.Kept, server.made.Desk.Kept(server.table.in_page()), server.made.Eye.Browser("http://localhost:$port", std.sys.Env.vars())
+                core.calls.Https, core.calls.Kept, server.settings.ForSources, core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One
+            } {
+                ground.files.in_turn("$project/brand", { => core.brand.put_back(project)? }) catch {
+                    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("The brand files could not go back to brand/: ${core.disk.why(kind)}")
+                }
+                // A Studio without its posts would show an empty plan. Beginning to write shows both, that it can be read and written.
+                core.sql.script("BEGIN IMMEDIATE; COMMIT") catch { r => fail server.Stopped { why: "Studio could not start: ${r.message}" } }
+                // Before the first page is read: a post that was on its way when Studio was stopped never looks as if it still waits.
+                core.outbox.cut_off(server.claims.gone(database)?) catch { r => std.sys.Stdio.eprintln("Nobody has looked yet which posts were cut off: ${r.message}") }
+                // The first yes has to know who posts where.
+                server.ways.look() catch { r => std.sys.Stdio.eprintln("Who posts where is not known yet: ${r.message}") }
+                app = app.with_runs()
+                let page_waits = server.place.take_page(folder, project, port.to_u16())
+                // Every mktg finds this Studio by its project, whatever port it has. Without the file it would look on 3001.
+                server.place.write(folder, project, port.to_u16()) catch { std.sys.IoError { kind, .. } => fail server.Stopped { why: "Studio could not start: ${core.disk.in_the_way(folder, kind)}, then open Studio again." } }
+                let waits = app.row(server.addresses.WAITS)
+                provide { server.routes.Slow(app.clone(), database.clone()), server.routes.All(app.clone()) } {
+                    let wrong = ""
+                    scope {
+                        let yes = fork { pools.yes.run() }
+                        let stops = fork { pools.stops.run() }
+                        let folders = fork { pools.folders.run() }
+                        let outside = fork { pools.outside.run() }
+                        let posts = fork { server.sending.posts(database) }
+                        let outbox = fork { server.sending.outbox(database, asked.behind) }
+                        let runs = fork { server.sending.runs() }
+                        let results = fork { server.results.work(database) }
+                        let setup = fork { server.setup.watch(database) }
+                        let setup_send = fork { server.setup.send_waiting(database) }
+                        let written = fork { server.written.watch(database) }
+                        let brand = fork { server.brand_start.work(database) }
+                        let made = fork { server.made.follow() }
+                        let awake = fork { server.awake.watch() }
+                        let line = fork { server.line.work(folder, project) }
+                        let search = fork { provide { std.sys.Env.Fixed(server.settings.around()) } { server.seo.work() } }
+                        let leads_1 = fork { server.leads.work() }
+                        let leads_2 = fork { server.leads.work() }
+                        let engines = fork { provide { std.sys.Env.Fixed(server.settings.around()) } { server.aeo.work() } }
+                        let quick = fork { server.near.work(app, false) }
+                        let slow_1 = fork { server.near.work(app, true) }
+                        let slow_2 = fork { server.near.work(app, true) }
+                        let slow_3 = fork { server.near.work(app, true) }
+                        let over = fork { if server.near.Near.is_there() { server.near.wait_until_closed(); server.live.Audience.ends(); handle.shutdown() } }
+                        let is_v6 = listen is .V6Loopback
+                        let v6_ready: std.sync.Channel<Option<str>> = std.sync.Channel.new(1)
+                        let v6_stop: std.sync.Channel<bool> = std.sync.Channel.new(1)
+                        defer { std.sync.Channel.release(v6_ready); std.sync.Channel.release(v6_stop) }
+                        let v6_server = fork {
+                            if is_v6 {
+                                run_v6(port.to_u16(), app, folder, project, v6_ready, v6_stop)
+                            } else {
+                                // No IPv6 listener requested; unblock startup immediately.
+                                v6_ready.send(.None).ok() ?? ()
+                            }
+                        }
+                        if (try v6_ready.recv()) is .Ok(.Some(err)) { wrong = err }
+                        let v6_ok = wrong == ""
+                        let url = "http://localhost:$port"
+                        let way = asked.way(url)
+                        let page = fork { if v6_ok { server.opening.show(way, shell, page_waits) } }
+                        if v6_ok {
+                            server.near.Near.say(.Open { port: port.to_u16() })
+                            if !asked.quiet {
+                                // Studio is open, also when nobody reads what it says here.
+                                std.sys.Stdio.write_out("Studio is open at $url\nPress Ctrl+C to stop it.\n") ?? ()
+                            }
+                            provide { server.lanes.Lanes(app.clone(), pools) } {
+                                provide { server.wait.Lane(waits.0, waits.1), server.opening.LeavesPage(folder.clone(), project.clone(), port.to_u16()) } {
+                                    try { bound.run_on_signals(signals)? } catch {
+                                        std.sys.IoError { kind, .. } => wrong = core.disk.why(kind)
+                                        conflict => wrong = "two addresses are the same: ${std.text.show(conflict)}"
+                                    }
+                                }
+                            }
+                        } else {
+                            bound.close()
+                        }
+                        std.sync.Channel.close(v6_stop)
+                        // Everything is in the one file then, so a copy of it has every post.
+                        core.sql.script("PRAGMA wal_checkpoint(TRUNCATE)") catch { r => std.sys.Stdio.eprintln("The last changes may still be in a file beside the database: ${r.message}") }
+                        server.place.forget(folder, project)
+                        if wrong != "" { std.sys.Stdio.eprintln("Studio stopped: $wrong") }
+                        // What is still on its way goes on, or is said to be unclear at the next start. Nobody waits for it here.
+                        std.sys.Process.exit(asked.over(if wrong == "" { 0 } else { 1 }))
+                        page.join_ok(); v6_server.join_ok(); yes.join_ok(); stops.join_ok(); folders.join_ok(); outside.join_ok(); posts.join_ok(); outbox.join_ok(); runs.join_ok(); results.join_ok(); setup.join_ok(); setup_send.join_ok(); written.join_ok(); brand.join_ok(); made.join_ok(); awake.join_ok(); line.join_ok(); search.join_ok(); leads_1.join_ok(); leads_2.join_ok(); engines.join_ok(); quick.join_ok(); slow_1.join_ok(); slow_2.join_ok(); slow_3.join_ok(); over.join_ok()
+                    }
+                }
+            }
+        }
+    } catch {
+        // EADDRINUSE, on macOS and on Linux.
+        std.sys.IoError { kind: .Other { code: 48 }, .. } => fail taken(port)
+        std.sys.IoError { kind: .Other { code: 98 }, .. } => fail taken(port)
+        std.sys.IoError { kind, .. } => fail server.Stopped { why: "Studio stopped: ${core.disk.why(kind)}" }
+        server.Stopped { why } => fail server.Stopped { why }
+        http.WorkerLimitExceeded { .. } => fail server.Stopped { why: "Studio could not start: it asks for more workers than this computer allows" }
+    }
+}
+
+/// Lets the secondary `[::1]` listener share the main [[http.SseHub]] without failing the single-reactor claim check.
+priv layer V6Hub: http.SseHub needs { http.SseHub } {
+    fn subscribe(conn: http.ConnId, topic: str) -> bool { http.SseHub.subscribe(conn, topic) }
+    fn unsubscribe(conn: http.ConnId, topic: str) { http.SseHub.unsubscribe(conn, topic) }
+    fn unsubscribe_all(conn: http.ConnId) { http.SseHub.unsubscribe_all(conn) }
+    fn publish(topic: str, frame: http.SseFrame) -> u64 { http.SseHub.publish(topic, frame) }
+    fn push_to(conn: http.ConnId, frame: http.SseFrame) -> bool { http.SseHub.push_to(conn, frame) }
+    fn drain_pending() -> Vec<http.SseDelivery> { http.SseHub.drain_pending() }
+    fn subscriber_count(topic: str) -> u64 { http.SseHub.subscriber_count(topic) }
+    fn claim_reactor(_reactor_id: u64) -> bool { true }
+    fn release_reactor(_reactor_id: u64) {}
+}
+
+/// Runs the IPv6 loopback (`[::1]`) listener beside IPv4 when `DASHBOARD_HOST=::1`.
+priv fn run_v6(
+    port: u16, app: server.routes.App, folder: str, project: str
+    ready: std.sync.Channel<Option<str>>, stop: std.sync.Channel<bool>
+) needs { server.routes.Here, server.wait.Room, http.Exchange, http.WorkerHandler, http.Ticker, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    let cfg6 = http.ServerConfig { addr: http.LOOPBACK, port, config: http.Config { max_body: MOST_BODY }, tick_ms: .Some(50), drain_ms: 1_000 }
+    match (try server.address.bind_v6_loopback(port, move cfg6)) {
+        .Err(std.sys.IoError { kind, .. }) => {
+            // The main thread is waiting on ready; if it already exited, nothing else reads this.
+            ready.send(.Some(core.disk.why(kind))).ok() ?? ()
+        }
+        .Ok((b6, h6)) => {
+            defer h6.release()
+            // Ready before Studio prints its open line.
+            ready.send(.None).ok() ?? ()
+            let p6 = try server.lanes.pools()
+            if move p6 is .Ok(pools6) {
+                defer pools6.release()
+                let w6 = app.row(server.addresses.WAITS)
+                scope {
+                    // Closed or signalled when the main server stops.
+                    let stopper = fork { let _ = stop.recv() ?? false; h6.shutdown() }
+                    let y6 = fork { pools6.yes.run() }
+                    let s6 = fork { pools6.stops.run() }
+                    let f6 = fork { pools6.folders.run() }
+                    let o6 = fork { pools6.outside.run() }
+                    provide { V6Hub } {
+                        provide { server.lanes.Lanes(app.clone(), pools6) } {
+                            provide { server.wait.Lane(w6.0, w6.1) } {
+                                try { b6.run()? } catch {
+                                    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Studio IPv6 listener stopped: ${core.disk.why(kind)}")
+                                    conflict => std.sys.Stdio.eprintln("Studio IPv6 listener stopped: ${std.text.show(conflict)}")
+                                }
+                            }
+                        }
+                    }
+                    std.sync.Channel.close(stop)
+                    pools6.close()
+                    stopper.join_ok(); y6.join_ok(); s6.join_ok(); f6.join_ok(); o6.join_ok()
+                }
+            } else { b6.close() }
+        }
+    }
+}
+
+priv fn taken(port: u64) -> server.Stopped {
+    server.Stopped { why: "Something already runs on port $port. If it is Studio, open http://localhost:$port. If not, set STUDIO_PORT to a free port." }
+}
+
+/// The first of at least two names that git knows. A single word is as likely a login name.
+/// Reads git config files directly to avoid spawning subprocesses in the startup critical path.
+priv fn first_name(project: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let files: Vec<str> = [std.path.join(project, ".git/config")]
+    if std.sys.Env.var_non_empty("GIT_CONFIG_GLOBAL") is .Some(p) { files.push(p) }
+    else if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        files.push(std.path.join(home, ".gitconfig"))
+        files.push(std.path.join(home, ".config/git/config"))
+    }
+    for file in files {
+        if git_user_name(core.disk.text_or_none(file) ?? "") is .Some(first) { return .Some(first) }
+    }
+    .None
+}
+
+priv fn git_user_name(text: str) -> Option<str> {
+    if text.is_empty() { return .None }
+    let in_user = false
+    for raw in text.split("\n") {
+        let line = ground.text.trim(raw)
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") {
+            let low = std.text.ascii_lower_str(line)
+            in_user = low == "[user]" || low.starts_with("[user ")
+            continue
+        }
+        if !in_user { continue }
+        let parts = line.splitn("=", 2)
+        if parts.len() == 2 && std.text.ascii_lower_str(ground.text.trim(parts[0])) == "name" {
+            let val = ground.text.trim(parts[1])
+            let unquoted = if val.len() >= 2 && val.starts_with("\"") && val.ends_with("\"") { val[1..val.len() - 1].clone() } else { val }
+            let words: Vec<str> = [w.clone() for w in std.text.split_whitespace(unquoted) if !w.is_empty()]
+            if words.len() > 1 { return words.get_cloned(0) }
+        }
+    }
+    .None
+}

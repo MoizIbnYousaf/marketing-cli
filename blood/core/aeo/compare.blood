@@ -1,0 +1,114 @@
+/// This check against the one before. Only the same words, on the same engine, answered both times in the same way, are
+/// ever put side by side.
+namespace core.aeo
+
+@derive(std.Json, Copy)
+pub struct Part { pub n: u64, pub of: u64 }
+@derive(std.Json, Copy)
+pub struct Change { pub before: Part, pub now: Part, @std.Json(rename: "is") pub way: Direction }
+pub fn Change.moved(c: Change) -> bool { c.way is .Up | .Down }
+@derive(std.Json, Copy)
+pub struct EngineChange { pub engine: core.sources.Engine, pub named: Change }
+@derive(std.Json)
+pub struct OtherChange { pub name: str, pub named: Change }
+@derive(std.Json)
+pub struct FreshPage { pub url: str, pub answers: u64 }
+@derive(std.Json)
+pub struct WentOut { pub name: str, pub on: str }
+
+@derive(std.Json)
+pub struct Comparison {
+    pub before: str
+    pub days: i64
+    /// How many answers could be put side by side.
+    pub answers: u64
+    pub named: Change
+    pub cited: Change
+    pub recommended: Change
+    pub engines: Vec<EngineChange>
+    /// Competitors whose share of the answers moved for more than chance.
+    pub others: Vec<OtherChange>
+    /// Pages the answers rest on now and did not before, the most used first.
+    pub fresh: Vec<FreshPage>
+    /// What went out in between. It stands beside the change. It does not prove a cause.
+    pub moves: Vec<WentOut>
+    pub say: str
+}
+const MOST_FRESH: u64 = 8
+
+struct Pair { engine: core.sources.Engine, before: Answer, now: Answer }
+
+/// What somebody pasted from an app is not put beside what was asked from here. One company does the asking for both
+/// sources.
+priv fn Answer.asked_as(a: Answer) -> str { if ASK_FROM.any({ s => s.id() == a.way }) { "asked" } else { a.way.clone() } }
+
+priv fn pairs(before: Run, now: Run, aside: Asides) -> Vec<Pair> needs { ground.text.Icu } {
+    let out: Vec<Pair> = []
+    for r in now.answered() {
+        let .Some(old) = before.answers.lookup(r.key.text()) else { continue }
+        let .Some(words) = now.questions.lookup(r.key.question) else { continue }
+        if old.state != .Answered || old.asked_as() != r.answer.asked_as() || before.questions.lookup(r.key.question) != .Some(words.clone()) || aside.of(words) is .Some(_) { continue }
+        out.push(.{ engine: r.key.engine, before: old, now: r.answer.clone() })
+    }
+    out
+}
+
+priv fn change(sides: Vec<(bool, bool)>) -> Change {
+    let (was, now): (u64, u64) = (0, 0)
+    for (b, n) in sides { if b { was += 1 } ; if n { now += 1 } }
+    let of = sides.len()
+    .{ before: .{ n: was, of }, now: .{ n: now, of }, way: change_of(was, of, now, of) }
+}
+priv fn named_in(all: [Pair], name: str) -> Change { change([(p.before.names_brand(name), p.now.names_brand(name)) for p in all]) }
+
+priv fn in_words(what: str, c: Change) -> Vec<str> {
+    if c.moved() { ["You are $what ${if c.way == .Up { "more" } else { "less" }} often: ${c.now.n} of ${c.now.of} answers, ${c.before.n} of ${c.before.of} before"] } else { [] }
+}
+priv fn Comparison.words(c: Comparison) -> str {
+    if c.named.way == .TooFew { return "Only ${core.say.count(c.answers, "answer", "answers")} can be put side by side, which is too few to say anything" }
+    let out = in_words("named", c.named)
+    out.append_move(in_words("recommended", c.recommended))
+    out.append_move(in_words("cited", c.cited))
+    if out.is_empty() { out.push("Nothing moved more than chance explains: you are named in ${c.named.now.n} of ${c.named.now.of} answers, ${c.named.before.n} of ${c.named.before.of} before") }
+    for o in c.others { out.push("${o.name} is named ${if o.named.way == .Up { "more" } else { "less" }} often") }
+    std.text.join(out, ". ")
+}
+
+/// `.None` when there is no earlier check with the same questions.
+priv fn compare(runs: [Run], s: Setup, moves: [core.growth.Move]) -> Option<Comparison> needs { ground.text.Icu } {
+    if runs.len() < 2 { return .None }
+    let (now, aside) = (runs[runs.len() - 1].clone(), asides(s))
+    let i = runs.len() - 1
+    let all: Vec<Pair> = []
+    while i > 0 && all.is_empty() { i -= 1; all = pairs(runs[i], now, aside) }
+    if all.is_empty() { return .None }
+    let (before, us) = (runs[i].clone(), s.brand.name.clone())
+    let (from, to) = (before.day(), now.day())
+
+    let (was, uses): (Vec<str>, Map<str, u64>) = ([], Map.new())
+    for p in all { for page in p.before.sources { was.push(page.url.clone()) } }
+    for p in all { for page in p.now.sources { if !was.contains(page.url) { uses.insert(page.url.clone(), (uses.lookup(page.url) ?? 0) + 1) } } }
+    let fresh: Vec<FreshPage> = [.{ url: url.clone(), answers: uses.lookup(url) ?? 0 } for url in uses.keys_view()]
+    let places = alphabet(uses.keys())
+    fresh.sort_by({ a, b => more_first(a.answers, b.answers, places, a.url, b.url) })
+
+    let engines: Vec<EngineChange> = []
+    for k in keys_in(now.asks) {
+        if engines.any({ e => e.engine == k.engine }) { continue }
+        let on_it: Vec<Pair> = [p.clone() for p in all if p.engine == k.engine]
+        engines.push(.{ engine: k.engine, named: named_in(on_it, us) })
+    }
+    let others: Vec<OtherChange> = []
+    for c in s.competitors { let named = named_in(all, c.name); if named.moved() { others.push(.{ name: c.name.clone(), named }) } }
+    let went_out: Vec<WentOut> = []
+    for m in moves { if m.live is .Some(live) && !core.days.is_after(from, live.on) && !core.days.is_after(live.on, to) { went_out.push(.{ name: m.name.clone(), on: live.on.clone() }) } }
+
+    let out = Comparison {
+        before: before.id.clone(), days: core.days.between(from, to), answers: all.len(), named: named_in(all, us)
+        cited: change([(p.before.cites(s.brand.domain), p.now.cites(s.brand.domain)) for p in all])
+        recommended: change([(p.before.recommends(us), p.now.recommends(us)) for p in all if p.before.judged is .Some(_) && p.now.judged is .Some(_)])
+        engines, others, fresh: fresh.slice(0, std.num.min(fresh.len(), MOST_FRESH)), moves: went_out, say: ""
+    }
+    out.say = out.words()
+    .Some(out)
+}

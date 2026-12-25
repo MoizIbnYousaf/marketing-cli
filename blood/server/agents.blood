@@ -1,0 +1,84 @@
+/// What the person asked the agents (`/api/agent-requests`), and who is here (`/api/agents`).
+namespace server.agents
+
+pub fn all(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(core.agents.all()?))? }
+
+/// What it is about, as the schema lets it through.
+pub fn about(a: server.asked.Asked) -> Option<core.requests.About> { match a.body.get_view("about") { .Some(v) => ground.js.decoded<core.requests.About>(ground.js.compact(v)), .None => .None } }
+
+/// A line of the person, by themselves or passed on by an agent.
+pub fn request(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let about = about(a)
+    let post = a.number("postId")
+    if post is .None && about is .Some(at) { post = at.post }
+    let passed_on_by: Option<str> = if a.is_person { .None } else { .Some(a.signer() ?? "an agent") }
+    a.changed(201, std.json.encode(core.requests.say(core.requests.Said { text: a.must("text"), post, passed_on_by, about }, a.dry)?))?
+}
+pub fn answer(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { say(a, if a.must("state") == "taken" { .Taken } else { .Done })? }
+pub fn say(a: server.asked.Asked, state: core.requests.State) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    let agent = a.agent()?
+    a.changed(200, std.json.encode(core.requests.answer(id, agent, state, a.maybe("reply"), [], a.dry)?))?
+}
+
+/// What a call to read the requests wants. `seconds`: how long it may be held while none is open.
+pub struct Wish { pub seconds: u64, pub state: Option<core.requests.State>, pub agent: Option<str> }
+
+const LONGEST: u64 = 55
+
+pub fn wish(a: server.asked.Asked) -> Wish needs { core.World } fails { core.Refusal } {
+    let text = a.text("wait") ?? "0"
+    let seconds = if ground.text.is_digits(text) && text.len() <= 2 { ground.text.count(text) ?? LONGEST + 1 } else { LONGEST + 1 }
+    if seconds > LONGEST { fail core.invalid("wait is not a number of seconds from 0 to 55", ["Use wait=55 and call again when it returns empty"]) }
+    let state: Option<core.requests.State> = match a.text("state") {
+        .None => if seconds > 0 { .Some(.Open) } else { .None }
+        .Some("open") => .Some(.Open)
+        .Some("taken") => .Some(.Taken)
+        .Some("done") => .Some(.Done)
+        _ => fail core.invalid("state is not one this API knows", ["Use open, taken, done"])
+    }
+    if seconds > 0 && state != .Some(.Open) { fail core.invalid("wait only works for open requests", ["Use state=open with wait"]) }
+    let agent = a.text("agent")
+    if agent is .Some(name) {
+        if ground.text.units(name) > 64 { fail core.invalid("agent is longer than 64 characters", ["Send a shorter name"]) }
+        core.agents.for_the_cmo(server.asked.signed(name)?)?
+    }
+    Wish { seconds, state, agent }
+}
+
+/// The CMO now. `None`: nobody.
+pub fn cmo() -> Option<str> needs { core.World } fails { core.Refusal } { core.agents.cmo()?.cmo.map({ move c => c.agent.clone() }) }
+
+/// `approved`: what the person asked for and did not wait for, because they approved the post as it was. `pages`: faults in a
+/// page that changed while the person had it open. The CMO hears of them, and of each once.
+@derive(std.Json)
+struct Meta { cmo: Option<str>, approved: Vec<core.requests.Request>, pages: Vec<server.made.Faults> }
+
+/// The requests as they are now, and whether there is something to hear. An agent that asks has them from then on.
+pub fn now(a: server.asked.Asked, w: Wish) -> (http.Response, bool) needs { core.World, server.made.Desk } fails { core.Refusal } {
+    let heard = match w.agent { .Some(name) => core.agents.hears(name, w.state)?, .None => core.agents.Heard { requests: core.requests.list(w.state)?, approved: [] } }
+    let cmo = cmo()?
+    // Whoever is told of a page while the person asks for something hears of it with that, also when it still waits.
+    let is_cmo = w.agent is .Some(name) && cmo is .Some(c) && ground.text.lower(c) == ground.text.lower(name)
+    let pages = if is_cmo { server.made.faults(!heard.requests.any({ r => r.state == .Open })) } else { [] }
+    let is_something = heard.requests.len() + heard.approved.len() + pages.len() > 0
+    (a.answer(200, std.json.encode(heard.requests), std.json.encode(Meta { cmo, approved: heard.approved, pages }))?, is_something)
+}
+
+/// Without a lane that holds calls ([[server.wait]]) the answer is what is there now.
+pub fn requests(a: server.asked.Asked) -> http.Response needs { core.World, server.made.Desk } fails { core.Refusal } {
+    let (answer, _) = now(a, wish(a)?)?
+    answer
+}
+
+// --- What the CMO is not sure of
+
+@derive(std.Json)
+struct Doubts { doubts: Vec<core.doubts.Doubt> }
+pub fn doubts(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(Doubts { doubts: core.doubts.open()? }))? }
+
+/// One press of the person at one of them.
+pub fn settled(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let answer: core.doubts.Answer = match a.must("answer") { "right" => .Right, "wrong" => .Wrong, _ => .Said }
+    a.changed(200, std.json.encode(core.doubts.answer(a.number("id") ?? 0, answer, a.maybe("words"), a.ask(.None))?))?
+}

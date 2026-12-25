@@ -1,0 +1,23 @@
+namespace core.public
+
+test "an address of this computer or the network around it is closed, however it is written" {
+    let shut: Vec<str> = [
+        "http://localhost/a", "http://LOCALHOST/a", "http://localhost./a", "http://studio.localhost:4870/a", "http://127.1/a", "http://2130706433/a", "http://0x7f000001/a", "http://0177.0.0.1/a", "http://127.0.0.1./a"
+        "http://10.1.2.3/a", "http://172.16.0.1/a", "http://172.31.255.1/a", "http://192.168.1.1/a", "http://169.254.169.254/latest", "http://100.64.0.1/a", "http://224.0.0.1/a", "http://0/a", "http://ana@127.0.0.1/a"
+        "http://[::1]/a", "http://[0:0:0:0:0:0:0:1]/a", "http://[::ffff:127.0.0.1]/a", "http://[::ffff:a00:1]/a", "http://[fe80::1]/a", "http://[fd12::1]/a", "http://metadata.google.internal/a"
+        "file:///etc/passwd", "ftp://harbor.example/a", "harbor.example", "", "http://[::1", "https://harbor.example/${"a".repeat(2_100)}"
+    ]
+    assert [raw.clone() for raw in shut if (try url(raw)).is_ok()] == []
+    let open: Vec<str> = ["https://harbor.example/a?b=c", "http://172.32.0.1/a", "http://100.128.0.1/", "http://11.0.0.1/", "https://[2606:4700::1111]/", "https://fdic.example/", "https://localhost.example/"]
+    assert [raw.clone() for raw in open if (try url(raw)).is_err()] == []
+}
+
+test "the first two numbers decide, in all four ways to write them" {
+    verify.property(seed: 79, trials: 400) { mut t =>
+        let (a, b, c, d) = (t.pick(256), t.pick(256), t.pick(256), t.pick(256))
+        let one = is_private("$a.$b.$c.$d")
+        let four = std.enc.hex_str([a.to_u8(), b.to_u8()])
+        let rest = std.enc.hex_str([c.to_u8(), d.to_u8()])
+        one == is_private("::ffff:$a.$b.$c.$d") && one == is_private("[::FFFF:$four:$rest]") && one == (try url("http://${((a * 256 + b) * 256 + c) * 256 + d}/")).is_err()
+    }
+}

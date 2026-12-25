@@ -1,0 +1,142 @@
+/// The files of one project. `root` is its folder; nothing outside it is read or written through here.
+///
+/// Whoever writes a file after what stood in it reads and writes inside [[in_turn]].
+namespace core.project
+
+const GROWTH: str = "marketing/growth.json"
+const LARGEST: u64 = 24_000_000
+
+/// `.None` when there is no such file. A link, a folder or a broken file is a refusal, so nobody takes
+/// it for an empty one and writes over it.
+pub fn read_json(root: str, file: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(bytes) = read(root, file)? else { return .None }
+    // In letters that are no UTF-8 it is no JSON either, and written back it would have lost them.
+    let v = try { ground.js.parse(std.text.from_utf8(bytes)?)? } catch { _ => fail damaged(file) }
+    if v is .Null { fail damaged(file) }
+    .Some(v)
+}
+
+/// The same as what it holds, for a file that only this program writes. What does not fit is a broken file.
+pub fn read_as<T: std.Json>(root: str, file: str) -> Option<T> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(bytes) = read(root, file)? else { return .None }
+    .Some(try { std.json.decode<T>(std.text.from_utf8(bytes)?)? } catch { _ => fail damaged(file) })
+}
+
+/// To look at, with `\u{fffd}` for what is no UTF-8.
+pub fn read_text(root: str, file: str) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {
+    if read(root, file)? is .Some(bytes) { .Some(std.text.from_utf8_lossy(bytes)) } else { .None }
+}
+
+priv fn read(root: str, file: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { core.Refusal } {
+    let path = ground.inside.path(root, file) catch { ground.inside.Outside { why } => fail core.io(file, "$file: $why") }
+    try {
+        let st = std.sys.Fs.stat(path)?
+        if !(st.kind is .File) || st.len > LARGEST { fail core.io(file, "$file is not a file this can read") }
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { kind, .. } => fail core.io(file, "$file cannot be read (${core.disk.why(kind)}). Nothing was changed")
+        _ => ?
+    }
+}
+
+/// Replaces files of the project, all of them or none. Put the file that names the others last.
+pub fn write_all(root: str, files: [(str, str)]) needs { std.sys.Fs } fails { core.Refusal } {
+    let whole: Vec<ground.files.Whole> = []
+    for (file, text) in files {
+        whole.push(.{ path: ground.inside.path(root, file) catch { ground.inside.Outside { why } => fail core.io(file, why) }, content: text.clone() })
+    }
+    let last = files[files.len() - 1].0.clone()
+    ground.files.write_all_whole(whole, false) catch { std.sys.IoError { kind, .. } => fail core.io(last, "$last cannot be written (${core.disk.why(kind)})") }
+}
+
+/// The same for whoever has a turn: what a program that was stopped in the middle left beside them goes too.
+pub fn write_in_turn(root: str, files: [(str, str)]) needs { ground.files.Turns } fails { core.Refusal } {
+    for (file, _) in files { ground.files.clear_left("$root/$file") }
+    write_all(root, files)?
+}
+
+pub fn write_json(root: str, file: str, json: str) needs { std.sys.Fs } fails { core.Refusal } { write_all(root, [(file.clone(), pretty(json))])? }
+
+/// One file that is no text, such as a picture.
+pub fn write_bytes(root: str, file: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Refusal } {
+    let path = ground.inside.path(root, file) catch { ground.inside.Outside { why } => fail core.io(file, why) }
+    ground.files.write_whole_bytes(path, bytes) catch { std.sys.IoError { kind, .. } => fail core.io(file, "$file cannot be written (${core.disk.why(kind)})") }
+}
+
+/// Two spaces deep, so that a person can read it and Git shows what changed. `json`: as `std.json.encode` made it.
+pub fn pretty(json: str) -> str {
+    "${ground.js.pretty(ground.js.ours(json))}\n"
+}
+
+/// The one way to change files of the project after what they say: `f` reads them, decides and writes, and nobody else
+/// has the turn of `file`, the one that names the others. `dry`: nothing will be written, so nobody waits.
+pub fn in_turn<T>(root: str, file: str, dry: bool, f: || -> T from { f } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    if dry { return f()? }
+    let path = ground.inside.path(root, file) catch { ground.inside.Outside { why } => fail core.io(file, "$file: $why") }
+    ground.files.in_turn(path, f) catch { std.sys.IoError { kind, .. } => fail core.io(file, "$file cannot be changed (${core.disk.why(kind)}). Nothing was changed"), _ => ? }
+}
+
+/// The same for what stands in several files, with a lock that the TypeScript program takes too: `lock` has its name and
+/// `busy` its words, for whoever waited ten seconds and still finds somebody else at it.
+pub struct Turn { pub lock: str, pub busy: str }
+pub fn Turn.run<T>(t: Turn, root: str, dry: bool, f: || -> T from { f } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    if dry { return f()? }
+    let path = ground.inside.path(root, t.lock) catch { ground.inside.Outside { why } => fail core.io(t.lock, "${t.lock}: $why") }
+    ground.files.Turn { lock: path, minutes: 1, ms: 10_000 }.run(f) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail core.io(t.lock, t.busy)
+        std.sys.IoError { kind, .. } => fail core.io(t.lock, "${t.lock} cannot be written (${ground.files.code(kind)}). Nothing was changed")
+        _ => ?
+    }
+}
+
+/// One more line. `first`: what a new file starts with.
+pub struct Line { pub text: str, pub first: str = "" }
+
+/// Adds a line to a file that several agents may write in. After a line that was cut off, this one would be lost with
+/// it. A brand file may be a link to a shared one, and then the line goes there.
+pub fn add_line(root: str, file: str, line: Line) needs { ground.files.Turns } fails { core.Refusal } {
+    let path = "$root/$file"
+    try {
+        ground.files.in_turn(path, { =>
+            let (start, before) = match ground.files.read(path)? { .Some(text) => ("", text), .None => (line.first.clone(), line.first.clone()) }
+            let new = "$start${if before == "" || before.ends_with("\n") { "" } else { "\n" }}${line.text}\n"
+            let log = std.sys.Fs.open(path, .Append)?
+            let done = try std.sys.Fs.write_all(log, new)
+            std.sys.Fs.close(move log)?
+            done?
+        })?
+    } catch { std.sys.IoError { kind, .. } => fail core.io(file, "$file cannot be written (${core.disk.why(kind)})") }
+}
+
+/// Where a path leads that was typed or stands in a file. Nothing outside the project, nothing hidden in it.
+pub fn inside(root: str, given: str) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(given, "path")?
+    core.say.refuse_encoded(given, "Use plain paths, not URL-encoded components")?
+    ground.inside.path(root, given) catch { ground.inside.Outside { why } => fail core.invalid(why, []) }
+}
+
+/// A path the person gave, which may lead out of the project.
+pub fn resolve(root: str, given: str) -> str { std.path.normalize(if given.starts_with("/") { given.clone() } else { "$root/$given" }) }
+
+/// What is wrong with a file, without the words that [[core.io]] puts around it.
+pub fn reason(r: core.Refusal) -> str {
+    let at = r.message.find("': ") catch { NotFound { .. } => return r.message.clone() }
+    r.message[at + 3..r.message.len()].clone()
+}
+
+/// No JSON, or not what this version keeps in that file.
+pub fn damaged(file: str) -> core.Refusal { core.io(file, "$file is damaged. Repair it, or bring back an older copy. Nothing was changed") }
+
+/// What the owner ruled out in `mktg grow`: `business.neverSay` in `marketing/growth.json`.
+pub fn never_say(root: str) -> Vec<str> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(growth) = read_json(root, GROWTH)? else { return [] }
+    let one = growth.get_view("version") is .Some(v) && v.as_i64() == .Some(1)
+    let lists = growth.get_view("readings") is .Some(.List { .. }) && growth.get_view("moves") is .Some(.List { .. })
+    if !(one && lists) { fail damaged(GROWTH) }
+    let .Some(business) = growth.get_view("business") else { return [] }
+    let .Some(.List { items }) = business.get_view("neverSay") else { return [] }
+    let out: Vec<str> = []
+    for i in items.view_of() { if i.as_str() is .Some(s) { out.push(s) } }
+    out
+}

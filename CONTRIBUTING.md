@@ -1,5 +1,7 @@
 # Contributing to mktg
 
+[STRATEGY.md](STRATEGY.md) says what this project is for and what it leaves out. Read it before you plan something bigger than a repair.
+
 ## Setup
 
 Fork the repo, clone it, and install dependencies:
@@ -16,10 +18,10 @@ Verify everything works:
 bun run build                 # Build dist/cli.js before tests (required by bundle-integrity tests)
 bun test                      # Full suite, real file I/O, no mocks
 bun x tsc --noEmit            # Zero type errors
-bun run dev -- doctor --json  # All health checks green
+bun run dev -- doctor --json  # Health report
 ```
 
-All four must pass before you write any code. If `doctor` reports a missing dependency, that's fine; those are optional chained-in tools (ffmpeg, playwright-cli, gh, etc.), not required for development.
+The first three must pass before you write any code. `doctor` may say that the plugin, the brand files or an optional tool (ffmpeg, playwright-cli, gh and others) is missing. That is fine: none of them is needed for development.
 
 ## Development
 
@@ -39,11 +41,10 @@ bun run build                       # Build to dist/
 src/cli.ts                 Entry point + command router
 src/types.ts               All shared types (CommandResult, ExitCode, etc.)
 src/commands/              One file per command
-src/core/                  Shared infrastructure: output, errors, brand, skills, agents, env-local
+src/core/                  Shared infrastructure: output, errors, brand, skills, env-local
 skills/                    SKILL.md files following the drop-in contract (indexed by skills-manifest.json)
-agents/                    Agent .md files under research/ and review/ (indexed by agents-manifest.json)
 tools/clis/                Zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
-studio/                    Local Next.js dashboard + Bun API server + SQLite workspace member
+studio/                    Marketing Studio: one Bun server with its screens and SQLite (workspace member)
 scripts/                   Hygiene and release scripts (derive-counts.cjs, verify-bundle.mjs, check-*.mjs)
 tests/                     Unit + integration + e2e (all real I/O in temp dirs)
 plugin.json                Root schema-less plugin manifest
@@ -61,6 +62,8 @@ gemini-extension.json      Gemini CLI extension manifest
 .devin-plugin/             Devin plugin manifest
 hooks/                     Host lifecycle hook definitions
 ```
+
+Studio's screens are built with ui-sdk. After `bun install`, its guide for agents is `node_modules/@ui-sdk/core/skills/ui-sdk/SKILL.md`.
 
 ## Adding a skill
 
@@ -80,18 +83,30 @@ Skills follow a drop-in contract. No CLI code changes needed.
 - Under 500 lines (`validateSkill` warns above 500). Offload depth to `references/` subdirectories.
 - Under 36 KB byte cap (Codex read-cap ratchet enforced by `tests/skill-conventions.test.ts`).
 - Description budget: at most 500 characters per skill and 24,000 characters total across all skills (enforced by `scripts/check-versions.mjs` and `tests/skill-conventions.test.ts`).
-- Cross-harness cleanliness: no `$ARGUMENTS` or `CLAUDE_SKILL_DIR` references, no broken relative markdown links, no zombie references to deleted skills, and no hidden content flagged by `scripts/check-hidden-content.mjs`.
+- Cross-harness cleanliness: no `$ARGUMENTS` or `CLAUDE_SKILL_DIR` references, no link or path that leaves the skill's own folder, no names of retired skills (both enforced by `tests/skill-self-contained.test.ts`), and no hidden content flagged by `scripts/check-hidden-content.mjs`.
 - "On Activation" section reads `brand/` files with explicit fallback behavior when files are missing or empty.
 - "Anti-Patterns" section explains *why* each anti-pattern is wrong; "what to do instead" alone is incomplete.
 - Progressive enhancement: the skill works at zero brand context (L0) and gets better with full brand memory (L4).
 - Reference `brand/voice-profile.md`, never `voice.md` or `brand-voice.md`.
 - Directory name matches the `name` field in frontmatter. Kebab-case, 1-3 words.
 
-## Adding an agent
+## Adding a brand file
 
-1. Create the `.md` file in `agents/research/` or `agents/review/`
-2. Add the entry to `agents-manifest.json`
-3. Run `bun test`
+A new file in `brand/` is read by the CLI, Studio and the skills. Add it to `BrandFile` and `BRAND_FILES` in `src/types.ts`; the compiler then asks for its review days and its template. These places it does not check:
+
+- `src/core/brand.ts`: `CONTEXT_MATRIX`
+- `src/core/brand-templates.ts`: the tables in `SCHEMA_MD_CONTENT`
+- `src/core/context-compiler.ts`: `FILE_PRIORITY`
+- `src/core/project-assess.ts`: which skill fills the file, and whether it is part of the foundation
+- `studio/lib/watcher.ts` and `studio/lib/brand-files.ts`
+- `skills-manifest.json`: which skills read and write it
+- `brand/SCHEMA.md` and `skills/cmo/rules/brand-memory.md`
+
+## Adding a persona
+
+1. Write the brief in the owning skill: `skills/<skill>/references/personas/<persona>.md`
+2. Link it from that skill, and say what it may write
+3. Run `bun test tests/personas.test.ts tests/skill-self-contained.test.ts`
 
 ## Testing
 
@@ -120,6 +135,7 @@ Every assertion checks real output from a real operation. If a test needs a bran
 | Output | Every command supports `--json`. Auto-JSON when piped (non-TTY). |
 | Mutating ops | Must support `--dry-run`. |
 | Destructive ops | Must require `--confirm`. |
+| Leaves the computer or costs money | Must go through `withYes` in `src/core/yes/gate.ts`. |
 
 ## What CI checks
 
@@ -138,7 +154,8 @@ The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to 
    - `node scripts/verify-bundle.mjs`
 6. `bun run --cwd studio test`: Studio test suite
 7. `bun run --cwd studio typecheck`: Studio type check
-8. `bun run lint:em-dash` (in `studio/`): Studio em-dash lint
+8. `bun run --cwd studio lint`: Studio lint
+9. `node scripts/check-installed-studio.mjs`, in a second job: the packed package, installed like a user does, opens every page of its Studio in an empty folder
 
 All must pass. There is no way to skip them.
 
@@ -150,7 +167,7 @@ Before opening a pull request, verify:
 - [ ] `bun test` and `node --test tests/assets/creative-review-images.test.node.cjs` pass locally
 - [ ] `bun x tsc --noEmit` reports zero errors
 - [ ] Hygiene checks pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs`)
-- [ ] `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run --cwd studio lint:em-dash` pass if Studio files changed
+- [ ] `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run --cwd studio lint` pass if Studio files changed
 - [ ] `bun run dev -- doctor --json` shows no regressions
 - [ ] No hardcoded skill or agent counts anywhere
 - [ ] New commands have integration tests in `tests/integration/`

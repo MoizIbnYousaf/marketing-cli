@@ -1,0 +1,78 @@
+/// One heading of a markdown file and the text under it, up to the next heading of any level.
+namespace core.pages
+
+pub struct Section {
+    pub file: str, pub line: u64 = 1, pub title: str
+    /// The headings it stands under.
+    pub above: Vec<str> = []
+    pub text: str
+    /// What people say when they need this part: its "**Trigger:**" line.
+    pub asks: Vec<str> = []
+}
+
+const TRIGGER: str = "**Trigger:**"
+
+pub fn sections(file: str, markdown: str) -> Vec<Section> {
+    let all = if markdown.contains("\r") { markdown.replace("\r\n", "\n") } else { markdown.clone() }
+    let out: Vec<Section> = []
+    let above: Vec<(u64, str)> = []
+    let fenced = false
+    let (at, line, begin): (u64, u64, u64) = (0, 0, 0)
+    for l in all.split("\n") {
+        line += 1
+        if fence(l) != "" { fenced = !fenced }
+        if !fenced && heading(l) is .Some((level, title)) {
+            finish(mut out, all, begin, at)
+            while above.len() > 0 && above[above.len() - 1].0 >= level { above.truncate(above.len() - 1) }
+            out.push(Section { file: file.clone(), line, title: title.clone(), above: [t.clone() for (_, t) in above], text: "" })
+            above.push((level, title.clone()))
+            begin = at + l.len() + 1
+        }
+        at += l.len() + 1
+    }
+    finish(mut out, all, begin, at)
+    out
+}
+
+/// The last section ends at byte `to`.
+priv fn finish(mut out: Vec<Section>, all: str, from: u64, to: u64) {
+    if out.len() == 0 || from >= all.len() { return }
+    let text = ground.text.trim(all[from..std.num.min(to, all.len())])
+    if text.contains(TRIGGER) {
+        let quoted = ground.rx.of("\"([^\"]+)\"", "g")
+        for l in text.split("\n") { if l.starts_with(TRIGGER) { out[out.len() - 1].asks = [f.text(l, 1) for f in quoted.all(l)]; break } }
+    }
+    out[out.len() - 1].text = text
+}
+
+/// The marks that begin or end an example on this line.
+priv fn fence(line: str) -> str {
+    let t = line.trim()
+    if t.starts_with("```") { "```" } else if t.starts_with("~~~") { "~~~" } else { "" }
+}
+
+/// One to four `#`, and the words without the `#` that may close them.
+priv fn heading(line: str) -> Option<(u64, str)> {
+    let level: u64 = 0
+    while level < line.len() && line.byte(level) == '#' { level += 1 }
+    if level == 0 || level > 4 || level == line.len() || !(line.byte(level) is ' ' | '\t') { return .None }
+    let end = line.len()
+    while line.byte(end - 1) == '#' { end -= 1 }
+    let title = ground.text.trim(line[level..std.num.max(level, end)])
+    if title == "" { .None } else { .Some((level, title)) }
+}
+
+/// The text without its examples and quotes: words in there are about the example.
+pub fn Section.own_words(s: Section) -> str {
+    if !s.text.contains("```") && !s.text.contains("~~~") && !s.text.contains(">") { return s.text.clone() }
+    let lines = s.text.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let mark = fence(lines[i])
+        let end: Option<u64> = if mark == "" { .None } else { for j in i + 1..lines.len() { if fence(lines[j]) == mark { break .Some(j) } } else { .None } }
+        out.push(if end is .Some(_) || lines[i].starts_with(">") { "" } else { lines[i].clone() })
+        i = (end ?? i) + 1
+    }
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,32 @@
+/// One careful request at a time. A page can point anywhere, so every address in it is checked like one a stranger typed:
+/// public, and small.
+namespace core.about
+
+pub bundle Web = { core.fetch.Web, ground.text.Icu, std.sys.Clock }
+
+const MOST_REQUESTS: u64 = 16
+const MOST_BYTES: u64 = 12_582_912
+const WHO: str = "User-Agent: mktg-cli/1.0 (brand-research)"
+
+/// Reads until its time, the number of requests or the size is used up, or until the site asks it to stop.
+pub struct Reader { priv until: i64, priv requests: u64 = 0, priv size: u64 = 0, priv stopped: bool = false, priv invented: str }
+pub struct No { pub why: str }
+
+pub fn reader(ms: i64, invented: str) -> Reader needs { std.sys.Clock } { Reader { until: std.sys.Clock.wall().ns / 1_000_000 + ms, invented: invented.clone() } }
+priv fn Reader.left(r: Reader) -> i64 needs { std.sys.Clock } { r.until - std.sys.Clock.wall().ns / 1_000_000 }
+pub fn Reader.may_go_on(r: Reader) -> bool needs { std.sys.Clock } { !r.stopped && r.requests < MOST_REQUESTS && r.size < MOST_BYTES && r.left() > 0 }
+
+pub fn Reader.get(mut r: Reader, url: str, most: u64) -> core.fetch.Got needs { Web } fails { No } {
+    if (try core.public.url(url)) is .Err(e) { fail No { why: "the address was refused: ${e.why}" } }
+    if !r.may_go_on() { fail No { why: "there was no time left for it" } }
+    r.requests += 1
+    let ms = std.num.clamp(r.left(), 1_000, 10_000).to_u64()
+    let got = core.fetch.get(url, .{ headers: [WHO], timeout_ms: ms, max_bytes: most, invented: r.invented.clone() }) catch {
+        core.fetch.Missed { why, asks_for_a_person } => {
+            r.stopped = r.stopped || asks_for_a_person
+            fail No { why: if asks_for_a_person { "the site asked whether a person is there, so reading stopped at once" } else if why.starts_with("Fetch failed") { "it did not answer" } else if why.starts_with("Response body") { "it is too large" } else { why } }
+        }
+    }
+    r.size += got.bytes.len()
+    got
+}

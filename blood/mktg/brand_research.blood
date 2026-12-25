@@ -1,0 +1,59 @@
+/// `mktg brand research`: an evidence pack of four tables, its checks, and the packet for a blind review.
+/// The rules are [[core.research]].
+namespace mktg.brand_research
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Started { slug: str, dir: str, depth: str, dry_run: bool, files: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Checked { slug: str, ok: bool, errors: Vec<str>, warnings: Vec<str>, duplicate_fact_keys: Vec<core.research.Twice>, blind_review_exists: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Packet {
+    slug: str
+    @std.Json(omit_empty) question: Option<std.json.Value>
+    @std.Json(omit_empty) window: Option<std.json.Value>
+    @std.Json(omit_empty) completion_criteria: Option<std.json.Value>
+    filtered_by_finding_id: Option<str>
+    raw_evidence: Vec<std.json.Value>
+    stripped_fields: Vec<str>
+}
+
+const TO_FILL: str = "[TO FILL OUT]"
+
+pub fn run(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.cmem.CMemory, mktg.inside.Files, std.sys.Fs } fails { core.Refusal } {
+    let step = c.words.get_cloned(1) ?? ""
+    let slug = c.words.get_cloned(2) ?? ""
+    if step == "" || slug == "" { fail core.invalid("Usage: mktg brand research <init|check|blind-review-packet> <slug> [flags] --json", []) }
+    core.resource_id(slug, "research slug")?
+    mktg.brand.no_stray(c, step)?
+    match step {
+        "init" => {
+            let depth = c.text("--depth") ?? "focused"
+            if !(depth is "focused" | "full") { fail core.invalid("Unknown depth '$depth'", ["Valid: focused, full"]) }
+            core.research.start(root, .{ slug: slug.clone(), question: c.text("--question") ?? TO_FILL, depth: depth.clone(), window: c.text("--window") ?? TO_FILL }, c.shared.dry)?
+            .{ json: std.json.encode(Started { dir: core.research.folder(slug), slug, depth, dry_run: c.shared.dry, files: [f.clone() for f in core.research.FILES] }) }
+        }
+        "check" => {
+            let found = core.research.check(root, slug, c.has("--require-blind-review"))?
+            if found.errors.len() > 0 || (c.has("--strict") && found.warnings.len() > 0) {
+                let all = found.errors.clone()
+                for w in found.warnings { all.push(w.clone()) }
+                fail core.Refusal { code: "RESEARCH_CHECK_FAILED", exit: 1, message: "Research pack '$slug' failed validation", fixes: all }
+            }
+            .{ json: std.json.encode(Checked { slug, ok: true, errors: found.errors, warnings: found.warnings, duplicate_fact_keys: found.twice, blind_review_exists: found.reviewed }) }
+        }
+        "blind-review-packet" => {
+            let pack = core.research.read(root, slug)?
+            let evidence = core.research.evidence(pack, slug, c.text("--finding"))?
+            .{ json: std.json.encode(Packet {
+                slug, question: there(pack, "question"), window: there(pack, "window"), completion_criteria: there(pack, "completionCriteria")
+                filtered_by_finding_id: c.text("--finding"), raw_evidence: evidence, stripped_fields: ["findings", "gaps", "synthesis", "conclusions"]
+            }) }
+        }
+        _ => fail core.invalid("Unknown research subcommand: $step", ["Valid: init, check, blind-review-packet"])
+    }
+}
+
+priv fn there(v: std.json.Value, key: str) -> Option<std.json.Value> { if v.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None } }

@@ -1,0 +1,33 @@
+/// `--adapter file`: the text of an item as a file in `.mktg/published`, for whoever puts it out by hand.
+namespace core.kept
+
+pub const FOLDER: str = ".mktg/published"
+
+/// What its file is called: no folder in it, so that it cannot leave this one. `.None`: nothing is left of the name.
+pub fn name_of(item: core.roads.Item, i: u64) -> Option<str> {
+    let given = core.shape.text(item.metadata, "filename") ?? "item-$i.txt"
+    let name = given.replace("/", "_").replace("\\", "_").replace("..", "_")
+    if ground.text.trim(name) is "" | "." { .None } else { .Some(name) }
+}
+
+pub fn publish(r: core.roads.Run, tell: |core.roads.Told| from { tell }) -> core.roads.Result needs { std.sys.Fs } {
+    let out: Vec<core.roads.Told> = []
+    let names: Vec<str> = []
+    for i in 0..r.items.len() {
+        let told = one(r, i, names) catch { No { why } => core.roads.failed(i, why) }
+        tell(told)
+        out.push(told)
+        names.push(std.text.ascii_lower_str(name_of(r.items[i], i) ?? ""))
+    }
+    core.roads.result("file", out)
+}
+struct No { why: str }
+/// `names`: those of the items before it, which this one may not write over.
+priv fn one(r: core.roads.Run, i: u64, names: [str]) -> core.roads.Told needs { std.sys.Fs } fails { No } {
+    let name = name_of(r.items[i], i) ?? fail No { why: "metadata.filename is no name for a file." }
+    core.say.refuse_control(name, "metadata.filename") catch { err => fail No { why: "${err.message}." } }
+    for n in 0..names.len() { if names[n] == std.text.ascii_lower_str(name) { fail No { why: "Item $n writes $name too. Give each item a metadata.filename of its own." } } }
+    if !r.confirm { return core.roads.skipped(i, "Would write: $name") }
+    core.project.write_all(r.root, [("$FOLDER/$name", r.items[i].content.clone())]) catch { err => fail No { why: "${core.project.reason(err)}." } }
+    core.roads.Told { item: i, status: .WrittenFile, detail: "Written to $FOLDER/$name" }
+}

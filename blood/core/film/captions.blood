@@ -1,0 +1,56 @@
+/// Subtitles: timed words as one-line captions, and as an `.srt` file.
+namespace core.captions
+
+/// Words and when they are heard, in seconds.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Segment { pub start: f64, pub end: f64, pub text: str }
+
+/// To the thousandth, which is what an `.srt` can say.
+pub fn thousandth(seconds: f64) -> f64 { std.f64.floor(seconds * 1000.0 + 0.5) / 1000.0 }
+
+priv fn time(seconds: f64) -> str {
+    let ms = std.f64.floor(seconds * 1000.0 + 0.5).to_u64()
+    let left = ms % 1000
+    "${two(ms / 3_600_000)}:${two((ms / 60_000) % 60)}:${two((ms / 1000) % 60)},${if left < 100 { "0" } else { "" }}${two(left)}"
+}
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn srt(all: [Segment]) -> str {
+    let out = ""
+    for i in 0..all.len() { out.push("${if i > 0 { "\n" } else { "" }}${i + 1}\n${time(all[i].start)} --> ${time(all[i].end)}\n${all[i].text}\n") }
+    out
+}
+
+/// One line on a phone held upright.
+const LINE: u64 = 42
+/// A silence this long, in seconds, starts a new caption.
+const PAUSE: f64 = 1.0
+
+/// Captions of one line from timed letters or words. The spaces between them have to be there too.
+pub fn of(pieces: [Segment]) -> Vec<Segment> {
+    let ends = ground.rx.of("[.!?\u{2026}\u{3002}\u{ff01}\u{ff1f}][\"'\u{201d}\u{2019})]*$$", "")
+    let out: Vec<Segment> = []
+    for word in words(pieces) {
+        let last = std.u64.saturating_sub(out.len(), 1)
+        let goes_on = out.len() > 0 && !ends.test(out[last].text) && word.start - out[last].end < PAUSE
+        if goes_on && ground.text.units(out[last].text) + 1 + ground.text.units(word.text) <= LINE {
+            out[last] = Segment { start: out[last].start, end: word.end, text: "${out[last].text} ${word.text}" }
+        } else { out.push(word.clone()) }
+    }
+    out
+}
+
+priv fn words(pieces: [Segment]) -> Vec<Segment> {
+    // Chinese and Japanese put no space after a sentence.
+    let closed: [str; 3] = ["\u{3002}", "\u{ff01}", "\u{ff1f}"]
+    let (out, open): (Vec<Segment>, bool) = ([], false)
+    for p in pieces {
+        if ground.text.trim(p.text) == "" { open = false; continue }
+        let last = std.u64.saturating_sub(out.len(), 1)
+        if open && ground.text.units(out[last].text) + ground.text.units(p.text) <= LINE {
+            out[last] = Segment { start: out[last].start, end: p.end, text: "${out[last].text}${p.text}" }
+        } else { out.push(p.clone()) }
+        open = !closed.any({ c => p.text.ends_with(c) })
+    }
+    out
+}

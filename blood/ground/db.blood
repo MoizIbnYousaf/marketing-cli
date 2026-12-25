@@ -1,0 +1,217 @@
+/// The Studio's database through the system's own SQLite, the one `bun:sqlite` uses on a Mac.
+/// Everything else asks this file, so how we reach SQLite stays one place.
+namespace ground.db
+
+shareable extern service Sqlite {
+    fn open(path: std.ffi.CStr, @ptr mut db: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn close(db: u64) -> i32 = "sqlite3_close_v2"
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn why(db: u64) -> u64 = "sqlite3_errmsg"
+    fn prepare(db: u64, @ptr sql: [u8], n: i32, @ptr mut stmt: [u64], tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn bind_null(stmt: u64, at: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int(stmt: u64, at: i32, v: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_real(stmt: u64, at: i32, v: f64) -> i32 = "sqlite3_bind_double"
+    // `done` -1: SQLite makes its own copy before the call ends.
+    fn bind_text(stmt: u64, at: i32, @ptr v: [u8], n: i32, done: i64) -> i32 = "sqlite3_bind_text"
+    fn bind_blob(stmt: u64, at: i32, @ptr v: [u8], n: i32, done: i64) -> i32 = "sqlite3_bind_blob"
+    fn columns(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn name(stmt: u64, c: i32) -> u64 = "sqlite3_column_name"
+    fn kind(stmt: u64, c: i32) -> i32 = "sqlite3_column_type"
+    fn int(stmt: u64, c: i32) -> i64 = "sqlite3_column_int64"
+    fn real(stmt: u64, c: i32) -> f64 = "sqlite3_column_double"
+    fn bytes(stmt: u64, c: i32) -> u64 = "sqlite3_column_blob"
+    fn size(stmt: u64, c: i32) -> i32 = "sqlite3_column_bytes"
+    fn changes(db: u64) -> i64 = "sqlite3_changes64"
+    fn run_all(db: u64, sql: std.ffi.CStr, each: u64, with: u64, why: u64) -> i32 = "sqlite3_exec"
+}
+
+pub enum Value { Null, Int(i64), Real(f64), Text(str), Blob(Vec<u8>) }
+
+/// `Busy`: somebody else writes, ask again. `Constraint`: the row breaks a rule of the table. `File`: the file itself.
+@derive(std.Show)
+pub enum Error { Busy, Constraint { why: str }, File { path: str, fault: Fault }, Other { why: str } }
+@derive(std.Copy, std.Show, std.Eq)
+pub enum Fault { Damaged, Closed, Full, Gone }
+
+pub struct Rows { pub names: Vec<str>, pub rows: Vec<Vec<Value>> }
+
+/// A cell by its name. A name that is not there reads as nothing: the test of the query shows it.
+priv fn Rows.cell(r: Rows, row: u64, name: str) -> Value {
+    for c in 0..r.names.len() { if r.names[c] == name { return r.rows[row][c].clone() } }
+    .Null
+}
+pub fn Rows.maybe(r: Rows, row: u64, name: str) -> Option<str> { if r.cell(row, name) is .Text(t) { .Some(t) } else { .None } }
+pub fn Rows.text(r: Rows, row: u64, name: str) -> str { r.maybe(row, name) ?? "" }
+pub fn Rows.real(r: Rows, row: u64, name: str) -> f64 { match r.cell(row, name) { .Real(x) => x, .Int(n) => n.to_f64(), _ => 0.0 } }
+pub fn Rows.maybe_int(r: Rows, row: u64, name: str) -> Option<i64> { if r.cell(row, name) is .Int(n) { .Some(n) } else { .None } }
+pub fn Rows.int(r: Rows, row: u64, name: str) -> i64 { r.maybe_int(row, name) ?? 0 }
+
+/// One open database for one thread: a service that is not `shareable` cannot go into a `fork`, so each
+/// thread opens its own and SQLite puts the writers in order. Statements in a row that belong together
+/// go through `core.change`.
+pub service Db {
+    /// One statement with its values. Rows for a question and for `RETURNING`, none for the others.
+    fn rows(sql: str, values: [Value]) -> Rows fails { Error }
+    /// Answers how many rows changed.
+    fn run(sql: str, values: [Value]) -> i64 fails { Error }
+    /// Several statements in a row, as a migration is.
+    fn script(sql: str) fails { Error }
+}
+
+pub layer Db.Open(path: str): Db needs { ground.cmem.CMemory, Sqlite } fails { Error } {
+    let one: Connection = open(path)?
+    defer closed(one)
+
+    fn rows(sql: str, values: [Value]) -> Rows fails { Error } { one.rows(sql, values)? }
+    fn run(sql: str, values: [Value]) -> i64 fails { Error } { one.run(sql, values)? }
+    fn script(sql: str) fails { Error } { one.script(sql)? }
+}
+
+/// Only to read. Nothing is made, changed or left behind, and the folder may be closed.
+pub layer Db.Reading(path: str): Db needs { ground.cmem.CMemory, Sqlite, std.sys.Fs } fails { Error } {
+    let one: Connection = open_to_read(path)?
+    defer closed(one)
+
+    fn rows(sql: str, values: [Value]) -> Rows fails { Error } { one.rows(sql, values)? }
+    fn run(sql: str, values: [Value]) -> i64 fails { Error } { one.run(sql, values)? }
+    fn script(sql: str) fails { Error } { one.script(sql)? }
+}
+
+priv fn closed(one: Connection) needs { Sqlite } { one.close() }
+
+/// One that is open. Whoever opened it closes it, once.
+pub struct Connection { priv db: u64, priv path: str }
+pub fn Connection.rows(c: Connection, sql: str, values: [Value]) -> Rows needs { ground.cmem.CMemory, Sqlite } fails { Error } { asked(c, sql, values)? }
+pub fn Connection.run(c: Connection, sql: str, values: [Value]) -> i64 needs { ground.cmem.CMemory, Sqlite } fails { Error } { let _ = asked(c, sql, values)?; Sqlite.changes(c.db) }
+pub fn Connection.script(c: Connection, sql: str) needs { ground.cmem.CMemory, Sqlite } fails { Error } { scripted(c, sql)? }
+pub fn Connection.close(c: Connection) needs { Sqlite } { let _ = Sqlite.close(c.db) }
+
+pub layer Db.Of(one: Connection): Db needs { ground.cmem.CMemory, Sqlite } {
+    fn rows(sql: str, values: [Value]) -> Rows fails { Error } { one.rows(sql, values)? }
+    fn run(sql: str, values: [Value]) -> i64 fails { Error } { one.run(sql, values)? }
+    fn script(sql: str) fails { Error } { one.script(sql)? }
+}
+
+pub fn open(path: str) -> Connection needs { ground.cmem.CMemory, Sqlite } fails { Error } {
+    let at: [u64; 1] = [0]
+    // Read, write, make it when it is not there, and one lock around each call.
+    let code = provide { std.mem.Arena } { Sqlite.open(zero_ended(path)?, mut at, 0x2 | 0x4 | 0x10000, 0) }
+    let c = Connection { db: at[0], path: path.clone() }
+    let _ = Sqlite.busy_timeout(c.db, 3_000)
+    try {
+        if code != 0 { fail failure(c, code) }
+        scripted(c, "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?
+    } catch { e => { c.close(); fail e } }
+    c
+}
+
+/// Without a `-wal` file nobody has it open, and it can be read as it stands. Else SQLite would leave two files behind.
+priv fn open_to_read(path: str) -> Connection needs { ground.cmem.CMemory, Sqlite, std.sys.Fs } fails { Error } {
+    let at: [u64; 1] = [0]
+    let alone = if (try std.sys.Fs.exists("$path-wal")).ok() == .Some(true) { "" } else { "?immutable=1" }
+    let uri = "file:${path.replace("%", "%25").replace("?", "%3f").replace("#", "%23")}$alone"
+    let code = provide { std.mem.Arena } { Sqlite.open(zero_ended(uri)?, mut at, 0x1 | 0x40 | 0x10000, 0) }
+    let c = Connection { db: at[0], path: path.clone() }
+    let _ = Sqlite.busy_timeout(c.db, 3_000)
+    if code != 0 { let why = failure(c, code); c.close(); fail why }
+    c
+}
+
+priv fn asked(c: Connection, sql: str, values: [Value]) -> Rows needs { ground.cmem.CMemory, Sqlite } fails { Error } {
+    let db = c.db
+    let at: [u64; 1] = [0]
+    let code = Sqlite.prepare(db, sql, sql.len().to_i32(), mut at, 0)
+    if code != 0 { fail failure(c, code) }
+    let s = at[0]
+    defer { let _ = Sqlite.finalize(s) }
+    for i in 0..values.len() {
+        let n = (i + 1).to_i32()
+        let bound = match values[i] {
+            .Null => Sqlite.bind_null(s, n)
+            .Int(v) => Sqlite.bind_int(s, n, v)
+            .Real(v) => Sqlite.bind_real(s, n, v)
+            .Text(v) => Sqlite.bind_text(s, n, v, v.len().to_i32(), -1)
+            .Blob(v) => Sqlite.bind_blob(s, n, v, v.len().to_i32(), -1)
+        }
+        if bound != 0 { fail failure(c, bound) }
+    }
+    let width = Sqlite.columns(s)
+    let out = Rows { names: [], rows: [] }
+    for i in 0..width { out.names.push(ground.cmem.text_at(Sqlite.name(s, i))) }
+    loop {
+        match Sqlite.step(s) {
+            100 => {
+                let row: Vec<Value> = []
+                for i in 0..width { row.push(cell(s, i)) }
+                out.rows.push(row)
+            }
+            101 => break
+            code => fail failure(c, code)
+        }
+    }
+    out
+}
+
+priv fn scripted(c: Connection, sql: str) needs { ground.cmem.CMemory, Sqlite } fails { Error } {
+    let code = provide { std.mem.Arena } { Sqlite.run_all(c.db, zero_ended(sql)?, 0, 0, 0) }
+    if code != 0 { fail failure(c, code) }
+}
+
+priv fn cell(s: u64, c: i32) -> Value needs { ground.cmem.CMemory, Sqlite } {
+    match Sqlite.kind(s, c) {
+        1 => .Int(Sqlite.int(s, c))
+        2 => .Real(Sqlite.real(s, c))
+        3 => .Text(std.text.from_utf8_lossy(raw(s, c)))
+        4 => .Blob(raw(s, c))
+        _ => .Null
+    }
+}
+
+priv fn raw(s: u64, c: i32) -> Vec<u8> needs { ground.cmem.CMemory, Sqlite } {
+    // The address first: asking for the size may move what it points to only before that.
+    let at = Sqlite.bytes(s, c)
+    ground.cmem.bytes_at(at, Sqlite.size(s, c).to_u64())
+}
+
+priv fn failure(c: Connection, code: i32) -> Error needs { ground.cmem.CMemory, Sqlite } {
+    let why = ground.cmem.text_at(Sqlite.why(c.db))
+    match code & 0xff {
+        5 | 6 => .Busy
+        8 | 14 => .File { path: c.path.clone(), fault: .Closed }
+        10 => .File { path: c.path.clone(), fault: .Gone }
+        11 | 26 => .File { path: c.path.clone(), fault: .Damaged }
+        13 => .File { path: c.path.clone(), fault: .Full }
+        19 => .Constraint { why }
+        _ => .Other { why }
+    }
+}
+
+priv fn zero_ended(s: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Error } {
+    std.ffi.CStr.from_str(s) catch { std.Malformed { .. } => fail .Other { why: "A zero byte in the text of a statement." } }
+}
+
+/// `JSON.stringify(rows)` of what `bun:sqlite` answers.
+pub fn Rows.json(r: Rows) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..r.rows.len() {
+        out.push_str(if i > 0 { ",{" } else { "{" })
+        for c in 0..r.names.len() {
+            if c > 0 { out.push_byte(',') }
+            std.json.push_str(mut out, r.names[c])
+            out.push_byte(':')
+            match r.rows[i][c] {
+                .Null => out.push_str("null")
+                .Int(n) => out.push_i64(n)
+                .Real(x) => out.push_str(ground.js.float_text(x))
+                .Text(t) => std.json.push_str(mut out, t)
+                .Blob(v) => std.json.push_str(mut out, std.enc.hex_str(v))
+            }
+        }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    out.to_str() ?? ""
+}

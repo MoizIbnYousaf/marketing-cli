@@ -1,0 +1,105 @@
+namespace core.leads
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu, core.calls.Kept, core.sources.Known.Here }
+/// Nothing goes out in these tests.
+layer NoWay: core.calls.Line { fn ask(_r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { fail .NotSent { why: "no way out of a test" } } }
+
+test "a table is written once, a row on each line, and only when something changed" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("leads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        change(root, false, { mut l => for name in ["harbor.example", "pier.example"] { l.rows.push(new_row(name, name, .Some(name.clone()), .None, "you", .None, "2026-12-01T00:00:00.000Z")) } })?
+        let text = core.project.read_text(root, FILE)? ?? ""
+        assert text.contains(" \"rows\": [\n{\"id\":\"harbor.example\",") && text.ends_with("}\n ]\n}\n")
+        let again = load(root)?
+        assert again.text() == text
+        assert load(root)?.ids().place("pier.example") == .Some(1u64)
+        assert core.disk.is_file("$root/$FOLDER/.gitignore")
+        // Nothing changed: the file is not written, and a dry run never writes.
+        std.sys.write_text("$root/$FILE", "$text ")?
+        change(root, false, { _ => () })?
+        change(root, true, { mut l => l.rows.clear() })?
+        assert core.project.read_text(root, FILE)? == .Some("$text ")
+        // A file that is damaged is never written over.
+        std.sys.write_text("$root/$FILE", "{\"version\":1}")?
+        assert (try change(root, false, { mut l => l.rows.clear() })).is_err()
+    }
+}
+
+priv fn done(root: str, name: str, input: str) -> Result<std.json.Value, core.Refusal> needs { ground.files.Turns, Fills } fails { std.json.Bad } { let given = ground.js.parse(input)?; try do_move(root, name, given, YOU, false) }
+
+test "whoever said no is not found, kept or written to again, however they are written" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("leads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        provide { std.tasks.PoolTasks, core.Place.At(root.clone(), root.clone()), Computer, core.sources.Settings.Of([]), NoWay, Told.Nobody } {
+            for name in ["harbor", "pier"] { assert done(root, "add", "{\"companies\":[{\"name\":\"$name\",\"site\":\"$name.example\"}]}")?.is_ok() }
+            assert done(root, "contact", r#"{"id":"harbor.example","name":"Ana Bell","address":"ana@letters.example","found":"known"}"#)?.is_ok()
+            assert done(root, "no", r#"{"id":"harbor.example"}"#)?.is_ok()
+            // One rule for leads, email and publish. An address with a plus arrives at the same person.
+            let left = core.left_alone.load(root)?
+            for to in ["ana@letters.example", "ANA+offers@letters.example", "Ana <ana+x@letters.example>", "anybody@harbor.example"] { assert left.no(to) is .Some(_) }
+            assert left.no("bo@pier.example") is .None
+            // At another company the same person is still the same person.
+            assert done(root, "contact", r#"{"id":"pier.example","name":"Ana Bell","address":"ana+work@letters.example","found":"known"}"#)?.is_err()
+            assert done(root, "write", r#"{"id":"harbor.example","subject":"Hello","text":"Your page","why":"now"}"#)?.is_err()
+            assert done(root, "forget", r#"{"who":"pier.example"}"#)?.is_ok()
+            for again in ["pier.example", "www.pier.example", "https://PIER.example/shop"] {
+                let _ = done(root, "add", "{\"companies\":[{\"name\":\"Pier\",\"site\":\"$again\"}]}")?
+                assert !load(root)?.ids().place("pier.example").is_some()
+            }
+            // The file says nothing that names who was forgotten.
+            assert !std.text.lower(core.project.read_text(root, FILE)? ?? "").contains("pier")
+        }
+    }
+}
+
+/// Stands in for the program of Firecrawl: every page says the same, and nothing goes out.
+const PAGES: str = """
+#!/bin/sh
+if [ "$$1" = "--version" ]; then echo 1.32.0; exit 0; fi
+if [ "$$1" = "status" ]; then echo '{"authenticated":false}'; exit 0; fi
+for last; do :; done
+echo '{"markdown":"We roast coffee in Guelph.","links":[],"metadata":{"title":"Harbor"}}' > "$$last"
+"""
+
+test "a fill says so when saved answers still speak of somebody who was forgotten meanwhile" {
+    provide { std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("leads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let (bin, answers) = ("$root/bin", "$root/${core.answers.FOLDER}")
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.write_text("$bin/firecrawl", PAGES)?
+        assert ground.programs.run("/bin/chmod", ["+x", "$bin/firecrawl"], 5_000, .None).code == .Some(0)
+        provide { std.tasks.PoolTasks, core.Place.At(root.clone(), root.clone()), Computer, core.sources.Settings.Of(["PATH=$bin:/usr/bin:/bin", "TMPDIR=$root"]), NoWay, Told.Nobody } {
+            for is_stuck in [false, true] {
+                assert done(root, "add", "{\"companies\":[{\"name\":\"Harbor $is_stuck\",\"site\":\"harbor-$is_stuck.example\"}]}")?.is_ok()
+                let (_, begun) = begin_fill(root, ground.js.parse("{}")?, YOU, false)?
+                let .Some(work) = begun else { assert false; return }
+                assert done(root, "forget", "{\"who\":\"harbor-$is_stuck.example\"}")?.is_ok()
+                // The answers cannot be opened, so nobody knows whether they speak of them.
+                if is_stuck { std.sys.Fs.make_dir_all(answers)?; std.sys.Fs.remove_tree(answers)?; std.sys.write_text(answers, "")? }
+                let did = try work.finish(root)
+                std.test.assert_eq("stuck $is_stuck: ${match did { .Ok(f) => std.json.encode(f), .Err(r) => r.message.clone() }}", did.is_err(), is_stuck)
+            }
+        }
+    }
+}
+
+test "a size is read as the pattern of the TypeScript program reads it" {
+    let pieces: Vec<str> = ["1", "50", "3.5", ".", "-", "k", "K", "m", "M", " ", "\u{a0}", "+", "over", "Over ", "more than ", "at least", "people", "_", "x", "é", "11-50", " km"]
+    verify.property(seed: 91, trials: 3_000) { mut t =>
+        let text = ""
+        for _ in 0..t.pick(9) { text.push(pieces[t.pick(pieces.len())]) }
+        let by_pattern: Vec<f64> = []
+        for f in ground.rx.of(r"(\d+(?:\.\d+)?)\s*([km]\b)?", "gi").all(text) {
+            let by = match std.text.ascii_lower_str(f.text(text, 2)) { "k" => 1_000.0, "m" => 1_000_000.0, _ => 1.0 }
+            by_pattern.push((ground.text.number(f.text(text, 1)) ?? 0.0) * by)
+        }
+        let has_no_end = if range_of(ground.js.of(text)) is .Some((_, most)) { most == std.f64.INFINITY } else { false }
+        sizes_in(text) == by_pattern && has_no_end == (!by_pattern.is_empty() && ground.rx.of(r"\+|\b(?:over|more than|at least)\b", "i").test(text))
+    }
+}

@@ -1,0 +1,105 @@
+/// What agents noticed in the market, and what the person or the CMO thinks of it (`/api/signals`).
+namespace server.signals
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let where: Vec<str> = []
+    let values: Vec<ground.db.Value> = []
+    for (asked, column) in [("platform", "platform"), ("filter", "feedback")] {
+        let given = a.text(asked) ?? ""
+        if given == "" { continue }
+        if server.body.control_chars(.Str { value: given.clone() }, asked) is .Some(f) { fail server.body.strange(f) }
+        where.push("$column = ?")
+        values.push(.Text(given))
+    }
+    let which = if where.len() > 0 { " WHERE ${std.text.join(where, " AND ")}" } else { "" }
+    a.shown(json(core.sql.rows("SELECT * FROM signals$which ORDER BY severity DESC, created_at DESC LIMIT 100", values)?))?
+}
+
+pub fn baseline(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.shown(core.sql.rows("SELECT * FROM metric_baselines ORDER BY computed_at DESC", [])?.json())?
+}
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let found = core.sql.rows("SELECT * FROM signals WHERE id = ?", [.Int(a.id()?)])?
+    if found.rows.len() == 0 { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Signal not found", fixes: ["GET /api/signals to list valid ids"] } }
+    let all = json(found)
+    server.answer.done(all[1..all.len() - 1])
+}
+
+@derive(std.Json)
+struct Word { id: i64, feedback: str, @std.Json(omit_empty) reason: Option<str> }
+
+/// The last word counts.
+pub fn review(a: server.asked.Asked, feedback: str) -> http.Response needs { core.World, server.live.Shows } fails { core.Refusal } {
+    let id = a.number("id") ?? 0
+    let reason = a.maybe("reason")
+    if server.body.control_chars(a.body, "reason") is .Some(f) { fail server.body.strange(f) }
+    if feedback == "flagged" && ground.text.trim(reason ?? "") == "" { fail server.body.wrong("reason", "say why it needs a look") }
+    if core.sql.rows("SELECT id FROM signals WHERE id = ?", [.Int(id)])?.rows.len() == 0 {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "signal row $id does not exist", fixes: ["GET /api/signals to list valid ids"] }
+    }
+    if a.dry { return server.answer.dry() }
+    let _ = core.sql.run("UPDATE signals SET feedback = ?, metadata = CASE WHEN ? IS NULL THEN metadata ELSE json_patch(COALESCE(metadata,'{}'), json_object('flagReason', ?)) END, updated_at = datetime('now') WHERE id = ?", [
+        .Text(feedback.clone()), core.sql.maybe(reason), core.sql.maybe(reason), .Int(id)
+    ])?
+    let said = std.json.encode(Word { id, feedback: feedback.clone(), reason: reason.clone() })
+    server.live.show_text("signal-feedback", said)
+    a.changed(200, said)?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Signal {
+    id: str, platform: str, content: str, url: Option<str>, canonical_url: Option<str>, severity: str
+    @std.Json(omit_empty) spike_multiplier: Option<f64>
+    spike_detected: bool, feedback: str
+    @std.Json(omit_empty) feedback_at: Option<f64>
+    metadata: Option<str>, captured_at: i64, created_at: str, updated_at: str
+    @std.Json(omit_empty) title: Option<str>
+    author_handle: Option<str>, external_id: Option<str>, hashtags: Option<Vec<str>>, stream: Option<str>
+    @std.Json(omit_empty) metrics: Option<Metrics>
+    @std.Json(omit_empty) trend_interest: Option<f64>
+    @std.Json(omit_empty) trend_rising: Option<bool>
+}
+@derive(std.Json, Copy)
+struct Metrics {
+    @std.Json(omit_empty) views: Option<f64>
+    @std.Json(omit_empty) likes: Option<f64>
+    @std.Json(omit_empty) comments: Option<f64>
+    @std.Json(omit_empty) shares: Option<f64>
+}
+
+priv fn json(found: ground.db.Rows) -> str needs { std.sys.Clock } {
+    let out: Vec<Signal> = []
+    for i in 0..found.rows.len() { out.push(shown(found, i)) }
+    std.json.encode(out)
+}
+
+priv fn shown(r: ground.db.Rows, i: u64) -> Signal needs { std.sys.Clock } {
+    let about = ground.js.or_null(r.maybe(i, "metadata") ?? "{}")
+    let created = whole(r.maybe(i, "created_at"))
+    let severity = r.int(i, "severity")
+    let is_spike = r.int(i, "spike_detected") == 1
+    let numbers = core.shape.child(about, "metrics")
+    Signal {
+        id: "${r.int(i, "id")}", platform: r.text(i, "platform"), content: ground.rx.of("^demo:\\s*", "i").replace_all(r.text(i, "content"), { _ => "" })
+        url: r.maybe(i, "url"), canonical_url: r.maybe(i, "url")
+        severity: if severity >= 80 { "p0" } else if severity >= 60 { "p1" } else if severity >= 40 { "watch" } else if severity < 0 { "negative" } else { "neutral" }
+        spike_multiplier: if core.shape.number(about, "spikeMultiplier") is .Some(n) { .Some(n) } else if is_spike && severity > 0 { .Some(std.num.max(1.0, severity.to_f64() / 20.0)) } else { .None }
+        spike_detected: is_spike, feedback: r.maybe(i, "feedback") ?? "pending", feedback_at: core.shape.number(about, "feedbackAt"), metadata: r.maybe(i, "metadata")
+        captured_at: at(created).ns / 1_000_000, created_at: created.clone(), updated_at: if r.maybe(i, "updated_at") is .Some(t) { whole(.Some(t)) } else { created.clone() }
+        title: core.shape.text(about, "title"), author_handle: core.shape.text(about, "authorHandle"), external_id: core.shape.text(about, "externalId")
+        hashtags: if about.get_view("hashtags") is .Some(.List { .. }) { .Some(core.shape.texts(about, "hashtags")) } else { .None }, stream: core.shape.text(about, "stream")
+        metrics: if numbers is .Object { .. } || numbers is .List { .. } {
+            .Some(Metrics { views: core.shape.number(numbers, "views"), likes: core.shape.number(numbers, "likes"), comments: core.shape.number(numbers, "comments"), shares: core.shape.number(numbers, "shares") })
+        } else { .None }
+        trend_interest: core.shape.number(about, "trendInterest"), trend_rising: if about.get_view("trendRising") is .Some(b) { b.as_bool() } else { .None }
+    }
+}
+
+/// SQLite writes `2026-03-01 09:00:00`, in UTC.
+priv fn whole(kept: Option<str>) -> str needs { std.sys.Clock } { let .Some(t) = kept else { return core.now() }; ground.dates.iso(at(t)) }
+priv fn at(t: str) -> std.time.Timestamp needs { std.sys.Clock } {
+    let given = t.replace(" ", "T")
+    std.time.parse_rfc3339(if given.ends_with("Z") { given.clone() } else { "${given}Z" }) catch { std.Malformed { .. } => std.sys.Clock.wall() }
+}

@@ -1,0 +1,152 @@
+/// `mktg catalog`: the services mktg can call, what they lack, their newest versions, and one more for this project. The
+/// rules are [[core.catalogs]] and [[core.upstream]].
+namespace mktg.catalog
+
+/// So many are asked side by side.
+const AT_ONCE: u64 = 8
+/// Whoever names one of these with `--fields` wants the whole entry.
+const WHOLE: [str; 8] = ["repo_url", "docs_url", "transport", "sdk_reference", "auth", "skills", "mcp", "research_adapters"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? fail core.invalid("Missing subcommand", ["Usage: mktg catalog <list | info | sync | status | add> [...args]", "mktg catalog list --json"])
+    if !(what is "list" | "info" | "sync" | "status" | "add") { fail core.invalid("Unknown catalog subcommand: '$what'", ["Available: list, info, sync, status, add", "mktg catalog list --json"]) }
+    let named = what is "info" | "add"
+    c.no_more_than(if named { 2 } else { 1 })?
+    let name = if named { name_of(c, what)? } else { "" }
+    if what == "add" { return add(c, name)? }
+    let all = core.catalogs.all(mktg.place.Package.root(), c.shared.cwd) catch { t => fail t.refusal() }
+    match what {
+        "info" => info(all, name)?
+        "sync" => sync(c, all)?
+        "status" => status(c, all)
+        _ => list(c, all)
+    }
+}
+
+priv fn name_of(c: mktg.call.Call, what: str) -> str fails { core.Refusal } {
+    let name = c.words.get_cloned(1) ?? fail core.invalid("Missing catalog name for 'catalog $what'", ["Usage: mktg catalog $what <name> [--json]", "mktg catalog list --json to see registered catalogs"])
+    core.resource_id(name, "catalog")?
+    name
+}
+
+priv fn find(all: Vec<core.catalogs.Service>, name: str) -> core.catalogs.Service fails { core.Refusal } {
+    for s in all { if s.name == name { return s.clone() } }
+    fail core.Refusal { code: "CATALOG_NOT_FOUND", exit: 1, message: "Catalog '$name' not found in ${core.catalogs.MANIFEST}", fixes: ["Registered catalogs: ${std.text.join([s.name.clone() for s in all], ", ")}", "mktg catalog list --json"] }
+}
+
+@derive(std.Json)
+struct List { catalogs: Vec<std.json.Value>, installed: u64, total: u64, help: Vec<str> }
+
+priv fn list(c: mktg.call.Call, all: Vec<core.catalogs.Service>) -> mktg.output.Done needs { std.sys.Env } {
+    let whole = c.has("--verbose") || c.shared.fields.view_of().any({ f => let first = ground.text.without_start(f, "catalogs.").split(".")[0]; WHOLE.any({ w => w == first }) })
+    let l = List { catalogs: [], installed: 0, total: all.len(), help: ["mktg catalog info <name> --json \u{2014} full record incl. configured/missing_envs"] }
+    if !whole { l.help = ["mktg catalog list --verbose --json \u{2014} full CatalogEntry per item", l.help[0].clone()] }
+    for s in all {
+        let set = ground.js.of(s.missing().is_empty())
+        if set.as_bool() == .Some(true) { l.installed += 1 }
+        l.catalogs.push(if whole { core.shape.with(s.entry, "configured", set) } else {
+            core.shape.with(core.shape.with(core.shape.picked(s.entry, ["name", "version_pinned", "license"]), "configured", set), "capabilities", core.shape.child(s.entry, "capabilities"))
+        })
+    }
+    .{ json: std.json.encode(l) }
+}
+
+@derive(std.Json)
+struct Needs { configured: bool, missing_envs: Vec<str>, resolved_base: Option<str> }
+
+priv fn info(all: Vec<core.catalogs.Service>, name: str) -> mktg.output.Done needs { std.sys.Env } fails { core.Refusal } {
+    let s = find(all, name)?
+    let missing = s.missing()
+    .{ json: ground.js.compact(core.shape.merged(s.entry, ground.js.of(Needs { configured: missing.is_empty(), missing_envs: missing, resolved_base: s.base() }))) }
+}
+
+@derive(std.Json)
+struct Newer { name: str, from_version: str, to_version: Option<str> = .None, changed: bool = false, @std.Json(omit_empty) release_url: Option<str> = .None, @std.Json(omit_empty) error: Option<str> = .None }
+@derive(std.Copy, std.Json)
+struct Counted { total: u64, changed: u64, errors: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Synced { catalogs: Vec<Newer>, summary: Counted, dry_run: bool, applied: bool }
+
+priv fn sync(c: mktg.call.Call, all: Vec<core.catalogs.Service>) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    let some = if c.text("--catalog") is .Some(name) { [find(all, name)?].to_vec() } else { all.clone() }
+    let token = std.sys.Env.var_non_empty("GITHUB_TOKEN") ?? std.sys.Env.var_non_empty("GH_TOKEN") ?? ""
+    let key: Option<std.Redacted<str>> = if token == "" { .None } else { .Some(std.Redacted.new<str>(token)) }
+    let invented = core.fetch.invented()
+    let found = std.tasks.for_n_bounded(some.len(), AT_ONCE, { i =>
+        let e = some[i].entry
+        let n = Newer { name: some[i].name.clone(), from_version: core.shape.said(e, "version_pinned") }
+        let r = core.upstream.latest(core.shape.said(e, "repo_url"), key, invented) catch { core.fetch.Missed { why, .. } => { n.error = .Some(why); return n } }
+        n.changed = core.semver.compare(r.tag, n.from_version) == .Greater
+        n.to_version = .Some(r.tag)
+        n.release_url = r.url
+        n
+    })
+    let newer: Vec<core.catalogs.Service> = []
+    let errors: u64 = 0
+    for i in 0..found.len() {
+        if found[i].error is .Some(_) { errors += 1 }
+        if found[i].changed && found[i].to_version is .Some(v) { newer.push(.{ name: some[i].name.clone(), entry: core.shape.with(some[i].entry, "version_pinned", ground.js.of(v)) }) }
+    }
+    let applied = c.has("--apply") && c.has("--confirm") && !c.shared.dry && newer.len() > 0
+    if applied { core.catalogs.save(c.shared.cwd, newer)? }
+    let failed = found.len() > 0 && errors == found.len()
+    let a = Synced { summary: .{ total: found.len(), changed: newer.len(), errors }, catalogs: found, dry_run: !applied, applied }
+    .{ json: std.json.encode(a), exit: if failed { 4 } else { 0 }, help: if newer.len() > 0 && !applied { ["mktg catalog sync --apply --confirm --json"] } else { [] } }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Health { name: str, configured: bool, healthy: Option<bool> = .None, @std.Json(omit_empty) latency_ms: Option<u64> = .None, @std.Json(omit_empty) http_status: Option<u16> = .None, detail: str }
+@derive(std.Copy, std.Json)
+struct Healthy { total: u64, configured: u64, healthy: u64 }
+@derive(std.Json)
+struct Status { catalogs: Vec<Health>, summary: Healthy }
+
+priv fn status(c: mktg.call.Call, all: Vec<core.catalogs.Service>) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here, std.tasks.Tasks } {
+    let ask = c.has("--probe")
+    // What the settings say is read here: they do not go along to the workers.
+    let known: Vec<(Vec<str>, str)> = [(s.missing(), s.base() ?? "") for s in all]
+    let items = std.tasks.for_n_bounded(all.len(), AT_ONCE, { i =>
+        let (missing, base) = (known[i].0.clone(), known[i].1.clone())
+        let h = Health { name: all[i].name.clone(), configured: missing.is_empty(), detail: "unconfigured - missing: ${std.text.join(missing, ", ")}" }
+        if h.configured && (!ask || base == "") { h.detail = "configured - ${core.shape.said(all[i].entry, "transport")} transport to ${if base == "" { "<no base>" } else { base.clone() }}" } else if h.configured {
+            let p = core.upstream.probe(base)
+            h.healthy = .Some(p.healthy)
+            h.latency_ms = .Some(p.latency_ms)
+            h.http_status = p.status
+            h.detail = "$base: ${p.detail}"
+        }
+        h
+    })
+    let (configured, healthy): (u64, u64) = (0, 0)
+    for h in items { if h.configured { configured += 1 }; if h.healthy == .Some(true) { healthy += 1 } }
+    .{ json: std.json.encode(Status { summary: .{ total: items.len(), configured, healthy }, catalogs: items }), help: if ask { [] } else { ["mktg catalog status --probe --json"] } }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { name: str, added: bool, location: str, before: Option<std.json.Value>, after: std.json.Value, dry_run: bool }
+
+priv fn add(c: mktg.call.Call, name: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let example = "Example: mktg catalog add postiz --input '{\"name\":\"postiz\",...}' --dry-run --json"
+    let given = c.any_input("Invalid catalog JSON: ", [example.clone()])? ?? fail core.invalid("Missing --input flag with CatalogEntry JSON payload", ["Usage: mktg catalog add <name> --input '<json>' --confirm --json", example])
+    let one = core.catalogs.entry(name, given) catch { t => fail t.refusal() }
+    let package = mktg.place.Package.root()
+    let root = c.shared.cwd.clone()
+    let all = core.catalogs.all(package, root) catch { t => fail t.refusal() }
+    // Whoever works on mktg itself writes in the file that ships with it.
+    if core.catalogs.shipped(package).view_of().any({ s => s.name == name }) && ground.files.real(root) != ground.files.real(package) {
+        fail core.invalid("'$name' comes with mktg, and a project cannot replace it", ["mktg catalog info $name --json", "To use your own server, set the address it names under auth.base_env"])
+    }
+    let before: Option<std.json.Value> = .None
+    let after: Vec<core.catalogs.Service> = []
+    for s in all { if s.name == name { before = .Some(s.entry.clone()) } else { after.push(s.clone()) } }
+    after.push(one.clone())
+    core.catalogs.allowed(after) catch { t => fail t.refusal() }
+    // Without --confirm nothing is written.
+    let dry = c.shared.dry || !c.has("--confirm")
+    if !dry { core.catalogs.save(root, [one.clone()])? }
+    let a = Added { name: name.clone(), added: !dry, location: "$root/${core.catalogs.MANIFEST}", before, after: one.entry.clone(), dry_run: dry }
+    .{ json: std.json.encode(a), help: if dry { ["mktg catalog add $name --input '<json>' --confirm --json"] } else { ["mktg catalog info $name --json"] } }
+}

@@ -1,0 +1,161 @@
+/// The `mktg` command beside this server: how it is started, and how its answer is read.
+namespace server.command
+
+pub enum Said {
+    Data(std.json.Value)
+    No { code: str, message: str, fix: Option<str> }
+}
+pub fn Said.data(move s: Said) -> std.json.Value fails { core.Refusal } {
+    match move s {
+        .Data(v) => v
+        .No { code, message, fix } => fail core.Refusal { code, exit: 1, message, fixes: if fix is .Some(f) { [f.clone()] } else { [] } }
+    }
+}
+
+/// `input`: what the command reads. `env`: settings for this one call, as `NAME=value`, and never on the command
+/// line. `caller`: the command stops when this one hangs up, and the code is then `STOPPED`.
+pub struct Given { pub input: str = "", pub env: Vec<str> = [], pub yes: Yes = .None, pub caller: Option<http.ConnId> = .None }
+
+/// Those a command is at work for, and which of them hung up.
+pub shareable service Callers {
+    fn waits(conn: http.ConnId)
+    fn hung_up(conn: http.ConnId)
+    fn is_gone(conn: http.ConnId) -> bool
+    fn is_over(conn: http.ConnId)
+}
+@derive(Copy)
+struct Caller { conn: http.ConnId, is_gone: bool = false }
+pub layer Callers.Kept: Callers {
+    let all: std.sync.Mutex<Vec<Caller>> = std.sync.Mutex.new<Vec<Caller>>([])
+    fn waits(conn: http.ConnId) { std.sync.Mutex.with(all, { mut v => v.push(Caller { conn }) }) }
+    fn hung_up(conn: http.ConnId) { std.sync.Mutex.with(all, { mut v => for i in 0..v.len() { if v[i].conn == conn { v[i].is_gone = true } } }) }
+    fn is_gone(conn: http.ConnId) -> bool { std.sync.Mutex.with(all, { v => v.any({ c => c.conn == conn && c.is_gone }) }) }
+    fn is_over(conn: http.ConnId) { std.sync.Mutex.with(all, { mut v => v.retain({ c => !(c.conn == conn) }) }) }
+}
+
+/// What Studio hands over with a command, which then asks for no second yes. It holds for exactly this command.
+pub enum Yes {
+    /// The command asks for none, or changes nothing.
+    None
+    /// What the person did in Studio, in words. The command writes it down.
+    Did(str)
+    /// An agent passed on their yes, and Studio has written it down already.
+    Written
+}
+pub shareable service Mktg {
+    /// Stops it after `ms`; the code is then `STOPPED`.
+    fn run(args: Vec<str>, yes: Yes, ms: u64) -> Said
+    /// The same, with what only this one call may know.
+    fn told(args: Vec<str>, given: Given, ms: u64) -> Said
+    /// Lets it go on after `ms`, also when Studio is closed; the code is then `STILL_RUNNING`.
+    fn start(args: Vec<str>, yes: Yes, ms: u64) -> Said
+}
+
+/// `program`: the command itself.
+pub layer Mktg.In(program: str): Mktg needs { Callers, core.Place, ground.files.Turns, server.settings.Shell } {
+    fn run(args: Vec<str>, yes: Yes, ms: u64) -> Said {
+        let argv = whole(args)
+        let env = environment(argv, yes) catch { std.sys.IoError { kind, .. } => return no_key(kind) }
+        ended(program, args, ground.programs.run(program, argv, ms, .Some(env)))
+    }
+
+    fn told(args: Vec<str>, given: Given, ms: u64) -> Said {
+        let argv = whole(args)
+        let env = environment(argv, given.yes) catch { std.sys.IoError { kind, .. } => return no_key(kind) }
+        for e in given.env { env.push(e.clone()) }
+        ended(program, args, ground.programs.told(program, argv, given.input, ms, .Some(env), { => given.caller is .Some(conn) && Callers.is_gone(conn) }))
+    }
+
+    fn start(args: Vec<str>, yes: Yes, ms: u64) -> Said {
+        let argv = whole(args)
+        let cmd = std.sys.command(program)
+        for a in argv { std.sys.arg(mut cmd, a) }
+        cmd.env = .Some(environment(argv, yes) catch { std.sys.IoError { kind, .. } => return no_key(kind) })
+        // Into a file, and not into a pipe that ends with Studio: a command that writes into that one is stopped by it.
+        let out = std.path.join(core.Place.home(), ".mktg/.runtime/mktg-${ground.hash.random_hex(8)}.json")
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stdout = .File { path: out.clone() }
+        options.stderr = .Null
+        options.detached = true
+        try {
+            ground.files.write_all_whole([ground.files.Whole { path: out.clone(), content: "" }], true)?
+            defer ground.files.clear(out)
+            let child = std.sys.spawn_io(cmd, options)?
+            // Where nobody can say if it ended, it goes on: it may be sending.
+            let ended: Option<std.sys.Exit> = std.sys.IoChild.wait_within(mut child, ms * 1_000_000) catch { std.sys.IoError { .. } => .None }
+            match ended {
+                .Some(_) => {}
+                .None => {
+                    ground.programs.let_go(move child)?
+                    return .No { code: "STILL_RUNNING", message: "mktg ${args[0]} is still at it", fix: .None }
+                }
+            }
+            let code: u8 = match std.sys.IoChild.close_exit(move child)? { .Code(code) => code, _ => 1 }
+            said(args[0], code, ground.files.read(out)? ?? "")
+        } catch { std.sys.IoError { .. } => not_there(program) }
+    }
+}
+
+priv fn ended(program: str, args: Vec<str>, ran: ground.programs.Ran) -> Said {
+    if ran.timed_out { return .No { code: "STOPPED", message: "mktg ${args[0]} was stopped", fix: .None } }
+    match ran.code { .Some(code) => said(args[0], code, ran.out), .None => not_there(program) }
+}
+
+/// It works for the project, wherever Studio itself was started.
+priv fn whole(args: Vec<str>) -> Vec<str> needs { core.Place } {
+    let argv = args.clone()
+    argv.push("--json")
+    argv.push("--cwd=${core.Place.root()}")
+    argv
+}
+priv fn no_key(kind: std.sys.IoKind) -> Said { .No { code: "SPAWN_ERROR", message: "The key for your yes cannot be used: ${core.disk.why(kind)}", fix: .None } }
+priv fn not_there(program: str) -> Said {
+    .No { code: "SPAWN_ERROR", message: "Failed to spawn mktg: $program did not start", fix: .Some("Ensure marketing-cli is installed globally: npm i -g marketing-cli") }
+}
+
+/// The settings of the shell without what opens this Studio. The command reads the project's `.env.local`
+/// itself, each time, so a key that was saved a moment ago counts.
+pub fn settings() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !["MKTG_STUDIO_TOKEN", "MKTG_STUDIO_TOKEN_PATH", "MKTG_STUDIO_TOKEN_DIR", YES].any({ n => n == name }) { out.push("$name=$value") }
+    }
+    out
+}
+priv fn environment(argv: Vec<str>, yes: Yes) -> Vec<str> needs { core.Place, ground.files.Turns, server.settings.Shell } fails { std.sys.IoError } {
+    let out = server.settings.Shell.all()
+    match yes { .None => {}, .Did(words) => out.push("$YES=${signed(.Some(words.clone()), argv, key()?)}"), .Written => out.push("$YES=${signed(.None, argv, key()?)}") }
+    out
+}
+
+const YES: str = "MKTG_STUDIO_YES"
+
+@derive(std.Json)
+struct Signed { said: Option<str>, mark: str }
+
+/// `{said, mark}`: only this computer can make the mark, and only for these words and this command.
+priv fn signed(words: Option<str>, argv: Vec<str>, key: str) -> str needs { ground.hash.CommonCrypto } {
+    let parts = "[${std.json.encode(YES)},${std.json.encode(words)},${std.json.encode(argv)}]"
+    std.json.encode(Signed { said: words.clone(), mark: ground.hash.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(parts)) })
+}
+
+/// The one key of this computer for a yes, made when there is none. The command reads the same file.
+priv fn key() -> str needs { core.Place, ground.files.Turns } fails { std.sys.IoError } {
+    ground.files.secret(std.path.join(core.Place.home(), ".mktg/yes/key"), { text => if ground.rx.of("^[0-9a-f]{64}$$", "").test(text) { .Some(text.clone()) } else { .None } })?
+}
+
+/// What the command printed, as the caller needs it. Exit 4 with an answer and no `error`: some of it did
+/// not work, and the answer says what.
+priv fn said(name: str, code: u8, out: str) -> Said {
+    let v = ground.js.parse(ground.text.trim(out)) catch { std.json.Bad { .. } =>
+        return .No { code: if code == 0 { "PARSE_ERROR" } else { "CLI_ERROR" }, message: if code == 0 { "mktg $name returned non-JSON output" } else { "mktg $name exited with code $code" }, fix: .Some("Run mktg doctor") }
+    }
+    let is_no = v.get_view("ok") is .Some(.Bool { value: false })
+    if v.get_view("error") is .Some(e) && (code != 0 || is_no) {
+        let fix: Option<str> = if e.get_view("suggestions") is .Some(.List { items }) && items.len() > 0 { items[0].as_str() } else { .None }
+        return .No { code: core.shape.text(e, "code") ?? "CLI_ERROR", message: core.shape.text(e, "message") ?? "mktg $name exited with code $code", fix }
+    }
+    if v.get_view("ok") is .Some(.Bool { value: true }) && v.get_view("exitCode") is .Some(_) && v.get_view("data") is .Some(d) { return .Data(d.to_owned()) }
+    if code == 0 || (code == 4 && v is .Object { .. }) { .Data(v) } else { .No { code: "CLI_ERROR", message: "mktg $name exited with code $code", fix: .Some("Run mktg doctor") } }
+}

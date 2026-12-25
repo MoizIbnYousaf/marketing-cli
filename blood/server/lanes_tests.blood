@@ -1,0 +1,116 @@
+/// The person takes a post back while every program that Studio asks is slow.
+namespace server.lanes
+
+/// Counts who waits, and lets them go when the test is over, or after four seconds: a test that goes wrong
+/// must still end.
+priv shareable service Gate {
+    /// Until so many are held.
+    fn full(n: u64)
+    fn hold()
+    fn open()
+}
+priv layer Gate.Shut: Gate {
+    let n: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let one_more: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let is_open: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    fn full(most: u64) { for _ in 0..200 { if n.load(.Acquire) >= most { return }; let _ = one_more.wait_timeout(10_000_000) } }
+    fn hold() { let _ = n.fetch_add(1, .AcqRel); one_more.notify_all(); let _ = is_open.wait_timeout(4_000_000_000) }
+    fn open() { is_open.notify_all() }
+}
+priv layer SlowMktg: server.command.Mktg needs { Gate } {
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { Gate.hold(); .No { code: "STOPPED", message: "It took too long", fix: .None } }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { Gate.hold(); .No { code: "STOPPED", message: "It took too long", fix: .None } }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { Gate.hold(); .No { code: "STOPPED", message: "It took too long", fix: .None } }
+}
+
+const TOKEN: str = "0123456789abcdef0123456789abcdef"
+const SESSION: str = "352af7b368767426a7a9325a5288ccc2df72265d0a2d5b654d10819ec3d3945b"
+
+priv fn dial(port: u16, method: str, path: str, body: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
+    errdefer std.sys.Net.close_quiet(move c)
+    let sent = if body == "" { "" } else { "Content-Type: application/json\r\n" }
+    std.sys.Net.send(c, "$method $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: mktg_studio_session=$SESSION\r\nOrigin: http://127.0.0.1:$port\r\n${sent}Connection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+    c
+}
+/// The answer, and how long it took in milliseconds.
+priv fn ask(port: u16, method: str, path: str, body: str) -> (str, u64) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let began = std.sys.Clock.now()
+    let c = dial(port, method, path, body)?
+    defer std.sys.Net.close_quiet(move c)
+    let all = std.bytes.Bytes.new()
+    while all.len() < 65_536 { if std.sys.Net.recv_upto(c, mut all, 65_536 - all.len())? == 0 { break } }
+    (std.text.from_utf8_lossy(all.view_of()), (std.sys.Clock.now() - began) / 1_000_000)
+}
+
+test "what stops a post is answered at once, and so is a yes, while everything that asks others is held" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("lanes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        let database = core.tables.file(project)
+        let pools = pools()?
+        defer pools.release()
+        let (bound, handle) = http.BoundServer.bind(http.ServerConfig { drain_ms: 100 })?
+        defer handle.release()
+        errdefer bound.close()
+        let port = bound.port()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), http.Ticker.None, http.PipeLane.None, server.live.Audience.Kept, server.near.Near.Nobody, server.guard.Door.With(server.guard.At { port }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(database.clone()), server.live.Screens, core.Place.At(project.clone(), project.clone()), Gate.Shut, SlowMktg
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, server.send.Outside, server.limit.Limit.Kept, server.bell.Bell.Of(handle), server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            for i in 0..5 {
+                let made = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu $i", due_at: .Some("2027-10-05T09:00:00.000Z"), versions: [core.posts.Draft { platform: "linkedin", text: "Two new teas." }] }, false)?
+                core.sql.run("UPDATE posts SET status = 'needs_you' WHERE id = ?", [.Int(made.id)])?
+                if i < 4 { let _ = core.posts.approve(made.id, core.posts.Yes { rev: made.rev }, core.Ask { who: .Person, dry: false })? }
+            }
+            let app = server.routes.App { table: server.table.read(), screens: "", database: database.clone() }.with_runs()
+            let waits = app.row(server.addresses.WAITS)
+            let took: Vec<(str, str, u64)> = []
+            provide { server.routes.Slow(app.clone(), database.clone()), server.routes.All(app.clone()) } {
+                scope {
+                    let yes = fork { pools.yes.run() }
+                    let stops = fork { pools.stops.run() }
+                    let folders = fork { pools.folders.run() }
+                    let outside = fork { pools.outside.run() }
+                    let person = fork {
+                        defer handle.shutdown()
+                        defer Gate.open()
+                        let out: Vec<(str, str, u64)> = []
+                        try {
+                            let held: Vec<std.os.Fd> = []
+                            defer { for c in move held { std.sys.Net.close_quiet(move c) } }
+                            for _ in 0..12 { held.push(dial(port, "GET", "/api/accounts", "")?) }
+                            Gate.full(8)
+                            for (path, body) in [
+                                ("/api/posts/1/undo", ""), ("/api/posts/2/skip", ""), ("/api/posts/3/move", "{\"dueAt\":\"2027-11-05T09:00:00.000Z\"}")
+                                ("/api/posts/5/approve", "{\"rev\":1}"), ("/api/actions/post.undo", "{\"id\":5}")
+                            ] {
+                                let (said, ms) = ask(port, "POST", path, body)?
+                                out.push((path.clone(), said, ms))
+                            }
+                            // The words are the person's from this moment. Only the answer waits, until the command said if they fit.
+                            held.push(dial(port, "POST", "/api/posts/4/edit", "{\"platform\":\"linkedin\",\"text\":\"Mine\",\"rev\":1}")?)
+                            let began = std.sys.Clock.now()
+                            let words = ""
+                            while !words.contains("\"text\":\"Mine\"") && std.sys.Clock.now() < began + 2_000_000_000 { words = ask(port, "GET", "/api/posts/4", "")?.0 }
+                            out.push(("the words of an edit", words, (std.sys.Clock.now() - began) / 1_000_000))
+                        } catch { std.sys.IoError { kind, .. } => out.push(("the socket", ground.files.code(kind), 0)) }
+                        out
+                    }
+                    provide { Lanes(app.clone(), pools) } { provide { server.wait.Lane(waits.0, waits.1) } { let _ = (try bound.run()).ok() } }
+                    took = person.join_ok()
+                    pools.close()
+                    yes.join_ok(); stops.join_ok(); folders.join_ok(); outside.join_ok()
+                }
+            }
+            assert took.len() == 6
+            for (path, said, ms) in took {
+                std.test.assert_eq("$path after $ms ms: $said", said.starts_with("HTTP/1.1 200") && ms <= 1_000, true)
+            }
+        }
+    }
+}

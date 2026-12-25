@@ -1,0 +1,73 @@
+/// The Internet Archive: how a public page looked before. It is free and asks for patience, so its copies are read one
+/// after the other, more slowly than any other site.
+namespace core.archive
+
+const LIST: str = "https://web.archive.org/cdx/search/cdx"
+const WHO: str = "Mozilla/5.0 (compatible; mktg/1.0)"
+const BETWEEN_MS: u64 = 1_500
+const MOST_MOVES: u64 = 5
+
+/// One copy, the first of its month.
+@derive(std.Json)
+pub struct Copy {
+    /// 2026-03
+    pub month: str
+    /// Where a person sees it.
+    pub address: str
+    /// The page as it was sent then, without the archive's own frame.
+    priv plain: str
+}
+/// What came of reading them. `say`: why nobody knows what they say, when there are some and none could be read.
+pub struct Reading { pub read: u64, pub failed: Vec<str>, pub say: Option<str> }
+
+/// The copies of the last `months`, the oldest first. None is an answer too: the Archive kept none. `Err` says why
+/// nobody can tell.
+priv fn copies(address: str, months: i64, mut v: core.site.visit.Visitor) -> Result<Vec<Copy>, str> needs { core.site.visit.Web } {
+    let day = core.now()
+    let month = ((try std.num.parse_i64(day[0..4])).ok() ?? 1970) * 12 + ((try std.num.parse_i64(day[5..7])).ok() ?? 1) - 1 - months
+    let from = month / 12 * 100 + month % 12 + 1
+    let coded = ""
+    std.enc.push_percent(mut coded, address, .Component)
+    let (text, why) = get("$LIST?url=$coded&output=json&from=$from&filter=statuscode:200&collapse=timestamp:6&fl=timestamp,original", mut v)
+    if why is .Some(no) { return .Err(no) }
+    let out: Vec<Copy> = []
+    if ground.text.trim(text) == "" { return .Ok(out) }
+    let .Some(rows) = ground.js.or_none(text) else { return .Err("The Internet Archive answered with something else than a list") }
+    for row in core.shape.items(rows) {
+        let cells = core.shape.items(row)
+        let (at, page) = ((cells.get_cloned(0) ?? .Null).as_str() ?? "", (cells.get_cloned(1) ?? .Null).as_str() ?? "")
+        // The first row has the names of the columns.
+        if at.len() != 14 || !ground.text.is_digits(at) { continue }
+        out.push(Copy { month: "${at[0..4]}-${at[4..6]}", address: "https://web.archive.org/web/$at/$page", plain: "https://web.archive.org/web/${at}id_/$page" })
+    }
+    .Ok(out)
+}
+
+/// Hands over each copy of the last `months` that can be read, one a month, the oldest first.
+pub fn each(address: str, months: i64, f: |Copy, str| -> () from { f } fails E) -> Reading needs { core.site.visit.Web } fails { E } {
+    let v = core.site.visit.visitor_every(BETWEEN_MS)
+    let out = Reading { read: 0, failed: [], say: .None }
+    let all = match copies(address, months, mut v) { .Ok(all) => all.clone(), .Err(no) => { out.say = .Some(no.clone()); return out } }
+    for one in all {
+        let (html, why) = get(one.plain, mut v)
+        if why is .Some(no) { out.failed.push(one.month.clone()); out.say = .Some(no); continue }
+        out.read += 1
+        f(one, html)?
+    }
+    if out.read > 0 { out.say = .None }
+    out
+}
+
+/// What stands there, or why nobody knows. It follows the Archive to the copy it means.
+priv fn get(address: str, mut v: core.site.visit.Visitor) -> (str, Option<str>) needs { core.site.visit.Web } {
+    let to = address.clone()
+    for _ in 0..=MOST_MOVES {
+        if v.stopped() is .Some(no) { return ("", .Some(no)) }
+        let got = v.visit_as(to, WHO)
+        if got.moved_to is .Some(next) { to = next.clone(); continue }
+        if got.say is .Some(no) { return ("", .Some("The Internet Archive: $no")) }
+        if got.status < 200 || got.status > 299 || got.refused { return ("", .Some("The Internet Archive answered with ${got.status}")) }
+        return (got.body.clone(), .None)
+    }
+    ("", .Some("The Internet Archive sent this from one address to the next"))
+}

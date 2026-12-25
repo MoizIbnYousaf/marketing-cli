@@ -1,5 +1,7 @@
 # Hacker News (Show HN)
 
+Notes from March 2026. The rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
+
 ## Quick Facts
 | Metric | Value |
 |--------|-------|
@@ -39,6 +41,9 @@ Score = (P-1)^0.8 / ((T+2)^1.8) * penalty_factor
 - No uppercase emphasis, no exclamation points, no superlatives (fastest, best, revolutionary)
 
 ## First Comment Template
+
+The owner writes it, or at least rewrites it. A text that sounds like a machine is spotted there, and the thread is then about that.
+
 ```
 Hi HN! [Name] here, been working on [Product] for [timeframe].
 

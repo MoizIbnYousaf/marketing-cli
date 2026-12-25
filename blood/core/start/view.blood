@@ -1,0 +1,41 @@
+/// What the walk answers. An agent gets the small one, so that a simple one never loses `next`. The screens get all of it.
+namespace core.start
+
+@derive(std.Json)
+struct Small {
+    project: str, done: Vec<StepId>, live: Option<Live>, missing: Option<str>, link: Option<str>
+    @std.Json(omit_empty) notes: Option<Vec<str>>
+    next: core.next.Step
+}
+
+@derive(std.Json)
+struct StudioNow { open: bool, problem: Option<str>, cmo: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Full {
+    project: str, done: Vec<StepId>, live: Option<Live>, missing: Option<str>, link: Option<str>, next: core.next.Step
+    step: StepId, brand: Card, goal: Option<GoalNow>, first_post: Option<PostNow>, week: Vec<WeekPost>, answers: Vec<Answer>, source: Source
+    worth_fixing: Option<str>
+    /// What could not be read, in one sentence.
+    problem: Option<str>
+    studio: StudioNow
+    @std.Json(omit_empty) notes: Option<Vec<str>>
+}
+
+/// `next`: with the name of the one who goes on in its commands.
+pub fn Done.told(d: Done, r: Role, next: core.next.Step, full: bool) -> str needs { core.Stock } {
+    let all = d.notes.clone()
+    all.append_cloned(r.notes)
+    let notes: Option<Vec<str>> = if all.is_empty() { .None } else { .Some(all) }
+    let s = d.setup
+    if !full { return std.json.encode(Small { project: s.project.clone(), done: s.done.clone(), live: s.live.clone(), missing: s.missing.clone(), link: s.link.clone(), notes, next: next.clone() }) }
+    let k = d.known
+    let post: Option<PostNow> = if k.post is .Some(p) { .Some(PostNow { stock: .Some(core.Stock.phrases(p.text)), ..p.clone() }) } else { .None }
+    let now = k.state.clone() ?? State { version: 1, started_at: "", source: Source {} }
+    std.json.encode(Full {
+        project: s.project.clone(), done: s.done.clone(), live: s.live.clone(), missing: s.missing.clone(), link: s.link.clone(), next: next.clone(), step: s.step.id
+        brand: k.card.clone(), goal: k.goal.clone(), first_post: post, week: if now.week is .Some(w) { w.posts.clone() } else { [] }, answers: now.answers.clone(), source: now.source.clone()
+        worth_fixing: k.worth_fixing.clone(), problem: if now.read is .Some(read) { read.site_problem.clone() } else { .None }
+        studio: .{ open: d.studio.open, problem: d.studio.problem.clone(), cmo: r.cmo.clone() }, notes
+    })
+}

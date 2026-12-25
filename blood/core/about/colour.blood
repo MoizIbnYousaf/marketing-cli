@@ -1,0 +1,124 @@
+/// A colour as a page writes it, and whether text on it can be read. Facts: w3.org/TR/css-color-4 (names, hsl, oklch and
+/// oklab to sRGB) and w3.org/TR/WCAG22 (relative luminance, 4.5 to 1 for text, 3 to 1 for large text). A colour is
+/// written "#rrggbb", always in small letters.
+namespace core.colour
+
+const NAMES: [(str, str); 24] = [
+    ("white", "#ffffff"), ("black", "#000000"), ("red", "#ff0000"), ("green", "#008000"), ("blue", "#0000ff"), ("navy", "#000080"), ("teal", "#008080"), ("orange", "#ffa500")
+    ("purple", "#800080"), ("tomato", "#ff6347"), ("crimson", "#dc143c"), ("gold", "#ffd700"), ("ivory", "#fffff0"), ("beige", "#f5f5dc"), ("coral", "#ff7f50"), ("indigo", "#4b0082")
+    ("gray", "#808080"), ("grey", "#808080"), ("silver", "#c0c0c0"), ("whitesmoke", "#f5f5f5"), ("snow", "#fffafa"), ("linen", "#faf0e6"), ("salmon", "#fa8072"), ("maroon", "#800000")
+]
+
+/// Red, green and blue, each from 0 to 1.
+@derive(std.Copy)
+pub struct Rgb { pub r: f64, pub g: f64, pub b: f64 }
+
+pub fn rgb(hex: str) -> Rgb { .{ r: light(hex, 1), g: light(hex, 3), b: light(hex, 5) } }
+priv fn light(hex: str, at: u64) -> f64 { (std.num.parse_u64_radix(hex[at..at + 2], 16) ?? 0).to_f64() / 255.0 }
+priv fn hex(c: Rgb) -> str {
+    let out: Vec<u8> = ['#']
+    for one in [c.r, c.g, c.b] { out.push_hex(std.f64.round(std.f64.clamp(one, 0.0, 1.0) * 255.0).to_u64(), 2, .Lower) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `.None` for anything that is not one solid colour: a gradient, a variable, or mostly see-through.
+pub fn read(raw: str) -> Option<str> {
+    let text = ground.text.trim(ground.text.without_end(std.text.ascii_lower_str(ground.text.trim(raw)), "!important"))
+    for (name, own) in NAMES { if name == text { return .Some(own.clone()) } }
+    if text.starts_with("#") { return of_hex(text[1..text.len()].clone()) }
+    let (kind, inside) = if ground.text.place(text, "(") is .Some(at) && text.ends_with(")") { (text[0..at].clone(), text[at + 1..text.len() - 1].clone()) } else { ("", text) }
+    let halves = inside.split("/")
+    let parts = [p.clone() for p in halves[0].replace(",", " ").replace("\n", " ").split(" ") if ground.text.trim(p) != ""]
+    // A bare "222 47% 11%" is how many themes keep an hsl colour in a variable.
+    if kind == "" { if parts.len() == 3 && halves.len() == 1 && parts[1].ends_with("%") && parts[2].ends_with("%") { kind = "hsl" } else { return .None } }
+    let alpha: Option<str> = if halves.len() > 1 { .Some(ground.text.trim(halves[1])) } else { parts.get_cloned(3) }
+    if alpha is .Some(a) && part(a, 1.0) is .Some(n) && n < 0.5 { return .None }
+    let (x, y, z) = (parts.get_cloned(0) ?? "", parts.get_cloned(1) ?? "", parts.get_cloned(2) ?? "")
+    match kind {
+        "rgb" | "rgba" => .Some(hex(.{ r: part(x, 255.0)? / 255.0, g: part(y, 255.0)? / 255.0, b: part(z, 255.0)? / 255.0 }))
+        // "222 47% 11%" and "222 47 11" are the same colour.
+        "hsl" | "hsla" => .Some(hex(of_hsl(std.f64.rem_euclid(part(x, 360.0)?, 360.0), share(part(y, 1.0)?), share(part(z, 1.0)?))))
+        "oklab" => .Some(hex(of_oklab(share(part(x, 1.0)?), part(y, 0.4)?, part(z, 0.4)?)))
+        "oklch" => {
+            let (light, chroma, turn) = (share(part(x, 1.0)?), part(y, 0.4)?, part(z, 360.0)? * PI / 180.0)
+            .Some(hex(of_oklab(light, chroma * std.f64.cos(turn), chroma * std.f64.sin(turn))))
+        }
+        _ => .None
+    }
+}
+const PI: f64 = 3.141592653589793
+priv fn share(n: f64) -> f64 { std.f64.clamp(if n > 1.0 { n / 100.0 } else { n }, 0.0, 1.0) }
+
+priv fn of_hex(digits: str) -> Option<str> {
+    if !(digits.len() is 3 | 4 | 6 | 8) || std.bytes.of_str(digits).any({ c => !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) }) { return .None }
+    let long = if digits.len() < 6 { "" } else { digits.clone() }
+    if digits.len() < 6 { for i in 0..digits.len() { long.push(digits[i..i + 1]); long.push(digits[i..i + 1]) } }
+    if long.len() == 8 && (std.num.parse_u64_radix(long[6..8], 16) ?? 0) < 128 { return .None }
+    .Some("#${long[0..6]}")
+}
+
+/// A number, a percentage of `whole`, or an angle.
+priv fn part(raw: str, whole: f64) -> Option<f64> {
+    let (bare, times): (str, f64) = (raw.clone(), 1.0)
+    for (end, by) in [("%", whole / 100.0), ("deg", 1.0), ("turn", 360.0), ("rad", 180.0 / PI)] { if raw.ends_with(end) { bare = raw[0..raw.len() - end.len()].clone(); times = by; break } }
+    // "inf" and "nan" are numbers for some readers, and no part of a colour.
+    if bare == "" || std.bytes.of_str(bare).any({ c => !(c >= '0' && c <= '9') && c != '.' && c != '-' && c != 'e' }) { return .None }
+    if ground.text.number(bare) is .Some(n) { .Some(n * times) } else { .None }
+}
+
+priv fn of_hsl(h: f64, s: f64, l: f64) -> Rgb {
+    .{ r: of_turn(0.0, h, s, l), g: of_turn(8.0, h, s, l), b: of_turn(4.0, h, s, l) }
+}
+priv fn of_turn(n: f64, h: f64, s: f64, l: f64) -> f64 {
+    let k = std.f64.rem_euclid(n + h / 30.0, 12.0)
+    l - s * std.f64.min(l, 1.0 - l) * std.f64.max(-1.0, std.f64.min(std.f64.min(k - 3.0, 9.0 - k), 1.0))
+}
+
+priv fn of_oklab(light: f64, a: f64, b: f64) -> Rgb {
+    let l = cube(light + 0.3963377774 * a + 0.2158037573 * b)
+    let m = cube(light - 0.1055613458 * a - 0.0638541728 * b)
+    let s = cube(light - 0.0894841775 * a - 1.291485548 * b)
+    .{ r: gamma(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), g: gamma(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), b: gamma(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s) }
+}
+
+priv fn cube(x: f64) -> f64 { x * x * x }
+priv fn gamma(c: f64) -> f64 { if c <= 0.0031308 { 12.92 * c } else { 1.055 * std.f64.pow(std.f64.max(c, 0.0), 1.0 / 2.4) - 0.055 } }
+
+priv fn luminance(of: str) -> f64 {
+    let c = rgb(of)
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+priv fn linear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// 1 to 21, as WCAG counts it.
+pub fn contrast(a: str, b: str) -> f64 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.f64.max(x, y) + 0.05) / (std.f64.min(x, y) + 0.05)
+}
+pub fn is_dark(of: str) -> bool { contrast(of, "#ffffff") > contrast(of, "#000000") }
+
+/// 0 for a grey, near 1 for a strong colour.
+pub fn strength(of: str) -> f64 {
+    let c = rgb(of)
+    std.f64.max(c.r, std.f64.max(c.g, c.b)) - std.f64.min(c.r, std.f64.min(c.g, c.b))
+}
+
+/// `share` of `over` laid on `under`.
+pub fn mix(under: str, over: str, share: f64) -> str {
+    let (a, b) = (rgb(under), rgb(over))
+    hex(.{ r: std.f64.lerp(a.r, b.r, share), g: std.f64.lerp(a.g, b.g, share), b: std.f64.lerp(a.b, b.b, share) })
+}
+
+/// How far apart two colours look, 0 to about 1.7. Close enough to say "the same colour twice".
+pub fn distance(a: str, b: str) -> f64 { apart(rgb(a), rgb(b)) }
+pub fn apart(x: Rgb, y: Rgb) -> f64 { std.f64.hypot(std.f64.hypot(x.r - y.r, x.g - y.g), x.b - y.b) }
+
+/// The first of `wanted` that reads well on `ground`, else white or near black. Black itself reads wherever white does not.
+pub fn ink_on(under: str, wanted: [str], least: f64) -> str {
+    let all: Vec<str> = wanted.to_vec()
+    for own in if is_dark(under) { ["#ffffff", "#141414"] } else { ["#141414", "#ffffff"] } { all.push(own.clone()) }
+    for ink in all { if contrast(under, ink) >= least { return ink.clone() } }
+    "#000000"
+}
+/// Parts that go up to `most`, as "#rrggbb".
+pub fn of_parts(p: [u64], most: u64) -> str { hex(.{ r: p[0].to_f64() / most.to_f64(), g: p[1].to_f64() / most.to_f64(), b: p[2].to_f64() / most.to_f64() }) }

@@ -1,0 +1,252 @@
+/// What the person says to a gap, and what follows from it. A yes changes two files. The page says first what is under
+/// way, so whoever comes next can finish it.
+namespace core.notebook
+
+const CHOICES: [str; 4] = ["yes", "later", "not-for-us", "take-back"]
+@derive(std.Copy, std.Eq)
+enum Choice { Yes, Later, NotForUs, TakeBack }
+const EACH_CHOICE: [Choice; 4] = [.Yes, .Later, .NotForUs, .TakeBack]
+const DAYS_LATER: i64 = 30
+const MOST_SAID: u64 = 240
+
+/// Who is speaking: the person here (`by`: their name, where somebody knows it), or an agent that passes on what they
+/// said (`via`). `read`: the gap as it stood before them, where a button knows that.
+pub struct Speaker { pub by: Option<str> = .None, pub via: Option<str> = .None, pub read: Option<str> = .None }
+
+/// It is not wrong, it only does not fit where things stand by now.
+fn no_page() -> core.growth.NotNow { .{ why: "There is no Notebook yet. Write the first page with mktg notebook write" } }
+
+priv struct Reply { choice: Choice, until: Option<str>, words: Said }
+
+/// A yes covers these words and no others: what it is, what the CMO would do, and what it takes of them.
+pub fn Offer.shown(o: Offer, growth: core.growth.Growth) -> str { "${o.title}\n${o.ours}\n${o.takes(growth)}" }
+
+priv fn read_words(mut f: core.fields.Fields, who: Speaker, today: str) -> Said needs { ground.text.Icu } {
+    .{
+        said: if who.via is .Some(_) || f.has("said") { .Some(f.text_within("said", "show it to them and wait. Then pass on what they said", MOST_SAID)) } else { .None }
+        by: if f.has("by") { f.person("by", "who said it") } else { who.by.clone() ?? "The owner" }, via: who.via.clone(), on: today.clone()
+    }
+}
+priv fn read_reply(input: std.json.Value, who: Speaker, today: str) -> Reply needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let choice = EACH_CHOICE[f.choice("choice", CHOICES)]
+    let words = read_words(mut f, who, today)
+    let until: Option<str> = .None
+    if choice == .Later {
+        let day = f.date_or("until", .Some(core.days.add(today, DAYS_LATER)))
+        if !core.days.is_after(day, today) { f.wrong("until", "must be a day still to come") }
+        until = .Some(day)
+    }
+    f.finish([])?
+    .{ choice, until, words }
+}
+
+priv fn Page.put_first(mut p: Page, o: Offer) { let rest = p.offers.clone(); p.offers = [o.clone()]; p.offers.append_cloned(rest) }
+priv fn Page.offer_for(p: Page, part: str) -> Option<Offer> { for o in p.offers { if o.part == part { return .Some(o.clone()) } } ; .None }
+
+/// The page after their answer. What has to change in the plan stands in `moving`.
+priv fn Page.answered(p: Page, part: str, r: Reply, read: Option<str>, a: Around) -> Page needs { ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal, core.growth.NotNow } {
+    let out = p.clone()
+    let offer = p.offer_for(part)
+    let before = p.answers.lookup(part)
+    let agreed = p.is_agreed(a.growth, part)
+    let Said { said, by, via, on } = r.words.clone()
+    out.offers = [o.clone() for o in p.offers if o.part != part]
+    match r.choice {
+        .Yes => {
+            let .Some(gap) = offer else {
+                // Pressed twice, or said here and in the chat.
+                if agreed { return p.clone() }
+                let waiting: Vec<str> = [o.part.clone() for o in p.waiting(a.growth)]
+                fail core.growth.NotNow { why: "No gap of \"${name_of(part)}\" waits for an answer. ${if waiting.len() > 0 { "Waiting: ${std.text.join(waiting, ", ")}" } else { "None does" }}" }
+            }
+            if read is .Some(words) && words != gap.shown(a.growth) { fail core.growth.NotNow { why: "Your CMO changed this while you read it. Please read it once more" } }
+            out.answers.remove(part)
+            out.moving.push(.{ offer: gap, to: .Plan, said, by, via, on })
+        }
+        .TakeBack => {
+            if offer is .Some(gap) { fail core.invalid("\"${gap.title}\" waits for their answer already", []) }
+            for m in p.moving {
+                if m.offer.part == part { out.moving = [o.clone() for o in p.moving if o.offer.part != part]; out.put_first(m.offer); return out }
+            }
+            if before is .Some(old) {
+                out.answers.remove(part)
+                if old.offer is .Some(gap) { out.put_first(gap) }
+                return out
+            }
+            let growth = a.growth.clone()
+            out.moving.push(.{ offer: offer_of(growth.take_back_gap(part, name_of(part))?), to: .Page, said, by, via, on })
+        }
+        .Later | .NotForUs => {
+            if agreed { fail core.invalid("They said yes to a gap of \"${name_of(part)}\". When they want it no more, send {\"choice\": \"take-back\"} first", []) }
+            let numbers: ground.by_name.ByName<std.json.Value> = ground.by_name.ByName.new()
+            for n in a.numbers { numbers.insert(n.id.clone(), n.value.clone()) }
+            let kept: Option<Offer> = if offer is .Some(_) { offer } else if before is .Some(old) { old.offer.clone() } else { .None }
+            out.answers.insert(part.clone(), .{ choice: if r.choice == .Later { .Later } else { .NotForUs }, offer: kept, said, by, via, on, until: r.until.clone(), numbers })
+        }
+    }
+    out
+}
+
+/// `held`: why a gap with a yes is not in the plan yet, by its part.
+priv struct Moved { page: Page, growth: core.growth.Growth, held: ground.by_name.ByName<str>, changed: bool }
+
+/// One gap into the plan, or out of it. Done a second time, it changes nothing. The answer: why it has to wait.
+priv fn Page.carry(p: Page, m: Moving, mut g: core.growth.Growth, today: str) -> Option<str> needs { ground.text.Icu } {
+    let part = m.offer.part.clone()
+    if m.to == .Page {
+        // A refusal says that it is out of the plan already.
+        let _gap = (try g.take_back_gap(part, name_of(part))).ok()
+        return .None
+    }
+    let text = if p.parts.lookup(part) is .Some(about) { about.why.clone() } else { m.offer.title.clone() }
+    let seen = core.growth.Proof { brand: .None, text, url: p.shown_at(part), at: today.clone(), seen: true }
+    g.agree_gap(m.offer.gap(), m.by, m.said, seen, today) catch {
+        core.Refusal { message, .. } => return .Some(message.clone())
+        core.growth.NotNow { why } => return .Some(why.clone())
+    }
+    .None
+}
+
+/// Everything that is under way, brought to where it goes.
+priv fn Page.move_all(p: Page, growth: core.growth.Growth, today: str) -> Moved needs { ground.text.Icu } {
+    let m = Moved { page: p.clone(), growth: growth.clone(), held: ground.by_name.ByName.new(), changed: false }
+    let waits: Vec<Moving> = []
+    for one in p.moving {
+        let next = m.growth.clone()
+        if p.carry(one, mut next, today) is .Some(why) { m.held.insert(one.offer.part.clone(), why); waits.push(one.clone()); continue }
+        m.growth = next
+        if one.to == .Page { m.page.put_first(one.offer) }
+    }
+    m.page.moving = waits
+    // A page brought back from Git can hold a gap that the plan has by now.
+    m.page.offers = [o.clone() for o in m.page.offers if !m.page.is_agreed(m.growth, o.part)]
+    m.changed = m.page.moving.len() != p.moving.len() || m.page.offers.len() != p.offers.len()
+    m
+}
+
+pub struct Now { pub page: Option<Page>, pub around: Around, pub held: ground.by_name.ByName<str> }
+
+pub bundle Changes = { core.areas.Reads, ground.files.Turns }
+
+/// The page as it stands, after finishing what somebody had to leave halfway. A yes that the plan has no room for waits.
+pub fn settle(root: str, home: str, dry: bool) -> Now needs { Changes } fails { core.Refusal } {
+    let saved = load(root)?
+    let a = around(root, home)
+    let .Some(page) = saved else { return .{ page: .None, around: a, held: ground.by_name.ByName.new() } }
+    let first = page.move_all(a.growth, a.today)
+    if dry || !first.changed { return .{ page: .Some(first.page.clone()), around: Around { growth: first.growth.clone(), ..a }, held: first.held.clone() } }
+    turn().run(root, false, { =>
+        let now = load(root)? ?? fail core.invalid(no_page().why, [])
+        let done = core.growth.change(root, false, { =>
+            let m = now.move_all(core.growth.load(root)?, a.today)
+            // The plan first. Whoever is stopped before the page is saved finds the gap in the plan, and only takes it off.
+            m.growth.save(root, a.today)?
+            m
+        })?
+        let after = Around { growth: done.growth.clone(), ..a.clone() }
+        done.page.save(root, after)?
+        Now { page: .Some(done.page.clone()), around: after, held: done.held.clone() }
+    })?
+}
+
+// --- What came of it
+
+/// `waiting`: the parts whose gaps still wait. `woke`: the page of Studio that this yes woke up.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Answered { pub part: str, pub choice: str, pub waiting: Vec<str>, pub woke: Option<str>, pub next: core.next.Step, pub dry_run: bool }
+
+priv fn next_after(part: str, r: Reply, now: Now) -> core.next.Step {
+    match r.choice {
+        .Later => rest_step("I ask again on ${core.days.plain(r.until ?? "", r.words.on)}.", [])
+        .NotForUs => rest_step("Noted. I leave \"${name_of(part)}\" alone.", if part == "posts" { ["If posts are planned already, ask once whether they still go out."] } else { [] })
+        .TakeBack => rest_step("Good, it is open again.", [])
+        .Yes => {
+            if now.page is .Some(p) { for m in p.moving { if m.offer.part == part { return held_step(m.offer, now.held.lookup(part) ?? "The plan has no room") } } }
+            if now.around.growth.last_gap(part) is .Some(gap) { work_step(gap) } else { rest_step("Your yes is saved.", []) }
+        }
+    }
+}
+
+/// What they are shown before an agent may pass on their answer to a part.
+pub fn shown_for(root: str, part: str, choice: Option<str>) -> core.yes.Leaving needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let parts: Map<str, str> = Map.new()
+    if part == "customers" {
+        parts.insert("keeps", "Where their last customers came from. They are asked once")
+        return .{ what: "The Notebook", parts }
+    }
+    let page = load(root)?
+    let what = name_of(part)
+    if page is .Some(p) && p.offer_for(part) is .Some(o) {
+        what = o.title.clone()
+        for (name, value) in [("would", o.ours.clone()), ("takes", o.takes(core.growth.load(root)?)), ("it works when", o.sign.clone()), ("it ends when", o.stop.clone())] { parts.insert(name.clone(), value.clone()) }
+    }
+    parts.insert("answer", choice.clone() ?? "none")
+    .{ what, parts }
+}
+
+/// `gap`: the one that this very answer moved. Pressed twice, only the first press did.
+pub struct Pressed { pub said: Answered, pub gap: Option<Offer> }
+
+pub fn answer_gap(root: str, home: str, part: str, input: std.json.Value, who: Speaker, dry: bool) -> Pressed needs { Changes } fails { core.Refusal, core.growth.NotNow } {
+    let before = settle(root, home, dry)?
+    let a = before.around.clone()
+    let r = read_reply(input, who, a.today)?
+    let area = if part_of(part) is .Some(p) { p.area.clone() } else { "" }
+    // Which pages of Studio have something in them is asked before the answer is saved.
+    let woke: Option<str> = if r.choice == .Yes && can_sleep(area) && !awake(root, home).contains(area) { .Some(area) } else { .None }
+    let gap: Option<Offer> = .None
+    let now = turn().run(root, dry, { =>
+        // Somebody may have pressed the same button a moment ago.
+        let fresh = Around { growth: core.growth.load(root)?, ..a.clone() }
+        let page = load(root)? ?? fail no_page()
+        let after = page.answered(part, r, who.read, fresh)?
+        if r.choice == .Yes { gap = page.offer_for(part) }
+        if !dry { after.save(root, fresh)? }
+        let m = after.move_all(a.growth, a.today)
+        Now { page: .Some(m.page.clone()), around: Around { growth: m.growth.clone(), ..a.clone() }, held: m.held.clone() }
+    })?
+    if !dry { now = settle(root, home, false)? }
+    let waiting: Vec<str> = if now.page is .Some(p) { [o.part.clone() for o in p.waiting(now.around.growth)] } else { [] }
+    if r.choice == .TakeBack && now.page is .Some(p) { gap = p.offer_for(part) }
+    .{ gap, said: .{ part: part.clone(), choice: CHOICES[r.choice.index()].clone(), waiting, woke, next: next_after(part, r, now), dry_run: dry } }
+}
+priv fn Choice.index(c: Choice) -> u64 { for i in 0..4 { if EACH_CHOICE[i] == c { return i } } ; 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Noted { pub part: str, pub next: core.next.Step, pub dry_run: bool }
+
+/// Where their last customers came from. The last answer stands, and they are never asked again.
+pub fn note_customers(root: str, home: str, input: std.json.Value, who: Speaker, dry: bool) -> Noted needs { Changes } fails { core.Refusal, core.growth.NotNow } {
+    let a = settle(root, home, dry)?.around
+    let f = core.fields.of(input)
+    let told = read_words(mut f, who, a.today)
+    if told.said is .None { f.wrong("said", "is missing: what they said") }
+    f.finish([])?
+    let rev = turn().run(root, dry, { =>
+        let page = load(root)? ?? fail no_page()
+        let after = Page { customers: .Some(told.clone()), ..page }
+        if !dry { after.save(root, a)? }
+        after.rev
+    })?
+    let said = told.said.clone() ?? ""
+    let say: Option<str> = if said == DO_NOT_KNOW { .Some("That is fine. I begin with what I can see, and we ask every new customer from now on.") } else { .None }
+    .{ part: "customers", dry_run: dry, next: judge_step("friends", rev, "They said: \"$said\". It is the best proof there is for where customers come from: {\"by\": \"${told.by}\", \"words\": \"...\"}", say) }
+}
+
+/// A gap that is there now. The part has to be judged again, because what was seen is no longer true.
+pub fn finish_part(root: str, home: str, part: str, input: std.json.Value, dry: bool) -> Noted needs { Changes } fails { core.Refusal } {
+    let before = settle(root, home, dry)?
+    let a = before.around.clone()
+    let what = core.growth.change(root, dry, { =>
+        let g = core.growth.load(root)?
+        let said = g.finish_gap(part, name_of(part), input, a.today)?
+        if !dry { g.save(root, a.today)? }
+        a.growth = g
+        said
+    })?
+    if !dry { refresh_page(root, a)? }
+    .{ part: part.clone(), dry_run: dry, next: judge_step(part, if before.page is .Some(p) { p.rev } else { 0.0 }, "It is there now: $what", .None) }
+}

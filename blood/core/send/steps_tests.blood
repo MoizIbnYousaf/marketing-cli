@@ -1,0 +1,109 @@
+/// Signing in anew when several ask at the same moment, at a made place whose keys work once.
+namespace core.steps
+
+/// `now`: the key that renews the sign-in next. Any other one ends it, as at X and Bluesky.
+@derive(Copy)
+struct Door { now: u64 = 0, asked: u64 = 0, ended: bool = false }
+shareable service Doorman {
+    fn see() -> Door
+    fn trade(key: str) -> Option<u64>
+}
+layer Doorman.Made(): Doorman {
+    let all: std.sync.Shared<std.sync.Mutex<Door>> = std.sync.Shared.new_mutex<Door>(Door {})
+    fn see() -> Door { all.with_mutex({ mut d => d }) }
+    fn trade(key: str) -> Option<u64> {
+        all.with_mutex({ mut d =>
+            d.asked += 1
+            if d.ended || key != "refresh-key-${d.now}" { d.ended = true; .None } else { d.now += 1; .Some(d.now) }
+        })
+    }
+}
+
+fn start(home: str) -> core.accounts.Account needs { ground.files.Turns } fails { core.Refusal } {
+    core.accounts.save(home, "x", .{ id: "x:1", name: "@harbor", facts: core.senders.facts([("round", "0")]), keys: core.signins.keys([("token", "a-token-0"), ("refresh", "refresh-key-0")]) })?
+}
+/// `round`: which keys the account has to have at least to be good.
+fn one(a: core.accounts.Account, round: u64, force: bool) -> core.accounts.Account needs { Sends, Doorman } fails { Stopped } {
+    renewed(a, force, { a => (ground.text.count(a.fact("round")) ?? 0) >= round }, { a =>
+        let .Some(n) = Doorman.trade(a.key("refresh")) else { fail Stopped { sent: core.platforms.signed_out("over") } }
+        let next = a.clone()
+        next.facts.insert("round", "$n")
+        next.keys.insert("token", std.Redacted.new<str>("a-token-$n"))
+        next.keys.insert("refresh", std.Redacted.new<str>("refresh-key-$n"))
+        next
+    })?
+}
+fn key_of(a: core.accounts.Account, round: u64) -> str needs { Sends, Doorman } { if (try one(a, round, false)).ok() is .Some(now) { now.key("token") } else { "none" } }
+
+test "eight that need a new key at the same moment ask for one, and all eight have it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("core-steps")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { core.Place.At(home, home), core.calls.Kept, core.calls.Desk.Made, Doorman.Made, std.sys.Env.Test } { provide { core.calls.Line.Made } {
+            let a = start(home)?
+            for round in 1..4 {
+                // Everybody comes with the first keys, as one that has waited for long does.
+                let got = eight(a, round)
+                assert got.all({ k => k == "a-token-$round" })
+                assert Doorman.see().asked == round && !Doorman.see().ended
+                assert core.accounts.all(home)?[0].key("refresh") == "refresh-key-$round"
+            }
+            // Whose key was just refused takes the newer one that is there. Only the newest one is worth asking about.
+            assert one(a, 3, true)?.key("token") == "a-token-3" && Doorman.see().asked == 3
+            assert one(core.accounts.all(home)?[0], 3, true)?.key("token") == "a-token-4" && Doorman.see().asked == 4
+        } }
+    }
+}
+fn eight(a: core.accounts.Account, round: u64) -> Vec<str> needs { Sends, Doorman, std.tasks.Tasks } {
+    scope {
+        let one = fork { two(a, round) }
+        let other = fork { two(a, round) }
+        let third = fork { two(a, round) }
+        let last = fork { two(a, round) }
+        let out = one.join_ok()
+        out.append_move(other.join_ok())
+        out.append_move(third.join_ok())
+        out.append_move(last.join_ok())
+        out
+    }
+}
+fn two(a: core.accounts.Account, round: u64) -> Vec<str> needs { Sends, Doorman } { [key_of(a, round), key_of(a, round)] }
+
+test "no key is used up while nobody can write the new one down" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-steps")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        provide { core.Place.At(home, home), core.calls.Kept, core.calls.Desk.Made, Doorman.Made, std.sys.Env.Test } { provide { core.calls.Line.Made } {
+            let a = start(home)?
+            std.sys.Fs.write("$home/.mktg/send/accounts.json", std.bytes.of_str("{ not json"))?
+            assert (try one(a, 1, false)).err() is .Some(stopped) && stopped.sent is .No { later: .Some(_), sign_in: false, .. }
+            assert Doorman.see().asked == 0
+        } }
+    }
+}
+
+test "a call that cannot publish is asked four times at most, and one that was understood once" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet } { provide { core.calls.Line.Made } {
+        let ask = core.calls.Ask { method: "GET", url: "https://api.example/" }
+        for (first, asks) in [(200u16, 1u64), (404, 1), (429, 1), (408, 4), (500, 4)] {
+            let before = core.calls.Desk.asked().len()
+            for _ in 0..asks { core.calls.Desk.says(core.senders.json(first, "{}")) }
+            assert try_again({ || ask.go() }) is .Reply { reply } && reply.status == first
+            assert core.calls.Desk.asked().len() - before == asks
+        }
+    } } }
+}
+
+test "a page is asked for with a proof that nobody can guess, and the answer to it stays here" {
+    provide { ground.hash.CommonCrypto } {
+        // RFC 7636, appendix B.
+        assert sha256_url("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        provide { core.calls.Kept } {
+            let (one, other) = (proof(), proof())
+            assert one.verifier.expose().len() == 64 && one.verifier.expose() != other.verifier.expose() && one.challenge == sha256_url(one.verifier.expose())
+            assert core.calls.Keys.hide("it says ${one.verifier.expose()}") == "it says [hidden]"
+        }
+    }
+}

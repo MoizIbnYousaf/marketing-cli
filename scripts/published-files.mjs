@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// Builds data/published-files.json: a short hash of every skill and agent
+// file marketing-cli ever published. `mktg cleanup` removes an old copy only
+// when every file in it is on this list.
+//
+//   node scripts/published-files.mjs                    add new npm versions and git tags
+//   node scripts/published-files.mjs --ref 0.11.0=HEAD  also add one git commit
+//   node scripts/published-files.mjs --rebuild          start again from nothing
+//
+// Versions already on the list are skipped, so a release adds one version.
+// Needs npm, git and tar. Writes only the JSON file and a temporary folder.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const OUT = join(ROOT, "data", "published-files.json");
+const PACKAGE = "marketing-cli";
+
+const hash = (path) => createHash("sha256").update(readFileSync(path)).digest("hex").slice(0, 16);
+
+const run = (cmd, args, options = {}) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 1 << 28, ...options });
+
+const filesUnder = (dir, prefix = "") =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const rel = prefix + entry.name;
+    if (entry.isDirectory()) return filesUnder(join(dir, entry.name), `${rel}/`);
+    return entry.isFile() ? [rel] : [];
+  });
+
+const add = (table, key, value) => {
+  const list = (table[key] ??= []);
+  if (!list.includes(value)) list.push(value);
+};
+
+const record = (list, packageDir) => {
+  const skillsManifest = JSON.parse(readFileSync(join(packageDir, "skills-manifest.json"), "utf8"));
+  for (const name of Object.keys(skillsManifest.skills ?? {})) {
+    const dir = join(packageDir, "skills", name);
+    if (!existsSync(join(dir, "SKILL.md"))) continue;
+    const files = (list.skills[name] ??= {});
+    for (const rel of filesUnder(dir)) add(files, rel, hash(join(dir, rel)));
+  }
+  const agentsManifestPath = join(packageDir, "agents-manifest.json");
+  if (!existsSync(agentsManifestPath)) return;
+  const agentsManifest = JSON.parse(readFileSync(agentsManifestPath, "utf8"));
+  for (const [name, entry] of Object.entries(agentsManifest.agents ?? {})) {
+    const file = join(packageDir, "agents", entry.file);
+    if (existsSync(file)) add(list.agents, `mktg-${name}.md`, hash(file));
+  }
+};
+
+const sorted = (table, value = (v) => v) =>
+  Object.fromEntries(Object.keys(table).sort().map((key) => [key, value(table[key])]));
+
+const compareVersions = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+
+const args = process.argv.slice(2);
+const refs = args.flatMap((arg, i) => (arg === "--ref" ? [args[i + 1] ?? ""] : []));
+if (refs.some((ref) => !/^\d+\.\d+\.\d+=\S+$/.test(ref))) {
+  console.error("--ref needs <version>=<git commit>, for example --ref 0.11.0=HEAD");
+  process.exit(2);
+}
+
+const empty = { versions: [], skills: {}, agents: {} };
+const list = !args.includes("--rebuild") && existsSync(OUT) ? { ...empty, ...JSON.parse(readFileSync(OUT, "utf8")) } : empty;
+const known = new Set(list.versions);
+const work = mkdtempSync(join(tmpdir(), "mktg-published-"));
+
+try {
+  const extract = (label, tarball, strip) => {
+    const dir = join(work, label);
+    mkdirSync(dir);
+    run("tar", ["-xf", tarball, "-C", dir, ...(strip ? [`--strip-components=${strip}`] : [])]);
+    return dir;
+  };
+
+  const npmVersions = JSON.parse(run("npm", ["view", PACKAGE, "versions", "--json"]));
+  for (const version of [npmVersions].flat()) {
+    if (known.has(version)) continue;
+    const packed = JSON.parse(run("npm", ["pack", `${PACKAGE}@${version}`, "--json", "--pack-destination", work], { cwd: work }));
+    record(list, extract(`npm-${version}`, join(work, packed[0].filename), 1));
+    list.versions.push(version);
+    console.log(`added ${version} from npm`);
+  }
+
+  // A tag can differ from the npm package of the same version, so read both.
+  const tags = run("git", ["-C", ROOT, "tag", "--list", "v*"]).split("\n").filter(Boolean).map((tag) => `${tag.slice(1)}=${tag}`);
+  for (const ref of [...tags.filter((tag) => !known.has(tag.split("=")[0])), ...refs]) {
+    const [version, commit] = ref.split("=");
+    const tarball = join(work, `git-${version}.tar`);
+    run("git", ["-C", ROOT, "archive", "--format=tar", "-o", tarball, commit]);
+    record(list, extract(`git-${version}`, tarball, 0));
+    if (!list.versions.includes(version)) list.versions.push(version);
+    console.log(`added ${version} from git ${commit}`);
+  }
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
+
+const result = {
+  note: "Generated by scripts/published-files.mjs. Do not edit by hand.",
+  versions: list.versions.sort(compareVersions),
+  skills: sorted(list.skills, (files) => sorted(files, (hashes) => [...hashes].sort())),
+  agents: sorted(list.agents, (hashes) => [...hashes].sort()),
+};
+
+// One line per skill keeps the file small and its diffs readable.
+const lines = (table) => Object.entries(table).map(([key, value]) => `    ${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(",\n");
+writeFileSync(
+  OUT,
+  `{\n  "note": ${JSON.stringify(result.note)},\n  "versions": ${JSON.stringify(result.versions)},\n  "skills": {\n${lines(result.skills)}\n  },\n  "agents": {\n${lines(result.agents)}\n  }\n}\n`,
+);
+console.log(`${result.versions.length} versions, ${Object.keys(result.skills).length} skills, ${Object.keys(result.agents).length} agents`);

@@ -1,0 +1,207 @@
+/// One ad, page or post on a canvas, the same one large, and where its picture comes from.
+namespace studio
+
+/// The person's own picture has this name on a canvas.
+const YOU: str = "you"
+/// So many pixels are enough for a piece in its column, and for the one that lies over the page.
+const PIECE_WIDE: u32 = 600
+const PIECE_HIGH: u32 = 1_000
+const LARGE_WIDE: u32 = 1_100
+const LARGE_HIGH: u32 = 1_400
+const LARGE: str = "large "
+
+fn Studio.pieces(s: Studio, name: str) -> Vec<core.teardown.Shown> {
+    let out: Vec<core.teardown.Shown> = []
+    if s.canvas_of(name) is .Some(now) { for c in now.columns { for p in c.shown { out.push(p.clone()) } } }
+    out
+}
+
+pub struct OpenPiece { name: str, at: u64, of: u64, piece: core.teardown.Shown }
+/// The piece that lies over the page.
+pub fn Studio.open_piece(s: Studio) -> Option<OpenPiece> {
+    let .Canvas { name } = s.here() else { return .None }
+    let .Some(at) = s.moves.piece else { return .None }
+    let all = s.pieces(name)
+    if at < all.len() { .Some(OpenPiece { name, at, of: all.len(), piece: all[at].clone() }) } else { .None }
+}
+/// After the last one comes the first.
+pub fn Studio.step_piece(mut s: Studio, by: i64) { if s.open_piece() is .Some(one) { let n = one.of.to_i64(); s.moves.piece = .Some(((one.at.to_i64() + by + n) % n).to_u64()) } }
+
+/// The file of a picture. `.None`: it is not here yet, "": there is none.
+priv fn Studio.piece_file(s: Studio, name: str, id: str) -> Option<str> { s.moves.got.lookup(Ask.Piece { name: name.clone(), id: id.clone() }.path()) }
+priv fn Studio.held(s: Studio, name: str, id: str, before: str) -> Option<Picture> { if s.piece_file(name, id) is .Some(file) { s.pictures.lookup("$before$file") } else { .None } }
+pub fn Studio.picture_of(s: Studio, name: str, id: str) -> Option<Picture> { s.held(name, id, "") }
+/// Pages take their pictures down. Then the words stand there.
+pub fn Studio.has_words_only(s: Studio, name: str, p: core.teardown.Shown) -> bool {
+    p.picture is .None || s.piece_file(name, p.id) == .Some("") || (if s.picture_of(name, p.id) is .Some(is) { is.is == .Lost } else { false })
+}
+
+/// The pictures of a canvas by their ids, or only those in sight and nearly in sight. The one that is open is.
+priv fn Studio.shown_ids(s: Studio, name: str, is_near: bool) -> Vec<str> {
+    let all = s.pieces(name)
+    let out = [all[i].id.clone() for i in 0..all.len() if all[i].picture is .Some(_) && (!is_near || s.near.contains(i) || s.moves.piece == .Some(i))]
+    if s.canvas_of(name) is .Some(now) && now.you is .Some(you) && you.picture is .Some(_) { out.push(YOU.clone()) }
+    out
+}
+
+/// What the page asks for: itself, and the pictures in sight.
+pub fn Studio.canvas_wants(s: Studio, name: str) -> Vec<Ask> {
+    let out: Vec<Ask> = [.Canvas { name: name.clone() }]
+    for id in s.shown_ids(name, true) { if s.piece_file(name, id) is .None { out.push(.Piece { name: name.clone(), id: id.clone() }) } }
+    out
+}
+
+pub fn Studio.canvas_pictures(s: Studio, is_near: bool) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    let .Canvas { name } = s.here() else { return out }
+    for id in s.shown_ids(name, is_near) { if s.piece_file(name, id) is .Some(file) && !file.is_empty() { out.push(Wanted { name: file.clone(), file: file.clone(), wide: PIECE_WIDE, high: PIECE_HIGH, is_whole: true }) } }
+    if s.open_piece() is .Some(one) && s.piece_file(name, one.piece.id) is .Some(file) && !file.is_empty() { out.push(Wanted { name: "$LARGE$file", file: file.clone(), wide: LARGE_WIDE, high: LARGE_HIGH, is_whole: true }) }
+    out
+}
+
+/// Where the columns stand, and where a piece does in them.
+priv fn canvas_id(name: str) -> ui.Id { under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "canvas", name.clone(), "in"]) }
+/// The part that moves under the hand with this piece in it, by its name and its node, and the piece.
+pub fn Studio.piece_ids(s: Studio, name: str) -> Vec<(str, ui.Id, ui.Id)> {
+    let is_narrow = s.wide <= NARROW_WALL
+    let out: Vec<(str, ui.Id, ui.Id)> = []
+    let .Some(now) = s.canvas_of(name) else { return out }
+    let n: u64 = 0
+    for c in 0..now.columns.len() {
+        let key = if is_narrow { "pieces-$c" } else { "wall" }
+        let moves = if is_narrow { under(canvas_id(name), ["wall", "column-$c", key.clone()]) } else { canvas_id(name).child(key) }
+        for _ in now.columns[c].shown {
+            out.push((key.clone(), moves, if is_narrow { under(moves, ["in", "piece-$n"]) } else { under(moves, ["in", "column-$c", "pieces", "piece-$n"]) }))
+            n += 1
+        }
+    }
+    out
+}
+
+/// Which pieces are in sight, or no farther from it than the window is high. One that Tab came to moves into sight.
+pub fn Studio.look_at_canvas(mut s: Studio, scene: ui.Scene<Msg>) {
+    let .Canvas { name } = s.here() else { return }
+    let vp = scene.vp()
+    let on = wall_in(0.0, vp.w)
+    let near = Set.new<u64>()
+    let all = s.piece_ids(name)
+    let focus = scene.focused()
+    for i in 0..all.len() {
+        let (key, moves, id) = all[i].clone()
+        let .Some(at) = scene.rect_of(id) else { continue }
+        if at.y < 2.0 * vp.h && at.y + at.h > -vp.h && at.x < vp.w && at.x + at.w > 0.0 { let _ = near.insert(i) }
+        if id != focus || s.had_focus == .Some(focus) { continue }
+        let .Some(room) = scene.rect_of(moves) else { continue }
+        let by = if at.x < room.x + on.side { at.x - room.x - on.side } else { std.f32.max(at.x + at.w - (room.x + room.w - on.side), 0.0) }
+        if by != 0.0 { let _ = s.moves.slid.insert(key.clone(), std.f32.max((s.moves.slid.lookup(key) ?? 0.0) + by, 0.0)); s.news += 1 }
+    }
+    if !near.is_subset(s.near) || !s.near.is_subset(near) { s.near = move near; s.news += 1 }
+}
+
+priv fn dotted_words(parts: Vec<str>) -> str { std.text.join([p.clone() for p in parts if !p.is_empty()], " · ") }
+
+pub fn a_piece(s: Studio, mut v: ui.View<Msg>, name: str, p: core.teardown.Shown, number: u64, wide: f32) {
+    let look = s.look
+    let is_words = s.has_words_only(name, p)
+    let brand = p.brand.clone() ?? ""
+    v.col("piece-$number", ui.Box { w: .Fixed(wide), h: .Hug, gap: 3.0 }) { mut v =>
+        v.on_click(.Piece { at: .Some(number) })
+        v.describe(0u8, dotted_words([brand.clone(), p.label.clone(), p.title.clone()]))
+        v.stack("shot", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let shape = v.style(ui.Style { bg: .Some(look.paper), radius: 8.0, clip_children: true })
+            if is_words {
+                in_column(mut v, "words", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 18.0, right: 16.0, bottom: 22.0 } }) { mut v => clamped(mut v, "is", p.title, 7, Letters { face: LEAD, pt: 17.0, line: 23.0 }, wide - 32.0, look.ink) }
+            } else {
+                // Its room is there before it is.
+                let (high, size, id) = if s.picture_of(name, p.id) is .Some(is) && is.w > 0.0 { let (high, size) = cropped(is, wide); (high, size, is.id) } else { (LEAST_SHOT, ui.Size { w: wide, h: LEAST_SHOT }, ui.ImageId.none()) }
+                in_column(mut v, "picture", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(high), align: .Center }) { mut v => v.image("is", size, id) }
+            }
+            v.rect("edge", ui.Box { style: v.style(ui.Style { border: .Some(look.line), hover_border: .Some(look.line_strong), border_w: 1.0, radius: 8.0, inherit_hover: true }), w: .Fill, h: .Fill })
+            v.decorative()
+        }
+        v.spacer("under-shot", .Fill, .Fixed(4.0))
+        let why = p.why ?? (if is_words { "" } else { p.title.clone() })
+        if !why.is_empty() { clamped(mut v, "why", why, 5, Letters { face: TEXT, pt: 14.0, line: LINE }, wide, look.ink) }
+        flow(mut v, "from", [Bit { text: dotted_words([brand, p.label.clone(), p.facts.get_cloned(0) ?? ""]), ink: look.ink_3 }], wide, 13.0, SMALL_LINE)
+    }
+}
+
+const LEAST_SHOT: f32 = 96.0
+const MOST_SHOT: f32 = 300.0
+/// How high a picture stands in a column of this width, and how large it is drawn there: a long page shows its top, and a
+/// low picture its middle.
+pub fn cropped(p: Picture, wide: f32) -> (f32, ui.Size) {
+    let high = wide * p.h / p.w
+    if high < LEAST_SHOT { (LEAST_SHOT, ui.Size { w: LEAST_SHOT * p.w / p.h, h: LEAST_SHOT }) } else { (std.f32.min(high, MOST_SHOT), ui.Size { w: wide, h: high }) }
+}
+
+/// The piece, large, over the whole window. The arrow keys go on to the next one.
+pub fn piece_over(s: Studio, mut v: ui.View<Msg>, one: OpenPiece) {
+    let look = s.look
+    let p = one.piece
+    let vp = v.vp()
+    let is_narrow = vp.w <= NARROW_WALL
+    let wide = if is_narrow { vp.w } else { std.f32.min(920.0, vp.w - 40.0) }
+    let most = if is_narrow { vp.h * 0.92 } else { vp.h - 40.0 }
+    let has_picture = !s.has_words_only(one.name, p)
+    let pad: f32 = if is_narrow { 20.0 } else { 28.0 }
+    let right = if is_narrow || !has_picture { wide } else { std.f32.max(wide / 2.1, 280.0) }
+    let left = if is_narrow { wide } else { wide - right }
+    let room = right - 2.0 * pad
+    let shot: Option<(Picture, ui.Size)> = if !has_picture { .None } else if s.held(one.name, p.id, LARGE) is .Some(is) && is.w > 0.0 {
+        let edge: f32 = if is_narrow { 16.0 } else { 24.0 }
+        let by = std.f32.min(std.f32.min((left - 2.0 * edge) / is.w, (if is_narrow { vp.h * 0.46 } else { std.f32.min(vp.h * 0.68, 640.0) }) / is.h), 1.0)
+        .Some((is, ui.Size { w: is.w * by, h: is.h * by }))
+    } else { .None }
+    let from = dotted_words([p.brand.clone() ?? "", p.label.clone(), std.text.join(p.facts, " · ")])
+    let high = 2.0 * pad + high_of(mut v, from, SMALL_BODY, room) + 12.0 + high_of(mut v, p.title, Letters { face: TITLE, pt: 20.0, line: 26.0 }, room)
+        + (if p.words is .Some(said) { 12.0 + high_of(mut v, said, BODY, room) } else { 0.0 }) + (if p.why is .Some(why) { 25.0 + high_of(mut v, why, BODY, room) } else { 0.0 }) + 12.0 + 12.0 + 32.0
+    let shot_high: f32 = if !has_picture { 0.0 } else if is_narrow { 32.0 + (if shot is .Some((_, size)) { size.h } else { 0.0 }) } else { std.f32.max(240.0, 48.0 + (if shot is .Some((_, size)) { size.h } else { 0.0 })) }
+    let tall = if is_narrow { std.f32.min(shot_high + high, most) } else { std.f32.min(std.f32.max(shot_high, high), most) }
+    let shade = if look.light == .Day { hex(0x0C0E12).with_alpha(0.46) } else { hex(0x000000).with_alpha(0.7) }
+    v.stack("piece", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Piece { at: .None })
+        v.key(.Right, ui.Mods {}, .StepPiece { by: 1 })
+        v.key(.Left, ui.Mods {}, .StepPiece { by: -1 })
+        v.rect(GROUND, ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
+        v.on_click(.Piece { at: .None })
+        v.decorative()
+        v.col("at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if is_narrow { .End } else { .Center } }) { mut v =>
+            let shape = v.style(ui.Style { bg: .Some(look.paper), radius: 20.0, clip_children: true, blocks_input: true, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.16 })
+            let ground = v.style(ui.Style { bg: .Some(look.desk) })
+            v.scroll("panel", ui.Box { style: shape, w: .Fixed(wide), h: .Fixed(tall) }) { mut v =>
+                v.describe(0u8, p.title)
+                let picture = ui.Box { style: ground, w: .Fixed(left), h: .Fixed(if is_narrow { shot_high } else { std.f32.max(shot_high, std.f32.max(high, tall)) }), align: .Center, justify: .Center }
+                let says = ui.Box { w: .Fixed(right), h: .Fixed(if is_narrow { high } else { std.f32.max(high, tall) }), gap: 12.0, pad: ui.Insets.all(pad) }
+                if is_narrow {
+                    if has_picture { in_column(mut v, "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
+                    in_column(mut v, "says", says) { mut v => piece_says(s, mut v, p, from, room) }
+                } else {
+                    in_row(mut v, "both", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        if has_picture { in_column(mut v, "picture", picture) { mut v => if shot is .Some((is, size)) { round_picture(mut v, look, "", is, size, 8.0) } } }
+                        in_column(mut v, "says", says) { mut v => piece_says(s, mut v, p, from, room) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn piece_says(s: Studio, mut v: ui.View<Msg>, p: core.teardown.Shown, from: str, room: f32) {
+    let look = s.look
+    flow(mut v, "from", [Bit { text: from.clone(), ink: look.ink_3 }], room, 13.0, SMALL_LINE)
+    flow(mut v, "name", [Bit { text: p.title.clone(), ink: look.ink, face: TITLE }], room, 20.0, 26.0)
+    if p.words is .Some(said) { flow(mut v, "words", [Bit { text: said.clone(), ink: look.ink_2 }], room, 14.0, LINE) }
+    if p.why is .Some(why) {
+        line(mut v, "over-why", look)
+        flow(mut v, "why", [Bit { text: why.clone(), ink: look.ink }], room, 14.0, LINE)
+    }
+    v.space()
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, look, Act { key: "source", name: "Open the source", msg: .Browse { url: p.url.clone() } })
+        v.space()
+        tool(mut v, look, "Previous piece", studio.signs.UP, 18.0, .Some(.StepPiece { by: -1 }))
+        tool(mut v, look, "Next piece", studio.signs.DOWN, 18.0, .Some(.StepPiece { by: 1 }))
+        button(mut v, look, Act { key: "close", name: "Close", msg: .Piece { at: .None } })
+    }
+}

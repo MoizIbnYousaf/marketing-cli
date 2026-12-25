@@ -1,6 +1,6 @@
 ---
 name: creative
-description: "Generate creative briefs, ad copy variants, AI image prompts, video scripts, and storyboards across 5 modes (product photos, video, social graphics, talking heads, ad creative). Answers: what creative concepts test distinct hypotheses? For rendering images, see image-gen or higgsfield-generate. For live ad spend, see ads."
+description: "Turn a goal into ideas somebody can make: creative briefs, ad concepts and ad copy variants, instructions for AI images, video scripts and storyboards, for product photos, video, social graphics, talking heads and ads. Answers: which ideas are really different, and what exactly should be made? For making the picture, see image-gen or higgsfield-generate. For running ads and their budget, see ads."
 category: creative
 tier: nice-to-have
 reads:
@@ -13,23 +13,6 @@ writes:
   - marketing/ads/{campaign}/
 depends-on:
   - brand-voice
-triggers:
-  - creative brief
-  - ad creative
-  - image prompt
-  - video script
-  - storyboard
-  - visual assets
-  - banner
-  - thumbnail
-  - ad copy
-  - social graphics
-  - brand visuals
-  - video ad
-  - product photography
-  - marketing visuals
-  - product video
-  - talking head
 allowed-tools: []
 ---
 
@@ -64,9 +47,9 @@ For visual ad campaigns, drive the deterministic CLI pipeline instead of jumping
    ```bash
    mktg ad concept add <campaign> --id c1 --title "..." --angle-type proof --premise "..." --visual-idea "..." --headline "..." --body "..." --cta "..." --caption "..."
    ```
-3. **Render sequentially:** Keep exact logos, wordmarks, UI captures, and fonts intact (use `html` composite mode or reference-image attachments; never redraw real brand logos or fake UI screenshots with AI):
+3. **Write the job files, then make the pictures:** `mktg ad render` writes `render-job.json` for each concept and draws nothing. Make each picture from it, and put its path as `outputPath` of the concept in `ad-pack.json`. Keep exact logos, wordmarks, UI captures, and fonts intact (use `html` composite mode or reference-image attachments; never redraw real brand logos or fake UI screenshots with AI):
    ```bash
-   mktg ad render <campaign> --backend html|gemini|higgsfield --sequential
+   mktg ad render <campaign> --backend html|gemini|higgsfield
    ```
 4. **Native-size QA and handoff pack:** Verify exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified locked assets, and unresolved disclosure reminders (`legalApproval: "not-claimed"`):
    ```bash
@@ -99,12 +82,25 @@ For visual ad campaigns, drive the deterministic CLI pipeline instead of jumping
 | X / Twitter | n/a | 280 chars total | n/a |
 
 ### Creative Kit Skeleton (`brand/creative-kit.md`)
-Include: Color Palette (`Primary`, `Secondary`, `Neutral`, `Accent` with hex + usage), Typography (headlines, body, mono), Logo variants/minimum sizes/clear space, Photography Style (style, mood, lighting, subjects), Illustration/Graphics Style, and Brand Don'ts.
+**Trigger:** "write down our new look"
+Keep the headings `mktg init` wrote and one line for each fact, `- **Primary:** #0B5D4E (buttons and links)`, because `mktg brand kit` and the other skills read them by name:
+
+- **Brand Colors:** Primary, Secondary, Accent, Background, Text, each with hex and what it is for.
+- **Typography:** Headings, Body, Code, with the font file or where it comes from.
+- **Visual Style:** Mood, Photography, Icons, and the logo: path, smallest size, clear space.
+- **Visual Brand Style:** Primary Aesthetic, Lighting, Backgrounds, Composition, Mood, Avoid, and two or three Reference Prompts that gave a good picture. `image-gen` writes this into every picture, so without it each one looks like another company.
+
+Take the values from the website, the logo file and what already went out, and mark what you guessed. Then `mktg brand kit --json` shows whether everything is read. `brand-kit-playground` shows it to the person as a page before it counts.
 
 ### Image Prompts & Video Scripts
+
+**Trigger:** "write a video script", "write short video scripts", "ideas for videos", "ideas for tiktoks"
 - **Image prompt fields:** Subject, composition (rule of thirds, close-up), lighting (soft natural, golden hour, studio key), color treatment, mood, exact text overlay spec (if any), negative exclusions, aspect ratio. Never use vague fillers like "beautiful" or "professional".
 - **Video script table:** `| Time | Visual | Audio/VO | Text Overlay |` (Hook in first 1 to 2s on TikTok/Reels/ads, 3s on LinkedIn, 5 to 10s on long YouTube).
-- **Gemini model rule:** When calling Gemini image generation directly, use the current Nano Banana model (`image-gen` skill) and attach locked brand assets rather than describing logos from memory.
+
+## Save and hand over
+
+A brief without a picture goes to `marketing/creative/{campaign}/brief.md`: the goal, the one sentence of direction, each concept with what it tests, the real assets to use with their paths, sizes, and what must not be claimed. Whoever makes it has to be able to work from this file alone. Then `mktg run creative --complete --writes <paths> --result success --json`, and hand back to `/cmo`.
 
 ## Anti-Patterns and Edge Cases
 
@@ -121,5 +117,6 @@ Include: Color Palette (`Primary`, `Secondary`, `Neutral`, `Accent` with hex + u
 - **image-gen** / **higgsfield-generate**: direct image/video generation backends.
 - **ads**: paid campaign structure, budgets, audits, and RSA specs.
 - **remotion-video**: programmatic React/Remotion video from a brief.
-- **video-content**: stitching static PNG slides into video.
-- **Review sheet:** `assets/creative-review-template.html` (inert-JSON self-contained HTML review template).
+- **video-content**: joining slides or footage, and cutting clips out of a recording.
+- **text-to-speech**: the voice that reads the script.
+- **Review sheet:** `assets/creative-review-template.html`. Copy it beside the pictures, fill in its data block, and `mktg show <file> --as <you>`: the person sees all concepts in Studio as they will look in the feed. When faults come back, they have not seen it: put those right first.

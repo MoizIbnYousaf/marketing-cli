@@ -1,0 +1,152 @@
+/// `marketing/GROWTH.md`, the page the owner reads. It is written again at every save, so nobody edits it.
+namespace core.growth
+
+const BAR: u64 = 20
+
+/// How much of the bar is full, from 0 to 1. A number that should grow counts from zero, so that "14 of 30" looks like
+/// 14 of 30. One that should fall counts from where it started.
+pub fn Goal.progress(g: Goal, now: f64) -> f64 {
+    let share = if g.target > g.start && g.target > 0.0 { now / g.target } else { (now - g.start) / (g.target - g.start) }
+    std.num.min(1.0, std.num.max(0.0, share))
+}
+pub fn bar(share: f64) -> str {
+    let full = std.f64.round(share * BAR.to_f64())
+    let out = ""
+    for i in 0..BAR { out.push(if i.to_f64() < full { "\u{2588}" } else { "\u{2591}" }) }
+    out
+}
+
+priv fn cell(text: str) -> str { text.replace("|", "/").replace("\r", " ").replace("\n", " ") }
+priv fn cell_of(n: Option<f64>) -> str { if n is .Some(x) { core.say.commas(x) } else { "not known" } }
+pub fn big_first(text: str) -> str needs { ground.text.Icu } {
+    let first = ground.text.first_units(text, 1)
+    "${ground.text.upper(first)}${text[first.len()..text.len()]}"
+}
+/// A sentence, with a big letter in front.
+pub fn capital(text: str) -> str needs { ground.text.Icu } { if text == "" { "" } else { core.say.sentence(big_first(text)) } }
+
+/// "by March 31", "by spring", "by the end of the year".
+const NAMES_A_DAY: str = r"\bby\s+(?:\S*\s?\d|(?:the\s+)?(?:end|middle|next|spring|summer|autumn|fall|winter|christmas|easter|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))"
+/// "12 loaves sold every Saturday by January 23". Their own words may name the day already, and it is said once.
+pub fn Goal.aim(g: Goal, today: str) -> str {
+    let words = core.say.going_on(g.outcome)
+    if ground.rx.of(NAMES_A_DAY, "i").test(words) { words } else { "$words by ${core.days.plain(g.by, today)}" }
+}
+/// What a goal counts, in front of its number: "Loaves sold on a Saturday: 7". Those are somebody's own words, so no
+/// sentence is built around them.
+pub fn Goal.counted(g: Goal, number: str) -> str needs { ground.text.Icu } { "${core.say.going_on(capital(g.metric))}: $number" }
+
+priv fn MoveState.words(s: MoveState) -> str {
+    match s {
+        .Chosen => "proposed, waiting for your yes", .Agreed => "message agreed, being made", .Made => "made, waiting for your yes", .Approved => "approved, not out yet"
+        .Live => "it is out, waiting for the result", .Measured => "finished", .Dropped => "dropped"
+    }
+}
+priv fn planned_words(state: str) -> str {
+    match state {
+        "yes" => "agreed, not started", "feedback" => "being changed the way you asked", "skip" => "left out", "running" => "being made or out now", "done" => "finished"
+        "dropped" => "stopped", _ => "waits for your answer"
+    }
+}
+/// What the reader of the page has to answer at this step.
+priv fn reply(step: str) -> str {
+    match step {
+        "plan" => "Open plan.html beside this file, then answer each move in Studio or tell your assistant."
+        "agree" => "What it says is under \"Now\". Tell your assistant yes, or what to change."
+        "approve" => "Open the files under \"Now\", then tell your assistant yes, or what to change."
+        "publish" => "Tell your assistant when it is out, and what you hear."
+        "wait" => "If you hear anything before then, tell your assistant.", _ => ""
+    }
+}
+
+/// The page lies in `marketing/`, so a link to a file there leaves that part out.
+priv fn link(file: str) -> str {
+    let target = if file.starts_with("marketing/") { file[10..file.len()].clone() } else { "../$file" }
+    let parts = file.split("/")
+    let to = ""
+    for part in target.split("/") { if to != "" { to.push("/") }; std.url.encode_component(mut to, part) }
+    "[${parts[parts.len() - 1]}]($to)"
+}
+
+priv fn Move.lines(m: Move, currency: str, today: str) -> Vec<str> needs { ground.text.Icu } {
+    let since = if m.live is .Some(o) { " Since ${core.days.plain(o.on, today)}: ${capital(o.place)} Seen there: ${capital(o.seen)}" } else { "" }
+    let e = m.expect
+    let out: Vec<str> = ["### ${m.name}", "", "**${capital(m.state.words())}**$since", ""]
+    if m.so_far is .Some(n) { out.push("- **So far:** ${capital(n.note)} (${core.days.plain(n.on, today)})") }
+    let more: Vec<str> = [
+        "- **Why this one:** ${capital(m.why)}", "- **For:** ${m.message.audience}", "- **It says:** ${m.message.say}", "- **Proof:** ${m.message.proof}", "- **What we count:** ${e.what}"
+        "- **It worked if:** that goes from ${core.say.of_total(e.from, e.out_of)} to ${core.say.commas(e.to)} by ${core.days.plain(e.by, today)}", "- **We stop if:** ${m.stop_if}"
+        "- **It takes:** ${said_number(m.minutes)} minutes of your time${if m.cost > 0.0 { " and $currency${said_number(m.cost)}" } else { "" }}"
+    ]
+    out.append_move(more)
+    if m.files.len() > 0 { let links: Vec<str> = [link(f) for f in m.files]; out.push("- **Files:** ${std.text.join(links, ", ")}") }
+    if m.review is .Some(r) { out.push("- **Read by:** ${r.by}. ${capital(r.found)}") }
+    if m.approved is .Some(a) { out.push("- **Your yes:** ${a.by}, ${core.days.plain(a.on, today)}") }
+    out.push("")
+    out
+}
+
+priv fn Business.told(b: Business) -> Vec<str> {
+    let time = if b.hours_per_week is .Some(h) { "${said_number(h)} hours a week" } else { "not said yet" }
+    let money = match b.monthly_budget { .None => "not said yet", .Some(n) => if n > 0.0 { "${b.currency}${core.say.commas(n)} a month" } else { "none" } }
+    let out: Vec<str> = ["## What you told us", "", "- **Time:** $time", "- **Money:** $money", "- **Customers today:** ${b.customers}", "- **Limits:** ${b.limits ?? "none named yet"}"]
+    if b.never_say.len() > 0 { out.push("- **Words we never use:** ${std.text.join(b.never_say, ", ")}") }
+    out.push("")
+    out
+}
+
+priv fn Move.row(m: Move) -> str needs { ground.text.Icu } {
+    let e = m.expect
+    let .Some(r) = m.result else { return "| ${cell(m.name)} | | | Dropped. | ${cell(m.dropped_because ?? "not known")} |" }
+    let got = if r.got is .Some(n) { core.say.of_total(n, r.count) } else { "not known" }
+    let early = if r.ended_early is .Some(why) && why != "" { " Ended early: ${cell(capital(why))}" } else { "" }
+    "| ${cell(m.name)} | ${core.say.of_total(e.from, e.out_of)} | $got, aimed for ${core.say.commas(e.to)} | ${capital(r.verdict)} ${capital(r.strength)}$early | ${cell(r.learned)} |"
+}
+
+pub fn Growth.page(g: Growth, today: str) -> str needs { ground.text.Icu } {
+    let next = g.next(today)
+    let out: Vec<str> = []
+    if g.goal is .Some(goal) && g.pace(today) is .Some(pace) {
+        let counted = if g.is_fresh(pace, today) { "" } else { ", counted ${core.days.plain(pace.counted_on, today)}" }
+        out.append_move(["# ${goal.outcome}", "", "`${bar(goal.progress(pace.now))}` ${goal.counted(core.say.of_total(pace.now, .Some(goal.target)))}$counted", "", "## Next", "", next.say.clone(), ""])
+        if reply(next.step) != "" { out.push(reply(next.step)); out.push("") }
+        let sums = g.sums(today)
+        if sums.len() > 0 { out.append_move(["## Where things stand", ""]); for s in sums { out.push("- $s") }; out.push("") }
+        if g.focus is .Some(f) { out.append_move(["## What is holding growth back", "", "**${label(f.stage)}.** ${f.why}", ""]) }
+    } else { out.append_move(["# Growth", "", next.say.clone(), ""]) }
+    for c in g.goal_changes { out.push("The goal changed on ${core.days.plain(c.on, today)}, with ${c.by}'s yes. It was: ${core.say.sentence(c.was)}"); out.push("") }
+    if g.plan_view() is .Some(plan) {
+        out.append_move(["## The plan", ""])
+        if plan.say is .Some(say) { out.push("**${core.say.sentence(say)}** For ${core.say.sentence(plan.for_whom ?? "")}"); out.push("") }
+        for i in 0..plan.moves.len() { let m = plan.moves[i]; out.push("${i + 1}. ${m.title}: ${planned_words(m.state)}") }
+        out.append_move(["", "[The whole plan, with who each move worked for](plan.html)", ""])
+    }
+    let current: Vec<Move> = if g.open() is .Some(i) { [g.moves[i].clone()] } else { [] }
+    current.append_move(g.live())
+    if current.len() > 0 { out.append_move(["## Now", ""]); for m in current { out.append_move(m.lines(if g.business is .Some(b) { b.currency.clone() } else { "" }, today)) } }
+    let done: Vec<str> = [m.row() for m in g.moves if m.state is .Measured | .Dropped]
+    if done.len() > 0 {
+        out.append_move(["## Tried so far", "", "| Move | Before | After | Result | What we learned |", "| --- | ---: | ---: | --- | --- |"])
+        for i in 0..done.len() { out.push(done[done.len() - 1 - i].clone()) }
+        out.push("")
+    }
+    if g.business is .Some(b) { out.append_move(b.told()) }
+    if g.readings.len() > 0 { out.append_move(g.numbers(today)) }
+    let saved = if g.saved_on is .Some(on) { "Last step saved ${core.days.plain(on, today)}. " } else { "" }
+    out.append_move(["---", "", "${saved}To change anything here, ask your assistant. Edits to this file are overwritten.", ""])
+    std.text.join(out, "\n")
+}
+
+/// The last twelve readings, the newest first.
+priv fn Growth.numbers(g: Growth, today: str) -> Vec<str> needs { ground.text.Icu } {
+    let heads: Vec<str> = [if g.goal is .Some(goal) { goal.metric.clone() } else { "Goal" }, g.count_word(.Reach), g.count_word(.Act), g.count_word(.Buy)]
+    let named: Vec<str> = [big_first(cell(h)) for h in heads]
+    let out: Vec<str> = ["## Numbers", "", "| Date | ${std.text.join(named, " | ")} | Left | Over | Source |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
+    let most: u64 = 12
+    for i in 0..std.num.min(most, g.readings.len()) {
+        let r = g.readings[g.readings.len() - 1 - i]
+        out.push("| ${core.days.plain(r.on, today)} | ${cell_of(r.now)} | ${cell_of(r.reach)} | ${cell_of(r.act)} | ${cell_of(r.buy)} | ${cell_of(r.left)} | ${said_number(r.days)} days | ${cell(r.source)} |")
+    }
+    out.push("")
+    out
+}

@@ -1,0 +1,217 @@
+/// The files a project keeps about its marketing, listed with where each of them stands: `.mktg/index.json`. It can be
+/// made again from the project at any time, so nothing is lost with it.
+namespace core.index
+
+pub const FILE: str = ".mktg/index.json"
+pub const TYPES: [str; 10] = ["brand", "ref", "email", "research", "skill", "campaign", "marketing", "teardown", "seo", "aeo"]
+/// What each folder of the project outside `brand/` holds.
+const FOLDERS: [(str, str); 4] = [("marketing", "marketing"), ("teardowns", "teardown"), (".seo", "seo"), (".aeo", "aeo")]
+
+@derive(std.Copy, std.Json)
+struct Counted { documented: u64, observed: u64, inferred: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Item {
+    pub id: str
+    @std.Json(rename: "type") pub kind: str
+    pub category: str
+    pub title: str
+    pub path: str
+    pub summary: str
+    pub sha256: str
+    /// `fresh`, `stale`, `template`, `retired` or `unknown`.
+    pub freshness: str = "fresh"
+    /// How much of a brand file is there, from `L0` for nothing to `L4`.
+    @std.Json(omit_empty) pub level: Option<str> = .None
+    pub tags: Vec<str>
+    @std.Json(omit_empty) pub epistemic_counts: Option<Counted> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Summary { pub total: u64 = 0, pub stale_brand_files: u64 = 0, pub drifted_refs: u64 = 0, pub broken_local_targets: u64 = 0, pub by_type: std.json.Value }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Index { pub schema_version: u64 = 1, pub built_at: str, pub root_hash: str = "", pub items: Vec<Item> = [], pub summary: Summary }
+
+/// `unreadable`: what each file that could not be read said. Every other file is listed all the same.
+pub struct Built { pub index: Index, pub unreadable: Vec<str> = [] }
+
+pub bundle Reads = { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs }
+
+priv fn sum(text: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(text)) }
+
+pub fn build(root: str, skills: core.skills.Registry) -> Built needs { Reads } {
+    let b = Built { index: .{ built_at: core.now(), summary: .{ by_type: ground.js.ours("{}") } } }
+    b.brand(root)
+    b.refs(root)
+    b.emails(root)
+    b.research(root)
+    b.campaigns(root)
+    b.skills(skills)
+    b.folders(root)
+    for kind in TYPES { b.index.summary.by_type = core.shape.with(b.index.summary.by_type, kind, ground.js.of(b.index.items.count({ i => i.kind == kind }))) }
+    b.index.summary.total = b.index.items.len()
+    b.index.root_hash = sum(std.text.join(["${i.id}:${i.sha256}:${i.freshness}" for i in b.index.items], "\n"))
+    b
+}
+
+priv fn Built.brand(mut b: Built, root: str) needs { Reads } {
+    let tag = ground.rx.of(r"\[(Documented|Observed|Inferred)\]", "gi")
+    for f in core.brand.files() {
+        let s = core.brand.state(root, f) catch { r => { b.unreadable.push(core.project.reason(r)); continue } }
+        if !s.exists { continue }
+        let n = Counted { documented: 0, observed: 0, inferred: 0 }
+        for t in tag.all(s.text) { match ground.text.lower(t.text(s.text, 1)) { "documented" => n.documented += 1, "observed" => n.observed += 1, _ => n.inferred += 1 } }
+        let long = ground.text.units(ground.text.trim(s.text))
+        let level = if s.blank || long == 0 { "L0" } else if long > 1500 && n.documented + n.observed + n.inferred > 0 { "L4" } else if long > 800 { "L3" } else if long > 250 { "L2" } else { "L1" }
+        let freshness = match s.freshness() { .Template => "template", .Stale => "stale", _ => "fresh" }
+        if freshness == "stale" { b.index.summary.stale_brand_files += 1 }
+        let title = for l in s.text.split("\n") { if ground.text.trim(l).starts_with("#") { break bare(l) } } else { "" }
+        b.index.items.push(.{
+            id: "brand:${f.name}", kind: "brand", category: "brand-memory", title: f.name.clone(), path: "brand/${f.name}", summary: if title == "" { f.name.clone() } else { title }
+            sha256: sum(s.text), freshness, level: .Some(level), tags: ["brand", ground.text.without_end(f.name, ".md")], epistemic_counts: .Some(n)
+        })
+    }
+}
+
+/// A line without the signs of a heading.
+priv fn bare(line: str) -> str { ground.text.trim(ground.rx.of(r"^#+\s*", "").replace_all(ground.text.trim(line), { _ => "" })) }
+
+priv fn Built.refs(mut b: Built, root: str) needs { Reads } {
+    try {
+        let refs = core.refs.load(root)?
+        for i in refs.issues(root)? { if i.code is "DRIFTED" | "MISSING_CARD" | "MISSING_TARGET" { b.index.summary.drifted_refs += 1 } }
+        for r in refs.listed(root, "", "") {
+            let status = said(r, "status")
+            let gone = status == "active" && !core.shape.yes(r, "targetExists")
+            if gone { b.index.summary.broken_local_targets += 1 }
+            let when = said(r, "whenToUse")
+            b.index.items.push(.{
+                id: "ref:${said(r, "slug")}", kind: "ref", category: said(r, "category"), title: said(r, "title"), path: said(r, "cardFile"), summary: if when == "" { said(r, "canonicalRef") } else { when }, sha256: said(r, "sha256")
+                freshness: if status == "retired" { "retired" } else if gone || status == "stale" || core.shape.yes(r, "isStale") { "stale" } else { "fresh" }, tags: ["ref", said(r, "category"), said(r, "slug")]
+            })
+        }
+    } catch { r => b.unreadable.push(core.project.reason(r)) }
+}
+
+priv fn said(r: std.json.Value, key: str) -> str { core.shape.said(r, key) }
+
+/// What lies in a folder of the project, as people sort names.
+priv fn Built.inside(mut b: Built, root: str, folder: str) -> Vec<str> needs { Reads } {
+    let names = core.disk.names("$root/$folder") catch { r => { b.unreadable.push(r.message.clone()); return [] } }
+    ground.text.sort_names(mut names)
+    names
+}
+
+/// The object in a file of the project. `.None` when there is none, and one that is broken is told.
+priv fn Built.object(mut b: Built, root: str, file: str) -> Option<std.json.Value> needs { Reads } {
+    let v = core.project.read_json(root, file) catch { r => { b.unreadable.push(core.project.reason(r)); return .None } } ?? return .None
+    if core.shape.is_object(v) { return .Some(v) }
+    b.unreadable.push(core.project.reason(core.project.damaged(file)))
+    .None
+}
+
+priv fn Built.emails(mut b: Built, root: str) needs { Reads } {
+    for name in b.inside(root, "brand/email-templates") {
+        let path = "brand/email-templates/$name/manifest.json"
+        let .Some(m) = b.object(root, path) else { continue }
+        let versions = core.shape.list(m, "versions")
+        let last = if versions.len() > 0 { core.shape.said(versions[versions.len() - 1], "sha256") } else { "" }
+        b.index.items.push(.{
+            id: "email:$name", kind: "email", category: "assets-templates", title: name.clone(), path, summary: "Email template v${core.shape.count(m, "latestVersion")}"
+            sha256: if last == "" { sum(ground.js.compact(m)) } else { last }, tags: ["email", "template", name.clone()]
+        })
+    }
+}
+
+priv fn Built.research(mut b: Built, root: str) needs { Reads } {
+    for name in b.inside(root, "brand/research") {
+        let .Some(p) = b.object(root, "brand/research/$name/evidence-pack.json") else { continue }
+        let depth = core.shape.text(p, "depth") ?? "focused"
+        b.index.items.push(.{
+            id: "research:$name", kind: "research", category: "audience-market", title: name.clone(), path: "brand/research/$name/evidence-pack.md"
+            summary: core.shape.text(p, "question") ?? "Research pack ($depth)", sha256: sum(ground.js.compact(p)), tags: ["research", name.clone(), depth]
+        })
+    }
+}
+
+priv fn Built.campaigns(mut b: Built, root: str) needs { Reads } {
+    for name in b.inside(root, "brand/campaigns") {
+        let path = "brand/campaigns/$name"
+        let whole = core.disk.is_folder("$root/$path")
+        if !whole && !name.ends_with(".md") { continue }
+        let text = if whole { name.clone() } else { core.disk.text("$root/$path") catch { r => { b.unreadable.push(r.message.clone()); continue } } ?? continue }
+        b.index.items.push(.{
+            id: "campaign:$name", kind: "campaign", category: "planning-ops", title: name.clone(), summary: if whole { "Campaign directory $name" } else { bare(text.split("\n")[0]) }
+            path, sha256: sum(text), tags: ["campaign", ground.text.without_end(name, ".md")]
+        })
+    }
+}
+
+/// Where the page of a skill is, seen from the package, or from the project that added it.
+pub fn skill_file(name: str, about: std.json.Value) -> str { "${core.shape.text(about, "path") ?? "skills/$name"}/SKILL.md" }
+
+priv fn Built.skills(mut b: Built, all: core.skills.Registry) needs { Reads } {
+    let names = all.names.clone()
+    ground.text.sort_names(mut names)
+    for name in names {
+        let e = all.find(name) ?? continue
+        let reads = core.shape.texts(e, "reads")
+        let writes = core.shape.texts(e, "writes")
+        let category = core.shape.said(e, "category")
+        let tags = ["skill", name.clone(), category.clone()].to_vec()
+        for t in reads { tags.push(t.clone()) }
+        for t in writes { tags.push(t.clone()) }
+        b.index.items.push(.{
+            id: "skill:$name", kind: "skill", category: if category == "" { "skill" } else { category }, title: name.clone(), path: skill_file(name, e)
+            summary: "reads:[${std.text.join(reads, ",")}] writes:[${std.text.join(writes, ",")}]", sha256: sum(ground.js.compact(e)), tags: [t.clone() for t in tags if t != ""]
+        })
+    }
+}
+
+/// The plan and its work, the brands it took apart, and what was found about search and AI answers.
+priv fn Built.folders(mut b: Built, root: str) needs { Reads } {
+    let heading = ground.rx.of(r"^#+\s+(.+)$", "m")
+    for file in core.known.files(root) {
+        let parts: Vec<str> = [p.clone() for p in file.split("/")]
+        let kind = for (folder, kind) in FOLDERS { if folder == parts[0] { break kind.clone() } } else { continue }
+        let text = core.disk.text("$root/$file") catch { r => { b.unreadable.push(r.message.clone()); continue } } ?? continue
+        let title = if file.ends_with(".md") && heading.first(text, 0) is .Some(h) { ground.text.trim(h.text(text, 1)) } else { file.clone() }
+        b.index.items.push(.{ id: "$kind:$file", category: kind.clone(), kind, title: parts[parts.len() - 1].clone(), path: file.clone(), summary: title, sha256: sum(text), freshness: "unknown", tags: parts })
+    }
+}
+
+// --- The one that was written
+
+/// `.None` when there is none or it is broken: the next build makes it again from the files of the project.
+pub fn saved(root: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let v = core.project.read_json(root, FILE) catch { core.Refusal { .. } => return .None } ?? return .None
+    let hash = core.shape.text(v, "rootHash") ?? return .None
+    .Some((hash, core.shape.said(v, "builtAt")))
+}
+
+pub fn Index.save(i: Index, root: str) needs { std.sys.Fs } fails { core.Refusal } { core.project.write_json(root, FILE, std.json.encode(i))? }
+
+// --- Looking for something
+
+/// The items that fit, the closest first. `about`: the files that say something about it inside.
+pub fn Index.find(i: Index, term: str, kind: str, category: str, about: Vec<str>, most: u64) -> Vec<Item> needs { ground.text.Icu } {
+    let words = core.ask.words(term)
+    let found: Vec<(u64, Item)> = []
+    for item in i.items {
+        if kind != "" && item.kind != kind || category != "" && item.category != category { continue }
+        let title = ground.text.lower(item.title)
+        let whole = ground.text.lower("${item.title} ${item.path} ${item.summary} ${item.category} ${std.text.join(item.tags, " ")}")
+        let score: u64 = if about.contains(item.path) { 2 } else { 0 }
+        for w in words { score += if w.count(title) > 0 { 3 } else if w.count(whole) > 0 { 1 } else { 0 } }
+        if score > 0 { found.push((score, item.clone())) }
+    }
+    // Those that fit as well stand in the order of their paths.
+    let paths: Vec<str> = [f.1.path.clone() for f in found]
+    ground.text.sort_names(mut paths)
+    found.sort_by_key({ f => (std.u64.MAX - f.0, for n in 0..paths.len() { if paths[n] == f.1.path { break n } } else { paths.len() }) })
+    [found[n].1.clone() for n in 0..std.num.min(most, found.len())]
+}

@@ -1,0 +1,85 @@
+/// Settings: posting while Studio is closed, and the services the person has already. All else has its own page,
+/// or the CMO takes care of it.
+namespace studio
+
+/// What posts while Studio is closed.
+@derive(std.Json)
+pub struct PostTimer { supported: bool, on: bool, problem: Option<str> = .None }
+
+const TIMER: str = "Post while Studio is closed"
+/// Where this computer has none, the CMO can still set it up.
+const ASK_TIMER: str = "Set up mktg outbox run on this computer, once a minute, so posts go out while Studio is closed."
+
+pub fn settings_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    page(mut v, "settings", room, false) { mut v, column =>
+        top(mut v, look, "", "Settings", [Bit { text: "Only what nobody can decide for you. Your CMO takes care of the rest.", ink: look.ink_3 }], column)
+        let timer: Option<PostTimer> = if s.accounts is .Some(now) { now.timer.clone() } else { .None }
+        let is_on = if timer is .Some(t) { t.on } else { false }
+        let has_switch = if timer is .Some(t) { t.supported } else { false }
+        block_with_switch(mut v, look, "timer", TIMER, "Once a minute this computer sends what is due. It has to be on and awake.", if has_switch { .Some(is_on) } else { .None }, .Decide { what: .Timer { is_on: !is_on } }) { mut v =>
+            if timer is .Some(t) {
+                if t.problem is .Some(_) {
+                    in_column(mut v, "problem", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        paragraph(mut v, "says", "It is on, but it has not run for ten minutes.", look.bad)
+                        do_button(s, mut v, "again", "Turn it on again", false, .Timer { is_on: true })
+                    }
+                }
+                if !t.supported { ask_cmo(s, mut v, "Ask your CMO to set it up", ToAsk { text: ASK_TIMER }, false) }
+            }
+        }
+        unread(s, mut v)
+        block(mut v, look, "services", "Services you already have", "You need none of them. With a key, your CMO can work with them too.") { mut v =>
+            unread_of(s, mut v, .Keys, false)
+            in_column(mut v, "all", ui.Box { w: .Fill, h: .Hug }) { mut v => for service in SERVICES { a_service(s, mut v, service, column) } }
+        }
+        let open = Act { key: "sources", name: "Open Sources", msg: .Go { to: "/sources" } }
+        block_beside(mut v, look, "money", "Search numbers and leads", "Where they come from, and what they may cost in a month.", .Some(6.0), { mut v => button(mut v, look, open) }) { mut _v => () }
+    }
+}
+
+/// A part of a page that is on or off. Its switch stands beside its name and its note.
+priv fn block_with_switch(mut v: ui.View<Msg>, look: Look, key: str, name: str, note: str, is_on: Option<bool>, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.describe(0u8, name)
+        in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            in_column(mut v, "said", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                one_line(mut v, "name") { mut v => words(mut v, "is", name, STRONG, 16.0, look.ink) }
+                paragraph(mut v, "note", note, look.ink_3)
+            }
+            if is_on is .Some(on) { switch_of(mut v, look, name, on, msg.clone()) }
+        }
+        body(mut v)
+    }
+}
+
+priv fn a_service(s: Studio, mut v: ui.View<Msg>, service: Service, room: f32) {
+    let look = s.look
+    let is: Option<str> = if s.keys is .Some(all) { all.lookup(service.env) } else { .None }
+    let is_set = is == .Some("set")
+    fold(s, mut v, "service-${service.id}", service.name, if is_set { "Connected" } else { "" }, room) { mut v =>
+        paragraph(mut v, "does", service.does, look.ink_3)
+        if is_set {
+            let places = [r.clone() for r in s.home.rules if service.reaches(r.platform)]
+            if places.len() > 0 {
+                rows(mut v, look, "places") { mut v =>
+                    for rule in places {
+                        let name = platform_name(rule.platform)
+                        let is_on = rule.adapter is .Some(by) && by == service.id
+                        row(mut v, look, rule.platform) { mut v =>
+                            platform(mut v, "mark", rule.platform, 20.0, look)
+                            named(mut v, look, name, "", room - 20.0 - 40.0 - 2.0 * row_gap(v))
+                            switch_of(mut v, look, "${service.name} sends to $name", is_on, .Decide { what: .Sender { platform: rule.platform.clone(), by: if is_on { s.own_sender(rule.platform) } else { .Some(service.id.clone()) } } })
+                        }
+                    }
+                }
+            }
+            do_button(s, mut v, "take-out", "Take the key out", false, .Key { env: service.env.clone(), value: "" })
+        } else if is == .Some("unset") { key_entry(s, mut v, .{ name: service.name.clone(), env: service.env.clone(), hint: "Your ${service.name} key", from: service.from.clone() }) }
+    }
+}
+
+/// Who sends there without a service: this computer, when it has an account there.
+priv fn Studio.own_sender(s: Studio, platform: str) -> Option<str> {
+    if s.accounts is .Some(now) && now.accounts.any({ a => a.platform == platform }) { .Some("direct") } else { .None }
+}

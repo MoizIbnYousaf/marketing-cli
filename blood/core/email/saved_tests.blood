@@ -1,0 +1,97 @@
+namespace core.email_saved
+
+priv fn new(html: str) -> New { New { slug: "launch", html: html.clone(), text: .None, meta: nothing(), key: .None, is_first: false, expected_version: .None, expected_sha: .None } }
+priv fn said(answer: Result<Saved, core.Refusal>) -> str { match answer { .Ok(s) => "${if s.is_replayed { "again" } else { "saved" }} ${s.version}", .Err(r) => "${r.code} ${r.exit}" } }
+
+test "each save is a new version, a word of the caller saves once, and nobody writes over what somebody else saved" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("email")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let first = new("one")
+        first.is_first = true
+        first.key = .Some("k")
+        first.text = .Some("One\n")
+        first.meta = ground.js.ours("{\"subject\":\"A\",\"to\":\"b@harbor.example\"}")
+        assert said(try save(root, first, true)) == "saved 1" && !core.disk.exists("$root/brand")
+        assert said(try save(root, first, false)) == "saved 1" && said(try save(root, first, false)) == "again 1"
+        first.html = "other"
+        assert said(try save(root, first, false)) == "IDEMPOTENCY_CONFLICT 2"
+        first.key = .None
+        assert said(try save(root, first, false)) == "INVALID_ARGS 2"
+        let next = new("two")
+        next.expected_version = .Some(7)
+        assert said(try save(root, next, false)) == "VERSION_CONFLICT 2"
+        next.expected_version = .Some(1)
+        next.expected_sha = .Some("0")
+        assert said(try save(root, next, false)) == "VERSION_CONFLICT 2"
+        next.expected_sha = .Some(sum("one"))
+        assert said(try save(root, next, false)) == "saved 2" && said(try save(root, next, false)) == "VERSION_CONFLICT 2"
+        next.expected_sha = .None
+        assert said(try save(root, next, false)) == "VERSION_CONFLICT 2"
+        // What was not said again stays, but not the words without HTML of another version.
+        let e = read(root, "launch", .None)?
+        assert e.html == "two" && e.version == 2 && ground.js.compact(e.meta) == "{\"subject\":\"A\",\"to\":\"b@harbor.example\"}"
+        assert core.disk.text("$root/brand/email-templates/launch/v001.txt")? == .Some("One\n") && read(root, "launch", .Some("1"))?.html == "one"
+        let rows = list(root)?
+        assert rows.len() == 1 && rows[0].latest_version == 2 && rows[0].subject == .Some("A") && rows[0].sha256 == .Some(sum("two"))
+        // Whoever expects a version of what is not there yet has another project in mind.
+        next.slug = "other"
+        assert said(try save(root, next, false)) == "VERSION_CONFLICT 2"
+    }
+}
+
+test "four that save at once get a number each, and every file holds what the list says of it" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("email-race")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        scope {
+            let a = fork { saves(root, "a") }
+            let b = fork { saves(root, "b") }
+            let c = fork { saves(root, "c") }
+            let d = fork { saves(root, "d") }
+            a.join_ok(); b.join_ok(); c.join_ok(); d.join_ok()
+        }
+        let all = core.shape.list(manifest(root, "launch")? ?? .Null, "versions")
+        assert all.len() == 12
+        let seen: Vec<str> = []
+        for i in 0..12 {
+            let e = read(root, "launch", .Some("${i + 1}"))?
+            assert number(all[i]) == .Some(i + 1) && sum(e.html) == e.sha256 && !seen.contains(e.html)
+            seen.push(e.html)
+        }
+    }
+}
+fn saves(root: str, who: str) needs { ground.files.Turns, ground.text.Icu } { for i in 0..3 { let _ = (try save(root, new("$who$i"), false)).ok() } }
+
+test "a list that somebody else wrote opens nothing outside its folder and hides no version" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("email-list")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/project"
+        let file = "$root/brand/email-templates/launch/manifest.json"
+        ground.files.write_whole("${tmp.path()}/secret.txt", "SECRET")?
+        for (list, want) in [
+            ("{\"versions\":[{\"version\":1,\"file\":\"../../../../secret.txt\"}]}", "IO_ERROR"), ("{\"versions\":[{\"version\":1,\"file\":\"${tmp.path()}/secret.txt\"}]}", "IO_ERROR"), ("{\"versions\":[{\"version\":1,\"file\":\"v001.html\"}]}", "IO_ERROR")
+            ("{}", "IO_ERROR"), ("[]", "IO_ERROR"), ("{\"versions\":{}}", "IO_ERROR"), ("{\"versions\":[{\"version\":\"1\",\"file\":\"a\"}]}", "IO_ERROR"), ("{\"versions\":[{\"version\":-1,\"file\":\"a\"}]}", "IO_ERROR"), ("{\"versions\":[{\"version\":1.5,\"file\":\"a\"}]}", "IO_ERROR"), ("{\"versions\":[{\"version\":1e300,\"file\":\"a\"}]}", "IO_ERROR"), ("torn", "IO_ERROR")
+            ("{\"versions\":[]}", "NOT_FOUND")
+        ] {
+            ground.files.write_whole(file, list)?
+            let got = match (try read(root, "launch", .None)) { .Ok(e) => e.html, .Err(r) => r.code }
+            if got != want { let _ = std.dbg("$list: $got", 0); assert false }
+            assert core.disk.text(file)? == .Some(list.clone())
+        }
+        // The next number follows on the highest, also where the list forgot to say it.
+        ground.files.write_whole(file, "{\"versions\":[{\"version\":4,\"file\":\"v004.html\"}],\"theirs\":1}")?
+        assert said(try save(root, new("five"), false)) == "saved 5"
+        let m = manifest(root, "launch")? ?? .Null
+        assert core.shape.number(m, "theirs") == .Some(1.0) && core.shape.number(m, "latestVersion") == .Some(5.0)
+    }
+}
+
+test "what changed between two versions, without the lines that only moved" {
+    for (a, b, d) in [
+        ("a\nb\nc", "a\nx\nc", "- 2: b\n+ 2: x"), ("a\nb", "a\nnew\nb", "+ 2: new"), ("a\r\nb", "a\nb", ""), ("", "a", "- 1: \n+ 1: a"), ("a\na", "a", "- 2: a"), ("a\nb\nc\nd", "x\nb\ny\nd", "- 1: a\n+ 1: x\n- 3: c\n+ 3: y")
+    ] { std.test.assert_eq("$a / $b", changed(a, b), d) }
+}

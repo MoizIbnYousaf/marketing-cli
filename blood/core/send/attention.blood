@@ -1,0 +1,107 @@
+/// What an agent should tell the person about posting, first thing. `mktg status` puts these ahead of everything
+/// else, so a stuck post is heard of without asking.
+namespace core.sending
+
+/// What waits for a person in one project, and why waiting posts may stay where they are.
+pub struct Posting {
+    pub mine: Vec<Post>
+    /// Those that need a person, with what is the matter.
+    pub stuck: Vec<(Post, str)>
+    /// Those whose day has come, and that wait for the person to press: they send them themselves, or sign in first.
+    pub theirs: Vec<Post>
+    /// Posts that nobody can read any more, of any project: which one, their files do not say.
+    pub damaged: Vec<str>
+    pub timer: Option<Timer>
+    /// Sign-ins of this project that ended or soon do, when it is time to say so. A post of today that asks for the same
+    /// press speaks for itself.
+    pub endings: Vec<core.accounts.Ending>
+}
+const TURN_ON: str = "mktg outbox timer on --confirm"
+
+/// `broken`: it is on and does not run. `says` is for the person, so no command stands in it.
+pub struct Timer { pub broken: bool, pub says: str }
+
+/// Another project's words are not this agent's business.
+pub fn posting(home: str, root: str) -> Posting needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let here = ground.files.real(root)
+    let all = read(home)?
+    let mine: Vec<Post> = [p.clone() for p in all.posts if p.project == here]
+    let stuck: Vec<(Post, str)> = []
+    let theirs: Vec<Post> = []
+    for p in mine { if p.trouble() is .Some(says) { stuck.push((p.clone(), says)) } else if p.is_their_turn() { theirs.push(p.clone()) } }
+    let waiting: Vec<Post> = [p.clone() for p in mine if p.state == .Scheduled]
+    let (timer, runs, last) = timer_of(home, waiting)
+    // A Linux system timer is outside Studio. Its last recorded attempt still
+    // tells us when it has looked at a post and left it behind.
+    for p in waiting {
+        if p.leaves_in() < -300 * SECOND && (runs || (last is .Some(at) && p.leaves_at() <= at)) {
+            stuck.push((p.clone(), "is over its time and still here. This says why: mktg outbox run"))
+        }
+    }
+
+    let used: Vec<str> = [p.account.id.clone() for p in mine]
+    let channels = core.disk.json_or_null("$here/marketing/channels.json")
+    for place in core.shape.names(channels) {
+        let c = core.shape.child(channels, place)
+        if core.shape.text(c, "road") is .Some("window" | "by-hand" | "direct") && core.shape.text(c, "account") is .Some(id) { used.push(id) }
+    }
+    let endings: Vec<core.accounts.Ending> = []
+    // A damaged file of accounts is named by `mktg accounts`, and by every post that wants to leave.
+    for a in core.accounts.all(home) catch { core.Refusal { .. } => [] } {
+        if used.contains(a.id) && !theirs.view_of().any({ p => p.account.id == a.id }) && a.ending(mine) is .Some(e) && e.is_worth_a_word() { endings.push(e) }
+    }
+    .{ mine, stuck, theirs, damaged: all.damaged.clone(), timer, endings }
+}
+
+priv fn Post.trouble(p: Post) -> Option<str> {
+    match p.state {
+        .Failed => .Some("did not go out${if p.detail is .Some(d) { ": $d" } else { "." }}")
+        .Unclear => .Some("may be out or not. Ask the person to look there before anything is sent again.")
+        .Late => .Some("missed its time. Ask the person if it may still go.")
+        _ => .None
+    }
+}
+
+/// One line for each thing that waits for a person, the most urgent first.
+pub fn needs(home: str, root: str) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let now = posting(home, root)?
+    let out: Vec<str> = [p.told(says) for (p, says) in now.stuck]
+    for p in now.theirs {
+        let how = if p.state == .Yours { "sends it themselves" } else if p.is_nobodys() { "has to connect the place first" } else { "has to sign in again as ${p.account.name} first" }
+        out.push("It is the day of the ${p.platform} post, and the person $how: ${p.leads_on()}")
+    }
+    for id in now.damaged { out.push(unreadable(home, id)) }
+    if now.timer is .Some(t) { out.push("${t.says}. ${if t.broken { "Do it with" } else { "Ask the person, then" }}: $TURN_ON") }
+    for e in now.endings { out.push(e.line()) }
+    out
+}
+priv fn Post.told(p: Post, says: str) -> str { "The ${p.platform} post for ${p.account.name} $says (mktg outbox --json, ${p.id})" }
+
+/// Why waiting posts may stay where they are, and whether the timer runs, and when it last looked.
+priv fn timer_of(home: str, waiting: [Post]) -> (Option<Timer>, bool, Option<i64>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let first: Option<i64> = .None
+    for p in waiting { first = .Some(std.num.min(first ?? p.leaves_in(), p.leaves_in())) }
+    let .Some(soonest) = first else { return (.None, false, .None) }
+    let timer = core.timer.state(home)
+    let last: Option<i64> = if timer.last_run_at is .Some(text) && core.days.moment(text) is .Some(at) { .Some(at.ns) } else { .None }
+    if timer.problem is .Some(says) { return (.Some(.{ broken: true, says }), false, last) }
+    if timer.on || soonest >= DAY { return (.None, timer.on, last) }
+    (.Some(.{ broken: false, says: "Posts are waiting and the timer is off, so they only go out while Studio is open" }), false, last)
+}
+
+/// For whoever closes Studio, and for an agent that leaves: the next post of this project that would stay here then.
+/// `.None` when none waits, or the timer sends it.
+pub fn stays_behind(home: str, root: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let first: Option<Post> = .None
+    for p in posting(home, root)?.mine { if p.state == .Scheduled && (first is .None || (first is .Some(f) && p.leaves_at() < f.leaves_at())) { first = .Some(p.clone()) } }
+    let .Some(p) = first else { return .None }
+    let timer = core.timer.state(home)
+    if timer.on && timer.problem is .None { return .None }
+    let at = core.areas.at_time(ground.dates.iso(std.time.Timestamp { ns: p.leaves_at() }))
+    .Some("A post for ${core.places.name(p.platform)} waits until $at. It goes out only while Studio is open, or with the timer on: $TURN_ON")
+}
+
+priv fn core.accounts.Ending.line(e: core.accounts.Ending) -> str needs { std.sys.Clock } {
+    let next = e.next()
+    "${next.say ?? "A sign-in is due to renew itself, and the person need not hear of it."} Next: ${next.command ?? ""}"
+}

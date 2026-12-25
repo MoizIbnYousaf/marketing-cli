@@ -1,0 +1,275 @@
+/// Reading and writing posts. Only this file knows the columns.
+///
+/// A move loads a [[Saved]], changes it and saves it, inside [[core.change]].
+namespace core.posts
+
+/// A post with what the store keeps for itself.
+pub struct Saved {
+    pub id: i64, pub title: str, pub status: Status, pub due_at: Option<str>, pub rev: i64, pub agent: str
+    pub skill: Option<str>, pub doing: Option<str>, pub why: Option<str>, pub say: Option<str>
+    pub question: Option<str>, pub choices: Vec<str>, pub checks: Vec<str>, pub media: Vec<Media>
+    pub approved_at: Option<str>, pub approved_rev: Option<i64>, pub leaves_at: Option<str>
+    /// JSON: what the last change touched, as it was before. See `UndoSnapshot` in `studio/lib/posts/store.ts`.
+    pub undo: Option<str>, pub seal: Option<str>
+    pub created_at: str, pub updated_at: str
+    pub versions: Vec<SavedVersion>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SavedVersion {
+    pub platform: str, pub text: str, pub options: std.json.Value, pub edited_by: str, pub updated_at: str
+    /// Whose name the yes covers: an account's id, "yours", or "sign-in". None without a yes.
+    pub leaves_as: Option<str>
+    pub delivery: SavedDelivery
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SavedDelivery {
+    pub state: State, pub adapter: Option<str>, pub detail: Option<str>, pub url: Option<str>
+    /// Set in state `Waiting`: somebody claimed it and is sending it.
+    pub at: Option<str>
+    /// The id that the service or the outbox gave it. Only that one may be cancelled.
+    @std.Json(rename: "ref") pub reference: Option<str>
+    pub needs: Option<Needs>, pub readings: i64
+}
+
+const NOT_SENT: SavedDelivery = SavedDelivery {
+    state: .None, adapter: .None, detail: .None, url: .None, at: .None, reference: .None, needs: .None, readings: 0
+}
+
+/// It is being handed over now.
+pub fn SavedVersion.is_leaving(v: SavedVersion) -> bool { v.delivery.state == .Waiting && v.delivery.at is .Some(_) }
+/// It may be out, and only the person can say. Sending it again could post it twice.
+pub fn SavedVersion.is_unsure(v: SavedVersion) -> bool { v.delivery.needs == .Some(.Look) }
+/// It goes out by itself or by the person's hand: it waits here, in the outbox or at a service.
+fn SavedVersion.is_on_its_way(v: SavedVersion) -> bool { v.delivery.state == .Waiting || v.delivery.state == .HandedOver }
+/// With a service, out, on its way, or perhaps out: nothing here can change it any more.
+pub fn SavedVersion.has_left(v: SavedVersion) -> bool {
+    v.delivery.state == .HandedOver || v.delivery.state == .Sent || v.is_leaving() || v.is_unsure()
+}
+
+fn SavedVersion.can_cancel(v: SavedVersion, due_at: Option<str>, now: str) -> bool {
+    if v.delivery.state != .HandedOver || v.delivery.reference is .None { return false }
+    // Both times are written the same way, so the later one is the greater text.
+    v.delivery.adapter == .Some("direct") || (v.delivery.adapter == .Some("postiz") && due_at is .Some(due) && due > now)
+}
+
+fn Saved.shown(p: Saved, now: str) -> Post needs { core.Seal, core.Stock, core.Ways, ground.db.Db, ground.text.Icu } fails { core.Refusal } {
+    let versions: Vec<Version> = []
+    let delivery: Vec<Delivery> = []
+    for v in p.versions {
+        let d = v.delivery
+        let line = v.goes_out()?
+        // An account that was chosen for the post stands beside the place, and not twice.
+        let notes = notes_on(v.platform, v.options)
+        if line is .Some(l) { notes.retain({ n => n != l }) }
+        versions.push(Version {
+            platform: v.platform.clone(), text: v.text.clone(), options: v.options.clone(), goes_out: line, notes, stock: core.Stock.phrases(v.text)
+            edited_by: v.edited_by.clone(), updated_at: v.updated_at.clone()
+        })
+        delivery.push(Delivery {
+            platform: v.platform.clone(), state: d.state, adapter: d.adapter.clone(), detail: d.detail.clone(), url: d.url.clone(), at: d.at.clone()
+            can_cancel: v.can_cancel(p.due_at, now)
+            needs: if d.state == .Waiting || d.state == .None { .None } else { d.needs }
+            outbox: if d.reference is .Some(id) && is_outbox_id(id) { d.reference.clone() } else { .None }
+        })
+    }
+    Post {
+        id: p.id, title: p.title.clone(), status: p.status, due_at: p.due_at.clone(), rev: p.rev, agent: p.agent.clone()
+        skill: p.skill.clone(), doing: p.doing.clone(), why: p.why.clone(), say: p.say.clone()
+        question: p.question.clone(), choices: p.choices.clone(), checks: p.checks.clone()
+        versions, media: p.media.clone(), delivery, change_open: core.requests.change_open(p.id)?
+        approved_at: p.approved_at.clone(), leaves_at: p.leaves_at.clone(), can_hold: p.can_hold(now)
+        can_undo: p.undo is .Some(_) && !p.versions.any({ v => v.has_left() })
+        created_at: p.created_at.clone(), updated_at: p.updated_at.clone()
+    }
+}
+
+/// `20260131-0123456789`: the day, and ten hex digits.
+fn is_outbox_id(id: str) -> bool {
+    id.len() == 19 && id.byte(8) == '-' && std.enc.is_lower_hex(id[9..19]) && ground.text.is_digits(id[0..8])
+}
+
+// --- Rows
+
+fn load(id: i64) -> Saved needs { ground.db.Db } fails { core.Refusal } {
+    let .Some(p) = there(id)? else { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Post $id does not exist", fixes: ["Call GET /api/posts for the ones that do"] } }
+    p
+}
+
+/// `.None` when there is no such post, or none any more.
+fn there(id: i64) -> Option<Saved> needs { ground.db.Db } fails { core.Refusal } {
+    let found = core.sql.rows("SELECT * FROM posts WHERE id = ?", [.Int(id)])?
+    if found.rows.len() == 0 { return .None }
+    let versions = core.sql.rows("SELECT * FROM post_versions WHERE post_id = ? ORDER BY position", [.Int(id)])?
+    .Some(post_from(found, 0, versions, 0, versions.rows.len()))
+}
+
+/// By date, posts without one last. A date filter leaves those out. Two questions, so ask inside one reading.
+fn load_all(f: Filter) -> Vec<Saved> needs { ground.db.Db } fails { core.Refusal } {
+    let where: Vec<str> = []
+    let values: Vec<ground.db.Value> = []
+    if f.statuses.len() > 0 {
+        let marks: Vec<str> = []
+        for s in f.statuses { marks.push("?"); values.push(.Text(name_of(s))) }
+        where.push("status IN (${std.text.join(marks, ",")})")
+    }
+    if f.from is .Some(at) { where.push("due_at >= ?"); values.push(.Text(at.clone())) }
+    if f.to is .Some(at) { where.push("due_at < ?"); values.push(.Text(at.clone())) }
+    let which = if where.len() > 0 { " WHERE ${std.text.join(where, " AND ")}" } else { "" }
+    let posts = core.sql.rows("SELECT * FROM posts$which ORDER BY due_at IS NULL, due_at, id", values)?
+    let versions = core.sql.rows("SELECT * FROM post_versions WHERE post_id IN (SELECT id FROM posts$which) ORDER BY post_id, position", values)?
+    // The versions of one post stand together.
+    let from: std.Map<i64, (u64, u64)> = std.Map.new<i64, (u64, u64)>()
+    let first: u64 = 0
+    for v in 0..versions.rows.len() {
+        let id = versions.int(v, "post_id")
+        if v > 0 && versions.int(v - 1, "post_id") != id { first = v }
+        from.insert(id, (first, v + 1))
+    }
+    let out: Vec<Saved> = []
+    for i in 0..posts.rows.len() {
+        let (first, end) = from.lookup(posts.int(i, "id")) ?? (0, 0)
+        out.push(post_from(posts, i, versions, first, end))
+    }
+    out
+}
+
+/// Its versions are the rows from `first` to before `end` in `all`.
+priv fn post_from(r: ground.db.Rows, i: u64, all: ground.db.Rows, first: u64, end: u64) -> Saved {
+    let id = r.int(i, "id")
+    let status = word<Status>(r.text(i, "status"))
+    // A yes covers the files too. Without this a person could say yes to a post whose pictures nobody can read.
+    let media = ground.js.decoded<Vec<Media>>(r.text(i, "media"))
+    let versions: Vec<SavedVersion> = []
+    for v in first..end { versions.push(version_from(all, v, status is .Some(_) && media is .Some(_))) }
+    Saved {
+        id, title: r.text(i, "title"), status: status ?? .Failed, due_at: r.maybe(i, "due_at"), rev: r.int(i, "rev"), agent: r.text(i, "agent")
+        skill: r.maybe(i, "skill"), doing: r.maybe(i, "doing"), why: r.maybe(i, "why"), say: r.maybe(i, "say")
+        question: r.maybe(i, "question")
+        // These two are only shown beside the post.
+        choices: ground.js.decoded<Vec<str>>(r.text(i, "choices")) ?? [], checks: ground.js.decoded<Vec<str>>(r.text(i, "checks")) ?? []
+        media: media ?? []
+        approved_at: r.maybe(i, "approved_at"), approved_rev: r.maybe_int(i, "approved_rev"), leaves_at: r.maybe(i, "leaves_at")
+        undo: r.maybe(i, "undo"), seal: r.maybe(i, "seal")
+        created_at: r.text(i, "created_at"), updated_at: r.text(i, "updated_at"), versions
+    }
+}
+
+/// `sure`: the word for the post itself is known, and its files can be read. A newer version of Studio may have written
+/// one that this version does not know. What it stands for could be out, so it is shown as that and not sent again.
+priv fn version_from(r: ground.db.Rows, i: u64, sure: bool) -> SavedVersion {
+    let state = word<State>(r.text(i, "delivery_state"))
+    let needs: Option<Needs> = if r.maybe(i, "delivery_needs") is .Some(n) { word<Needs>(n) } else { .None }
+    let options = ground.js.or_none(r.text(i, "options"))
+    let is_known = options is .Some(_) && state is .Some(_) && (needs is .Some(_) || r.maybe(i, "delivery_needs") is .None) && (sure || state == .Some(.HandedOver) || state == .Some(.Sent))
+    let (state, needs): (State, Option<Needs>) = if is_known { (state ?? .Failed, needs) } else { (.Failed, .Some(.Look)) }
+    SavedVersion {
+        platform: r.text(i, "platform"), text: r.text(i, "text")
+        options: options ?? std.json.object().finish()
+        edited_by: if r.text(i, "edited_by") == "you" { "you" } else { "agent" }
+        updated_at: r.text(i, "updated_at"), leaves_as: r.maybe(i, "leaves_as")
+        delivery: SavedDelivery {
+            state, needs, detail: if is_known { r.maybe(i, "delivery_detail") } else { .Some(LOOK_FIRST) }
+            adapter: r.maybe(i, "delivery_adapter"), url: r.maybe(i, "delivery_url"), at: r.maybe(i, "delivery_at")
+            reference: r.maybe(i, "delivery_ref"), readings: r.int(i, "delivery_readings")
+        }
+    }
+}
+
+/// What a word means that the database or another program wrote. `.None`: this version does not know it.
+pub fn word<T: std.Json>(written: str) -> Option<T> { ground.js.decoded<T>(std.json.encode(written)) }
+
+/// In SQL: what [[post_from]] and [[version_from]] can read of a version `v` and its post `p`. Nothing else may leave,
+/// and nothing that can leave waits behind it.
+const KNOWN: str = "CASE WHEN json_valid(v.options) AND json_valid(p.media) THEN json_type(p.media) = 'array' AND NOT EXISTS (SELECT 1 FROM json_each(p.media) f WHERE CASE f.type WHEN 'object' THEN json_type(f.value, '$$.path') IS NOT 'text' OR json_type(f.value, '$$.kind') IS NOT 'text' OR json_type(f.value, '$$.alt') IS NOT 'text' ELSE 1 END) ELSE 0 END AND p.status IN ('idea', 'working', 'needs_you', 'scheduled', 'posted', 'failed') AND (v.delivery_needs IS NULL OR v.delivery_needs IN ('retry', 'look', 'post', 'connect'))"
+
+/// The word that the database and the JSON use.
+fn name_of<T: std.Json>(x: T) -> str { std.json.decode<str>(std.json.encode(x)) ?? "" }
+
+/// Answers its id.
+fn insert(p: Saved) -> i64 needs { ground.db.Db } fails { core.Refusal } {
+    let made = core.sql.rows("INSERT INTO posts (title, status, agent, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        [.Text(p.title.clone()), .Text(name_of(p.status)), .Text(p.agent.clone()), .Text(p.created_at.clone()), .Text(p.updated_at.clone())])?
+    let id = made.int(0, "id")
+    save(id, p)?
+    id
+}
+
+fn save(id: i64, p: Saved) needs { ground.db.Db } fails { core.Refusal } {
+    let _ = core.sql.run("UPDATE posts SET title = ?, status = ?, due_at = ?, rev = ?, agent = ?, skill = ?, doing = ?, why = ?, say = ?, question = ?, choices = ?, checks = ?, media = ?, approved_at = ?, approved_rev = ?, leaves_at = ?, undo = ?, seal = ?, updated_at = ? WHERE id = ?", [
+        .Text(p.title.clone()), .Text(name_of(p.status)), core.sql.maybe(p.due_at), .Int(p.rev), .Text(p.agent.clone())
+        core.sql.maybe(p.skill), core.sql.maybe(p.doing), core.sql.maybe(p.why), core.sql.maybe(p.say), core.sql.maybe(p.question)
+        .Text(std.json.encode(p.choices)), .Text(std.json.encode(p.checks)), .Text(std.json.encode(p.media))
+        core.sql.maybe(p.approved_at), if p.approved_rev is .Some(n) { .Int(n) } else { .Null }, core.sql.maybe(p.leaves_at)
+        core.sql.maybe(p.undo), core.sql.maybe(p.seal), .Text(p.updated_at.clone()), .Int(id)
+    ])?
+    let marks: Vec<str> = []
+    let keep: Vec<ground.db.Value> = [.Int(id)]
+    for v in p.versions { marks.push("?"); keep.push(.Text(v.platform.clone())) }
+    let _ = core.sql.run("DELETE FROM post_versions WHERE post_id = ? AND platform NOT IN (${std.text.join(marks, ",")})", keep)?
+    for i in 0..p.versions.len() { save_version(id, i.to_i64(), p.versions[i])? }
+}
+
+/// Saves it as changed now, and shows it.
+fn Saved.kept(mut p: Saved, mut told: core.Told) -> Post needs { core.Seal, core.Stock, core.Ways, ground.db.Db, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    p.keep(mut told)?
+    p.shown(core.now())?
+}
+
+fn Saved.keep(mut p: Saved, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    p.updated_at = core.now()
+    save(p.id, p)?
+    told.tell(.PostChanged { id: p.id })
+}
+
+priv fn save_version(post: i64, position: i64, v: SavedVersion) needs { ground.db.Db } fails { core.Refusal } {
+    let d = v.delivery
+    let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, delivery_adapter, delivery_detail, delivery_url, delivery_at, delivery_ref, delivery_needs, delivery_readings, leaves_as, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (post_id, platform) DO UPDATE SET position = excluded.position, text = excluded.text, options = excluded.options, edited_by = excluded.edited_by, delivery_state = excluded.delivery_state, delivery_adapter = excluded.delivery_adapter, delivery_detail = excluded.delivery_detail, delivery_url = excluded.delivery_url, delivery_at = excluded.delivery_at, delivery_ref = excluded.delivery_ref, delivery_needs = excluded.delivery_needs, delivery_readings = excluded.delivery_readings, leaves_as = excluded.leaves_as, updated_at = excluded.updated_at", [
+        .Int(post), .Text(v.platform.clone()), .Int(position), .Text(v.text.clone()), .Text(ground.js.compact(v.options)), .Text(v.edited_by.clone())
+        .Text(name_of(d.state)), core.sql.maybe(d.adapter), core.sql.maybe(d.detail), core.sql.maybe(d.url), core.sql.maybe(d.at)
+        core.sql.maybe(d.reference), if d.needs is .Some(n) { .Text(name_of(n)) } else { .Null }, .Int(d.readings)
+        core.sql.maybe(v.leaves_as), .Text(v.updated_at.clone())
+    ])?
+}
+
+// --- History
+
+fn history(post: i64) -> Vec<Entry> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM post_events WHERE post_id = ? ORDER BY id", [.Int(post)])?
+    let out: Vec<Entry> = []
+    for i in 0..r.rows.len() { out.push(entry_from(r, i)) }
+    out
+}
+
+priv fn entry_from(r: ground.db.Rows, i: u64) -> Entry {
+    Entry {
+        id: r.int(i, "id"), post_id: r.int(i, "post_id"), who: r.text(i, "who"), kind: r.text(i, "kind"), text: r.text(i, "text")
+        change: match r.maybe(i, "change") { .Some(c) => ground.js.decoded<WordChange>(c), .None => .None }
+        created_at: r.text(i, "created_at")
+    }
+}
+
+/// One line of the history. The reader sees the name before the text: "cmo" and "wrote the post". A post
+/// that is written, out or stuck is a line on the Activity page too, which says which post it is.
+fn tell(post: i64, who: str, kind: str, text: str, change: Option<WordChange>, at: str, mut told: core.Told) -> Entry
+    needs { ground.db.Db } fails { core.Refusal } {
+    let entry = tell_here(post, who, kind, text, change, at, mut told)?
+    if who != YOU && (kind == "created" || kind == "delivered" || kind == "error") {
+        let _ = core.sql.run("INSERT INTO activity (kind, summary, meta, created_at) SELECT 'publish', title || ': ' || ?, json_object('postId', id), datetime(?) FROM posts WHERE id = ?",
+            [.Text("${if who == "cmo" { "your CMO" } else { who }} $text"), .Text(at.clone()), .Int(post)])?
+    }
+    entry
+}
+
+/// The same for a step on the way: on the post's own page only.
+fn tell_here(post: i64, who: str, kind: str, text: str, change: Option<WordChange>, at: str, mut told: core.Told) -> Entry
+    needs { ground.db.Db } fails { core.Refusal } {
+    let said: ground.db.Value = if change is .Some(c) { .Text(std.json.encode(c)) } else { .Null }
+    let r = core.sql.rows("INSERT INTO post_events (post_id, who, kind, text, change, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+        [.Int(post), .Text(who.clone()), .Text(kind.clone()), .Text(text.clone()), said, .Text(at.clone())])?
+    told.tell(.PostChanged { id: post })
+    entry_from(r, 0)
+}

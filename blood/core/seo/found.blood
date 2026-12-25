@@ -1,0 +1,58 @@
+/// What the site is found for: Search Console's own numbers when the person exported them, or an estimate that a source
+/// sells. The two are kept apart, because they count different things.
+namespace core.seo
+
+pub const SEARCH_CONSOLE: str = "Search Console"
+/// Numbers of a source are good for this many days.
+const GOOD_FOR: u64 = 7
+
+/// The most first.
+pub fn by_most(a: f64, b: f64) -> Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// To one decimal, as a person says it.
+priv fn to_a_tenth(n: f64) -> f64 { std.f64.floor(n * 10.0 + 0.5) / 10.0 }
+
+/// Keeps an export of Search Console. `dry`: only says what is in it.
+pub fn add_export(root: str, file: [u8], dry: bool) -> Found needs { ground.files.Turns, Knows } fails { core.Refusal } {
+    let me = mine(root)?
+    let export = read_export(file)?
+    let (clicks, total): (f64, f64) = (0.0, export.searches.len().to_f64())
+    if export.days.len() > 0 { for d in export.days { clicks += d.clicks } } else { for s in export.searches { clicks += s.clicks } }
+    let searches = export.searches.clone()
+    searches.sort_by({ a, b => if a.clicks != b.clicks { by_most(a.clicks, b.clicks) } else { by_most(a.shown, b.shown) } })
+    searches.truncate(MOST_ROWS)
+    let found = Found {
+        at: core.now(), source: SEARCH_CONSOLE.clone(), counted: true, site: me.site, total, clicks: .Some(clicks), days: export.days.clone()
+        rows: [FoundRow { words: s.words.clone(), place: to_a_tenth(s.place), page: .None, shown: .Some(s.shown), clicks: .Some(s.clicks), volume: .None, difficulty: .None } for s in searches]
+    }
+    if !dry { FOUND.put(root, found.at, ground.js.of(found))? }
+    found
+}
+
+/// Asks a source what the site is found for.
+pub fn check_found(root: str) -> Bought<Found> needs { Buying } fails { core.Refusal } {
+    let me = mine(root)?
+    match bought(core.sources.ask(found_for(me.host, me.country), FROM, GOOD_FOR, { v => core.searches.read_found_for(v) })?) {
+        .No(no) => .No(no)
+        .Got(got) => {
+            let rows: Vec<FoundRow> = [
+                FoundRow { words: r.words.clone(), place: r.place, page: if r.page == "" { .None } else { .Some(r.page.clone()) }, shown: .None, clicks: .None, volume: r.volume, difficulty: r.difficulty, cpc: r.cpc }
+                for r in got.value.rows
+            ]
+            let found = Found { at: got.at.clone(), source: got.source.id(), counted: false, site: me.site, total: got.value.total, clicks: .None, days: [], rows }
+            FOUND.put(root, found.at, ground.js.of(found))?
+            .Got(found)
+        }
+    }
+}
+
+/// How many people a row is about: those that Google counted, else the estimate.
+priv fn FoundRow.people(r: FoundRow) -> f64 { r.shown ?? r.volume ?? 0.0 }
+
+/// Search Console calls the first two pages 1 to 20. From 4 on, one good change can move a page to where people click.
+/// What most people search for comes first.
+pub fn Found.almost_there(f: Found) -> Vec<FoundRow> {
+    let out = [r.clone() for r in f.rows if r.place >= 4.0 && r.place <= 20.0 && r.people() > 0.0]
+    out.sort_by({ a, b => by_most(a.people(), b.people()) })
+    out
+}

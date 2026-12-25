@@ -1,0 +1,29 @@
+/// How `mktg` is started and what its answer means, with a small script in its place.
+namespace server.command
+
+priv fn script(folder: str, text: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    ground.files.write_whole("$folder/bin/mktg", "#!/bin/sh\n$text\n")?
+    assert ground.programs.run("/bin/chmod", ["755", "$folder/bin/mktg"], 5_000, .None).code == .Some(0)
+}
+
+test "a long run is let go of, and goes on by itself" {
+    provide { std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        script(home, "echo \"$1\" >> '$home/began'\nsleep 1\necho '{\"ran\":true}'\necho done >> '$home/ended'")?
+        provide { core.Place.At(home.clone(), home.clone()), server.settings.Shell.Of(["PATH=/usr/bin:/bin"]), Callers.Kept, Mktg.In("$home/bin/mktg") } {
+            let began = std.sys.Clock.now()
+            assert Mktg.start(["outbox", "run"], .None, 200) is .No { code: "STILL_RUNNING", .. }
+            assert std.sys.Clock.now() - began < 900_000_000
+            assert ground.files.read("$home/ended")? == .None
+            assert ground.programs.run("/bin/sh", ["-c", "until [ -s '$home/ended' ]; do sleep 0.05; done"], 10_000, .None).code == .Some(0)
+            assert ground.files.read("$home/ended")? == .Some("done\n")
+            assert ground.files.read("$home/began")? == .Some("outbox\n")
+            // One that is done in time answers.
+            assert Mktg.start(["outbox", "run"], .None, 5_000) is .Data(_)
+            // One that may be stopped is stopped, and says so.
+            assert Mktg.run(["outbox", "run"], .None, 200) is .No { code: "STOPPED", .. }
+        }
+    }
+}

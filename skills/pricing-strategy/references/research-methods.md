@@ -1,152 +1,51 @@
-# Pricing Research Methods
+# Asking What People Would Pay
 
-## Contents
-- Van Westendorp Price Sensitivity Meter (The Four Questions, How to Analyze, Survey Tips, Sample Output)
-- MaxDiff Analysis (How It Works, Example Survey Question, Analyzing Results, Using MaxDiff for Packaging)
-- Willingness to Pay Surveys
-- Usage-Value Correlation Analysis
+Read this when the price should rest on more than a sum. Which method depends on how many buyers you can reach.
 
-## Van Westendorp Price Sensitivity Meter
+| You can reach | Do this | It tells you |
+|---|---|---|
+| 5 to 20 | Name the price and ask them to buy | Whether it holds. The best answer there is |
+| 20 to 100 | Look at what customers do | What they really use, and what goes with staying |
+| 100 and more | Four price questions | The range they find normal |
+| 100 and more | Most and least important | What belongs in which plan |
 
-The Van Westendorp survey identifies the acceptable price range for your product.
+What people say they would pay and what they pay are two things. A survey gives a range to try, and the next ten sales decide.
 
-### The Four Questions
+## Name the Price (5 to 20)
 
-Ask each respondent:
-1. "At what price would you consider [product] to be so expensive that you would not consider buying it?" (Too expensive)
-2. "At what price would you consider [product] to be priced so low that you would question its quality?" (Too cheap)
-3. "At what price would you consider [product] to be starting to get expensive, but you still might consider it?" (Expensive/high side)
-4. "At what price would you consider [product] to be a bargain—a great buy for the money?" (Cheap/good value)
+They have the problem and saw the product. Then:
 
-### How to Analyze
+1. "It costs $39 a month. Shall I set it up for you?" Then be quiet.
+2. A pause or "hm": "What are you comparing it with?"
+3. No: "What would it have to do so that $39 is clearly right?"
 
-1. Plot cumulative distributions for each question
-2. Find the intersections:
-   - **Point of Marginal Cheapness (PMC):** "Too cheap" crosses "Expensive"
-   - **Point of Marginal Expensiveness (PME):** "Too expensive" crosses "Cheap"
-   - **Optimal Price Point (OPP):** "Too cheap" crosses "Too expensive"
-   - **Indifference Price Point (IDP):** "Expensive" crosses "Cheap"
+Write down who said what. Paid, or has a date: a yes. "Sounds fair": not a yes. After ten: 8 pay, try $49 with the next ten. 2 pay, look at the offer before the price.
 
-**The acceptable price range:** PMC to PME
-**Optimal pricing zone:** Between OPP and IDP
+## What Customers Do (20 to 100)
 
-### Survey Tips
-- Need 100-300 respondents for reliable data
-- Segment by persona (different willingness to pay)
-- Use realistic product descriptions
-- Consider adding purchase intent questions
+Take the customers who stayed more than six months and those who left. Compare how many people use it, how often, and how much of the thing you might charge for. What the first group has more of is a good thing to count. With a few dozen customers this is a hint. Say so.
 
-### Sample Output
+## Four Price Questions (100 and more)
 
-```
-Price Sensitivity Analysis Results:
-─────────────────────────────────
-Point of Marginal Cheapness:  $29/mo
-Optimal Price Point:          $49/mo
-Indifference Price Point:     $59/mo
-Point of Marginal Expensiveness: $79/mo
+Known as Van Westendorp. Show the product as it is, then ask:
 
-Recommended range: $49-59/mo
-Current price: $39/mo (below optimal)
-Opportunity: 25-50% price increase without significant demand impact
-```
+1. At what price is it so expensive that you would not consider it?
+2. At what price is it so cheap that you would doubt the quality?
+3. At what price does it get expensive, but you would still think about it?
+4. At what price is it a bargain?
 
----
+Put the answers on one chart, as the share of people at each price. Where "too cheap" crosses "expensive" the range begins, and where "too expensive" crosses "bargain" it ends. Look at each sort of buyer alone: one chart over all of them describes nobody. Fewer than 100 answers: read them, and do not draw a chart.
 
-## MaxDiff Analysis (Best-Worst Scaling)
+It leaves out what competitors charge, and people who would never buy answer too. Ask first whether they have the problem.
 
-MaxDiff identifies which features customers value most, informing packaging decisions.
+## Most and Least Important (100 and more)
 
-### How It Works
+Known as MaxDiff. List 8 to 15 things the product does. Show four or five at a time and ask for the most and the least important one, until each was seen several times.
 
-1. List 8-15 features you could include
-2. Show respondents sets of 4-5 features at a time
-3. Ask: "Which is MOST important? Which is LEAST important?"
-4. Repeat across multiple sets until all features compared
-5. Statistical analysis produces importance scores
+- Important to nearly everybody: in every plan
+- Important to one group: that is the second plan
+- Important to nobody: leave it out, also of the work
 
-### Example Survey Question
+## Two Prices to Two Groups
 
-```
-Which feature is MOST important to you?
-Which feature is LEAST important to you?
-
-□ Unlimited projects
-□ Custom branding
-□ Priority support
-□ API access
-□ Advanced analytics
-```
-
-### Analyzing Results
-
-Features are ranked by utility score:
-- High utility = Must-have (include in base tier)
-- Medium utility = Differentiator (use for tier separation)
-- Low utility = Nice-to-have (premium tier or cut)
-
-### Using MaxDiff for Packaging
-
-| Utility Score | Packaging Decision |
-|---------------|-------------------|
-| Top 20% | Include in all tiers (table stakes) |
-| 20-50% | Use to differentiate tiers |
-| 50-80% | Higher tiers only |
-| Bottom 20% | Consider cutting or premium add-on |
-
----
-
-## Willingness to Pay Surveys
-
-**Direct method (simple but biased):**
-"How much would you pay for [product]?"
-
-**Better: Gabor-Granger method:**
-"Would you buy [product] at [$X]?" (Yes/No)
-Vary price across respondents to build demand curve.
-
-**Even better: Conjoint analysis:**
-Show product bundles at different prices
-Respondents choose preferred option
-Statistical analysis reveals price sensitivity per feature
-
----
-
-## Usage-Value Correlation Analysis
-
-### 1. Instrument usage data
-Track how customers use your product:
-- Feature usage frequency
-- Volume metrics (users, records, API calls)
-- Outcome metrics (revenue generated, time saved)
-
-### 2. Correlate with customer success
-- Which usage patterns predict retention?
-- Which usage patterns predict expansion?
-- Which customers pay the most, and why?
-
-### 3. Identify value thresholds
-- At what usage level do customers "get it"?
-- At what usage level do they expand?
-- At what usage level should price increase?
-
-### Example Analysis
-
-```
-Usage-Value Correlation Analysis:
-─────────────────────────────────
-Segment: High-LTV customers (>$10k ARR)
-Average monthly active users: 15
-Average projects: 8
-Average integrations: 4
-
-Segment: Churned customers
-Average monthly active users: 3
-Average projects: 2
-Average integrations: 0
-
-Insight: Value correlates with team adoption (users)
-        and depth of use (integrations)
-
-Recommendation: Price per user, gate integrations to higher tiers
-```
+Asking half "would you buy at $29?" and the other half at $39 is fine in a survey. Charging two people different prices on the same day is something the owner decides, and buyers do find out.

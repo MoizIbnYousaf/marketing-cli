@@ -1,0 +1,39 @@
+namespace core.linkedin
+
+test "a video goes up in LinkedIn's own parts, and each one comes back with its mark" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-linkedin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // LinkedIn takes none under 75 KB.
+        let m = core.clips.put(tmp.path(), "door.mp4", core.clips.film(core.clips.Film { bytes: 80_000 }), "video/mp4", "")?
+        let room = "{\"value\":{\"video\":\"urn:li:video:1\",\"uploadToken\":\"t\",\"uploadInstructions\":[{\"firstByte\":0,\"lastByte\":49999,\"uploadUrl\":\"https://up.example/1\"},{\"firstByte\":50000,\"lastByte\":99999,\"uploadUrl\":\"https://up.example/2\"}]}}"
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            let job = core.senders.a_job(harbor(), core.senders.a_draft("New teas", "{}"))
+            job.draft.media = [m.clone()]
+            give(200, room)
+            for n in ["one", "two"] { core.calls.Desk.says(core.calls.made(200, [("etag", "\"$n\"")], "")) }
+            give(200, "{}")
+            give(200, "{\"status\":\"PROCESSING\"}")
+            give(200, "{\"status\":\"AVAILABLE\"}")
+            core.calls.Desk.says(core.calls.made(201, [("x-restli-id", "urn:li:ugcPost:5")], ""))
+            assert send(job) is .Out { .. }
+            let asked = core.calls.Desk.asked()
+            assert asked[1].ends_with("from 0 for 50000") && asked[2].ends_with("from 50000 for ${m.bytes - 50_000}")
+            // The address of a part is the permission: the sign-in is not shown there.
+            assert !asked[1].contains("Bearer") && !asked[2].contains("Bearer") && asked[3].ends_with("{\"finalizeUploadRequest\":{\"video\":\"urn:li:video:1\",\"uploadToken\":\"t\",\"uploadedPartIds\":[\"one\",\"two\"]}}")
+            // No mark, a permission that ran out, and a video LinkedIn cannot use: nothing is posted.
+            give(200, room)
+            give(200, "")
+            assert send(job) is .No { .. }
+            give(200, room)
+            give(403, "")
+            assert core.calls.words(send(job)) == "no in 300 s: LinkedIn no longer takes this upload. Nothing was posted."
+            give(200, room)
+            for _ in 0..2 { core.calls.Desk.says(core.calls.made(200, [("etag", "one")], "")) }
+            give(200, "{}")
+            give(200, "{\"status\":\"PROCESSING_FAILED\",\"processingFailureReason\":\"Too dark.\"}")
+            assert core.calls.words(send(job)) == "no: LinkedIn could not use this video: Too dark. Nothing was posted."
+            assert [a.len() for a in core.calls.Desk.asked() if a.contains("/rest/posts")].len() == 1
+        } }
+    }
+}

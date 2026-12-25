@@ -22,7 +22,7 @@ Direct founder-led, UGC-style, and AI-presenter video scripts and production spe
 ## Audio, Voice, and Lip-Sync Rules
 
 1. **Write for the ear:** Short sentences (8 to 14 words), contractions, natural pauses (`...` or line breaks), and spell out tricky acronyms/product names phonetically for TTS.
-2. **Audio first:** Generate and approve voiceover audio (see `text-to-speech` if using ElevenLabs) before running lip-sync video generation so pacing and pronunciation are locked.
+2. **Audio first:** Generate and approve voiceover audio in the brand's voice (`mktg voice say script.txt --out audio/vo.mp3`) before running lip-sync video generation so pacing and pronunciation are locked.
 3. **Framing:** Eye-level camera, natural soft key light, shoulders visible, uncluttered real background (avoid overly glossy neon offices). Leave bottom 20% clear for mobile captions.
 4. **Captions:** Keep 1 to 2 lines, 4 to 6 words per phrase, high contrast, mobile-safe margins.
 

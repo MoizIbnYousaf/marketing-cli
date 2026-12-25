@@ -1,0 +1,116 @@
+/// Who may move what: each address as an agent with the token calls it, and as the person's own screen does.
+/// After every refusal the store is asked if a single row was touched.
+namespace server
+
+/// How many rows this connection has written, also in a change that was taken back.
+priv fn written() -> i64 needs { ground.db.Db } fails { core.Refusal } { core.sql.rows("SELECT total_changes() AS n", [])?.int(0, "n") }
+
+/// All that is in the store, as text.
+priv fn stored() -> str needs { ground.db.Db } fails { core.Refusal } {
+    let tables = core.sql.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", [])?
+    let out = ""
+    for i in 0..tables.rows.len() {
+        let t = tables.text(i, "name")
+        out.push("$t ${core.sql.rows("SELECT * FROM \"$t\"", [])?.json()}\n")
+    }
+    out
+}
+
+/// A body each address takes, so that only who asks can be what is wrong. `now`: the door knows by itself
+/// that this is not for an agent. The others look at the post first.
+struct Move { method: http.Method, path: str, body: str, now: bool = true }
+priv fn moves() -> Vec<Move> {
+    [
+        Move { method: .Post, path: "/api/posts/1/edit", body: "{\"platform\":\"x\",\"text\":\"Mine\",\"rev\":1}" }
+        Move { method: .Post, path: "/api/posts/1/undo", body: "" }
+        Move { method: .Post, path: "/api/posts/1/skip", body: "" }
+        Move { method: .Post, path: "/api/posts/1/skip", body: "{\"notOut\":{\"x\":\"2026-10-05T09:00:00.000Z\"}}" }
+        Move { method: .Post, path: "/api/posts/1/retry", body: "{\"platform\":\"x\"}" }
+        Move { method: .Post, path: "/api/posts/1/found", body: "{\"platform\":\"x\"}" }
+        Move { method: .Put, path: "/api/post-rules", body: "{\"platform\":\"x\",\"perDay\":3}" }
+        Move { method: .Post, path: "/api/cmo/give", body: "{\"to\":\"codex\"}" }
+        Move { method: .Post, path: "/api/posts/1/approve", body: "{\"rev\":1}", now: false }
+        // A yes that an agent passes on needs its name and the person's own words.
+        Move { method: .Post, path: "/api/posts/1/approve", body: "{\"rev\":1,\"agent\":\"codex\"}", now: false }
+        Move { method: .Post, path: "/api/posts/1/approve", body: "{\"rev\":1,\"agent\":\"codex\",\"said\":\"  \"}", now: false }
+    ]
+}
+priv fn asks(m: Move, as_person: bool, dry: bool) -> http.TestReq {
+    let path = if dry { "${m.path}${if m.path.contains("?") { "&" } else { "?" }}dryRun=true" } else { m.path.clone() }
+    let req = (if m.method == .Put { http.TestReq.put(path) } else { http.TestReq.post(path) }).host("127.0.0.1:4900")
+    if m.body != "" { req = req.body_json(m.body) }
+    if as_person { req.header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4900") } else { req.bearer(TOKEN) }
+}
+
+test "an agent moves nothing that is the person's, and nothing is written when it tries" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("person")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let _ = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu", versions: [core.posts.Draft { platform: "x", text: "Two new teas." }] }, false)?
+            let (all, told) = (stored()?, server.live.Audience.said())
+            assert all.contains("Two new teas.")
+            for m in moves() {
+                let before = written()?
+                for dry in [false, true] {
+                    let as_agent = call(asks(m, false, dry), project)
+                    assert if m.now { as_agent.status == 403 } else { as_agent.status >= 400 }
+                    if m.now { assert written()? == before }
+                    assert stored()? == all && server.live.Audience.said() == told
+                }
+                // Without a token at all, and from a page of another program on this computer.
+                assert call(http.TestReq.post(m.path).host("127.0.0.1:4900"), project).status == 401
+                let elsewhere = http.TestReq.post(m.path).host("127.0.0.1:4900").header("cookie", "mktg_studio_session=$SESSION").header("origin", "http://127.0.0.1:4901")
+                assert call(elsewhere, project).status == 403
+                assert stored()? == all && server.live.Audience.said() == told
+                // The person's own screen gets past the question who they are.
+                assert call(asks(m, true, true), project).status != 403
+            }
+        }
+    }
+}
+
+test "what a body may not have is refused before anything is asked or written" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("body")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let before = written()?
+            let long = ""
+            for _ in 0..7_000 { long.push("0123456789") }
+            let cases: Vec<(u16, str)> = [
+                (400, "{\"agent\":\"codex\",\"title\":\"A\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hi\"}],\"aprooved\":true}"), (400, "{\"agent\":\"codex\",\"title\":\"A\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hi\",\"secret\":1}]}")
+                (400, "{\"agent\":\"codex\",\"title\":\"A\",\"__proto__\":{\"x\":1}}"), (400, "{\"agent\":\"codex\",\"title\":\"A\\u0007\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hi\"}]}")
+                (400, "[]"), (400, "{\"agent\":\"codex\""), (400, ""), (413, "{\"agent\":\"codex\",\"title\":\"$long\"}")
+            ]
+            for (status, body) in cases {
+                let answer = call(http.TestReq.post("/api/posts").host("127.0.0.1:4900").bearer(TOKEN).body_json(body), project)
+                assert answer.status == status && answer.body_text()?.starts_with("{\"ok\":false,\"error\":{\"code\":")
+                assert written()? == before
+            }
+            // Checked in full, and nothing of it stays.
+            let good = "{\"agent\":\"codex\",\"title\":\"A\",\"versions\":[{\"platform\":\"x\",\"text\":\"Hi\"}]}"
+            let dry = call(http.TestReq.post("/api/posts?dryRun=true").host("127.0.0.1:4900").bearer(TOKEN).body_json(good), project)
+            // Whoever names an agent asks the CMO first. Where the store has none yet it says so, and writes nothing.
+            if dry.status == 501 { assert written()? == before; return }
+            assert dry.body_text()? == "{\"ok\":true,\"dryRun\":true}"
+            assert core.posts.list(core.posts.Filter {})?.len() == 0 && server.live.Audience.said() == 0
+            assert call(http.TestReq.post("/api/posts").host("127.0.0.1:4900").bearer(TOKEN).body_json(good), project).status == 201
+            assert core.posts.list(core.posts.Filter {})?.len() == 1 && server.live.Audience.said() > 0
+        }
+    }
+}

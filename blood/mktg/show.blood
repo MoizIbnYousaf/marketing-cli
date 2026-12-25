@@ -1,0 +1,51 @@
+/// `mktg show`: puts a page, a picture or a video that an agent made in front of the person, inside the open Studio. Studio
+/// looks at a page first ([[core.page_check]]). With faults it is not opened, and what is wrong with it comes back here.
+namespace mktg.show
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
+    let file = c.words.get_cloned(0) ?? fail core.invalid("Say which file", ["mktg show marketing/landing/index.html --as <name>"])
+    c.no_more_than(1)?
+    let name = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg show ${core.say.shell_word(file)} --as <name>, for example --as codex"])
+    let full = c.at(file)
+    if !core.disk.exists(full) { fail core.not_found("File $file", ["Give its path from this folder, or a full one"]) }
+
+    let root = core.shape.said(mktg.local.call(.{ path: "/api/project/current" }, c.shared.cwd)?, "root")
+    let path = ground.text.after(server.place.real(full), "${ground.text.without_end(server.place.real(root), "/")}/") ?? fail core.invalid("$file is not in the project", ["Studio shows what lies in $root. Put a copy of it there"])
+
+    let ask = std.json.object()
+    ask.push("agent", ground.js.of(name))
+    ask.push("path", ground.js.of(path))
+    if c.text("--because") is .Some(because) { ask.push("because", ground.js.of(because)) }
+    if c.has("--anyway") { ask.push("anyway", .Bool { value: true }) }
+    let answer = mktg.local.call(.{ method: "POST", path: "/api/actions/made.show", body: .Some(ask.finish()), dry: c.shared.dry }, c.shared.cwd)?
+
+    let again = "mktg show ${core.say.shell_word(file)} --as ${core.say.shell_word(name)}"
+    let state = core.shape.said(core.shape.child(answer, "look"), "state")
+    // On a dry run Studio says what it would do. Nothing is on the screen.
+    let shown = core.shape.yes(answer, "shown") && !c.shared.dry
+    let next = if state == "faults" && !c.has("--anyway") { "Put these right and run $again again. It was not opened for the person." }
+        else if shown || c.shared.dry { "" }
+        else { "No window of Studio is open, so nobody sees it yet. Run mktg studio --json, then $again again." }
+    let out = std.json.object()
+    if next != "" { out.push("next", ground.js.of(next)) }
+    if c.shared.dry { out.push("dryRun", .Bool { value: true }) }
+    let whole = core.shape.merged(core.shape.merged(out.finish(), answer), core.shape.with(.Null, "shown", .Bool { value: shown }))
+    .{ json: ground.js.compact(whole), display: .Some(in_words(c.shared, whole, state, shown, next)) }
+}
+
+priv fn in_words(s: mktg.call.Shared, v: std.json.Value, state: str, shown: bool, next: str) -> str {
+    let look = core.shape.child(v, "look")
+    let first = [s.bold(core.shape.said(v, "path")), if shown { "is open in Studio." } else if s.dry { "was only checked." } else { "was not shown." }].to_vec()
+    if core.shape.text(look, "why") is .Some(why) { first.push("${ground.text.without_end(why, ".")}.") }
+    if state == "clean" { first.push("Nothing is wrong with it.") }
+    if state == "faults" { first.push("This is wrong with it:") }
+    let lines: Vec<str> = [std.text.join(first, " ")]
+    for f in core.shape.list(look, "faults") {
+        let place = core.shape.said(f, "where")
+        lines.push("  ${core.shape.said(f, "says")}${if place == "" { "" } else { " ${s.dim(place)}" }}")
+    }
+    let more = core.shape.number(look, "more") ?? 0.0
+    if more > 0.0 { lines.push("  ${s.dim("and ${ground.js.float_text(more)} more")}") }
+    if next != "" { lines.push(next.clone()) }
+    std.text.join(lines, "\n")
+}

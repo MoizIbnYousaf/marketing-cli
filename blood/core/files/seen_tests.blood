@@ -1,0 +1,77 @@
+namespace core.seen
+
+priv fn page(lines: [(str, str)]) -> Vec<Fact> { [Fact { key: key.clone(), name: key.clone(), text: text.clone() } for (key, text) in lines] }
+/// "was > is", with "-" for nothing.
+priv fn told(changes: Vec<Shift>) -> Vec<str> { ["${c.name}: ${c.before ?? "-"} > ${c.after ?? "-"}" for c in changes] }
+
+test "a line that came, went or has other words is told where it stands, and another order or other blanks are not" {
+    let was = page([("Tone", "Calm"), ("Do", "Name the part"), ("Do", "Say the price"), ("Do", "Ask"), ("Who", "Early risers")])
+    assert shifts(was, was).len() == 0
+    assert shifts(was, page([("Do", "Ask"), ("Who", " Early\n risers "), ("Tone", "Calm"), ("Do", "Name the part"), ("Do", "Say the price")])).len() == 0
+    let is = page([("Tone", "Loud"), ("Do", "Name the part"), ("Do", "Say every price"), ("Do", "Ask"), ("Do", "Answer"), ("Nose", "Smoke")])
+    std.test.assert_eq("changes", told(shifts(was, is)), ["Tone: Calm > Loud", "Do: Say the price > Say every price", "Who: Early risers > -", "Do: - > Answer", "Nose: - > Smoke"])
+    assert told(shifts([], page([("Tone", "Calm"), ("Do", "  ")]))) == ["Tone: - > Calm"]
+    assert told(shifts(was, [])).len() == 5
+}
+
+/// Up to eight lines of two names, some of them empty, made from a number.
+priv fn some(seed: u64) -> Vec<Fact> {
+    let (keys, words): (Vec<str>, Vec<str>) = (["a", "b"], ["", "one", "two", "three", "one two"])
+    let n = seed
+    let out: Vec<Fact> = []
+    for _ in 0..next(mut n, 9) { out.push(Fact { key: keys[next(mut n, 2)].clone(), name: "n", text: words[next(mut n, 5)].clone() }) }
+    out
+}
+priv fn next(mut n: u64, most: u64) -> u64 { n = (n * 48_271 + 11) % 281_474_976_710_597; (n >> 7) % most }
+priv fn words(facts: [Fact]) -> Vec<str> { let all = [f.text.clone() for f in facts if f.text != ""]; all.sort(); all }
+
+test "whatever changed: put onto what they saw, the changes make the page of now" (seed: u64) {
+    for round in 0..300 {
+        let (was, now) = (some(seed * 1000 + round), some(seed * 7001 + round * 13 + 5))
+        let changes = shifts(was, now)
+        let left = words(was)
+        for c in changes {
+            assert c.before != c.after
+            let .Some(old) = c.before else { continue }
+            let there = [i for i in 0..left.len() if left[i] == old]
+            assert there.len() > 0
+            let _ = left.remove(there[0])?
+        }
+        for c in changes { if c.after is .Some(new) { left.push(new.clone()) } }
+        left.sort()
+        assert left == words(now)
+    }
+}
+
+priv fn news(root: str, now: Vec<Fact>) -> Vec<str> needs { std.sys.Fs } { if last(root, "brand") is .Some(l) { told(shifts(l.facts, now)) } else { ["never looked"] } }
+
+test "their own change is no news, the CMO's still is, and a damaged file means that they never looked" {
+    provide { std.os.Libc, std.sys.Host } { provide { core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("seen")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let was = page([("Tone", "Calm"), ("Do", "Name the part"), ("Do", "Ask")])
+        assert last(root, "brand") is .None
+        mark_own(root, "brand", was, was[0], "Loud")?
+        assert !core.disk.exists("$root/$FILE")
+
+        mark(root, "brand", .Some(was.clone()))?
+        mark(root, "plan", .Some(page([("Goal", "30 cafes")])))?
+        // The CMO changes one line and adds one. They change another one, put the CMO's right, and take the new one out.
+        let now = page([("Tone", "Loud"), ("Do", "Name the part"), ("Do", "Ask twice"), ("Do", "Answer")])
+        mark_own(root, "brand", now, now[1], "Name every part")?
+        let mine = page([("Tone", "Loud"), ("Do", "Name every part"), ("Do", "Ask twice"), ("Do", "Answer")])
+        std.test.assert_eq("theirs", news(root, mine), ["Tone: Calm > Loud", "Do: Ask > Ask twice", "Do: - > Answer"])
+        mark_own(root, "brand", mine, mine[2], "Ask once")?
+        mark_own(root, "brand", page([("Tone", "Loud"), ("Do", "Name every part"), ("Do", "Ask once"), ("Do", "Answer")]), mine[3], "")?
+        std.test.assert_eq("left", news(root, page([("Tone", "Loud"), ("Do", "Name every part"), ("Do", "Ask once")])), ["Tone: Calm > Loud"])
+        assert last(root, "plan") is .Some(_)
+
+        for broken in ["{", "[]", "{\"brand\":{\"at\":\"yesterday\",\"facts\":[]}}", "{\"brand\":{\"at\":\"2026-12-01T09:00:00Z\",\"facts\":[{\"key\":1}]}}"] {
+            ground.files.write_whole("$root/$FILE", broken)?
+            assert last(root, "brand") is .None
+        }
+        mark(root, "brand", .None)?
+        assert core.project.read_text(root, FILE)? == .Some("{}\n")
+    } }
+}

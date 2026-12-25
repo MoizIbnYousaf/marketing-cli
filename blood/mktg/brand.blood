@@ -1,0 +1,242 @@
+/// `mktg brand`: the brand files and what belongs to them. The rules are in [[core.brand]] and beside it.
+namespace mktg.brand
+
+const STEPS: [str; 13] = ["export", "import", "update", "freshness", "diff", "append-learning", "claims", "evidence", "kit", "delete", "reset", "refs", "research"]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let root = c.shared.cwd
+    match c.words.get_cloned(0) ?? "" {
+        "" => fail core.invalid("Missing subcommand", ["Valid: ${listed(STEPS)}", "Usage: mktg brand <subcommand> [args]"])
+        "export" => .{ json: core.bundle.of(root)? }
+        "import" => import(c, root)?
+        "update" => update(c, root)?
+        "freshness" => freshness(root)?
+        "diff" => .{ json: std.json.encode(core.changes.since(root, !c.shared.dry)?) }
+        "append-learning" => learn(c, root)?
+        "claims" => claims(root)?
+        "evidence" => evidence(c, root)?
+        "kit" => kit(c, root)?
+        "delete" => delete(c, root)?
+        "reset" => reset(c, root)?
+        "refs" => mktg.brand_refs.run(c, root)?
+        "research" => mktg.brand_research.run(c, root)?
+        sub => fail core.invalid("Unknown subcommand: brand $sub", ["mktg brand $s" for s in STEPS])
+    }
+}
+
+pub fn listed(words: [str]) -> str { std.text.join([w.clone() for w in words], ", ") }
+
+priv fn names() -> str { std.text.join([f.name.clone() for f in core.brand.files()], ", ") }
+
+/// Refuses a flag of `brand refs` or `brand research` that belongs to another step than this one.
+pub fn no_stray(c: mktg.call.Call, step: str) needs { ground.cmem.CMemory, mktg.inside.Files } fails { core.Refusal } {
+    let brand = mktg.inside.command(mktg.inside.files(), "brand") ?? .Null
+    let .Some(sub) = mktg.inside.subcommand(brand, c.words[0]) else { return }
+    for f in core.shape.list(sub, "flags") {
+        let name = core.shape.said(f, "name")
+        let steps = mktg.inside.steps(f)
+        if c.has(name) && !steps.contains(step) { fail core.invalid("$step does not take $name", ["$name belongs to: ${listed(steps)}"]) }
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Imported { imported: Vec<str>, skipped: Vec<str>, source: str, dry_run: bool }
+
+priv fn import(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.files.Turns } fails { core.Refusal } {
+    let file = c.text("--file") ?? ""
+    if file == "" { fail core.invalid("Missing --file argument", ["Usage: mktg brand import --file <path> --confirm --json", "Example: mktg brand import --file brand-bundle.json --confirm"]) }
+    if !c.has("--confirm") && !c.shared.dry {
+        fail core.invalid("brand import overwrites existing brand files \u{2014} pass --confirm to proceed, or --dry-run to preview", ["mktg brand import --file bundle.json --confirm", "mktg brand import --file bundle.json --dry-run"])
+    }
+    let path = core.project.resolve(root, file)
+    if !core.disk.is_file(path) { fail core.not_found("Bundle file: $file", ["Verify the file path is correct", "Export first: mktg brand export --json > bundle.json"]) }
+    let texts = core.bundle.read(core.disk.text(path)? ?? "")?
+    if !c.shared.dry { core.brand.write(root, texts)? }
+    let imported: Vec<str> = [t.0.clone() for t in texts]
+    let skipped: Vec<str> = [f.name.clone() for f in core.brand.files() if !imported.contains(f.name)]
+    .{ json: std.json.encode(Imported { imported, skipped, source: file, dry_run: c.shared.dry }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Updated { written: Vec<str>, rejected: Vec<str>, dry_run: bool, brand_dir: str }
+
+priv fn update(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.files.Turns } fails { core.Refusal } {
+    let .Some(given) = c.input()? else {
+        fail core.invalid("Missing --input flag with JSON payload", ["Usage: mktg brand update --input '{\"voice-profile.md\": \"# Voice Profile\\n...\"}'", "Payload is a JSON object mapping brand file names to content strings"])
+    }
+    let texts: Vec<(str, str)> = []
+    for f in core.brand.files() { if core.shape.text(given, f.name) is .Some(text) { texts.push((f.name.clone(), text)) } }
+    let all = core.shape.names(given)
+    if texts.len() == 0 {
+        fail core.invalid("Nothing to write: ${if all.len() == 0 { "the payload is empty" } else { "no brand file with a text among ${std.text.join(all, ", ")}" }}", ["Brand files: ${names()}"])
+    }
+    for (name, text) in texts { core.say.refuse_control(text, name)? }
+    if !c.shared.dry { core.brand.write(root, texts)? }
+    let taken: Vec<str> = [t.0.clone() for t in texts]
+    let written: Vec<str> = [n.clone() for n in all if taken.contains(n)]
+    let rejected: Vec<str> = [n.clone() for n in all if !taken.contains(n)]
+    .{ json: std.json.encode(Updated { written, rejected, dry_run: c.shared.dry, brand_dir: "$root/brand" }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Standing {
+    file: str, exists: bool, age_days: Option<i64>, review_interval_days: Option<u64>, freshness: core.brand.Freshness
+    writers: Vec<str>, remediation: Option<str>
+}
+@derive(std.Copy, std.Json)
+struct Counts { total: u64 = 0, current: u64 = 0, stale: u64 = 0, template: u64 = 0, missing: u64 = 0 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Standings { files: Vec<Standing>, summary: Counts, next_action: Option<str> }
+
+priv fn freshness(root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let skills = mktg.skills.all(root)?
+    let a = Standings { files: [], summary: .{}, next_action: .None }
+    let first = true
+    for f in core.brand.all(root)? {
+        let how = f.standing()
+        let writers = skills.with("writes", f.file.name)
+        let fix: Option<str> = if how != .Current && writers.len() > 0 { .Some("Run /${writers[0]}") } else { .None }
+        a.summary.total += 1
+        match how { .Current => a.summary.current += 1, .Stale => a.summary.stale += 1, .Template => a.summary.template += 1, .Missing => a.summary.missing += 1 }
+        if how != .Current && first { a.next_action = fix.clone(); first = false }
+        a.files.push(.{
+            file: f.file.name.clone(), exists: f.exists, age_days: if f.exists { .Some(f.age) } else { .None }, review_interval_days: f.file.days
+            freshness: how, writers, remediation: fix
+        })
+    }
+    .{ json: std.json.encode(a) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Learned { appended: str, file: str, dry_run: bool }
+
+priv fn learn(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.cmem.CMemory, ground.hash.CommonCrypto, mktg.inside.Files, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let given = c.any_input("Invalid JSON payload: ", ["Payload: {\"action\":\"...\",\"result\":\"...\",\"learning\":\"...\",\"nextStep\":\"...\"}"])? ?? fail core.invalid("Missing --input flag with JSON learning entry", [
+        "Usage: mktg brand append-learning --input '{\"action\":\"...\",\"result\":\"...\",\"learning\":\"...\",\"nextStep\":\"...\"}' --json"
+        "Date is auto-filled to today (local time) if missing"
+    ])
+    let row = core.brand.learn(root, given, mktg.inside.blank(mktg.inside.files(), "learnings.md"), c.shared.dry)?
+    .{ json: std.json.encode(Learned { appended: row, file: "brand/learnings.md", dry_run: c.shared.dry }) }
+}
+
+/// The state of one brand file. A project that has no brand folder is told to make one.
+priv fn state(root: str, name: str) -> core.brand.State needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let s = core.brand.state(root, core.brand.find(name) ?? fail core.not_found("brand/$name", []))?
+    if !s.exists && !core.disk.is_file("$root/brand/voice-profile.md") { fail core.not_found("brand/ directory", ["Run: mktg init", "This scaffolds the brand/ directory with template files"]) }
+    s
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Claim { claim: str, why_wrong: str, what_to_say_instead: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Claims { claims: Vec<Claim>, source: str, freshness: str, @std.Json(omit_empty) age_days: Option<i64> }
+
+priv fn claims(root: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let s = state(root, "landscape.md")?
+    let a = Claims { claims: [], source: "landscape.md", freshness: std.json.encode(s.freshness()).replace("\"", ""), age_days: .None }
+    if s.filled() {
+        for row in core.lint.blacklist(s.text) { if row.len() >= 3 { a.claims.push(.{ claim: row[0].clone(), why_wrong: row[1].clone(), what_to_say_instead: row[2].clone() }) } }
+        if a.freshness == "current" { a.freshness = "fresh" }
+        a.age_days = .Some(s.age)
+    }
+    .{ json: std.json.encode(a) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Evidence { source: str, summary: core.evidence.Summary, files: Vec<core.evidence.Page>, strict_passed: bool }
+
+priv fn evidence(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let named: Option<Vec<str>> = if c.text("--files") is .Some(list) {
+        let out: Vec<str> = []
+        for part in list.split(",") { let name = ground.text.trim(part); let bare = ground.text.without_start(name, "brand/"); if bare != "" { out.push(bare) } }
+        .Some(out)
+    } else { .None }
+    let strange: Vec<str> = [n.clone() for n in named ?? [] if core.brand.find(n) is .None]
+    if strange.len() > 0 { fail core.invalid("Not a brand file: ${std.text.join(strange, ", ")}", ["Brand files: ${names()}"]) }
+    let more: Vec<str> = []
+    if c.has("--include-refs") { more.push("references") }
+    if c.has("--include-research") { more.push("research") }
+    let files = core.evidence.pages(root, named, more)?
+    let summary = core.evidence.summary(files)
+    let wrong = if c.has("--strict") { summary.wrong() } else { [] }
+    if wrong.len() > 0 { fail core.Refusal { code: "EVIDENCE_STRICT_FAILED", exit: 1, message: "Brand evidence strict check failed: ${std.text.join(wrong, "; ")}", fixes: wrong } }
+    .{ json: std.json.encode(Evidence { source: "brand/", summary, files, strict_passed: true }) }
+}
+
+@derive(std.Json)
+struct NoKit { tokens: Option<str>, source: str, freshness: core.brand.Freshness, completeness: u64, message: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Kit { tokens: core.kit.Kit, source: str, freshness: core.brand.Freshness, age_days: i64, completeness: u64 }
+@derive(std.Json)
+struct Section { section: str, data: std.json.Value, source: str, completeness: u64 }
+
+const KIT: str = "creative-kit.md"
+const SECTIONS: [str; 4] = ["colors", "typography", "visual", "visualBrandStyle"]
+
+priv fn kit(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let s = state(root, KIT)?
+    if !s.exists { fail core.not_found("brand/$KIT", ["Run: mktg init (scaffolds template)", "Or: mktg brand update --input '{\"creative-kit.md\": \"# Creative Kit\\n...\"}'"]) }
+    if s.blank {
+        return .{ json: std.json.encode(NoKit { tokens: .None, source: KIT, freshness: .Template, completeness: 0, message: "creative-kit.md is still a template. Run /creative or /brand-kit-playground to populate it." }) }
+    }
+    let kit = core.kit.read(s.text)
+    let all = ground.js.of(kit)
+    let fields: u64 = 0
+    let filled: u64 = 0
+    for part in SECTIONS { let v = core.shape.child(all, part); for name in core.shape.names(v) { fields += 1; if !(core.shape.child(v, name) is .Null) { filled += 1 } } }
+    let completeness = (filled * 200 + fields) / (fields * 2)
+    let rest = c.rest()
+    for i in 0..rest.len() {
+        if rest[i] != "get" { continue }
+        let section = rest.get_cloned(i + 1) ?? ""
+        if section == "" { fail core.invalid("Missing section name after 'get'", ["Valid sections: ${listed(SECTIONS)}", "Usage: mktg brand kit get colors --json"]) }
+        if !SECTIONS.any({ k => k == section }) { fail core.invalid("Unknown kit section: $section", ["Valid sections: ${listed(SECTIONS)}"]) }
+        let data = core.shape.child(all, section)
+        return .{ json: std.json.encode(Section { section, data, source: KIT, completeness }) }
+    }
+    .{ json: std.json.encode(Kit { tokens: kit, source: KIT, freshness: s.freshness(), age_days: s.age, completeness }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Deleted { deleted: str, dependent_skills: Vec<str>, dry_run: bool }
+
+priv fn delete(c: mktg.call.Call, root: str) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(2)?
+    let name = c.words.get_cloned(1) ?? ""
+    if name == "" { fail core.invalid("Missing brand file name", ["Usage: mktg brand delete <file> --confirm --json", "Valid files: ${names()}"]) }
+    let .Some(file) = core.brand.find(name) else { fail core.invalid("'$name' is not a valid brand file", ["Valid files: ${names()}"]) }
+    if !core.brand.state(root, file)?.exists { fail core.not_found("brand/$name", ["Run: mktg brand freshness --json to see which files exist"]) }
+    let readers = mktg.skills.all(root)?.with("reads", name)
+    if !c.has("--confirm") && !c.shared.dry {
+        let fixes: Vec<str> = ["mktg brand delete $name --confirm", "mktg brand delete $name --dry-run"]
+        if readers.len() > 0 { fixes.push("Warning: ${readers.len()} skill(s) read this file: ${std.text.join(readers, ", ")}") }
+        fail core.invalid("brand delete is destructive \u{2014} pass --confirm to proceed, or --dry-run to preview", fixes)
+    }
+    if !c.shared.dry { std.sys.Fs.remove("$root/brand/$name") catch { std.sys.IoError { kind, .. } => fail core.io("brand/$name", core.disk.why(kind)) } }
+    .{ json: std.json.encode(Deleted { deleted: "brand/$name", dependent_skills: readers, dry_run: c.shared.dry }) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Reset { cleared: Vec<str>, kept: Vec<str>, dry_run: bool, included_learnings: bool }
+
+priv fn reset(c: mktg.call.Call, root: str) -> mktg.output.Done needs { ground.files.Turns } fails { core.Refusal } {
+    if !c.has("--confirm") && !c.shared.dry {
+        fail core.invalid("brand reset is destructive \u{2014} pass --confirm to proceed, or --dry-run to preview", [
+            "mktg brand reset --confirm", "mktg brand reset --dry-run", "mktg brand reset --confirm --include-learnings  (also clears learnings.md entries)"
+        ])
+    }
+    let (cleared, kept) = core.brand.remembered(root, c.has("--include-learnings"))?
+    if !c.shared.dry { core.brand.forget(root, cleared)? }
+    .{ json: std.json.encode(Reset { cleared, kept, dry_run: c.shared.dry, included_learnings: c.has("--include-learnings") }) }
+}

@@ -1,0 +1,198 @@
+namespace core.folder
+
+/// Firecrawl's command line, made of a few lines of shell. `says`: how the next calls end, a line for each, and then all
+/// well. It takes 5 credits for a tool, once for each number, and 1 for a page, and `paid` is its own list of them.
+const PROGRAM: str = r#"
+#!/bin/sh
+here="$(dirname "$0")/.."
+case "$1" in
+  --version) echo 1.32.0; exit 0;;
+  status) echo '{"authenticated":true,"credits":{"remaining":500}}'; exit 0;;
+esac
+verb="$1"; about="$2"; out=""; id=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2";; --request-id) id="$2";; esac; shift; done
+if [ "$verb" = find-tools ]; then cat "$here/prices.json" > "$out"; exit 0; fi
+echo "$about $id" >> "$here/asked"
+how=$(head -1 "$here/says"); sed 1d "$here/says" > "$here/says.next"; mv "$here/says.next" "$here/says"
+pay() { if [ -z "$id" ]; then echo "1 page" >> "$here/paid"; else grep -q " $id$" "$here/paid" || echo "5 $id" >> "$here/paid"; fi; }
+case "$how" in
+  lost) pay; exit 1;;
+  no) echo '{"success":false,"error":"No such thing","code":"bad_input"}' > "$out"; exit 1;;
+  broke) echo '{"success":false,"error":"Payment required","code":"insufficient_credits","status":402}' > "$out"; exit 1;;
+  terms) echo '{"success":true,"data":{"alexandria":[{"error":{"code":"TERMS_REQUIRED","message":"Accept","requiresAction":{"url":"https://terms.example/a"}}}]}}' > "$out"; exit 1;;
+  nothing) pay; echo '{"success":true,"data":{"alexandria":[{"data":{"results":[]}}]},"receipt":{"creditsUsed":5}}' > "$out";;
+  *) pay; if [ "$verb" = scrape ] && [ -z "$id" ]; then echo '{"markdown":"Coffee, roasted slowly","links":[],"metadata":{"statusCode":200,"creditsUsed":1}}' > "$out"
+     else echo '{"success":true,"data":{"alexandria":[{"data":{"results":[{"id":"1"}]}}]},"receipt":{"creditsUsed":5}}' > "$out"; fi;;
+esac
+"#
+const PLACE: str = "teardowns/harbor.example"
+const PRICES: str = "{\"success\":true,\"data\":{\"alexandria\":[{\"data\":{\"items\":[{\"id\":\"a/ads\",\"creditsCost\":5},{\"id\":\"b/dear\",\"creditsCost\":9}]}}]}}"
+
+layer Computer = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+bundle World = { core.sources.Asks }
+
+/// A computer whose only Firecrawl is this one, in `folder/bin`.
+fn place(folder: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    ground.files.make_folder("$folder/bin", 0o700)?
+    ground.files.make_folder("$folder/shop", 0o700)?
+    ground.files.write_whole("$folder/bin/firecrawl", ground.text.trim(PROGRAM))?
+    mode("$folder/bin/firecrawl", "755")
+    for (name, text) in [("says", ""), ("asked", ""), ("paid", ""), ("prices.json", PRICES)] { ground.files.write_whole("$folder/$name", text)? }
+}
+fn mode(path: str, to: str) needs { std.sys.Process } { let _ = ground.programs.run("/bin/chmod", [to.clone(), path.clone()], 10_000, .None) }
+fn path(folder: str) -> str { "PATH=$folder/bin:/usr/bin:/bin" }
+fn says(folder: str, how: [str]) needs { std.sys.Fs } fails { std.sys.IoError } { let all: Vec<str> = ["$h\n" for h in how]; ground.files.write_whole("$folder/says", std.text.join(all, ""))? }
+fn lines(folder: str, name: str) -> Vec<str> needs { std.sys.Fs } { let text = core.disk.text_or_none("$folder/$name") ?? ""; [l.clone() for l in text.lines() if l != ""] }
+fn took(folder: str) -> f64 needs { std.sys.Fs } { let n = 0.0; for l in lines(folder, "paid") { n += if l.starts_with("5 ") { 5.0 } else { 1.0 } } ; n }
+fn used() -> f64 needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } { core.spending.budget("firecrawl")?.used }
+
+fn page() -> Ask { Ask { folder: PLACE, key: "home", request: .Page { url: "https://harbor.example/", country: "US" }, credits: 1.0 } }
+fn tool(key: str, name: str) -> Ask { Ask { folder: PLACE, key: key.clone(), request: .Tool { tool: name.clone(), input: ground.js.ours("{\"site\":\"harbor.example\"}") }, credits: 5.0 } }
+fn open(max: f64) -> Caller needs { World } fails { core.Refusal } { caller("teardown", max, [PLACE], ["a/ads", "b/dear"], core.firecrawl.connect()?)? }
+fn said(json: str) -> str { json.replace("\"", "") }
+/// How it ended, in one line.
+fn told(a: Asked) -> str {
+    match a {
+        .Kept { entry, now } => "${said(std.json.encode(entry.state))} ${ground.js.float_text(entry.credits)}${if now { "" } else { ", from before" }}"
+        .LeftOut { because, say, .. } => "${said(std.json.encode(because))}: $say"
+    }
+}
+
+test "the number the person said is never passed, and what is here already is free" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            let c = open(12.0)?
+            assert told(c.ask(page())?) == "done 1" && told(c.ask(tool("ads", "a/ads"))?) == "done 5"
+            // Today's price counts, not the one that is known.
+            assert told(c.ask(tool("dear", "b/dear"))?) == "limit: It costs up to 9, and 6 of 12 credits are left"
+            assert told(c.ask(tool("ads", "a/ads"))?) == "done 5, from before" && c.spent() == 6.0
+            // The number is for all that these folders ever cost.
+            let again = open(12.0)?
+            assert told(again.ask(tool("dear", "b/dear"))?).starts_with("limit: ") && told(again.ask(tool("more", "a/ads"))?) == "done 5"
+            assert took(f) == 11.0 && used()? == 11.0 && read(PLACE)?.spent() == 11.0
+            assert core.shape.list(answer(PLACE, "ads") ?? .Null, "results").len() == 1
+        }
+    }
+}
+
+test "their limit for the month holds as well, and without one the number is enough" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            let _ = core.spending.set_limit("firecrawl", .Some(4.0), { _ => () })?
+            let c = open(50.0)?
+            assert told(c.ask(tool("ads", "a/ads"))?) == "limit: Firecrawl costs up to 5 credits for this, and 4 of 4 credits are left this month. The person sets it in Studio, on the page Sources"
+            assert lines(f, "asked").is_empty() && told(c.ask(page())?) == "done 1"
+        }
+    }
+}
+
+test "an answer that got lost goes out again under its number, and one that was refused under a new one" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            says(f, ["lost"])?
+            // Its 5 credits may be gone: also for whoever starts again with the same number.
+            let first = open(8.0)?
+            assert told(first.ask(tool("ads", "a/ads"))?) == "failed 0" && told(first.ask(tool("more", "a/ads"))?) == "limit: It costs up to 5, and 3 of 8 credits are left"
+            let second = open(8.0)?
+            assert told(second.ask(tool("more", "a/ads"))?) == "limit: It costs up to 5, and 3 of 8 credits are left"
+            // The same one needs no room a second time, and is paid for once.
+            assert told(second.ask(tool("ads", "a/ads"))?) == "done 5" && took(f) == 5.0 && used()? == 5.0
+            assert read(PLACE)?.most() == 5.0 && lines(f, "asked")[0] == lines(f, "asked")[1]
+            says(f, ["no"])?
+            let third = open(50.0)?
+            assert told(third.ask(tool("new", "a/ads"))?) == "failed 0" && told(third.ask(tool("new", "a/ads"))?) == "done 5"
+            assert lines(f, "asked")[2] != lines(f, "asked")[3]
+            // A no after a lost answer says nothing about the lost one.
+            says(f, ["lost", "no"])?
+            assert told(third.ask(tool("last", "a/ads"))?) == "failed 0" && told(third.ask(tool("last", "a/ads"))?) == "failed 0"
+            assert used()? == 15.0 && took(f) == 15.0 && read(PLACE)?.most() == 15.0
+        }
+    }
+}
+
+test "terms are named once, an account without credits stops the rest, and nothing found is an answer" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            says(f, ["terms", "nothing", "broke"])?
+            let c = open(50.0)?
+            let .Kept { entry, .. } = c.ask(tool("ads", "a/ads"))? else { assert false; return }
+            assert entry.state == .Terms && entry.say == .Some("a asks a person to accept its terms first") && entry.link == .Some("https://terms.example/a")
+            assert told(c.ask(tool("more", "a/ads"))?) == "terms 0" && lines(f, "asked").len() == 1
+            assert told(c.ask(tool("dear", "b/dear"))?) == "empty 5" && told(c.ask(tool("dear", "b/dear"))?) == "empty 5, from before"
+            assert told(c.ask(page())?) == "failed 0" && told(c.ask(tool("last", "b/dear"))?) == "stopped: Payment required"
+            assert used()? == 5.0 && read(PLACE)?.most() == 5.0
+        }
+    }
+}
+
+test "a list that is damaged, or a folder that cannot be written, is named before anything is paid" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            let c = open(50.0)?
+            assert told(c.ask(page())?) == "done 1"
+            let good = core.disk.text_or_none("$f/shop/$PLACE/calls.json") ?? ""
+            for bad in ["{ half", "{\"version\":9}", good.replace("\"credits\": 1", "\"credits\": -500"), good.replace("\"credits\": 1", "\"credits\": \"3\""), good.replace("\"credits\": 1,", "")] {
+                ground.files.write_whole("$f/shop/$PLACE/calls.json", bad)?
+                let said = try { told(c.ask(tool("ads", "a/ads"))?) } catch { core.Refusal { message, .. } => message }
+                assert said.contains("$PLACE/calls.json is damaged") && core.disk.text_or_none("$f/shop/$PLACE/calls.json") == .Some(bad.clone())
+            }
+            ground.files.write_whole("$f/shop/$PLACE/calls.json", good)?
+            mode("$f/shop/$PLACE", "500")
+            let said = try { told(c.ask(tool("ads", "a/ads"))?) } catch { core.Refusal { message, .. } => message }
+            mode("$f/shop/$PLACE", "700")
+            assert said.contains(PLACE) && lines(f, "asked").len() == 1 && used()? == 1.0
+        }
+    }
+}
+
+/// One program asks a few.
+fn some(f: str, start: u64) -> u64 needs { World } fails { core.Refusal, std.sys.IoError } {
+    let n = start
+    let c = open(23.0)?
+    for _ in 0..start % 3 + 1 {
+        n = (n * 48_271 + 11) % 2_147_483_647
+        let how = ["lost", "no", "nothing", "well", "lost"][n / 3 % 5]
+        says(f, [how.clone()])?
+        let key = ["ads", "more", "home"][n / 15 % 3]
+        let one: Ask = if key == "home" { page() } else { tool(key, "a/ads") }
+        let _ = c.ask(one)?
+        let paid = took(f)
+        assert paid <= 23.0 && read(PLACE)?.most() >= paid && read(PLACE)?.most() <= 23.0 && used()? >= paid
+    }
+    n
+}
+
+/// Answers that come, get lost or are refused, in any order and with programs that start anew: neither the folder nor
+/// the book is ever below what was taken, and the number the person said is never passed.
+test "the folder and the book are never below what was taken" (seed: u64) {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("folder")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = tmp.path().clone()
+        place(f)?
+        provide { core.Place.At("$f/shop", f), core.calls.Https, core.calls.Kept, core.sources.Settings.Of([path(f)]), core.sources.Known.Here } {
+            let n = seed % 1_000_000 + 7
+            for _ in 0..3 { n = some(f, n)? }
+        }
+    }
+}

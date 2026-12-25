@@ -1,0 +1,148 @@
+/// Today: who to write to, why now, and the message ready. Below it, the one next step.
+namespace studio
+
+const KINDS: [(str, str); 3] = [("first", "First message"), ("again", "Second message"), ("back", "Asked for later")]
+
+/// What a step says to the CMO, and the page of those that the person takes themselves.
+const STEP_ASKS: [(str, str); 3] = [
+    ("leads.who", "Write down who fits for Leads, with checks, from what you know about my customers")
+    ("leads.answer", "Answer the open questions in Leads, and find out who is right where sources disagree")
+    ("leads.write", "Write the messages for today in Leads")
+]
+const STEP_PAGES: [(str, str, str); 4] = [
+    ("leads.find", "/leads/find", "Find companies"), ("leads.keep", "/leads/find", "Look at them")
+    ("leads.sender", "/leads/who", "Say who writes"), ("leads.fill", "/leads/all", "Open the table")
+]
+
+pub fn leads_today(s: Studio, mut v: ui.View<Msg>, now: Overview, room: f32) {
+    if now.rows > 0 { pipeline_bar(s, mut v, now, room) }
+    for i in 0..now.today.len() {
+        v.spacer("over-$i", .Fill, .Fixed(if i == 0 { 24.0 } else { 14.0 }))
+        lead_card(s, mut v, now.today[i], now.sender is .Some(_), room)
+    }
+    if now.waiting > now.today.len() {
+        v.spacer("over-more", .Fill, .Fixed(14.0))
+        link_of(mut v, "more", "${several(now.waiting - now.today.len(), "more company", "more companies")} can be written to", TEXT, 14.0, s.look.ink_2, .Go { to: "/leads/all" })
+    }
+    if now.next.find_index({ n => n.do != "leads.sent" }) is .Some(at) { next_lead_step(s, mut v, now, now.next[at]) }
+        else if now.today.len() == 0 { next_of(mut v, s.look, "Nothing to do right now", "Whoever you wrote to comes back here when it is time.") { mut _ => () } }
+}
+
+priv fn next_lead_step(s: Studio, mut v: ui.View<Msg>, now: Overview, step: LeadStep) {
+    if step.do == "leads.agree" {
+        next_of(mut v, s.look, step.ask, ended(step.why)) { mut v => agree_line(s, mut v) }
+        return
+    }
+    next_box(mut v, s.look, step.ask, ended(step.why)) { mut v =>
+        if step.do == "leads.delete" { sure_button(s, mut v, "delete", "Delete them", "Yes, for good", .Leads { what: .Delete }); return }
+        if STEP_PAGES.find_index({ p => p.0 == step.do }) is .Some(at) { button(mut v, s.look, Act { key: "open", name: STEP_PAGES[at].2.clone(), msg: .Go { to: STEP_PAGES[at].1.clone() }, is_go: true }); return }
+        ask_cmo(s, mut v, "Yes, please", ToAsk { text: if STEP_ASKS.find_index({ a => a.0 == step.do }) is .Some(at) { STEP_ASKS[at].1.clone() } else { step.ask.clone() } }, true)
+    }
+}
+
+/// Says yes to who fits.
+pub fn agree_line(s: Studio, mut v: ui.View<Msg>) {
+    in_row(mut v, "agree-line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        do_button(s, mut v, "agree", "Yes, that is who", true, .Leads { what: .Agree })
+        link_of(mut v, "change", "Change it", TEXT, 14.0, s.look.ink_2, .Go { to: "/leads/who" })
+    }
+}
+
+priv fn lead_card(s: Studio, mut v: ui.View<Msg>, pick: LeadPick, has_sender: bool, wide: f32) {
+    let look = s.look
+    let (left, right): (f32, f32) = if v.vp().w <= SMALL { (14.0, 14.0) } else { (17.0, 18.0) }
+    let room = wide - 2.0 - left - right
+    let aside = if KINDS.find_index({ k => k.0 == pick.kind }) is .Some(at) { KINDS[at].1.clone() } else { "" }
+    let head = v.scope_id().child("lead-${pick.id}").child("head")
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 20.0, focus_for: head })
+    v.col("lead-${pick.id}", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
+        v.describe(0u8, pick.name)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(47.0), gap: 12.0, align: .Center, pad: ui.Insets { left, top: 0.0, right, bottom: 0.0 } }) { mut v =>
+            v.on_click(.Go { to: place_of_lead(pick.id) })
+            cut(mut v, "name", pick.name, room - 12.0 - v.measure_text(aside, ui.Font.sized(14.0, TEXT)) - 32.0, STRONG, 14.0, look.ink)
+            words(mut v, "kind", aside, TEXT, 14.0, look.ink_3)
+            let shown = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+            v.row("chevron", ui.Box { style: shown, w: .Fixed(20.0), h: .Hug }) { mut v => sign(mut v, "is", studio.signs.RIGHT, 14.0, look.ink_3) }
+        }
+        line(mut v, "line", look)
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left, top: 16.0, right, bottom: 0.0 } }) { mut v =>
+            let why: Vec<Bit> = [Bit { text: "${ended(pick.why)} ", ink: look.ink, face: STRONG }]
+            if pick.signal is .Some(sign) { why.push(Bit { text: "See where", ink: look.ink_2, msg: .Some(.Browse { url: sign.url.clone() }) }) }
+            flow(mut v, "why", why, room, 14.0, LINE)
+            let reason = sentences([pick.reason.clone(), pick.checked.say.clone()])
+            if !reason.is_empty() { paragraph(mut v, "reason", reason, look.ink_3) }
+            if pick.message is .Some(m) {
+                letter(mut v, look, m, s.sender_name(), room)
+                if pick.in_the_way is .Some(why) { v.col("in-the-way", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(2.0, 4.0) }) { mut v => paragraph(mut v, "is", ended(why), look.ink_3) } }
+            }
+        }
+        v.col("do", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top: 16.0, right, bottom: 16.0 } }) { mut v =>
+            actions(s, mut v, pick.id, pick.name, s.send_acts(pick.id, pick.site, pick.message, has_sender), write_to(pick.name, pick.why), true, room)
+        }
+    }
+}
+
+/// The message as it goes out, as a mail looks: to whom, about what, the words, and under a line who
+/// writes and how to say no.
+pub fn letter(mut v: ui.View<Msg>, look: Look, m: Letter, sender: str, room: f32) {
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0, clip_children: true })
+    let inside = room - 34.0
+    let (body, foot) = sign_off(m.text, sender)
+    in_column(mut v, "letter", ui.Box { style: shape, w: .Fill, h: .Hug }) { mut v =>
+        in_column(mut v, "head", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft) }), w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(17.0, 12.0) }) { mut v =>
+            for (key, name, text, face, ink) in [("to", "To", m.to.clone() ?? "No address yet", TEXT, if m.to is .Some(_) { look.ink } else { look.ink_3 }), ("subject", "Subject", m.subject.clone(), STRONG, look.ink)] {
+                in_row(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    in_column(mut v, "name", ui.Box { w: .Fixed(56.0), h: .Fixed(LINE), justify: .Center }) { mut v => words(mut v, "is", name, TEXT, 13.0, look.ink_3) }
+                    in_column(mut v, "is", ui.Box { w: .Fixed(inside - 66.0), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: text.clone(), ink, face }], inside - 66.0, 14.0, LINE) }
+                }
+            }
+        }
+        line(mut v, "under-head", look)
+        in_column(mut v, "text", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 17.0, top: 14.0, right: 17.0, bottom: if foot.is_empty() { 16.0 } else { 12.0 } } }) { mut v => open_words(mut v, "is", body, inside, look.ink) }
+        if !foot.is_empty() {
+            in_column(mut v, "foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 17.0, top: 0.0, right: 17.0, bottom: 15.0 } }) { mut v =>
+                v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(28.0), h: .Fixed(1.0) })
+                v.spacer("under-rule", .Fill, .Fixed(10.0))
+                let parts = foot.split("\n")
+                for i in 0..parts.len() { if !parts[i].trim().is_empty() { flow(mut v, "line-$i", [Bit { text: parts[i].trim().clone(), ink: look.ink_3 }], inside, 13.0, LINE) } }
+            }
+        }
+    }
+}
+
+/// Who writes, as it stands under every message. Nothing until they said it.
+pub fn Studio.sender_name(s: Studio) -> str { if s.leads.now is .Some(now) && now.sender is .Some(who) { who.name.clone() } else { "" } }
+
+/// What the CMO is asked for a message with.
+pub fn write_to(name: str, why: str) -> ToAsk { ToAsk { text: "Write to this company for Leads", about: name.clone(), words: why.clone() } }
+
+/// What can be done with a message that is ready. Nothing sends it but the person.
+pub fn Studio.send_acts(s: Studio, id: str, site: Option<str>, message: Option<Letter>, has_sender: bool) -> Vec<Act> {
+    let .Some(m) = message else { return [] }
+    let out = [s.copying(m.text)]
+    if m.to is .Some(to) {
+        let mail = "mailto:${in_address(to)}?subject=${in_address(m.subject)}&body=${in_address(m.text)}"
+        out.push(Act { key: "mail", name: "Open in your mail", msg: .Browse { url: mail } })
+    } else if site is .Some(at) { out.push(Act { key: "site", name: "Open their site", msg: .Browse { url: "https://$at" } }) }
+    out.push(if has_sender { s.do_act("sent", "I sent it", true, .Leads { what: .Sent { id: id.clone() } }) } else { Act { key: "who", name: "Say who writes", msg: .Go { to: "/leads/who" }, is_go: true } })
+    out
+}
+
+/// The buttons under a message, at the right. Without a message the CMO is asked for one.
+pub fn actions(s: Studio, mut v: ui.View<Msg>, id: str, name: str, acts: Vec<Act>, ask: ToAsk, has_stand: bool, room: f32) {
+    let wides: Vec<f32> = if has_stand { [32.0] } else { [] }
+    let from = wides.len()
+    for act in acts { wides.push(button_width(mut v, act)) }
+    if acts.len() == 0 { wides.push(v.measure_text(ASK_TO_WRITE, ui.Font.sized(14.0, STRONG)) + 32.0) }
+    wrapped_at(mut v, "actions", wides, 8.0, 8.0, room, .End) { mut v, i =>
+        if i < from { what_they_said(mut v, s.look, id, name) } else if acts.len() == 0 { ask_cmo(s, mut v, ASK_TO_WRITE, ask, false) } else { button(mut v, s.look, acts[i - from]) }
+    }
+}
+const ASK_TO_WRITE: str = "Ask your CMO to write"
+
+/// Opens what the person can say about a company.
+pub fn what_they_said(mut v: ui.View<Msg>, look: Look, id: str, name: str) {
+    let key = "More for $name"
+    let at = v.scope_id().child(key)
+    tool(mut v, look, key, studio.signs.MORE, 16.0, .Some(.Leads { what: .Open { menu: .Stand { id: id.clone() }, at, is_left: false } }))
+}

@@ -1,0 +1,11 @@
+/// The services as the commands see them.
+namespace mktg.catalogs
+
+/// Ours and the project's. A file of the project that cannot be used is told, and left out.
+pub fn all(root: str) -> Vec<core.catalogs.Service> needs { mktg.place.Package, std.sys.Fs, std.sys.Stdio } {
+    let package = mktg.place.Package.root()
+    core.catalogs.all(package, root) catch { core.catalogs.Trouble { why, .. } => {
+        mktg.output.aside("warning: $why. The catalogs this project added are left out")
+        core.catalogs.shipped(package)
+    } }
+}

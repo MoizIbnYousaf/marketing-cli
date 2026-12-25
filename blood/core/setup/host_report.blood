@@ -1,0 +1,192 @@
+/// For each agent app: how it gets the skills, whether it has them, and the commands that put it right. `mktg update`,
+/// `init`, `setup` and `doctor` say the same.
+namespace core.host_report
+
+pub const UPGRADE: str = "npm i -g marketing-cli@latest"
+pub const PLUGINS: str = "mktg update --plugins"
+pub const CLEANUP: str = "mktg cleanup"
+
+/// `Behind`: the plugin or the copies are older than this program. `CliBehind`: the plugin is newer. `Copies`: skills that an
+/// older version copied, and no plugin yet. `Off`: the person turned it off.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum State { Ready, Behind, CliBehind, Copies, Missing, Off }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub host: str, pub name: str, pub route: core.hosts.Route, pub plugin_version: Option<str> = .None
+    /// The skills and this program differ by a first or second number.
+    pub far_apart: bool = false
+    pub state: State = .Ready
+    pub detail: str = ""
+    /// In this order. Empty when there is nothing to do.
+    pub commands: Vec<str> = []
+}
+
+/// What is asked about each app. `cleanup`: what lies in all the folders.
+pub struct Look { pub ours: core.published.Ours, pub home: str, pub cleanup: core.cleanup.Plan }
+pub fn look(ours: core.published.Ours, home: str) -> Look needs { core.cleanup.Looking } { .{ ours: ours.clone(), home: home.clone(), cleanup: core.cleanup.plan(ours, home, core.hosts.all(), false) } }
+
+pub fn Look.of(l: Look, hosts: [core.hosts.Host]) -> Vec<Report> needs { core.cleanup.Looking } {
+    [if h.route == .Plugin { l.without_program(h, l.plugin(h)) } else { l.copies(h) } for h in hosts]
+}
+
+/// Somebody with only the app on their computer has no command that could add the plugin.
+priv fn Look.without_program(l: Look, h: core.hosts.Host, r: Report) -> Report needs { std.sys.Env, std.sys.Fs } {
+    let program = first_word(h.install[0])
+    if core.ready.has_program(program) || !r.commands.view_of().any({ c => first_word(c) == program }) { return r.clone() }
+    let out = r.clone()
+    out.commands = []
+    out.detail = "${r.detail}. ${r.name} adds it with the `$program` command, which is not on this computer. ${if h.get_program is .Some(at) { "Get it at $at" } else { "Install it" }}, then run this again"
+    out
+}
+priv fn first_word(command: str) -> str { command[0..ground.text.place(command, " ") ?? command.len()].clone() }
+
+priv fn Look.plugin(l: Look, h: core.hosts.Host) -> Report needs { core.cleanup.Looking } {
+    let p = core.plugins.of(h.id, l.home, true)
+    let r = Report { host: h.id.clone(), name: h.name.clone(), route: h.route, plugin_version: p.version.clone() }
+    let changed = if h.id == "antigravity" { l.changed_by_hand() } else { [] }
+    let first: Vec<str> = if changed.is_empty() { [] } else { [SET_ASIDE] }
+    let note = if changed.is_empty() { "" } else { ". You changed ${std.text.join(changed, ", ")} in the folder its installer replaces, so that folder moves to ~/.gemini/marketing-cli-old first" }
+    if !p.installed {
+        let folder = ground.files.real("${l.home}/${h.copies}")
+        let copied = for use in l.cleanup.in_use { if ground.files.real(use.folder) == folder { break use.count } } else { 0 }
+        r.commands = joined(first, h.install)
+        if copied > 0 {
+            r.state = .Copies
+            r.detail = "${h.name} uses $copied copied ${if copied == 1 { "skill" } else { "skills" }}. Add the plugin first, then remove the copies$note"
+            r.commands.push(CLEANUP.clone())
+        } else {
+            r.state = .Missing
+            r.detail = "${h.name} does not have the plugin$note"
+        }
+        return r
+    }
+    if !p.on {
+        r.state = .Off
+        r.detail = "The plugin is turned off in ${h.name}. Turn it on in ${h.name}'s plugin list"
+        return r
+    }
+    let .Some(version) = p.version else { r.detail = "${h.name} has the plugin"; return r }
+    let order = core.semver.compare(version, l.ours.version)
+    r.detail = "${h.name} has plugin $version"
+    if order == .Equal { return r }
+    r.far_apart = core.plugins.far_apart(version, l.ours.version)
+    r.detail.push(", and mktg is ${l.ours.version}")
+    if order == .Less {
+        r.state = .Behind
+        r.detail.push(note)
+        r.commands = joined(first, h.update)
+    } else {
+        r.state = .CliBehind
+        r.commands = [UPGRADE]
+    }
+    r
+}
+
+priv fn Look.copies(l: Look, h: core.hosts.Host) -> Report needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let c = core.copies.look(l.ours, l.home, h.copies)
+    let total = l.ours.skills().len()
+    let r = Report { host: h.id.clone(), name: h.name.clone(), route: h.route }
+    if c.updated.is_empty() {
+        r.detail = "${h.name} has ${c.unchanged.len() + c.kept.len()} copied skills${if c.kept.is_empty() { "" } else { ", ${c.kept.len()} with changes of their own" }}"
+    } else if c.updated.len() == total {
+        r.state = .Missing
+        r.detail = "${h.name} has no plugin for skills, so they are copied when you ask"
+        r.commands = h.install.clone()
+    } else {
+        r.state = .Behind
+        r.detail = "${c.updated.len()} of $total skills in ${h.name} are missing or old"
+        r.commands = h.update.clone()
+    }
+    r
+}
+
+priv fn joined(a: [str], b: [str]) -> Vec<str> {
+    let out = a.to_vec()
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+// --- The folder that versions up to 0.10 filled for Antigravity. Its own installer replaces it as a whole, so what the
+// person changed there has to move out of the way before that one runs.
+
+const ANTIGRAVITY: str = ".gemini/config/plugins/marketing-cli"
+const SET_ASIDE: str = "mv ~/$ANTIGRAVITY ~/.gemini/marketing-cli-old"
+
+/// What the person changed or added there. Nothing when the app's installer made the folder: then the app owns it.
+priv fn Look.changed_by_hand(l: Look) -> Vec<str> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let root = "${l.home}/$ANTIGRAVITY"
+    if core.disk.exists("$root/.antigravity-plugin/plugin.json") { return [] }
+    let out: Vec<str> = []
+    for name in names_in("$root/skills") { if l.ours.skill("$root/skills/$name", name) is .Not { .. } { out.push(name.clone()) } }
+    for name in names_in("$root/agents") { if l.ours.agent("$root/agents/$name", name) is .Not { .. } { out.push(name.clone()) } }
+    for name in names_in(root) { if name != "skills" && name != "agents" && name != "plugin.json" { out.push(name.clone()) } }
+    out
+}
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } { [name.clone() for name in core.disk.names_or_none(dir) if name != ".DS_Store"] }
+
+// --- What to run next
+
+/// Every command once, in an order that never leaves an app without skills: `mktg cleanup` goes last.
+pub fn in_order(all: Vec<str>) -> Vec<str> {
+    let (out, last): (Vec<str>, bool) = ([], false)
+    for c in all { if c == CLEANUP { last = true } else if !out.contains(c) { out.push(c.clone()) } }
+    if last { out.push(CLEANUP.clone()) }
+    out
+}
+
+/// The installer's own steps. Removing old copies and a new mktg stay with the person.
+priv fn Report.steps(r: Report) -> Vec<str> {
+    let h = core.hosts.find(r.host)
+    [c.clone() for c in r.commands if c == SET_ASIDE || h.install.contains(c) || h.update.contains(c)]
+}
+/// Its plugin is missing or old, so its installer changes something.
+pub fn Report.needs_plugin(r: Report) -> bool { r.route == .Plugin && !r.steps().is_empty() }
+
+/// Several apps at once is one command, so nobody pastes six.
+pub fn next(reports: [Report]) -> Vec<str> {
+    let (all, covered, need): (Vec<str>, Vec<str>, u64) = ([], [], 0)
+    for r in reports {
+        for c in r.commands { all.push(c.clone()) }
+        if r.needs_plugin() { need += 1; for c in r.steps() { covered.push(c.clone()) } }
+    }
+    let ordered = in_order(all)
+    if need < 2 { return ordered }
+    let out: Vec<str> = [PLUGINS]
+    for c in ordered { if !covered.contains(c) { out.push(c.clone()) } }
+    out
+}
+
+// --- Running those installers, only when the person asked for it
+
+/// `added`: read back from the app, never guessed from an exit code. `problem`: what the installer said when it did not work.
+@derive(std.Json)
+pub struct Added { pub host: str, pub name: str, pub added: bool, pub problem: Option<str> }
+
+pub fn Look.add(l: Look, r: Report) -> Added needs { core.cleanup.Looking, std.sys.Process } {
+    let problem: Option<str> = .None
+    // Every step, also after one that failed: a marketplace that is there already is no reason to stop.
+    for step in r.steps() {
+        let .Some(trouble) = l.did(step) else { continue }
+        problem = .Some(trouble)
+        // The next one would delete what this one had to save.
+        if step == SET_ASIDE { break }
+    }
+    let after = look(l.ours, l.home).of([core.hosts.find(r.host)])
+    let added = !after[0].needs_plugin()
+    .{ host: r.host.clone(), name: r.name.clone(), added, problem: if added { .None } else { .Some(problem ?? "the app does not show the plugin yet") } }
+}
+
+const MINUTES: u64 = 5
+priv fn Look.did(l: Look, step: str) -> Option<str> needs { std.sys.Process } {
+    let words: Vec<str> = [if ground.text.after(w, "~/") is .Some(rest) { "${l.home}/$rest" } else { w.clone() } for w in step.split(" ")]
+    let ran = ground.programs.run(words[0], words[1..words.len()], MINUTES * 60_000, .None)
+    if ran.code == .Some(0) { return .None }
+    if ran.timed_out { return .Some("`$step` took longer than $MINUTES minutes") }
+    let said = ground.text.trim("${ran.err}\n${ran.out}")
+    let lines: Vec<str> = said.split("\n")
+    let last = ground.text.trim(lines[lines.len() - 1])
+    .Some(if last != "" { last } else if ran.code is .Some(c) { "`$step` stopped with code $c" } else { "`$step` could not be started" })
+}

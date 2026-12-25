@@ -1,0 +1,114 @@
+/// Reads and writes teardowns/. Another agent can go on from there at any point.
+namespace core.teardown
+
+const FOLDER: str = "teardowns"
+pub const LIKE_YOURS: str = "teardowns/like-yours.json"
+/// Answers that serve all kept brands. It has no dot, so it is never taken for a brand.
+const TOGETHER: str = "teardowns/together"
+/// The canvas of all brands.
+const ALL_LOOK: str = "teardowns/look.json"
+const ALL_BOARD: str = "teardowns/index.html"
+priv fn folder_of(domain: str) -> str { "$FOLDER/$domain" }
+priv fn look_file(domain: str) -> str { "$FOLDER/$domain/look.json" }
+priv fn findings_file(domain: str) -> str { "$FOLDER/$domain/findings.json" }
+priv fn board_file(domain: str) -> str { "$FOLDER/$domain/index.html" }
+
+/// What teardowns are called among the person's spending.
+const SPENT_ON: str = "teardown"
+
+pub bundle Reads = { core.Place, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs }
+
+/// "https://www.Example.com/pricing" becomes "example.com". Only a public website's name gets through.
+pub fn domain_in(typed: str) -> Option<str> needs { ground.text.Icu } {
+    let host = ground.rx.of(r"[/?#].*$", "s").replace_all(ground.rx.of(r"^https?:\/\/", "").replace_all(ground.text.lower(ground.text.trim(typed)), { _ => "" }), { _ => "" })
+    host = ground.text.without_end(ground.text.without_start(host, "www."), ".")
+    let is_name = host.len() >= 4 && host.len() <= 253 && ground.rx.of(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$", "").test(host)
+    if is_name && !ground.rx.of(r"(?:^|\.)(?:local|localhost|internal|lan|home|corp|arpa)$", "").test(host) { .Some(host) } else { .None }
+}
+priv fn no_domain(typed: str) -> str { "\"${ground.text.first_units(typed, 80)}\" is not a website's name, such as example.com" }
+/// The same for one that has to be there.
+pub fn domain_of(typed: str) -> str needs { ground.text.Icu } fails { core.Refusal } { domain_in(typed) ?? fail core.invalid(no_domain(typed), []) }
+
+/// What the person who asks already knows about a brand. `accounts`: by the name of the network.
+@derive(std.Json)
+pub struct Known { pub name: Option<str> = .None, pub accounts: Map<str, str> = Map.new() }
+
+priv fn known(domain: str) -> Known needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(core.Place.root(), "${folder_of(domain)}/brand.json")? else { return Known {} }
+    let out = Known { name: core.shape.text(v, "name") }
+    let accounts = core.shape.child(v, "accounts")
+    for network in core.shape.names(accounts) { if read.web(core.shape.said(accounts, network)) is .Some(url) { out.accounts.insert(network.clone(), url) } }
+    out
+}
+
+/// `.None` before the brands were kept.
+pub fn like_yours() -> Option<LikeYours> needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(core.Place.root(), LIKE_YOURS)? else { return .None }
+    if ground.js.decoded<LikeYours>(ground.js.compact(v)) is .Some(like) && like.version == 1 { return .Some(like) }
+    fail core.io(LIKE_YOURS, "$LIKE_YOURS is not in a shape this can read. Save it again with mktg teardown like-yours --input")
+}
+
+priv fn domains() -> Vec<str> needs { core.Place, ground.text.Icu, std.sys.Fs } {
+    let at = "${core.Place.root()}/$FOLDER"
+    let out: Vec<str> = [name.clone() for name in core.disk.names_or_none(at) if domain_in(name) == .Some(name.clone()) && core.disk.is_folder("$at/$name")]
+    out.sort()
+    out
+}
+
+/// `.None` before the brand was built.
+pub fn findings(domain: str) -> Option<Findings> needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let file = findings_file(domain)
+    let .Some(v) = core.project.read_json(core.Place.root(), file)? else { return .None }
+    if ground.js.decoded<Findings>(ground.js.compact(v)) is .Some(f) && f.version == 1 { return .Some(f) }
+    fail core.io(file, "$file is not in a shape this can read. Build it again with mktg teardown build $domain")
+}
+
+/// Every brand that is built, the kept ones first and in their order.
+pub fn built(like: Option<LikeYours>) -> Vec<Findings> needs { core.Place, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let order: Vec<str> = if like is .Some(l) { [k.domain.clone() for k in l.keep] } else { [] }
+    for d in domains() { if !order.contains(d) { order.push(d.clone()) } }
+    let out: Vec<Findings> = []
+    for d in order { if findings(d)? is .Some(f) { out.push(f.clone()) } }
+    out
+}
+
+/// Every folder that has cost something, with the one of the shared answers.
+priv fn paid_folders() -> Vec<str> needs { core.Place, ground.text.Icu, std.sys.Fs } {
+    let out: Vec<str> = [TOGETHER.clone()]
+    for d in domains() { out.push(folder_of(d)) }
+    out
+}
+/// Everything teardowns have cost in this project.
+pub fn spent() -> f64 needs { Reads } fails { core.Refusal } {
+    let n = 0.0
+    for f in paid_folders() { n = core.money.clean(n + core.folder.read(f)?.spent()) }
+    n
+}
+
+/// What the person's limit for the month leaves, said when this would cost more. "" when it fits.
+pub fn left_this_month(most: f64) -> str needs { Reads } fails { core.Refusal } {
+    if most == 0.0 { return "" }
+    let who = core.sources.Id.who(.Firecrawl)
+    let month = core.spending.budget(who.id)?
+    let .Some(limit) = month.limit else { return "" }
+    if core.spending.over(who, most, month) is .None { return "" }
+    "${core.money.left_of(std.f64.max(0.0, limit - month.used), limit, who.unit)}, and what does not fit is left out"
+}
+
+/// What others wrote stays on this computer: the findings are for the project's history, the raw answers are not.
+priv fn keep_raw_out() needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    let file = "$FOLDER/.gitignore"
+    if !core.disk.is_file("${core.Place.root()}/$file") { core.project.write_all(core.Place.root(), [(file, "*/raw/\n.running\n")])? }
+}
+
+/// One run at a time in a project, so that two agents never spend past the same number. The TypeScript program takes the
+/// same lock.
+priv fn one_at_a_time<T>(f: || -> T from { f } fails E) -> T needs { core.Place, ground.files.Turns } fails { core.Refusal, E } {
+    let lock = "$FOLDER/.running"
+    let path = ground.inside.path(core.Place.root(), lock) catch { ground.inside.Outside { why } => fail core.io(lock, "$lock: $why") }
+    ground.files.Turn { lock: path, minutes: 30, ms: 0 }.run(f) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail core.io(FOLDER, "A teardown is running in this project already. Wait for it, then run this again: it goes on from where that one ended")
+        std.sys.IoError { kind, .. } => fail core.io(FOLDER, "$lock cannot be written (${ground.files.code(kind)}). Nothing was asked")
+        _ => ?
+    }
+}

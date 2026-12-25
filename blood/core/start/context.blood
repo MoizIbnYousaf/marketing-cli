@@ -1,0 +1,48 @@
+/// What the project and the person say themselves: the only place where a fact, a number or a quote may come from.
+namespace core.start
+
+/// `claims` and `words` are what the brand rules out. `place`: "their site", as a refusal calls it.
+struct Context { said: str, claims: Vec<str>, words: Vec<str>, proof: str, place: str }
+
+/// `more`: what they say in this very moment. It is a source like their own page.
+fn context(root: str, s: Option<State>, t: Texts, more: str) -> Context needs { Looks } {
+    let said: Vec<str> = [core.disk.text_or_none("$root/$WORDS_FILE") ?? ""]
+    if s is .Some(now) {
+        if now.read is .Some(seen) { said.push(ground.js.compact(ground.js.of(seen.facts.clone()))) }
+        for one in [now.yours.name.clone(), now.yours.one_line.clone(), now.yours.whom.clone(), now.yours.sounds.clone()] { said.push(one.clone() ?? "") }
+        for a in now.answers { said.push(a.said.clone()) }
+    }
+    for line in core.studio.their_words(root) { said.push(line.clone()) }
+    for text in [t.voice.clone(), t.positioning.clone(), t.audience.clone(), t.kit.clone()] { said.push(text.clone() ?? "") }
+    said.push(more.clone())
+    let words: Vec<str> = core.project.never_say(root) catch { core.Refusal { .. } => [] }
+    for word in never_say(t.voice) { words.push(word.clone()) }
+    let source = if s is .Some(now) { now.source.clone() } else { Source {} }
+    Context {
+        said: std.text.join([one.clone() for one in said if one != ""], "\n"), words
+        claims: [row[0].clone() for row in core.lint.blacklist(core.disk.text_or_none("$root/brand/landscape.md") ?? "")]
+        proof: std.text.join([l.text.clone() for l in proof_lines(t.positioning)], "; ")
+        place: if source.url is .Some(_) { "their site" } else if source.folder is .Some(_) { "their own page" } else { "what they told me" }
+    }
+}
+
+/// `never`: words that came in with the text itself, as ones they would not use.
+fn Context.reader_for(c: Context, never: Vec<str>) -> Reader needs { ground.text.Icu } {
+    let words = c.words.clone()
+    for word in never { words.push(word.clone()) }
+    reader(c.said, c.place, c.proof, core.lint.forbid(c.claims, words))
+}
+
+/// Words that the voice rules out, one in a line or several with commas.
+priv fn never_say(voice: Option<str>) -> Vec<str> needs { ground.text.Icu } {
+    let quotes = ground.rx.of("^[\"\u{201c}']|[\"\u{201d}'.]$$", "g")
+    let out: Vec<str> = []
+    for l in core.lines.bullets(voice ?? "") {
+        if !(l.section is "never say" | "never" | "banned word" | "banned words" | "words to avoid" | "don't say") { continue }
+        for part in l.text.split(",") {
+            let word = ground.text.trim(quotes.replace_all(ground.text.trim(part), { _ => "" }))
+            if word.len() > 1 && word.len() < 60 { out.push(word) }
+        }
+    }
+    out
+}

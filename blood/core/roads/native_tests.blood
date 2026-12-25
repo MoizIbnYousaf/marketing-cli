@@ -1,0 +1,113 @@
+namespace core.native
+
+fn refused<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(x) { "${x.code} ${x.exit} ${x.message}" } else { "" } }
+fn channel(place: str, name: str, profile: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("identifier", ground.js.of(place))
+    o.push("name", ground.js.of(name))
+    o.push("profile", ground.js.of(profile))
+    o.finish()
+}
+fn an_item(metadata: str) -> core.roads.Item { .{ content: "Two new teas", metadata: ground.js.or_null(metadata) } }
+fn go(root: str, metadata: str, confirm: bool) -> core.roads.Result needs { Keeps } { publish(.{ root: root.clone(), campaign: "launch", items: [an_item(metadata)], confirm }, { _ => () }) }
+
+test "a YouTube channel is a manual profile, including when listed apart from its adapter" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("native-youtube")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let input = channel("youtube", "Harbor Coffee", "@harbor")
+        let dry = put(root, input, true)?
+        assert dry.local_only && dry.provider.connection_method == "manual" && dry.id_provisional == .Some(true)
+        let wrong = core.shape.with(input, "connectionMethod", ground.js.of("oauth"))
+        assert refused((try put(root, wrong, false))).contains("manual profiles only")
+        assert refused((try put(root, channel("youtube", "Harbor", "@"), false))).contains("profile")
+        assert !core.disk.exists("$root/.mktg")
+        let first = put(root, input, false)?
+        let same = put(root, channel("youtube", "Harbor Coffee Films", "harbor"), false)?
+        assert first.local_only && first.provider.profile == "harbor" && first.provider.id == same.provider.id
+        let all = connected(root).integrations
+        assert all.len() == 1 && all[0].identifier == "youtube" && all[0].name == "Harbor Coffee Films"
+        assert all[0].local_only && all[0].connection_method == "manual"
+        assert go(root, "{\"providers\":[\"youtube\"]}", false).failed == 0 && queue(root)?.posts.is_empty()
+    }
+}
+
+test "a channel is one however its profile is written, and the account is made once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("native")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        // A dry run makes nothing.
+        assert put(root, channel("x", "Harbor", "@harbor"), true)?.would_write == .Some([ACCOUNT, CHANNELS]) && !core.disk.exists("$root/.mktg")
+        let first = put(root, channel("x", "Harbor", "@harbor"), false)?.provider
+        let again = put(root, channel("x", "Harbor Coffee", "harbor"), false)?.provider
+        assert first.id == again.id && first.created_at == again.created_at && connected(root).integrations.len() == 1 && connected(root).integrations[0].name == "Harbor Coffee"
+        let key = account(root, false)?.account
+        assert account(root, false)?.account is .Some(a) && key is .Some(b) && a.api_key == b.api_key && a.id == b.id
+        // What is wrong writes nothing, not even the account of a new project.
+        for bad in [channel("fax", "Harbor", "h"), channel("x", "", "h"), channel("x", "Harbor\u{7}", "h"), .Null] { assert refused((try put("$root/new", bad, false))).starts_with("INVALID_ARGS 2 ") }
+        assert !core.disk.exists("$root/new")
+    }
+}
+
+test "a disabled profile cannot be selected by its id, name or list" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("native-disabled")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let input = channel("x", "Harbor", "harbor")
+        let id = put(root, input, false)?.provider.id
+        let targets = ["{\"integrationId\":\"${id}\"}", "{\"integrationIdentifier\":\"x\"}", "{\"providers\":[\"x\"]}"]
+        for target in targets { assert go(root, target, false).failed == 0 }
+        let disabled = core.shape.with(input, "disabled", .Bool { value: true })
+        assert put(root, disabled, false)?.provider.disabled
+        for target in targets {
+            assert goes_to(root, an_item(target)).is_none()
+            for confirm in [false, true] { assert go(root, target, confirm).failed == 1 }
+        }
+        assert queue(root)?.posts.is_empty()
+        assert put(root, core.shape.with(input, "disabled", .Bool { value: false }), false)?.provider.id == id
+        for target in targets { assert go(root, target, false).failed == 0 }
+    }
+}
+
+test "eight at once lose no post and no channel" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("native")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        scope {
+            let all: Vec<std.tasks.Task<bool, std.tasks.NoError>> = []
+            for i in 0..8 { all.push(fork { added(root, i) }) }
+            for t in move all { assert t.join_ok() }
+        }
+        assert connected(root).integrations.len() == 8 && queue(root)?.posts.len() == 8
+    }
+}
+fn added(root: str, i: u64) -> bool needs { ground.files.Turns, ground.text.Icu } {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        let .Ok(p) = (try put(root, channel("x", "Harbor $i", "harbor$i"), false)) else { return false }
+        go(root, "{\"integrationId\":\"${p.provider.id}\"}", true).failed == 0
+    }
+}
+
+test "an item names its channel, and between two of one place nobody chooses" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("native")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        for (place, profile) in [("x", "one"), ("x", "two"), ("reddit", "harbor")] { let _ = put(root, channel(place, "Harbor", profile), false)? }
+        for (metadata, says) in [
+            ("{}", "Missing native provider target"), ("{\"providers\":[\"x\"]}", "There are 2 native providers for x"), ("{\"providers\":[\"reddit\",\"tiktok\"]}", "No connected native provider for tiktok")
+            ("{\"integrationId\":\"none\"}", "Unknown native provider id 'none'"), ("{\"providers\":[\"reddit\"],\"date\":\"soon\"}", "date"), ("{\"providers\":[\"reddit\"],\"postType\":\"later\"}", "postType")
+        ] {
+            for confirm in [false, true] { let r = go(root, metadata, confirm); assert r.failed == 1 && r.results[0].detail.contains(says) }
+        }
+        assert queue(root)?.posts.is_empty() && go(root, "{\"providers\":[\"reddit\"]}", false).failed == 0 && queue(root)?.posts.is_empty()
+        assert go(root, "{\"providers\":[\"reddit\"]}", true).failed == 0 && queue(root)?.posts.len() == 1
+        // A broken list is told and kept.
+        ground.files.write_whole("$root/$POSTS", "{\"posts\":[")?
+        assert refused((try queue(root))).contains("posts.json is damaged") && go(root, "{\"providers\":[\"reddit\"]}", true).failed == 1 && std.sys.Fs.read_text("$root/$POSTS")? == "{\"posts\":["
+    }
+}

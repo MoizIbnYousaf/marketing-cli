@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Count the words on a screen and flag jargon, self-praise and weak button
 // labels, so a simplification pass can report before and after numbers.
-// Part of the cro skill: see references/screen-simplification.md.
+// Part of the page-cro skill, step 4.
 // Adapted from scripts/check.py in lodar/caveman-marketing, via #893, under
 // the MIT License:
 //
@@ -39,8 +39,7 @@
 // Zero dependencies, Node 18+.
 import { readFileSync } from 'node:fs';
 
-// Drawn from the words copywriting (references/ai-tells.md) and copy-editing
-// ask to replace with the fact they stand in for, plus "platform" from #1015.
+// Words to replace with the fact they stand in for.
 const JARGON = [
   'seamless', 'seamlessly', 'leverage', 'platform', 'robust', 'streamline',
   'empower', 'unlock', 'synergy', 'utilize', 'end-to-end', 'frictionless',
@@ -49,7 +48,7 @@ const SELF_PRAISE = [
   'world-class', 'best-in-class', 'industry-leading', 'powerful',
   'cutting-edge', 'innovative', 'revolutionary', 'state-of-the-art',
 ];
-// Button labels that do not say what happens next (copywriting, CTA copy).
+// Button labels that do not say what happens next.
 const WEAK_LABELS = ['submit', 'sign up', 'learn more', 'click here', 'get started'];
 
 const WORD_CHAR = /[\p{L}\p{Nd}]/u;

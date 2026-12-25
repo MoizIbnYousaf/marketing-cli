@@ -4,11 +4,11 @@ Original clean-room marketing composition recipes to pair with the user's instal
 
 ## Runtime Licensing Note
 
-`marketing-cli` and `skills/remotion-video/` are MIT licensed. The Remotion **runtime** (`remotion`, `@remotion/*`, renderer, Studio) is governed by the separate Remotion License:
+`marketing-cli` and this skill are MIT licensed. The Remotion **runtime** (`remotion`, `@remotion/*`, renderer, Studio) is governed by the separate Remotion License:
 
 - Free for individuals and organizations with up to **3 people**.
 - Organizations with **4+ people** require a paid Remotion license (`https://www.remotion.dev/docs/license.md`).
-- Pass `--is-production=false` for non-production test renders when applicable, and configure a public license key only inside the user's own video project (never commit keys into shared repos).
+- With a license key, renders count as tests unless you pass `--is-production`. The key stays in the person's own video project and out of a shared repository.
 
 ## Archetype 1: Product Launch Reel (15s to 30s)
 
@@ -38,8 +38,8 @@ Check contrast and safe margins on `1080x1920` mobile feeds (keep text out of th
 
 Best for Reels, Shorts, TikTok, and LinkedIn native video.
 
-- Start from real recorded founder footage or verified audio.
-- Generate word-timed transcripts first, then delegate animated captions to `remotion-captions`.
+- Start from real recorded footage. `video-content` cuts the clip out of a longer recording and gives the `.srt` with it.
+- Put names and numbers right in the `.srt`, then let `remotion-captions` draw it.
 - Keep captions to 1 to 2 lines, max 4 to 6 words per phrase, high-contrast pill or subtle stroke.
 - Remove dead air and filler words during editing; leave natural breath pauses.
 - Always run `mktg media loudnorm` after rendering so spoken audio targets `-14 LUFS` / `-1.0 dBTP`.

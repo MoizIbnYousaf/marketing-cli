@@ -1,0 +1,25 @@
+namespace core.runs_tests
+
+const PIECES: [str; 10] = ["a", "b.md", "out", "secret.md", "..", ".", "", "%2e%2e", "%252e", "\u{1}"]
+
+test "a file that is written down as done lies in the project, whatever was typed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("runs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = std.sys.Fs.resolve(tmp.path())?
+        let root = "$top/project"
+        for file in ["$root/a/b.md", "$root/b.md", "$top/secret.md", "$top/other/secret.md"] { ground.files.write_whole(file, "x")? }
+        std.sys.Fs.symlink("$top/other", "$root/out")?
+        // Every path of three pieces.
+        let kept: u64 = 0
+        for a in PIECES { for b in PIECES { for c in PIECES {
+            let given = "$a/$b/$c"
+            if (try core.runs.check_written(root, [given.clone()])).err() is .Some(_) { continue }
+            kept += 1
+            assert std.sys.Fs.resolve(std.path.normalize("$root/$given"))?.starts_with("$root/")
+        } } }
+        assert kept > 0
+        let why = (try core.runs.check_written(root, ["b.md", "../secret.md", "none.md"])).err()
+        assert why is .Some(core.Refusal { message, .. }) && message == "Invalid --writes: '../secret.md': Path traversal is not allowed; 'none.md': file does not exist"
+    }
+}

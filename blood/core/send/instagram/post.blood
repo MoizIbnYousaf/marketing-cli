@@ -1,0 +1,119 @@
+/// Instagram, the person's own professional account, with a key from their own Meta app.
+///
+/// Facts, read on 2026-12-22 at developers.facebook.com/documentation/instagram-platform: overview,
+/// create-an-instagram-app, instagram-api-with-instagram-login/get-started and /business-login, content-publishing,
+/// content-publishing/resumable-uploads, reference/refresh_access_token, reference/instagram-media (and insights), and
+/// under instagram-graph-api/reference: ig-user/media, ig-user/media_publish, ig-user/content_publishing_limit,
+/// ig-container, error-codes.
+///
+/// Meta fetches pictures and videos from a public address. Its one way to take a file from a computer is for videos, and
+/// only for apps that sign in through Facebook. A video on its own is a reel. What it may be is under "Reel
+/// Specifications" in ig-user/media. Taking a post down is also only for those, so it is not here. Nothing in the docs
+/// says that publishing twice makes one post, so nothing here publishes a second time.
+namespace core.instagram
+
+const NAME: str = "Instagram"
+const LETTERS: u64 = 2200
+const TAGS: u64 = 30
+const PEOPLE: u64 = 20
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "instagram", name: NAME, sign_in: .App, takes: "2200 letters, with 1 to 20 JPG pictures or one video of up to 15 minutes, already online"
+        fields: [.{ name: "key", label: "Access token", help: "From \"Generate token\" in your own Meta app. Not your password.", secret: true }]
+        steps: core.senders.nothing_to_connect("The words are copied and $NAME opens. You paste them and send them")
+        key_steps: [
+            .{ does: "In Instagram, make sure your account is a professional one: business or creator" }
+            .{ does: "Press Create App, choose Other, then Business, and give it a name", page: .Some("https://developers.facebook.com/apps") }
+            .{ does: "In the app, find Instagram and press Set up" }
+            .{ does: "Open \"API setup with Instagram login\" in the menu, add your account there, and press Generate token beside it" }
+            .{ does: "Sign in to Instagram when it asks, copy the key and paste it here. Studio renews it by itself" }
+        ]
+        options: [
+            ("picture_urls", "1 to 20 public https addresses of JPG pictures. A post needs these or video_url. Instagram takes no file from this computer")
+            ("picture_descriptions", "one for each picture, for people who cannot see it")
+            ("video_url", "the public https address of one MP4 or MOV video, 3 seconds to 15 minutes and up to 300 MB. It becomes a reel, best upright (9:16)")
+            ("cover_url", "the public https address of a JPG picture to show before the reel plays, up to 8 MB")
+            ("share_to_feed", "for a reel. true: also in the feed. false: only under Reels. Leave it out and Instagram decides")
+            ("made_with_ai", "true: Instagram labels it as made with AI")
+        ]
+    }
+}
+
+// --- What it takes
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: ground.text.units(text), most: .Some(LETTERS) } }
+
+pub fn problem(d: core.sending.Draft) -> Option<str> {
+    if about().odd_option(d.options, ["made_with_ai", "share_to_feed"]) is .Some(wrong) { return .Some(wrong) }
+    if core.meta.picture_problem(NAME, d, 20, ["jpg", "jpeg"]) is .Some(wrong) { return .Some(wrong) }
+    if core.meta.video_problem(NAME, d) is .Some(wrong) { return .Some(wrong) }
+    let o = d.options.clone()
+    if o.get_view("video_url") is .None {
+        for lone in ["cover_url", "share_to_feed"] { if o.get_view(lone) is .Some(_) { return .Some("$NAME: $lone goes with video_url.") } }
+        if o.get_view("picture_urls") is .None { return .Some("$NAME needs a picture or a video. Put it online and give its address in picture_urls or video_url.") }
+    }
+    if o.get_view("cover_url") is .Some(c) {
+        let end = core.meta.ending(c.as_str() ?? "")
+        if !core.meta.is_open(c.as_str() ?? "", true) || !(end == "" || end == "jpg" || end == "jpeg") { return .Some("$NAME: cover_url is the public address of a JPG picture. It starts with https://.") }
+    }
+    let n = size(d.text).letters
+    if n > LETTERS { return .Some("$NAME takes $LETTERS letters, and this has $n.") }
+    let tags = ground.rx.of(r"#[\p{L}\p{N}_]+", "gu").all(d.text).len()
+    if tags > TAGS { return .Some("$NAME takes $TAGS hashtags, and this has $tags.") }
+    let people = ground.rx.of(r"(?<![\w.])@\w[\w.]*", "g").all(d.text).len()
+    if people > PEOPLE { .Some("$NAME takes $PEOPLE names with an @, and this has $people.") } else { .None }
+}
+
+// --- A post
+
+fn home() -> str needs { std.sys.Env } { core.calls.base("instagram", "https://graph.instagram.com") }
+fn desk(key: str, user: str) -> core.meta.Desk needs { std.sys.Env } { .{ name: NAME, base: "${home()}/v27.0", key: key.clone(), make: "/$user/media", publish: "/$user/media_publish", state: "status_code", why: "status" } }
+fn desk_of(a: core.accounts.Account) -> core.meta.Desk needs { std.sys.Env } { desk(a.key("key"), a.fact("user")) }
+fn renewing() -> str needs { std.sys.Env } { "${home()}/refresh_access_token?grant_type=ig_refresh_token&access_token=" }
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> needs { core.steps.Sends } {
+    let now = core.meta.fresh(job.account, renewing())
+    let answer = put(desk_of(now), now.fact("user"), job.draft) catch { stopped => stopped.sent.clone() }
+    .{ answer, renewed: core.steps.changed(job.account, now) }
+}
+priv fn put(desk: core.meta.Desk, user: str, d: core.sending.Draft) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    // Clocks differ a little.
+    let since = core.steps.now_ms() - 60_000
+    let whole: Vec<(str, str)> = []
+    if d.text != "" { whole.push(("caption", d.text.clone())) }
+    if core.shape.yes(d.options, "made_with_ai") { whole.push(("is_ai_generated", "true")) }
+    let video = core.shape.said(d.options, "video_url")
+    let made: str = if video == "" { core.meta.make_post(desk, d, whole, [])? } else {
+        whole.push(("media_type", "REELS"))
+        whole.push(("video_url", core.address.href(video)))
+        let cover = core.shape.said(d.options, "cover_url")
+        if cover != "" { whole.push(("cover_url", core.address.href(cover))) }
+        if d.options.get_view("share_to_feed") is .Some(s) { whole.push(("share_to_feed", if s.as_bool() == .Some(true) { "true" } else { "false" })) }
+        core.meta.make_video(desk, whole)?
+    }
+    let out = core.meta.publish(desk, made)?
+    let .Some(id) = out.id else {
+        if core.meta.found(desk, "/$user/media", "caption", d.text, since) is .Some((id, url)) { return .Out { id, url } }
+        return core.meta.out_somewhere(NAME)
+    }
+    let url = core.meta.field(desk.get("/$id?fields=permalink"), ["permalink"])
+    if core.meta.field(out.came, ["config_issue"]) == .Some("CAPTION_NOT_ATTACHED") {
+        return .MayBeOut { detail: "$NAME posted it but left the words out${if url is .Some(u) { ": $u" } else { "" }}. Open it there and add them. Do not send it again." }
+    }
+    .Out { id, url }
+}
+
+// --- A post that is out
+
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Found needs { core.steps.Sends } { core.meta.look_up(desk_of(job.account), "/${job.account.fact("user")}/media", "caption", job) }
+
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Reading needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    if !core.meta.is_number(id) { fail core.platforms.Cannot { detail: "$NAME has no post called $id." } }
+    let came = desk_of(a).get("/$id?fields=like_count,comments_count")
+    let .Some(n) = core.meta.good(came) else { fail core.platforms.Cannot { detail: core.meta.failed(NAME, came, true).why() } }
+    // Views need one more permission, so they may be missing.
+    let views = core.meta.good(desk_of(a).get("/$id/insights?metric=views"))
+    .{ likes: number(n, "like_count"), replies: number(n, "comments_count"), views: if views is .Some(v) { core.meta.insight(v, "views") } else { .None } }
+}
+priv fn number(json: std.json.Value, name: str) -> Option<u64> { if json.get_view(name) is .None { .None } else { .Some(core.shape.count(json, name)) } }

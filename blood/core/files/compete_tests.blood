@@ -1,0 +1,50 @@
+namespace core.compete
+
+const NOW: str = "2026-12-23T10:00:00.000Z"
+const PAGE: str = r#"<title>Harbor &amp; Co</title><meta name="description" content="It's fresh, every day"><h1>New <b>teas</b></h1><h2>ok</h2><h3>Rye bread</h3><p>From $19 or 1 299 € a month, was $19. In 2024, version 3.1.</p><script>let x = "$99"</script>"#
+
+test "what is worth keeping of a page is what a reader sees of it" {
+    provide { ground.hash.CommonCrypto } {
+        let s = of(PAGE, "https://harbor.example/", NOW)
+        assert s.title == "Harbor &amp; Co" && s.description == "It's fresh, every day" && s.headings == ["New teas", "Rye bread"] && s.prices == .Some(["$$19", "1299€"].to_vec())
+        let empty = of("", "https://harbor.example/", NOW)
+        assert empty.title == "" && empty.headings.is_empty() && empty.prices == .Some([])
+    }
+}
+
+test "money is found however it is written, and a number that is none is not" {
+    let wrong: Vec<str> = []
+    for (text, says) in [
+        ("$$1,299.50", "$$1,299.50"), ("€ 9", "€9"), ("9,99 €", "9,99€"), ("12'000 CHF", "12'000CHF"), ("USD 5", "USD5"), ("zł 5", "zł5"), ("5 kr", "5kr"), ("£0.99/mo", "£0.99"), ("1 000 000 USD", "1000000USD"), ("v3.1", ""), ("2024", ""), ("krone 5", ""), ("5 users", ""), ("$$", ""), ("AUD", "")
+    ] { let got = std.text.join(prices("<p>$text</p>"), " "); if got != says { wrong.push("$text: $got") } }
+    assert wrong == []
+}
+
+test "a change is told once, and none is told where nothing changed" {
+    provide { ground.hash.CommonCrypto } {
+        let now = of(PAGE, "https://harbor.example/", NOW)
+        assert compared(.Some(now.clone()), now).changes().is_empty() && compared(.None, now).changes().len() > 0
+        let old = now.clone()
+        old.title = "Harbor"; old.headings = ["New teas", "Old tea"]; old.prices = .Some(["$$15"])
+        let d = compared(.Some(old.clone()), now)
+        assert d.changes() == ["Title: \"Harbor\" \u{2192} \"Harbor &amp; Co\"", "New headings: Rye bread", "Removed headings: Old tea", "New prices: $$19, 1299€", "Prices gone: $$15"]
+        assert helps(d.changes()) == "pricing-strategy" && helps(["New headings: Launch day"]) == "competitive-intel" && helps(["New headings: Blog"]) == "seo-content" && helps([]) == "competitive-intel"
+        // Looks of up to 0.11 kept no prices, and cut a description at its first quote sign.
+        old = now.clone()
+        old.prices = .None; old.description = "It"
+        assert compared(.Some(old), now).changes().is_empty()
+    }
+}
+
+test "every address has a file of its own, and that file lies in its folder" {
+    provide { ground.hash.CommonCrypto } {
+        let files: Vec<str> = [file_of(u) for u in ["https://a.example/x", "https://a.example/x?a=1", "https://a.example/x?a=2", "https://a.example/X", "http://a.example/x", "https://a.example/x_y", "https://a.example/é", "https://a.example/è", "https://a.example/${"long/".repeat(60)}1", "https://a.example/${"long/".repeat(60)}2"]]
+        for i in 0..files.len() { for j in 0..i { assert std.text.ascii_lower_str(files[i]) != std.text.ascii_lower_str(files[j]) } }
+        verify.property(seed: 3, trials: 300) { mut t =>
+            let url = "https://a.example/"
+            for _ in 0..t.pick(80) { url.push(["a", "/", "..", "é", "%2e", "?", "\\", "\u{0}", "~", "X"][t.pick(10)]) }
+            let file = file_of(url)
+            file.starts_with("$FOLDER/") && !file[FOLDER.len() + 1..file.len()].contains("/") && file.len() < 200
+        }
+    }
+}

@@ -1,0 +1,336 @@
+/// `mktg publish`: a campaign is a list of texts, each with the road it takes. Here it is read, looked at, and handed to
+/// its roads, after one yes of the person for all that leaves this computer.
+namespace core.publishing
+
+pub bundle Sends = { core.direct.Sends, core.native.Keeps, core.roads.Goes, ground.text.Icu }
+
+/// In the order they are offered. `key`: the setting that a road cannot do without.
+pub struct Road { pub id: str, pub key: Option<str> = .None }
+pub const ROADS: [Road; 6] = [
+    Road { id: "direct" }, Road { id: "mktg-native" }, Road { id: "postiz", key: .Some("POSTIZ_API_KEY") }
+    Road { id: "typefully", key: .Some("TYPEFULLY_API_KEY") }, Road { id: "resend", key: .Some("RESEND_API_KEY") }, Road { id: "file" }
+]
+pub fn road(id: str) -> Option<Road> { for r in ROADS { if r.id == id { return .Some(r.clone()) } }; .None }
+pub fn names() -> str { std.text.join([r.id.clone() for r in ROADS], ", ") }
+/// These two stay on this computer. All others reach other people or a service.
+priv fn leaves(road: str) -> bool { road != "file" && road != core.native.ID }
+
+// --- Reading a campaign
+
+/// `kind`: "social", "email" or "file", as it stands there.
+pub struct Entry { pub kind: Option<str>, pub item: core.roads.Item }
+/// All that takes one road. An item is counted among these.
+pub struct Group { pub road: str, pub entries: Vec<Entry> }
+/// `folder`: where its file lies, and `file` its name from the project on. Without a file it came with the call.
+pub struct Campaign { pub root: str, pub home: str, pub name: str, pub folder: str, pub file: Option<str>, pub groups: Vec<Group> }
+
+/// Where a campaign comes from. `file`: the one it stands in, or would stand in when it came `inline`, with the call.
+/// `only`: one road, and then the items of the others are not looked at.
+pub struct From { pub root: str, pub home: str, pub file: str, pub inline: bool, pub only: Option<str> }
+pub fn From.read(f: From, written: std.json.Value) -> Campaign fails { core.Refusal } {
+    let items = core.shape.list(written, "items")
+    if items.is_empty() { fail core.invalid("publish.json has no items", ["Add items: [{type, adapter, content}]"]) }
+    if !items.view_of().all({ i => core.shape.is_object(i) }) { fail core.invalid("Each item of publish.json must be an object", ["Write each as {type, adapter, content}"]) }
+    let name = match written.get_view("name") {
+        .None | .Some(.Null) => "unnamed"
+        // What was sent already is remembered under this name.
+        .Some(v) => v.as_str() ?? fail core.invalid("name must be text", ["Give the campaign a name, such as \"launch\""])
+    }
+    core.say.refuse_control(name, "campaign name")?
+    let groups: Vec<Group> = []
+    for n in 0..items.len() {
+        let i = items[n].clone()
+        let by = core.shape.text(i, "adapter") ?? ground.js.compact(core.shape.child(i, "adapter"))
+        if f.only is .Some(o) && o != by { continue }
+        if road(by) is .None { fail core.invalid("Unknown adapter '$by'", ["Available: ${names()}"]) }
+        let content = core.shape.text(i, "content") ?? fail core.invalid("items[$n].content must be text", ["Write each as {type, adapter, content}"])
+        core.say.refuse_control(content, "item content")?
+        let metadata = core.shape.child(i, "metadata")
+        if !(metadata is .Null | .Object { .. }) { fail core.invalid("items[$n].metadata must be an object", ["mktg schema publish --json"]) }
+        let entry = Entry { kind: core.shape.text(i, "type"), item: .{ content, metadata: if metadata is .Null { std.json.object().finish() } else { metadata } } }
+        let at: Option<u64> = .None
+        for g in 0..groups.len() { if groups[g].road == by { at = .Some(g) } }
+        if at is .Some(g) { groups[g].entries.push(entry) } else { groups.push(Group { road: by, entries: [entry] }) }
+    }
+    Campaign { root: f.root.clone(), home: f.home.clone(), name, folder: std.path.parent("${f.root}/${f.file}") ?? f.root.clone(), file: if f.inline { .None } else { .Some(f.file.clone()) }, groups }
+}
+
+// --- What to know before it goes
+
+/// The project file that a text names, `.None` when it is an ordinary text.
+priv fn file_named(c: Campaign, content: str) -> bool needs { std.sys.Fs } {
+    let name = ground.text.without_start(ground.text.trim(content), "@")
+    if name == "" || ground.text.units(name) > 512 || name.contains("\n") { return false }
+    for base in [c.root.clone(), c.folder.clone()] {
+        let at = ground.inside.path(base, name) catch { ground.inside.Outside { .. } => continue }
+        if core.disk.is_file(at) { return true }
+    }
+    false
+}
+/// Items that would send the path of a file in place of its text. A confirmed run refuses them.
+priv fn Campaign.paths(c: Campaign) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for g in c.groups {
+        for i in 0..g.entries.len() {
+            let text = g.entries[i].item.content.clone()
+            if file_named(c, text) { out.push("Item $i (${g.road}): content is the path of an existing file (${ground.text.trim(text)}), not text. The path itself would go out. Put the file's text in content.") }
+        }
+    }
+    out
+}
+
+/// Gaps in an email that are worth reading before it goes. They never hold it up.
+priv fn Campaign.gaps(c: Campaign) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in c.groups {
+        if g.road != "resend" { continue }
+        for i in 0..g.entries.len() {
+            let (item, label) = (g.entries[i].item.clone(), "Item $i (resend)")
+            let (meta, mail) = (item.metadata.clone(), core.resend.email(item))
+            if listed(core.shape.child(meta, "to")) == "" { out.push("$label: no recipient. Set metadata.to.") }
+            if core.shape.child(meta, "subject") is .Null { out.push("$label: no metadata.subject, so the subject is \"${core.shape.said(mail, "subject")}\".") }
+            if core.shape.child(meta, "from") is .Null { out.push("$label: no metadata.from, so the sender is ${core.shape.said(mail, "from")}.") }
+            for name in core.shape.names(meta) { if !core.resend.FIELDS.any({ f => f == name }) { out.push("$label: metadata.$name is not part of the email. Resend does not get it from here.") } }
+        }
+    }
+    out
+}
+
+/// A text, a number, or a list of them in one line.
+priv fn listed(v: std.json.Value) -> str {
+    match v {
+        .Null => ""
+        .Str { value } => value.clone()
+        .List { items } => std.text.join([listed(i) for i in items.view_of() if listed(i) != ""], ", ")
+        other => ground.js.compact(other)
+    }
+}
+
+const SHOWN: u64 = 280
+
+/// What one item would send. `item` counts among the items of its road, as in the results.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shown {
+    pub item: u64, pub adapter: str
+    @std.Json(rename: "type", omit_empty) pub kind: Option<str>
+    /// Channels, or the file that would be written. Null when the item names none that is there.
+    pub destination: Option<str>
+    /// These two for an email.
+    pub recipient: Option<str>, pub subject: Option<str>
+    pub text: str, pub text_length: u64, pub truncated: bool
+}
+fn Campaign.shown(c: Campaign) -> Vec<Shown> needs { std.sys.Fs } {
+    let out: Vec<Shown> = []
+    for g in c.groups {
+        for i in 0..g.entries.len() {
+            let e = g.entries[i].clone()
+            let mail: Option<std.json.Value> = if g.road == "resend" { .Some(core.resend.email(e.item)) } else { .None }
+            let recipient: Option<str> = if mail is .Some(m) { some(listed(core.shape.child(m, "to"))) } else { .None }
+            let length = ground.text.units(e.item.content)
+            out.push(Shown {
+                item: i, adapter: g.road.clone(), kind: e.kind.clone(), destination: if mail is .Some(_) { recipient.clone() } else { c.goes_to(g.road, e.item, i) }
+                recipient, subject: if mail is .Some(m) { .Some(listed(core.shape.child(m, "subject"))) } else { .None }
+                text: if length > SHOWN { "${ground.text.first_units(e.item.content, SHOWN)}..." } else { e.item.content.clone() }, text_length: length, truncated: length > SHOWN
+            })
+        }
+    }
+    out
+}
+priv fn some(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+priv fn Campaign.goes_to(c: Campaign, road: str, item: core.roads.Item, i: u64) -> Option<str> needs { std.sys.Fs } {
+    match road {
+        "file" => if core.kept.name_of(item, i) is .Some(name) { .Some("${core.kept.FOLDER}/$name") } else { .None }
+        "typefully" => .Some(std.text.join(core.typefully.places(item), ", "))
+        "mktg-native" => if core.native.goes_to(c.root, item) is .Some(all) { some(std.text.join(all, ", ")) } else { .None }
+        _ => some(places_of(item))
+    }
+}
+priv fn places_of(item: core.roads.Item) -> str { let named = listed(core.shape.child(item.metadata, "platforms")); if named != "" { named } else { listed(core.shape.child(item.metadata, "providers")) } }
+
+// --- Running it
+
+/// `published`: only what went out or has its time. The rest is counted apart.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub campaign: str, pub adapters: Vec<core.roads.Result>, pub total_items: u64
+    pub published: u64, pub drafts: u64, pub queued_local: u64, pub written_files: u64, pub failed: u64
+    pub dry_run: bool
+    @std.Json(omit_empty) pub preview: Option<Vec<Shown>> = .None
+    pub warnings: Vec<str>
+}
+
+/// `asked`: the run that the person was asked about.
+priv fn Campaign.run(c: Campaign, confirm: bool, asked: [core.roads.Result], tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } {
+    core.calls.know_everybody(c.home)
+    let out = Report { campaign: c.name.clone(), adapters: [], total_items: 0, published: 0, drafts: 0, queued_local: 0, written_files: 0, failed: 0, dry_run: !confirm, warnings: c.paths() }
+    for w in c.gaps() { out.warnings.push(w.clone()) }
+    if !confirm { out.preview = .Some(c.shown()) }
+    for g in c.groups {
+        let was: Option<core.roads.Result> = .None
+        for a in asked { if a.adapter == g.road { was = .Some(a.clone()) } }
+        let r = core.roads.Run { root: c.root.clone(), campaign: c.name.clone(), items: [e.item.clone() for e in g.entries], confirm }
+        let id = g.road.clone()
+        let done = match id {
+            "direct" => core.direct.publish(c.home, r, was, { t => tell(id, t) })
+            "postiz" => core.postiz.publish(r, { t => tell(id, t) })
+            "typefully" => core.typefully.publish(r, { t => tell(id, t) })
+            "resend" => core.resend.publish(r, { t => tell(id, t) })
+            "file" => core.kept.publish(r, { t => tell(id, t) })
+            _ => core.native.publish(r, { t => tell(id, t) })
+        }
+        out.total_items += done.items
+        out.published += done.published
+        out.drafts += done.drafts
+        out.queued_local += done.queued_local
+        out.written_files += done.written_files
+        out.failed += done.failed
+        out.adapters.push(done)
+    }
+    out
+}
+/// What it would do. Writes nothing.
+pub fn Campaign.dry(c: Campaign, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends } { c.run(false, [], tell) }
+
+/// Sends it, once the person has said yes to all that leaves this computer. An item that cannot go stops all of them, so
+/// that a yes is given once and for the whole; the answer is then the dry run that says why.
+pub fn Campaign.send(c: Campaign, typed: core.gate.Typed, tell: |str, core.roads.Told| from { tell }) -> Report needs { Sends, core.gate.Asking } fails { core.Refusal } {
+    let paths = c.paths()
+    if !paths.is_empty() { fail core.invalid("Nothing was sent. ${std.text.join(paths, " ")}", ["mktg publish --dry-run --json shows what each item would send"]) }
+    // Told before anything else of the campaign is out.
+    if c.groups.any({ g => g.road == core.native.ID }) { core.native.sound(c.root)? }
+    if !c.groups.any({ g => leaves(g.road) }) { return c.run(true, [], tell) }
+    let May { yes, asked } = c.may_go(typed) catch { Stopped { report } => return report.clone(), _ => ? }
+    let done = c.run(true, asked, tell)
+    yes.came("${done.published} sent, ${done.drafts} drafts, ${done.failed} failed")
+    done
+}
+/// Their yes, and the look that they gave it to.
+linear struct May { yes: core.gate.Yes, asked: Vec<core.roads.Result> }
+struct Stopped { report: Report }
+priv fn Campaign.may_go(c: Campaign, typed: core.gate.Typed) -> May needs { Sends, core.gate.Asking } fails { core.Refusal, Stopped } {
+    let (asked, stopped): (Vec<core.roads.Result>, Option<Report>) = ([], .None)
+    let yes = core.gate.Ask { place: .Project { root: c.root.clone() }, subject: "publish ${c.name}", kind: .Sends, say: "Shall I send this, exactly as it is here?", about: c.about() }.granted(typed, { =>
+        let would = c.run(false, [], { _, _ => () })
+        asked = would.adapters.clone()
+        if would.failed == 0 { return try c.seen(would.adapters) }
+        stopped = .Some(would)
+        .Err(core.invalid("An item cannot go.", []))
+    }) catch { r => { if stopped is .Some(report) { fail Stopped { report: report.clone() } }; fail r } }
+    May { yes: move yes, asked }
+}
+
+// --- What leaves
+
+priv fn Campaign.seen(c: Campaign, plans: [core.roads.Result]) -> core.gate.Seen needs { Sends } fails { core.Refusal } {
+    let out: Vec<core.yes.Leaving> = []
+    let (places, words): (Vec<str>, Vec<str>) = ([], [])
+    let files: Vec<str> = if c.file is .Some(f) { [f.clone()] } else { [] }
+    for g in c.groups {
+        if !leaves(g.road) { continue }
+        for p in plans {
+            if p.adapter != g.road { continue }
+            for t in p.results.view_of() {
+                let item = g.entries[t.item].item.clone()
+                let to = texts_in(core.shape.child(item.metadata, "platforms"))
+                if g.road == "direct" { places.append_move(to.clone()) } else { places.push(g.road.clone()) }
+                for w in [item.content.clone(), listed(core.shape.child(item.metadata, "subject")), listed(core.shape.child(item.metadata, "title"))] { words.push(w.clone()) }
+                files.append_move(named_files(c.root, item.metadata))
+                let yours = t.yours ?? []
+                if t.is_there() { continue }
+                // The person sends it everywhere themselves.
+                if g.road == "direct" && yours.len() == to.len() { continue }
+                out.push(c.leaving(g.road, item, t)?)
+            }
+        }
+    }
+    core.gate.Seen {
+        leaves: out
+        // X charges for each post, and what costs money is asked every time.
+        standing: if places.any({ p => p == "x" }) { .Never } else { .Where { places, words } }
+        before: if c.file is .Some(_) { core.growth.yes_to(c.home, c.root, files) } else { .None }
+    }
+}
+
+priv fn texts_in(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .Str { value } => out.push(value.clone())
+        .List { items } => { for i in items.view_of() { out.append_move(texts_in(i)) } }
+        .Object { .. } => { for name in core.shape.names(v) { out.append_move(texts_in(core.shape.child(v, name))) } }
+        _ => {}
+    }
+    out
+}
+/// Every file that the settings name, wherever it lies: the person sees all of them.
+priv fn named_files(root: str, metadata: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in texts_in(metadata) { if name != "" && !out.contains(name) && core.disk.is_file(core.project.resolve(root, name)) { out.push(name.clone()) } }
+    out
+}
+
+/// All of an item in words. What is not shown under a name of its own stands under "settings", so that a change after the
+/// yes is always seen.
+priv fn Campaign.leaving(c: Campaign, road_id: str, item: core.roads.Item, t: core.roads.Told) -> core.yes.Leaving needs { Sends } fails { core.Refusal } {
+    let meta = item.metadata.clone()
+    let parts: Map<str, str> = Map.new()
+    let said: Vec<str> = []
+    let part = std.json.object()
+    parts.insert("through", road_id.clone())
+    if road_id == "resend" {
+        let mail = core.resend.email(item)
+        for name in ["from", "to", "subject"] { put(mut parts, name, listed(core.shape.child(mail, name))); said.push(name.clone()) }
+    } else {
+        let to = if core.shape.child(meta, "platforms") is .Null { "providers" } else { "platforms" }
+        let when = if core.shape.child(meta, "publish_at") is .Null { "plan_at" } else { "publish_at" }
+        put(mut parts, "to", listed(core.shape.child(meta, to)))
+        // What Typefully would answer: its own dry run asks nobody.
+        if road_id == "typefully" { put(mut parts, "account", "social set ${some(listed(core.shape.child(meta, "social_set_id"))) ?? some(std.sys.Env.var("TYPEFULLY_SOCIAL_SET_ID") ?? "") ?? "of this key"}") }
+        put(mut parts, "when", some(listed(core.shape.child(meta, when))) ?? "a draft, not published")
+        put(mut parts, "plan", if road_id == "typefully" { core.typefully.would(item) } else { t.detail })
+        said.push(to)
+        said.push(when)
+    }
+    put(mut parts, "text", item.content)
+    let files: Vec<str> = []
+    for name in named_files(c.root, meta) {
+        let sum = core.attached.sum_of(core.project.resolve(c.root, name)) catch { std.sys.IoError { kind, .. } => fail core.io(name, core.disk.why(kind)) }
+        files.push("$name (${sum[0..12]})")
+    }
+    put(mut parts, "files", std.text.join(files, ", "))
+    let has_more = false
+    for name in core.shape.names(meta) { if !said.contains(name) { has_more = true; part.push(name, core.shape.child(meta, name)) } }
+    let settings = part.finish()
+    if has_more { put(mut parts, "settings", ground.js.compact(settings)) }
+    let costs = road_id == "direct" && texts_in(core.shape.child(meta, "platforms")).contains("x") && !(t.yours ?? []).contains("x")
+    if costs { put(mut parts, "costs", core.places.X_COSTS) }
+    // A short mark of the key, never the key: another key is another account.
+    if road(road_id) is .Some(r) && r.key is .Some(name) && std.sys.Env.var_non_empty(name) is .Some(key) { put(mut parts, "key", "the one marked ${ground.hash.sha256(std.bytes.of_str(key))[0..8]}") }
+    core.yes.Leaving { what: "item ${t.item} ($road_id)", parts }
+}
+priv fn put(mut parts: Map<str, str>, name: str, value: str) { if value != "" { parts.insert(name.clone(), value.clone()) } }
+
+/// One line for each item in the record. Of an email it says how many addresses it went to, not which.
+priv fn Campaign.about(c: Campaign) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in c.groups {
+        if !leaves(g.road) { continue }
+        for e in g.entries {
+            let meta = e.item.metadata.clone()
+            out.push(if g.road == "resend" {
+                let to = core.shape.child(meta, "to")
+                let n = if to is .List { .. } { core.shape.items(to).len() } else if listed(to) == "" { 0 } else { 1 }
+                "An email to $n by Resend: ${in_short(some(listed(core.shape.child(meta, "subject"))) ?? e.item.content)}"
+            } else {
+                let when = some(listed(core.shape.child(meta, "publish_at"))) ?? some(listed(core.shape.child(meta, "plan_at"))) ?? "as a draft"
+                "${ground.text.trim("${places_of(e.item)} by ${g.road}")}, $when: ${in_short(e.item.content)}"
+            })
+        }
+    }
+    out
+}
+priv fn in_short(text: str) -> str {
+    let line = ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.rx.of("<[^>]+>", "g").replace_all(text, { _ => " " }), { _ => " " }))
+    if ground.text.units(line) > 100 { "${ground.text.first_units(line, 100)}..." } else { line }
+}

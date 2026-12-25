@@ -1,13 +1,13 @@
 # Media Inputs
 
-How to pass reference images, videos, and audio. Mirrored from MCP server media-handling logic.
+How to pass reference images, videos, and audio.
 
-## Path or UUID — both work
+## Path or UUID: both work
 
 Each media flag accepts either a local file path or a UUID. The CLI auto-uploads paths before submission and auto-detects whether a UUID is an upload id (from `higgsfield upload create`) or a previous job id.
 
 ```bash
-# Local path — CLI uploads automatically
+# Local path: CLI uploads automatically
 higgsfield generate create nano_banana_2 --prompt "stylize in watercolor" --image ./photo.png --wait
 
 # Upload id (from higgsfield upload create)
@@ -25,7 +25,7 @@ Type auto-detected from extension:
 
 ## Roles by model family
 
-Each model declares a closed set of accepted roles via `MEDIA_ROLES`. Pass the right role; the CLI rejects unknown ones locally before submission.
+Each model declares a closed set of accepted roles. Pass the right role; the CLI rejects unknown ones locally before submission.
 
 | Model | Accepted roles | Notes |
 |---|---|---|
@@ -46,7 +46,7 @@ higgsfield model get <model_id>   # shows the accepted media roles for this mode
 
 ## Multiple images
 
-Most image models accept multiple references — repeat the `--image` flag:
+Most image models accept multiple references: repeat the `--image` flag:
 
 ```bash
 higgsfield generate create nano_banana_2 --prompt "..." \
@@ -54,7 +54,7 @@ higgsfield generate create nano_banana_2 --prompt "..." \
   --wait
 ```
 
-Single-reference video models (`veo3`, `veo3_1`, `kling2_6`) reject extra images — the CLI errors locally before submission with `Model accepts only one image reference`.
+Single-reference video models (`veo3`, `veo3_1`, `kling2_6`) reject extra images: the CLI errors locally before submission with `Model accepts only one image reference`.
 
 ## Audio reference (Seedance)
 
@@ -69,15 +69,15 @@ higgsfield generate create seedance_2_0 \
   --wait
 ```
 
-**Do NOT pass `--generate-audio` to `seedance_2_0`** — the model schema doesn't declare it. Use the audio media role instead.
+**Do NOT pass `--generate-audio` to `seedance_2_0`**: the model schema doesn't declare it. Use the audio media role instead.
 
 ## Schema mismatches
 
 The CLI returns specific error messages for known shape mismatches:
 
-- `Model accepts only --image (no roles)` — the model uses the legacy `input_images` shape, not `medias` with roles. Drop role-prefixed flags and use plain `--image`.
-- `Model does not accept media inputs` — the model is text-only (`z_image`, `soul_location`, `soul_cast`, `wan2_6` for some configs). Drop all media flags.
-- `Unknown media role "<role>"` — the role isn't in this model's `MEDIA_ROLES`. Run `higgsfield model get <model>` and check `medias[].roles`.
+- `Model accepts only --image (no roles)`: the model uses the legacy `input_images` shape, not `medias` with roles. Drop role-prefixed flags and use plain `--image`.
+- `Model does not accept media inputs`: the model is text-only (`z_image`, `soul_location`, `soul_cast`, `wan2_6` for some configs). Drop all media flags.
+- `Unknown media role "<role>"`: this model does not take that role. Run `higgsfield model get <model>` and check `medias[].roles`.
 
 ## Seeing what a model accepts
 

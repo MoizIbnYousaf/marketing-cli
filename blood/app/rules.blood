@@ -1,0 +1,125 @@
+/// Rules: what may go out by itself, what asks all the same, and what a month may cost.
+namespace studio
+
+@derive(std.Json)
+pub struct SourcesAnswer { data: Vec<Source> }
+
+/// Where data comes from, and what it may cost in a month.
+@derive(std.Json)
+pub struct Source {
+    id: str
+    name: str
+    /// "credits" or "usd".
+    unit: str
+    ready: Readiness
+    limit: Option<f64>
+    used: f64
+}
+/// `say`: what is missing, and `fix` how it is put right.
+@derive(std.Json)
+pub struct Readiness { ok: bool, say: str = "", fix: Option<str> = .None }
+
+/// Also where posts go out by themselves. The rules are the core's, `STILL_ASKS` in `studio/lib/posts/standing.ts`.
+const STILL_ASKS: [str; 6] = ["It names a price or a percentage", "The last try to send it failed", "It has no date", "Its time has passed", "That day already has as many as you let go out by themselves", "Your CMO is not sure about it"]
+
+pub fn rules_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    page(mut v, "rules", room, false) { mut v, column =>
+        if s.home.has_rules { known_rules(s, mut v, column) } else { top(mut v, s.look, ABOUT_RULES, "Rules", [], column) }
+        unread(s, mut v)
+    }
+}
+const ABOUT_RULES: str = "What may go out"
+
+priv fn known_rules(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let look = s.look
+    let all = s.home.rules
+    let places = [r.clone() for r in all if r.sends == "by-itself"]
+    let free: Vec<str> = [platform_name(r.platform) for r in places if r.mode == "auto"]
+    let hand: Vec<str> = [platform_name(r.platform) for r in all if r.sends == "by-hand"]
+    let closed = [r.clone() for r in all if r.sends == "not-connected"]
+    let (name, note) = if free.len() == 0 { ("Nothing goes out without your yes", "Your CMO writes and picks the day. You press Approve.") } else {
+        let who = if free.len() > 3 { "${free.len()} places" } else { list(free) }
+        ("$who ${if free.len() == 1 { "goes" } else { "go" }} out without asking", "Everywhere else a post waits for your yes.")
+    }
+    top(mut v, look, ABOUT_RULES, name, [Bit { text: note, ink: look.ink_3 }], room)
+    block(mut v, look, "ask", "How far your CMO may go", if places.len() > 0 { "Let some go out by themselves at a place once you trust your CMO there." } else { "" }) { mut v =>
+        if places.len() > 0 { rows(mut v, look, "places") { mut v => for rule in places { a_rule(s, mut v, rule, room) } } }
+        if hand.len() > 0 { paragraph(mut v, "by-hand", "On ${list(hand)} you post yourself, so nothing goes out there without you.", look.ink_3) }
+        if closed.len() > 0 {
+            let names: Vec<str> = [platform_name(r.platform) for r in closed]
+            told(mut v, "closed", "${list(names)} ${if closed.len() == 1 { "is" } else { "are" }} not connected, so nothing goes out there.", .Some(Press { name: "Open Accounts", msg: .Go { to: "/accounts/${closed[0].platform}" } }), room, look.ink_3, look)
+        }
+        if all.len() == 0 { paragraph(mut v, "none", "A place shows up here with its first post, or when you connect it. Until then nothing can go out.", look.ink_3) }
+    }
+    block(mut v, look, "always", "What always asks you", "Also where posts go out by themselves. A post waits for you when:") { mut v =>
+        rows(mut v, look, "when") { mut v => for when in STILL_ASKS { short_row(mut v, look, when, when) } }
+    }
+    block(mut v, look, "money", "Money", "Your CMO looks things up by itself, up to your limit for a month. Everything else that costs money asks you first, with the price.") { mut v =>
+        if s.sources is .Some(all) { money(s, mut v, [one.clone() for one in all if one.costs() && one.ready.ok], room) }
+    }
+}
+
+priv fn a_rule(s: Studio, mut v: ui.View<Msg>, rule: Rule, room: f32) {
+    let look = s.look
+    let name = platform_name(rule.platform)
+    let is_open = s.opened.contains(far_of(rule.platform))
+    let change = Act { key: "change", name: if is_open { "Close" } else { "Change" }, msg: .Toggle { what: far_of(rule.platform) }, about: name.clone() }
+    row_over(mut v, look, rule.platform, { mut v =>
+        platform(mut v, "mark", rule.platform, 20.0, look)
+        named(mut v, look, name, rule.stands(), room - 20.0 - button_width(mut v, change) - 2.0 * row_gap(v))
+        button(mut v, look, change)
+    }, is_open) { mut v => how_far(s, mut v, rule) }
+}
+
+priv fn money(s: Studio, mut v: ui.View<Msg>, paid: Vec<Source>, room: f32) {
+    let look = s.look
+    if paid.len() == 0 {
+        flow(mut v, "none", [Bit { text: "Nothing that costs money is connected. ", ink: look.ink_3 }, Bit { text: "See the sources", ink: look.ink_2, msg: .Some(.Go { to: "/sources" }) }], room, 14.0, LINE)
+        return
+    }
+    in_column(mut v, "sources", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        for source in paid {
+            fold(s, mut v, "source-${source.id}", source.name, if source.limit is .Some(_) { source.spent() } else { "No limit yet" }, room) { mut v =>
+                limit_entry(s, mut v, source)
+                if source.limit is .None { small(mut v, "none-yet", "No limit yet, so nothing that costs money is asked.", look.ink_3) }
+            }
+        }
+    }
+}
+
+/// What it may cost in a month, on the page Rules and on its own.
+pub fn limit_entry(s: Studio, mut v: ui.View<Msg>, source: Source) {
+    let hint = if source.unit == "credits" { "Credits a month, such as 500" } else { "Dollars a month, such as 5" }
+    let now = if source.limit is .Some(limit) { number(limit) } else { "" }
+    entry_with(s, mut v, Typing { what: limit_field(source.id), hint: hint.clone(), now }, if source.limit is .Some(_) { "Change" } else { "Set a limit" }, false, .Limit { source: source.id.clone() })
+}
+
+/// The field where the most a source may cost is typed.
+pub fn limit_field(source: str) -> str { "limit-$source" }
+
+/// What a page without an account gives is free.
+pub fn Source.costs(s: Source) -> bool { s.id != "firecrawl-open" }
+
+pub fn Source.spent(s: Source) -> str { "${amount(s.used, s.unit)} of ${amount(s.limit ?? 0.0, s.unit)} used this month" }
+
+/// "500 credits", "$5.00", and for the smallest sums "$0.004".
+pub fn amount(n: f64, unit: str) -> str {
+    if unit == "credits" { return "${number(n)} ${if n == 1.0 { "credit" } else { "credits" }}" }
+    let is_plain = n == 0.0 || n >= 0.1
+    let parts: u64 = if is_plain { 100 } else { 10_000 }
+    let all = std.f64.round(n * parts.to_f64()).to_u64()
+    let rest = "${parts + all % parts}"
+    let end = rest.len()
+    while !is_plain && end > 1 && rest[end - 1..end] == "0" { end -= 1 }
+    "$$${count(all / parts)}.${rest[1..end]}"
+}
+
+/// The most a source may cost, sent as a number. Anything else is said at once.
+pub fn Studio.set_limit(mut s: Studio, source: str) {
+    let what = limit_field(source)
+    let typed = s.typed.lookup(what) ?? ""
+    let plain = typed.replace("$$", "").replace(",", "").replace(" ", "")
+    let most = (try std.num.parse_f64(plain)).ok() ?? -1.0
+    if most >= 0.0 && most < 1e12 { s.decide(.Limit { source: source.clone(), most }, .None) }
+        else { s.tell("Type a number, such as 5.", .None, true) }
+}

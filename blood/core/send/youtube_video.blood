@@ -1,0 +1,293 @@
+/// A video on its way to YouTube, and what YouTube makes of it.
+///
+/// Facts, read on 2026-12-22: developers.google.com/youtube/v3/guides/using_resumable_upload_protocol,
+/// developers.google.com/youtube/data/reference/rest/v3/{videos, errors}, and
+/// developers.google.com/youtube/v3/determine_quota_cost (when a day starts again).
+///
+/// The upload has an address of its own, and that address knows how far it is. So after an unclear answer this asks
+/// there and never guesses. The address is written down next to the post before the first piece leaves: a program that
+/// is stopped in the middle of a long video goes on from there, and one that was stopped at the end finds out.
+namespace core.youtube
+
+/// YouTube wants a multiple of 256 KB.
+const PIECE: u64 = 16 * 1024 * 1024
+const PIECE_MS: u64 = 600_000
+/// Between two questions while nothing moves. About two minutes in all.
+const WAITS_MS: [u64; 7] = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]
+/// YouTube looks at a new video for a while. What is wrong with the file shows early.
+const LOOKS_MS: [u64; 5] = [0, 2_000, 4_000, 6_000, 8_000]
+
+// --- What is written down
+
+/// `of`: which draft and account it is for. `to`: the address, or "" before there is one. `last`: the last piece may
+/// have arrived. `id`: the video, once YouTube has named it.
+@derive(std.Json)
+struct Note { of: str, to: str = "", last: bool = false, id: str = "" }
+
+/// Next to the post in the outbox. "": this one is in no outbox, so nothing is written down and a break is not mended.
+priv fn note_file(key: str) -> str needs { core.Place, std.sys.Fs } {
+    if core.sending.is_there(core.Place.home(), key) { "${core.sending.folder_of(core.Place.home(), key)}/upload.json" } else { "" }
+}
+priv fn sum_of(job: core.platforms.Job) -> str needs { ground.hash.CommonCrypto } {
+    let m = job.draft.media[0]
+    let title = job.draft.title.clone() ?? ""
+    let parts: Vec<str> = [job.account.id.clone(), job.draft.text.clone(), title, ground.js.compact(job.draft.options), m.sha256.clone(), "${m.bytes}"]
+    ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.of(parts))))
+}
+/// `None`: nobody began here. One for another draft is none of ours: this one was changed since.
+priv fn note_of(job: core.platforms.Job) -> Option<Note> needs { core.steps.Sends } fails { core.Refusal } {
+    let file = note_file(job.key)
+    if file == "" { return .None }
+    let .Some(text) = core.disk.text(file)? else { return .None }
+    let note = ground.js.decoded<Note>(text) ?? fail core.io(file, "it is damaged")
+    if note.to != "" { core.calls.Keys.remember(note.to) }
+    if note.of == sum_of(job) { .Some(note) } else { .None }
+}
+/// `false`: it stands nowhere, and whoever goes on has to know that.
+priv fn keep(job: core.platforms.Job, note: Note) -> bool needs { core.steps.Sends } {
+    let file = note_file(job.key)
+    file == "" || (try core.turns.put(file, "${ground.js.compact(ground.js.of(note.clone()))}\n")) is .Ok(_)
+}
+/// The next try starts anew.
+priv fn forget(job: core.platforms.Job) needs { core.steps.Sends } {
+    let file = note_file(job.key)
+    if file != "" { ground.files.clear(file) }
+}
+
+// --- Sending
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> needs { core.steps.Sends } {
+    let s = begun(job.account)
+    let sent = try posted(mut s, job)
+    s.told(match sent { .Ok(done) => done.clone(), .Err(stopped) => stopped.sent.clone() })
+}
+
+const UNSURE: str = "YouTube did not say whether the whole video arrived. It may be on your channel. Look in YouTube Studio before you try again."
+
+priv fn posted(mut s: Session, job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let video = job.draft.media[0].clone()
+    let known = note_of(job) catch { r => return .MayBeOut { detail: "$NAME: how far this upload was cannot be read (${r.message}). $UNSURE" } }
+    let note = known ?? Note { of: sum_of(job) }
+    if note.id == "" {
+        if core.parts.unready(NAME, [video.clone()]) is .Some(gone) { return if note.last { .MayBeOut { detail: UNSURE } } else { gone } }
+        let goes_on = note.to != ""
+        if !goes_on {
+            // Before anything is asked: without this file nobody could say later that nothing had begun.
+            if !keep(job, note) { fail cannot_write() }
+            note.to = upload_address(mut s, job.draft)?
+            core.calls.Keys.remember(note.to)
+            if !keep(job, note) { fail cannot_write() }
+        }
+        note.id = in_pieces(mut s, job, mut note, video, goes_on)?
+        // It is on the channel now. Without the file a stopped program asks the address, which says the same.
+        let _ = keep(job, note)
+    }
+    settled(mut s, job, note.id)
+}
+priv fn cannot_write() -> core.steps.Stopped { core.steps.no_yet("$NAME: this computer could not write down where the upload goes, so nothing was sent. Is the disk full?", 5 * MINUTE) }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Snippet {
+    title: str
+    @std.Json(omit_empty)
+    description: Option<str>
+    @std.Json(omit_empty)
+    tags: Option<Vec<str>>
+    @std.Json(omit_empty)
+    category_id: Option<str>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Status { privacy_status: str, self_declared_made_for_kids: bool, contains_synthetic_media: bool }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Paid { has_paid_product_placement: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Video { snippet: Snippet, status: Status, paid_product_placement_details: Paid }
+
+/// Where this video goes. Asking for that address publishes nothing yet.
+priv fn upload_address(mut s: Session, draft: core.sending.Draft) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (o, video) = (draft.options.clone(), draft.media[0].clone())
+    let tags = core.shape.texts(o, "tags")
+    let what = Video {
+        snippet: .{ title: draft.title.clone() ?? "", description: if draft.text == "" { .None } else { .Some(draft.text.clone()) }, tags: if tags.is_empty() { .None } else { .Some(tags) }, category_id: core.calls.field(o, ["category"]) }
+        status: .{ privacy_status: core.shape.said(o, "privacy"), self_declared_made_for_kids: core.shape.yes(o, "made_for_kids"), contains_synthetic_media: core.shape.yes(o, "made_with_ai") }
+        paid_product_placement_details: .{ has_paid_product_placement: core.shape.yes(o, "paid_promotion") }
+    }
+    let query: Vec<(str, str)> = [("uploadType", "resumable"), ("part", "snippet,status,paidProductPlacementDetails")]
+    if o.get_view("notify_subscribers") is .Some(v) && v.as_bool() is .Some(yes) { query.push(("notifySubscribers", "$yes")) }
+    let came = s.ask(.{
+        url: core.steps.with_query("${api()}/upload/youtube/v3/videos", query)
+        headers: [("Content-Type", "application/json; charset=UTF-8"), ("X-Upload-Content-Length", "${video.bytes}"), ("X-Upload-Content-Type", video.mime.clone())]
+        send: .Bytes { data: std.bytes.of_str(ground.js.compact(ground.js.of(what))) }
+    })?
+    let to = if came.done() is .Some(r) { r.header("location") ?? "" } else { "" }
+    if to == "" { fail failed(came) }
+    to
+}
+
+/// What an answer says about the upload. `Open`: everything before `next` is there.
+enum Step { Done { id: str }, Open { next: u64 }, Unclear, SignIn, Gone, Refused }
+
+/// `asking`: the call sent nothing and only asked how far the upload is.
+fn step_in(came: core.calls.Came, asking: bool) -> Step {
+    let .Reply { reply } = came else { return .Unclear }
+    match reply.status {
+        200 | 201 => { let id = core.shape.said(reply.json, "id"); if id == "" { .Unclear } else { .Done { id } } }
+        308 => {
+            let .Some(range) = reply.header("range") else { return .Open { next: 0 } }
+            let .Some(found) = ground.rx.of(r"^(?:bytes=)?0-(\d+)$", "").first(range, 0) else { return .Unclear }
+            if ground.text.count(found.text(range, 1)) is .Some(last) && last < VIDEO_BYTES { .Open { next: last + 1 } } else { .Unclear }
+        }
+        404 => .Gone
+        401 if reason_in(reply.json) != "youtubeSignupRequired" => .SignIn
+        // Too many questions is an answer about the question, not about the video.
+        403 | 429 if asking => .Unclear
+        n if is_refusal(n) && n != 408 => .Refused
+        _ => .Unclear
+    }
+}
+
+/// Sends what is missing and answers the video's id. `goes_on`: an earlier try began, so the address is asked first.
+priv fn in_pieces(mut s: Session, job: core.platforms.Job, mut note: Note, video: core.sending.Media, goes_on: bool) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let total = video.bytes
+    let from: Option<u64> = if goes_on { .None } else { .Some(0) }
+    let (furthest, still, refusals, again): (u64, u64, u64, bool) = (0, 0, 0, false)
+    loop {
+        let headers = s.headers(again) catch { e => fail unless_out(note, e) }
+        again = false
+        let asking = from is .None
+        let came = if from is .Some(at) {
+            if core.disk.size(video.path) != .Some(total) { fail unless_out(note, core.steps.no("$NAME: the file ${core.parts.file_name(video.path)} could not be read to its end, so nothing was posted.")) }
+            let len = std.num.min(PIECE, total - at)
+            let is_last = at + len == total
+            // Written down before it leaves. After it, only YouTube knows.
+            if is_last && !note.last {
+                note.last = true
+                if !keep(job, note) { note.last = false; fail cannot_write() }
+            }
+            let came = core.calls.Ask {
+                method: "PUT", url: note.to.clone(), send: .File { path: video.path.clone(), at, len }, timeout_ms: PIECE_MS
+                headers: with(headers, [("Content-Type", video.mime.clone()), ("Content-Range", "bytes $at-${at + len - 1}/$total")])
+            }.go()
+            if is_last && (came is .NotReached { .. } || came is .NotAsked { .. }) { note.last = false }
+            came
+        } else {
+            core.calls.Ask { method: "PUT", url: note.to.clone(), headers: with(headers, [("Content-Range", "bytes */$total")]) }.go()
+        }
+        match step_in(came, asking) {
+            .Done { id } => return id.clone()
+            .Refused => { forget(job); fail failed(came) }
+            // Nobody will ever say more. If a person looks and finds no video, the next try starts anew.
+            .Gone => {
+                forget(job)
+                fail unless_out(note, core.steps.no_yet("$NAME closed this upload before the whole video was there.", MINUTE))
+            }
+            .SignIn => {
+                refusals += 1
+                if refusals > 1 { fail unless_out(note, failed(came)) }
+                again = true
+                from = .None
+                continue
+            }
+            .Open { next } => {
+                note.last = next >= total
+                from = if note.last { .None } else { .Some(next) }
+                if next > furthest { furthest = next; still = 0; continue }
+            }
+            .Unclear => from = .None
+        }
+        if still >= WAITS_MS.len() {
+            fail unless_out(note, core.steps.no_yet("$NAME stopped answering after ${core.parts.megabytes(furthest)} of ${core.parts.megabytes(total)}. Nothing was posted.", 5 * MINUTE))
+        }
+        let asked: u64 = if came is .Reply { reply } { std.num.min(core.calls.asked_to_wait(reply), MINUTE).to_u64() } else { 0 }
+        core.steps.pause(std.num.max(WAITS_MS[still], asked))
+        still += 1
+    }
+}
+/// Once the last piece may have arrived, no other reason counts.
+priv fn unless_out(note: Note, why: core.steps.Stopped) -> core.steps.Stopped { if note.last { .{ sent: .MayBeOut { detail: UNSURE } } } else { .{ sent: why.sent.clone() } } }
+
+// --- Afterwards
+
+/// Why YouTube could not use the file, or did not want it.
+priv fn trouble(reason: str) -> str needs { core.calls.Keys, ground.text.Icu } {
+    match reason {
+        "conversion" => "it could not convert the file"
+        "invalidFile" => "the file is not a video it can read"
+        "emptyFile" => "the file is empty"
+        "tooSmall" => "the file is too small"
+        "codec" => "it cannot read the way this video is coded. Export it again as MP4 with H.264"
+        "uploadAborted" => "the upload was not finished"
+        "copyright" => "it uses something that belongs to somebody else (copyright)"
+        "claim" => "the owner of something in it has blocked it"
+        "trademark" => "it uses somebody else's trademark"
+        "duplicate" => "this video is already on the channel"
+        "inappropriate" => "it breaks YouTube's rules on what a video may show"
+        "termsOfUse" => "it breaks YouTube's terms"
+        "legal" => "there is a legal reason"
+        "length" => "it is too long for this channel. For more than 15 minutes, confirm a phone number at youtube.com/verify first"
+        "uploaderAccountClosed" => "the channel is closed"
+        "uploaderAccountSuspended" => "the channel is suspended"
+        "" => "it gave no reason"
+        _ => core.calls.said(reason)
+    }
+}
+
+struct Look { refused: str = "", privacy: str = "" }
+/// Looks at a new video a few times. No news is fine: a long video takes YouTube hours.
+priv fn looked(mut s: Session, id: str, waits: [u64]) -> Look needs { core.steps.Sends } {
+    let seen = Look {}
+    for wait in waits {
+        if wait > 0 { core.steps.pause(wait) }
+        let .Ok(came) = try s.ask(.{ method: "GET", url: core.steps.with_query("${api()}/youtube/v3/videos", [("part", "status"), ("id", id.clone())]) }) else { return seen }
+        let all = if came.done() is .Some(r) { core.shape.list(r.json, "items") } else { [] }
+        if all.is_empty() { continue }
+        let status = core.shape.child(all[0], "status")
+        if core.shape.text(status, "privacyStatus") is .Some(p) { seen.privacy = p.clone() }
+        match core.shape.said(status, "uploadStatus") {
+            "processed" => return seen
+            "failed" => { seen.refused = trouble(core.shape.said(status, "failureReason")); return seen }
+            "rejected" => { seen.refused = trouble(core.shape.said(status, "rejectionReason")); return seen }
+            _ => ()
+        }
+    }
+    seen
+}
+
+priv fn settled(mut s: Session, job: core.platforms.Job, id: str) -> core.platforms.Sent needs { core.steps.Sends } {
+    let look = looked(mut s, id, LOOKS_MS)
+    if look.refused != "" { forget(job); return core.platforms.no("$NAME did not take the video: ${look.refused}.") }
+    if other_privacy(job, look, id) is .Some(detail) { forget(job); return .MayBeOut { detail } }
+    .Out { id: id.clone(), url: .Some(address(id)) }
+}
+priv fn other_privacy(job: core.platforms.Job, look: Look, id: str) -> Option<str> {
+    let wanted = core.shape.said(job.draft.options, "privacy")
+    if look.privacy == "" || look.privacy == wanted { return .None }
+    .Some("$NAME has the video, but made it ${look.privacy} and not $wanted: ${address(id)}. Change that in YouTube Studio. Do not send it again.")
+}
+
+/// Whether a post that may be out is. The upload's own address knows, as long as it was written down here.
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> needs { core.steps.Sends } {
+    let s = begun(job.account)
+    let nobody: core.platforms.Found = .NobodyKnows { detail: UNSURE }
+    let .Some(note) = (try note_of(job)).ok() ?? .None else { return s.told(nobody) }
+    let id = note.id.clone()
+    // Without the last piece there is no video, and the next try goes on from where this one was.
+    if id == "" && !note.last { return s.told(.NotThere) }
+    if id == "" {
+        let .Ok(headers) = try s.headers(false) else { return s.told(nobody) }
+        let came = core.calls.Ask { method: "PUT", url: note.to.clone(), headers: with(headers, [("Content-Range", "bytes */${job.draft.media[0].bytes}")]) }.go()
+        match step_in(came, true) {
+            .Done { id: there } => id = there.clone()
+            .Open { next } if next < job.draft.media[0].bytes => return s.told(.NotThere)
+            _ => return s.told(nobody)
+        }
+    }
+    let look = looked(mut s, id, [0])
+    if look.refused != "" { return s.told(.NobodyKnows { detail: "$NAME did not take the video: ${look.refused}. ${address(id)}" }) }
+    if other_privacy(job, look, id) is .Some(detail) { return s.told(.NobodyKnows { detail }) }
+    s.told(.There { id, url: .Some(address(id)) })
+}

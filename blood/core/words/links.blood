@@ -1,0 +1,28 @@
+/// The addresses in a text, as the places find them.
+namespace core.links
+
+/// Where it stands, in bytes, and what it says without its sign.
+@derive(std.Eq, std.Show)
+pub struct Span { pub start: u64, pub end: u64, pub value: str }
+
+/// `pattern`: its first group is what is shown, up to the end of the match.
+pub fn found(text: str, pattern: ground.rx.Pattern, sign: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for f in pattern.all(text) {
+        let .Some(whole) = f.at(0) else { continue }
+        let shown = f.text(text, 1)
+        out.push(Span { start: whole.hi - shown.len(), end: whole.hi, value: ground.text.without_start(shown, sign) })
+    }
+    out
+}
+
+/// A full stop or a closing bracket after a link belongs to the sentence.
+pub fn of(text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for l in found(text, ground.rx.of(r"(https?:\/\/[^\s<>]+)", "g"), "") {
+        let link = ground.rx.of(r"[.,;:!?'\u0022\u2019\u201d]+$", "").replace_all(l.value, { _ => "" })
+        if link.ends_with(")") && !link.contains("(") { link = ground.text.without_end(link, ")") }
+        if core.address.origin(link) != "" { out.push(Span { start: l.start, end: l.start + link.len(), value: link }) }
+    }
+    out
+}

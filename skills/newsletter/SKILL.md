@@ -1,6 +1,6 @@
 ---
 name: newsletter
-description: "Design, write, and grow recurring editorial newsletters on Substack, Beehiiv, Ghost, or ConvertKit with repeatable formats and issue templates. Answers: what reader promise keeps subscribers opening every week? For automated lifecycle sequences, see email-sequences. For transactional Resend sends, see send-email."
+description: "Start, write and grow a newsletter that comes out again and again: what it promises, its fixed parts, the next issue, the page people sign up on, and what to do when few open it. Works with Substack, beehiiv, Kit, Ghost or a list of your own. Answers: what do we write about this week, and why would anybody open it? For automatic emails after a sign-up, see email-sequences. For sending from code with Resend, see send-email."
 category: distribution
 tier: nice-to-have
 reads:
@@ -12,339 +12,113 @@ writes:
   - marketing/newsletter/issues/{date}-{slug}.md
 depends-on:
   - brand-voice
-triggers:
-  - newsletter
-  - write a newsletter
-  - weekly update
-  - curated email
-  - editorial email
-  - subscriber growth
-  - newsletter strategy
-  - email digest
 allowed-tools: []
 ---
 
 # Newsletter System
 
-You design and write editorial newsletters that people actually look forward to receiving. Not corporate updates nobody reads — opinionated, valuable, personality-driven emails that build an audience over time.
+People stay for somebody they know who tells them something useful on a day they can count on. Most small newsletters end after the sixth issue because every issue starts from nothing. So the parts are fixed, the material comes from the work of the week, and an issue takes an hour.
 
 ## On Activation
 
-1. Read `brand/voice-profile.md` — newsletters live or die by voice consistency
-2. Read `brand/audience.md` — understand what they care about, how sophisticated they are
-3. If starting fresh, ask: What's the newsletter about? Who's it for? What format appeals to you?
-4. Check `marketing/newsletter/` for existing strategy and past issues
-
----
-
-## Brand Integration
-
-- **voice-profile.md** → Newsletters live or die by voice consistency. If voice is warm/conversational, use 'I' perspective with personal anecdotes. If authoritative/editorial, use curated insights with expert framing. The voice must feel like a person writing, not a company broadcasting.
-- **audience.md** → Content selection and depth matches audience sophistication. Technical audience gets deep dives. General audience gets accessible summaries with links to learn more.
-
----
+1. `mktg run newsletter --with-context --json` gives the voice and the audience. Read `marketing/newsletter/`: the strategy, the template, and the last three issues with their numbers.
+2. No strategy yet: Step 1. There is one: usually Step 3.
+3. **Every story, number and experience comes from the owner.** You have not read the book or tried the tool. When it is missing, ask one question, or leave `[NEED: ...]`.
 
 ## Step 1: Define the Newsletter
 
-### Newsletter Types
+**Trigger:** "start a newsletter"
 
-| Type | Description | Best For | Example |
-|------|-------------|----------|---------|
-| **Curated** | Best links + your commentary | Industry watchers, busy professionals | The Hustle, TLDR |
-| **Editorial** | Original essays/insights | Thought leaders, opinionated founders | Stratechery, Lenny's Newsletter |
-| **Hybrid** | Mix of original + curated | Most founders and creators | Morning Brew, Dense Discovery |
-| **Product update** | What's new in your product | SaaS companies with active users | Linear, Notion changelogs |
-| **Educational** | Teaches one skill per issue | Course creators, consultants | James Clear, Marketing Examples |
+Ask, in one message, only what you cannot find: who is it for, what do they get that nobody else sends them, and how much time is there each week? Then write one sentence and test it:
 
-### Strategy Doc
+> Every Thursday, people who make coffee at home get one thing we learned at the roastery this week, in three minutes.
 
-Before writing a single issue, establish:
+It names the reader, the day, the use and the length. When a competitor could send the same sentence, look for what only this owner sees. And ask back when it does not pay: with fifty customers and no time, four honest emails a year do more than a newsletter that stops in March.
 
-```yaml
----
-name: "Newsletter Name"
-tagline: "One-line value prop (what they get + how often)"
-type: curated | editorial | hybrid | product | educational
-frequency: weekly | biweekly | daily
-send_day: Tuesday
-send_time: "9:00 AM ET"
-target_audience: "Who specifically reads this"
-core_topic: "The single topic area"
-voice: "How it sounds (reference voice-profile.md)"
-success_metric: "Open rate > 40%, click rate > 5%"
----
-```
+Pick **one kind**, by what the owner has every week:
 
----
+| They have | Kind | One issue |
+|---|---|---|
+| Things that happen at work | Notes from the shop | One story and what came of it |
+| Real knowledge | One lesson | One question, answered in full |
+| They read a lot in their field | Picked for you | Three to five links, each with their opinion |
+| Customers who use a product | What is new | What changed, and what you can do with it |
+
+Save it in `marketing/newsletter/strategy.md`: the sentence, the kind, the day, the parts, where it is sent from, and the number to watch.
+
+**Where to send it from:** what they have already. Otherwise a service that keeps the list, the sign-up and the way out in one place. Substack brings readers of its own and takes a share of paid ones, beehiiv and Kit have more for growing, Ghost runs on your own site. Prices change, so open the page before you name one. In each case the owner can take the list with them. Check that.
 
 ## Step 2: Build the Template
 
-Every newsletter needs a repeatable structure readers come to expect.
-
-### Template Structure
-
-```markdown
-# [Newsletter Name] — Issue #[N]
-
-## [Catchy issue title or theme]
-
-### Intro (2-3 sentences)
-[Personal hook — what happened this week, what's on your mind, why this issue matters]
-
----
-
-### Section 1: [Main Value Block]
-[The core content — original insight, deep dive, or primary curation]
-
-### Section 2: [Secondary Value]
-[Supporting content, related links, or complementary angle]
-
-### Section 3: [Quick Hits / Links]
-- **[Link title]** — One-line commentary on why it matters
-- **[Link title]** — One-line commentary
-- **[Link title]** — One-line commentary
-
----
-
-### [Recurring Section Name]
-[Something predictable readers look forward to: tool of the week, quote, stat, hot take]
-
----
-
-### CTA
-[One primary ask: share, reply, check out product, visit link]
-
----
-
-[Sign-off in your voice]
-[Name]
-
-[Footer: unsubscribe, share link, social links]
-```
-
-### Format-Specific Templates
-
-**Curated Newsletter:**
-- 5-7 links with 2-3 sentence commentary each
-- Group by theme or rank by importance
-- Your opinion is the value — don't just summarize
-
-**Editorial Newsletter:**
-- One main essay (500-1,000 words)
-- Strong opening hook
-- Clear argument or insight
-- End with a question or call to reply
-
-**Hybrid Newsletter:**
-- One short original piece (300-500 words)
-- 3-5 curated links with commentary
-- One recurring section (tool, quote, tip)
-
----
+Three parts at most, always in the same order, so that readers know their way and the owner knows what is missing: **the one thing**, **something small that comes back** (a number, a question from a reader, a mistake of the week) and **one line on what we sell**, when there is news. [references/issue-example.md](references/issue-example.md) has the template and a whole issue made from it. Save theirs as `marketing/newsletter/template.md`.
 
 ## Step 3: Write an Issue
 
-### The Writing Process
+**Trigger:** "what should the next issue be about", "write this week's newsletter"
 
-1. **Choose the theme**: One core topic per issue. No scatter.
-2. **Write the hook**: First 2 sentences determine if they read or archive. Make it personal, specific, or surprising.
-3. **Deliver the value**: The thing they subscribed for. Don't bury it.
-4. **Keep sections scannable**: Bold key phrases. Short paragraphs. Clear headers.
-5. **Close with energy**: A question, a challenge, a forward-looking tease.
+1. **Collect.** What did customers ask this week, what broke, what did we change our mind about, what did we finish? Look in `marketing/content/`, in what `mktg status --json` shows as done, and in the answers to the last issue. Then ask the owner: "What did you tell somebody this week that made them say, really?"
+2. **Choose one.** Three candidates, one sentence each, and which you would take. The rest goes on a list at the end of `strategy.md`, so the next issue does not begin with nothing.
+3. **Write.** Begin in the middle of it, without "Welcome to issue 12". One thought. Stop when it is said. In the voice of the owner, by name, with "I".
+4. **Subject last.** Say what is in it: `We poured 40 litres down the sink`. Write five, choose the one that is true and that you would open. The preview line adds something and does not repeat it.
+5. **Check.** `mktg lint copy <file> --json`, every link opened, read aloud once. Would the owner say it like this to a customer at the counter?
 
-### Issue Output Format
+Save as `marketing/newsletter/issues/<date>-<slug>.md`:
 
 ```yaml
 ---
-issue_number: 42
-title: "Issue title"
-subject: "Email subject line"
-preview: "Preview text"
-theme: "Core topic"
-send_date: 2026-03-12
-word_count: 850
+issue: 12
+subject: "We poured 40 litres down the sink"
+preview: "And what we write on the barrel now."
+send: 2026-03-12
 status: draft
 ---
 ```
 
-### Writing Rules
+**Sending is the owner's yes**, after a test to themselves on the phone. You put it into their service as a draft when it is connected, else give them the text to paste.
 
-- **Personality first**: Readers subscribe for your take, not the news itself
-- **One idea per section**: Don't cram. Each section has one job.
-- **Scannable**: Someone skimming should get 60% of the value. Bold key points.
-- **Consistent length**: Set an expectation and keep it. Plus or minus 20% variance max.
-- **Predictable structure**: Readers should know where to find what they want.
-- **End with a question**: The reply is the highest-engagement action. Invite it.
+## Step 4: How often
 
-### AI Tells to Avoid in Newsletters
+**Trigger:** "how often should the newsletter go out"
 
-Newsletters live or die on voice. Generic AI voice is fatal — readers unsubscribe from "content," they stay for a person.
+As often as it can still be good in a bad week. Weekly builds the habit fastest. Every two weeks is right for most people who run a business alone. Monthly works when each issue is worth keeping. Write four issues before the first goes out. When that takes two months, that is the answer. A smaller rhythm that holds beats a larger one that breaks.
 
-**Words to ban:** delve, comprehensive, robust, utilize, landscape, navigate, foster, empower, elevate, streamline, crucial, leverage
-**Phrases to ban:** "In today's fast-paced world," "It's worth noting that," "Let's dive in," "Without further ado," "In conclusion"
-**Structural tells:** Every section same length. No personal anecdotes. No opinions without hedging. Perfect grammar everywhere (real newsletters have personality quirks). No contractions.
-**The test:** Read it aloud. If it sounds like a press release or a textbook, rewrite it. It should sound like a smart friend talking over coffee.
+## Step 5: Grow the list
 
----
+**Trigger:** "get more subscribers", "nobody signs up for the newsletter"
 
-## Step 4: Frequency Recommendations
+In this order, because the first ones cost nothing:
 
-| Frequency | Pros | Cons | Best For |
-|-----------|------|------|----------|
-| Daily | Habit-forming, high engagement | Burnout risk, high content demand | News, curation-heavy |
-| Weekly | Sustainable, high quality per issue | Slower growth | Most creators and businesses |
-| Biweekly | Low pressure, high quality | Harder to build habit | In-depth analysis, B2B |
-| Monthly | Maximum quality | Easy to forget about | Reports, roundups |
+1. **Ask people you know.** Customers, people who wrote to you, one by one and by name. The first fifty come from here.
+2. **A page that shows an issue.** The sentence from Step 1, one real issue to read, one field for the address, how often it comes, how to stop. A number of readers only when it is true and helps.
+3. **Ask where they already are:** below each article, on the receipt, at the counter, in the signature.
+4. **Trade with another newsletter** of about your size and the same readers: you each tell yours about the other. Write to three. The owner sends it.
+5. **Something worth having at once** (`lead-magnet`), when the page is seen but few sign up.
+6. **Posts from each issue** (`content-atomizer`).
 
-**Default recommendation**: Weekly. It's the sweet spot between staying top-of-mind and maintaining quality.
+A reward for bringing friends pays off once people pass it on by themselves. Before that nobody uses it.
 
----
-
-## Step 5: Growth Assets (Agent-Actionable)
-
-For each newsletter, generate these growth assets:
-
-### Signup Page Copy
-Write a dedicated newsletter signup page with:
-- Headline: What they get + how often ("Weekly insights for founders building in public")
-- 3 bullet points: Specific value per issue
-- Social proof: Subscriber count, notable readers, or open rate stats
-- Single email field + subscribe button
-- "No spam. Unsubscribe anytime."
-
-### Welcome Email
-Write the welcome email that triggers on signup:
-- Deliver on the promise (what to expect, when)
-- Ask for a reply ("What are you working on?") — boosts deliverability
-- Set the relationship tone from day one
-
-### Referral Copy
-Write referral program copy with tiered rewards:
-- **1 referral**: Bonus content (exclusive post, template, etc.)
-- **3 referrals**: Free resource or community access
-- **10 referrals**: Product discount or 1:1 consultation
-- Include the share CTA copy and referral email template
-
-### Cross-Promotion Outreach Template
-Write a cross-promo pitch email for newsletters of similar size:
-- Introduce your newsletter (subscriber count, niche, open rate)
-- Propose mutual recommendation
-- Keep it short, genuine, no-strings
-
-### Social Teaser Copy
-For each issue, generate 1-2 social posts that share a highlight and link to the archive/signup:
-- Pull the most surprising or valuable line from the issue
-- End with "Subscribe for more like this: [link]"
-
-### Growth Channel Reference
-
-| Channel | Tactic | Expected Conversion |
-|---------|--------|-------------------|
-| Website | Homepage signup bar, exit intent popup, blog post CTAs | 1-3% of visitors |
-| Social | Pin newsletter link in bio, share issue highlights | 0.5-2% of followers |
-| Cross-promo | Newsletter swaps with similar-size newsletters | 50-200 subs per swap |
-| Lead magnet | Free resource into newsletter opt-in | 20-40% of landing page visitors |
-| Referral | Give subscribers a referral link + incentive | 10-20% of new subs |
-| Content | SEO articles with newsletter CTA | Compounding over time |
-
----
+**Only people who asked for it.** Never import customers or business cards. Each address needs its yes, the day and the place, and each issue needs a way out with one press and the postal address of the sender. That is law in many countries, and it keeps you out of spam.
 
 ## Step 6: Engagement Metrics
 
-| Metric | Good | Great | Action If Low |
-|--------|------|-------|---------------|
-| Open rate | 30-40% | 40-50%+ | Better subjects, clean list, check deliverability |
-| Click rate | 2-4% | 5-8%+ | Better CTAs, more relevant links, clearer value |
-| Reply rate | 1-2% | 3-5%+ | Ask better questions, be more personal |
-| Unsubscribe | <0.5% | <0.2% | Check frequency, relevance, expectations |
-| Growth rate | 5-10%/mo | 10-20%/mo | Add acquisition channels, improve lead magnets |
+**Trigger:** "few people read or open the newsletter", "nobody opens our newsletter"
 
----
+Mail apps open pictures by themselves, so an open rate shows a direction and no more. Clicks, answers and people who leave tell the truth. Compare an issue only with your own last ten.
 
----
+| What you see | Look at first |
+|---|---|
+| Opens fell at once, for everybody | Spam. Send one to yourself at Gmail and Outlook. `send-email` has the rest |
+| Opens fall slowly | Many who left long ago without saying so. Ask everybody silent for six months once if they want to stay, and take out who does not answer |
+| Opened, not read | The subject promised something else, or the best comes too late |
+| Read, nobody answers or clicks | No question, or five of them |
+| Many leave after one issue | Read that one. More selling than usual, or another subject than promised |
 
-## Worked Example
+Read two numbers and three answers after each issue and write them at the end of its file. After ten issues you know what these readers want. `mktg brand append-learning --input '{...}'` keeps what holds. With the owner's key, `mktg tool kit broadcasts list` and `mktg tool beehiiv posts list` read what went out.
 
-**Newsletter: "The Build Log" — Weekly hybrid newsletter for indie hackers**
+## Anti-Patterns
 
-**Subject Line Variants:**
-1. "The feature that almost killed our conversion rate" (recommended)
-2. "Build Log #12: when metrics lie"
-3. "What I learned from a $0 week"
-
-**Preview Text:** Plus 3 tools I switched to this month
-
-**Issue:**
-
-```
-# The Build Log — Issue #12
-
-## The feature that almost killed our conversion rate
-
-Last week I shipped a "smart onboarding" flow. Took 3 days to build. Looked beautiful.
-
-Conversion dropped 23%.
-
-Turns out, users don't want smart. They want fast. The old flow was 2 steps. The new one was 5. Each step was better — but 5 steps is 5 chances to leave.
-
-I reverted Thursday morning. Conversion recovered by Friday.
-
-**The lesson:** Complexity is a tax. Every step you add needs to earn 10x what it costs in drop-off.
-
----
-
-### 3 things worth your time
-
-**[Why most MVPs are too big](link)** — This thread nails it. Your MVP should embarrass you, not impress your friends.
-
-**[Indie Hackers revenue dashboard](link)** — New feature lets you see revenue benchmarks by category. I spent 30 minutes comparing and it was worth every second.
-
-**[PostHog's session replay](link)** — Free tier is generous. Watching real users navigate your app is humbling and instructive.
-
----
-
-### Tool I switched to
-
-**Plausible Analytics** — Replaced Google Analytics. Lighter, privacy-friendly, and I actually look at the dashboard now because it's not overwhelming.
-
----
-
-What's the last feature you shipped that backfired? Hit reply — I read everything.
-
-— James
-```
-
----
-
-## Output Structure
-
-```
-marketing/newsletter/
-├── strategy.md                    # Newsletter definition and strategy
-├── template.md                    # Repeatable issue template
-├── growth-plan.md                 # Acquisition and referral strategy
-└── issues/
-    ├── 2026-03-12-issue-title.md  # Individual issues
-    └── ...
-```
-
-**Integration**: Issues output in plain text format compatible with `gws` CLI for sending.
-
-See [references/archetype-templates.md](references/archetype-templates.md) for the detailed output presentation format (visual summary with subject line variants, send recommendations, files saved, and what's next sections).
-
----
-
-## References
-
-- [newsletter-examples.md](references/newsletter-examples.md): Detailed breakdowns of 7 top newsletters (Lenny, Morning Brew, Ben's Bites, Sahil Bloom, Greg Isenberg, The Hustle, Rundown AI) with voice markers and sample structures
-- [archetype-templates.md](references/archetype-templates.md): 6 format templates, platform guidance (Beehiiv, Substack, Kit, Ghost), growth strategies, monetization frameworks, and output presentation format
-
----
-
-## Related Skills
-
-- **brand-voice**: Establish voice before writing
-- **content-atomizer**: Break newsletter issues into social posts
-- **email-sequences**: Automated sequences (welcome, etc.) complement the newsletter
-- **lead-magnet**: Create opt-in resources that feed the newsletter list
-- **seo-content**: Blog content that drives newsletter signups
+- **News about the company.** "We are excited to announce" is opened by the people who work there.
+- **Links with a summary.** Anybody can get those. What the owner thinks of them is the reason to read.
+- **Five subjects in one issue.** People keep one at most, and next week you have none.
+- **Saying sorry for a gap.** Write a good issue. Nobody counted.
+- **An invented week.** Readers who know the owner notice first, and they are the ones who bring others.

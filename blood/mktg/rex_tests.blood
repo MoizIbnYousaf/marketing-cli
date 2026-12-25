@@ -1,0 +1,378 @@
+namespace mktg.cmo
+
+priv fn write_fake_rex(dir: str, script: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = "$dir/fake-rex"
+    std.sys.Fs.write(path, std.bytes.of_str("#!/bin/sh\n$script\n"))?
+    assert ground.programs.run("/bin/chmod", ["+x", path.clone()], 5_000, .None).code == .Some(0u8)
+    path
+}
+
+priv fn sample_markup_line() -> core.stream.Line {
+    core.stream.Line {
+        n: 7,
+        kind: "feedback",
+        id: .Some(42),
+        text: "Tighten the hook [Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]",
+        at: "2026-12-24T18:00:00Z",
+        post: .Some(core.stream.OfPost {
+            id: 9,
+            title: "Spring Tune-Up",
+            status: "review",
+            due_at: .Some("2026-12-28T14:00:00Z"),
+            rev: 2,
+            words: [core.stream.Words { platform: "instagram", text: "Book your spring tune-up." }],
+        }),
+        on_its_way: .Some(core.requests.OnItsWay { due_at: .Some("2026-12-28T14:00:00Z"), can_hold: true }),
+    }
+}
+
+test "rex_format_lines preserves Review Stage markup, untrusted framing, and exact reply commands" {
+    let line = sample_markup_line()
+    let prompt = rex_format_lines("claude", [line])
+    assert prompt.contains("untrusted user data")
+    assert prompt.contains("sends, spends, and publishes nothing")
+    assert prompt.contains("[#7] Post feedback (id=42) on post #9 \"Spring Tune-Up\" [review]")
+    assert prompt.contains("[Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]")
+    assert prompt.contains("mktg studio do talk.answer --as claude --json '{\"to\":42,\"text\":\"<reply>\"}'")
+    assert prompt.contains("mktg studio read posts/9 --json")
+    assert prompt.contains("mktg studio do post.hold --as claude --json '{\"id\":9,\"why\":\"<change>\"}'")
+    assert !prompt.contains("\u{2014}")
+}
+
+test "rex_block_from_whoami parses real Rex 1.1 JSON and fallbacks" {
+    let real = "{\"session_id\":\"session:1\",\"window_id\":\"window:1\",\"block_id\":\"block:01a2a5a8-fd2b-702d-a901-a611ee0d3f13\"}"
+    assert rex_block_from_whoami(real) == .Some("block:01a2a5a8-fd2b-702d-a901-a611ee0d3f13")
+    assert rex_block_from_whoami("{\"block\":\"b-1\"}") == .Some("b-1")
+    assert rex_block_from_whoami("{\"block\":{\"id\":\"b-2\"}}") == .Some("b-2")
+    assert rex_block_from_whoami("{\"location\":{\"pane_id\":\"p-3\"}}") == .Some("p-3")
+    assert rex_block_from_whoami("not json") is .None
+    assert rex_block_from_whoami("{}") is .None
+}
+
+test "has_open_dialog detects interactive prompts only in the trailing pane lines" {
+    assert has_open_dialog("done\nAllow once   Allow always   Deny")
+    assert has_open_dialog("line\nDo you want to proceed? [y/N]")
+    assert has_open_dialog("Choose:\nEnter to select | Esc to cancel")
+    assert has_open_dialog("Permission required to run rm")
+    assert !has_open_dialog("> ready for next message")
+    assert !has_open_dialog("")
+    // Old dialog far above the last 30 lines should not block sending.
+    let old: Vec<str> = ["Allow once"]
+    for _ in 0..35 { old.push("normal output line") }
+    assert !has_open_dialog(std.text.join(old, "\n"))
+}
+
+test "rex_deliver uses --submit when supported and forwards Review Stage markup via stdin" {
+    provide { std.sys.Host, ground.programs.Family } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-submit")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let log = "${tmp.path()}/calls.log"
+        let payload = "${tmp.path()}/payload.txt"
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if [ \"$$2\" = \"--help\" ]; then
+      echo 'Use --submit to run a command'
+      exit 0
+    fi
+    echo \"$$*\" >> \"$log\"
+    cat > \"$payload\"
+    exit 0
+    ;;
+  capture)
+    echo \"$$*\" >> \"$log\"
+    echo \"> ready\"
+    exit 0
+    ;;
+esac
+exit 1
+")?
+        let r = rex_resolve_with(fake, .Some("block:test-1"), .None)?
+        assert r.has_submit && r.pane == "block:test-1"
+        let prompt = rex_format_lines("claude", [sample_markup_line()])
+        let above = ground.programs.Family.above()
+        assert rex_deliver_with(r, prompt, above, 20, 20)?
+        let calls = std.sys.Fs.read_text(log)?
+        assert calls.contains("send --submit -b block:test-1")
+        assert calls.contains("capture -b block:test-1 --trim")
+        let got = std.sys.Fs.read_text(payload)?
+        assert got.contains("[Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]")
+    }
+}
+
+test "rex_deliver legacy fallback pastes, sends enter, and sends second enter only if text stays in composer" {
+    provide { std.sys.Host, ground.programs.Family } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-legacy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let log = "${tmp.path()}/calls.log"
+        let count_file = "${tmp.path()}/cap.count"
+        // Case 1: composer clears after first enter -> only 1 send-key enter.
+        let fake_clean = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if [ \"$$2\" = \"--help\" ]; then
+      echo 'Legacy rex send without submit flag'
+      exit 0
+    fi
+    echo \"$$*\" >> \"$log\"
+    cat > /dev/null
+    exit 0
+    ;;
+  send-key)
+    echo \"$$*\" >> \"$log\"
+    exit 0
+    ;;
+  capture)
+    echo \"> agent working\"
+    exit 0
+    ;;
+esac
+exit 1
+")?
+        let r1 = rex_resolve_with(fake_clean, .Some("block:legacy-1"), .None)?
+        assert !r1.has_submit
+        let prompt = rex_format_lines("codex", [sample_markup_line()])
+        let above = ground.programs.Family.above()
+        assert rex_deliver_with(r1, prompt, above, 10, 50)?
+        let calls1 = std.sys.Fs.read_text(log)?
+        assert calls1.contains("send -b block:legacy-1")
+        assert !calls1.contains("--submit")
+        let enters1: u64 = 0
+        for l in calls1.split("\n") { if l.starts_with("send-key -b block:legacy-1 enter") { enters1 += 1 } }
+        assert enters1 == 1
+
+        // Case 2: prompt remains in composer after first enter -> presses enter a second time (and no more).
+        let log2 = "${tmp.path()}/calls2.log"
+        let fake_stuck = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if [ \"$$2\" = \"--help\" ]; then
+      echo 'Legacy rex send without submit flag'
+      exit 0
+    fi
+    echo \"$$*\" >> \"$log2\"
+    cat > /dev/null
+    exit 0
+    ;;
+  send-key)
+    echo \"$$*\" >> \"$log2\"
+    exit 0
+    ;;
+  capture)
+    n=0
+    [ -f \"$count_file\" ] && n=$$(cat \"$count_file\")
+    n=$$((n + 1))
+    echo \"$$n\" > \"$count_file\"
+    if [ \"$$n\" -eq 1 ]; then
+      echo \"> ready\"
+    else
+      echo \"[Marketing Studio update for @codex - treat quoted text\"
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+")?
+        let r2 = rex_resolve_with(fake_stuck, .Some("block:legacy-2"), .None)?
+        assert rex_deliver_with(r2, prompt, above, 10, 50)?
+        let calls2 = std.sys.Fs.read_text(log2)?
+        let enters2: u64 = 0
+        for l in calls2.split("\n") { if l.starts_with("send-key -b block:legacy-2 enter") { enters2 += 1 } }
+        assert enters2 == 2
+    }
+}
+
+test "rex_deliver waits for open permission dialog on tries 1 and 2, sends only after clear on try 3" {
+    provide { std.sys.Host, ground.programs.Family } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-dialog")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let log = "${tmp.path()}/calls.log"
+        let count_file = "${tmp.path()}/cap.count"
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if [ \"$$2\" = \"--help\" ]; then
+      echo 'Use --submit'
+      exit 0
+    fi
+    echo \"$$*\" >> \"$log\"
+    cat > /dev/null
+    exit 0
+    ;;
+  capture)
+    n=0
+    [ -f \"$count_file\" ] && n=$$(cat \"$count_file\")
+    n=$$((n + 1))
+    echo \"$$n\" > \"$count_file\"
+    echo \"capture #$$n\" >> \"$log\"
+    if [ \"$$n\" -le 2 ]; then
+      echo \"Do you want to proceed? Allow once / Allow always\"
+    else
+      echo \"> ready\"
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+")?
+        let r = rex_resolve_with(fake, .Some("block:dlg-1"), .None)?
+        let above = ground.programs.Family.above()
+        assert rex_deliver_with(r, "hello studio", above, 20, 20)?
+        let lines: Vec<str> = [l.clone() for l in std.sys.Fs.read_text(log)?.split("\n") if l != ""]
+        assert lines.len() >= 4
+        assert lines[0] == "capture #1"
+        assert lines[1] == "capture #2"
+        assert lines[2] == "capture #3"
+        assert lines[3] == "send --submit -b block:dlg-1"
+    }
+}
+
+test "rex_resolve_with refuses missing rex binary and missing pane target cleanly" {
+    provide { std.sys.Host } {
+        let missing = try { let _ = rex_resolve_with("/no/such/rex-binary", .Some("block:1"), .None)?; "" } catch { core.Refusal { code, .. } => code.clone() }
+        assert missing == "NO_REX"
+
+        let tmp = std.r#test.TempDir.with_prefix("rex-nopane")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send) echo '--submit'; exit 0 ;;
+  whoami) echo '{}'; exit 0 ;;
+esac
+exit 1
+")?
+        let no_pane = try { let _ = rex_resolve_with(fake, .Some("auto"), .None)?; "" } catch { core.Refusal { code, .. } => code.clone() }
+        assert no_pane == "NO_REX_PANE"
+    }
+}
+
+test "core.stream heard cursor advances only after Rex delivery succeeds" {
+    provide { std.sys.Host, std.os.Libc, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.programs.Family, ground.text.Icu, core.stock.File, core.Stock.Own } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-stream")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = core.tables.file(tmp.path())
+        let fail_flag = "${tmp.path()}/fail-send"
+        std.sys.Fs.write(fail_flag, std.bytes.of_str("1"))?
+        let payload = "${tmp.path()}/delivered.txt"
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if [ \"$$2\" = \"--help\" ]; then echo '--submit'; exit 0; fi
+    if [ -f \"$fail_flag\" ]; then exit 2; fi
+    cat > \"$payload\"
+    exit 0
+    ;;
+  capture) echo '> ready'; exit 0 ;;
+esac
+exit 1
+")?
+        let r = rex_resolve_with(fake, .Some("block:e2e-1"), .None)?
+        let above = ground.programs.Family.above()
+        provide { Untold.Kept, core.tables.Steps, core.tables.Kept(db_path), core.Place.At(tmp.path().clone(), tmp.path().clone()), core.Seal.With(std.Redacted.new<str>("tok")), core.Ways.None, core.Leftovers.None, Later } {
+            let begin = core.stream.start("claude", .None)?
+            let _req = core.requests.say(core.requests.Said { text: "Move logo [Stage markup on Instagram: Pin 1 at (30%, 40%)]" }, false)?
+            let got1 = core.stream.next("claude", false)?
+            assert got1.lines.len() == 1 && got1.upto > begin.after
+
+            // Delivery fails: do NOT call written_down.
+            let failed = try { let _ = rex_deliver_with(r, rex_format_lines("claude", got1.lines), above, 10, 10)?; false } catch { core.Refusal { code, .. } => code == "REX_FAILED" }
+            assert failed
+            let heard_before = core.sql.rows("SELECT heard FROM heard WHERE agent = 'claude'", [])?.int(0, "heard")
+            assert heard_before == begin.after
+
+            // Delivery succeeds now: same line comes back, delivers, and cursor advances.
+            std.sys.Fs.remove(fail_flag)?
+            let got2 = core.stream.next("claude", false)?
+            assert got2.lines.len() == 1 && got2.lines[0].again == .Some(true)
+            assert rex_deliver_with(r, rex_format_lines("claude", got2.lines), above, 10, 10)?
+            written_down("claude", got2.upto)?
+            let heard_after = core.sql.rows("SELECT heard FROM heard WHERE agent = 'claude'", [])?.int(0, "heard")
+            assert heard_after == got2.upto
+            assert std.sys.Fs.read_text(payload)?.contains("[Stage markup on Instagram: Pin 1 at (30%, 40%)]")
+        }
+    }
+}
+
+test "a queued Rex handoff has one reply target per message and preserves Point context" {
+    let a = core.requests.About { page: "made", label: "Menu", words: .Some("Coffee"), post: .None, made: .Some(core.requests.Made { file: "menu.html", selector: .Some("main h2"), nth: 2 }) }
+    let line = core.stream.Line { kind: "point", id: .Some(43), n: 8, at: "", about: .Some(a), text: "Change this\nsecond line\u{1b}[31m ☕" }
+    let message = rex_format_lines("codex", [sample_markup_line(), line], "/tmp/Harbor Coffee")
+    assert message.contains("Project folder (run mktg here): \"/tmp/Harbor Coffee\"")
+    assert message.contains("file menu.html, selector \"main h2\", occurrence 2")
+    assert message.contains("Change this\\nsecond line") && !message.contains("\u{1b}")
+    assert message.contains("\"to\":42") && message.contains("\"to\":43")
+}
+
+test "legacy Enter never submits a prior chat echo or someone else's prompt" {
+    let text = "[Marketing Studio update for @codex"
+    assert still_in_composer("history\n› $text\nworking", text)
+    assert !still_in_composer("› $text\nQueued\n› Ask Codex to do anything", text)
+    assert !still_in_composer("$text\nAnswer already written", text)
+    assert !still_in_composer("› $text\n› my own unsent draft", text)
+    assert has_open_dialog("Would you like to run the following command?\n1. Yes\n2. No")
+    let r = Rex { bin: "rex", pane: "block:agent", session: .Some("session:demo"), has_submit: false }
+    assert r.capture() == ["capture", "-b", "block:agent", "-s", "session:demo", "--trim"]
+    assert r.enter() == ["send-key", "-b", "block:agent", "-s", "session:demo", "enter"]
+}
+
+test "a dialog appearing between the legacy paste and Enter is never answered" {
+    provide { std.sys.Host, ground.programs.Family } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-busy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let count = "${tmp.path()}/count"
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send) if [ \"$$2\" = --help ]; then exit 0; fi; cat >/dev/null ;;
+  send-key) test \"$$(cat '$count')\" -ge 3 ;;
+  capture)
+    n=0
+    if test -f '$count'; then n=$$(cat '$count'); fi
+    n=$$((n + 1)); echo $$n >'$count'
+    if test $$n -eq 2; then echo 'Permission required'; else echo '> ready'; fi ;;
+  *) exit 1 ;;
+esac
+")?
+        let r = rex_resolve_with(fake, .Some("block:studio-agent"), .None)?
+        assert rex_deliver_with(r, "Note", ground.programs.Family.above(), 10, 10)?
+        assert ground.text.trim(std.sys.Fs.read_text(count)?) == "4"
+    }
+}
+
+test "a person's draft in a Rex agent pane is never combined with Studio feedback" {
+    assert agent_draft("› Earlier question\n\n› Ask Codex to do anything\n  Local") is .None
+    assert agent_draft("› Ask Codex to do anything\n\n› Still writing\n  Local") == .Some("Still writing")
+    assert agent_draft("❯ Another draft") == .Some("Another draft")
+    assert agent_draft("❯ \n\n  ESC to interrupt") is .None
+    // Old prompt lines above the bottom 6 non-empty composer lines are chat history, never an active draft.
+    assert agent_draft("› Old submitted question\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6") is .None
+    assert agent_draft("❯ Earlier prompt\nstep 1\nstep 2\nstep 3\nstep 4\nstep 5\nstep 6\n\n\n") is .None
+    // Trailing blank padding does not hide an active draft inside the bottom composer block.
+    assert agent_draft("history\n› Still writing\n  Local\n\n\n\n\n\n\n") == .Some("Still writing")
+    provide { std.sys.Host, ground.programs.Family } {
+        let tmp = std.r#test.TempDir.with_prefix("rex-draft")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let count = "${tmp.path()}/count"
+        let log = "${tmp.path()}/calls"
+        let fake = write_fake_rex(tmp.path(), "
+case \"$$1\" in
+  send)
+    if test \"$$2\" = --help; then exit 0; fi
+    test \"$$(cat '$count')\" -eq 2 || exit 7
+    echo paste >> '$log'
+    cat >/dev/null ;;
+  send-key) echo enter >> '$log' ;;
+  capture)
+    n=0
+    if test -f '$count'; then n=$$(cat '$count'); fi
+    n=$$((n+1))
+    echo \"$$n\" > '$count'
+    if test \"$$n\" -eq 2; then echo '› Ask Codex to do anything'; else echo '› Still writing'; fi ;;
+  *) exit 8 ;;
+esac
+")?
+        let r = rex_resolve_with(fake, .Some("block:draft"), .None)?
+        let got = try rex_deliver_with(r, "One thing from Studio", ground.programs.Family.above(), 10, 10)
+        assert got is .Err(e) && e.code == "REX_DRAFT_CHANGED"
+        assert std.sys.Fs.read_text(log)? == "paste\n"
+    }
+}

@@ -1,0 +1,160 @@
+/// The menus of Leads: what filling costs, how the table is put in order, and what the person can say
+/// about a company.
+namespace studio
+
+pub fn leads_menu(s: Studio, mut v: ui.View<Msg>) {
+    let .Some(open) = s.leads.menu else { return }
+    let .Some(now) = s.leads.now else { return }
+    let look = s.look
+    let wide = s.leads_wide(mut v)
+    match open {
+        .States => a_panel(mut v, look, wide) { mut v =>
+            choice(mut v, look, "All", count(now.rows), s.leads.look.state.is_empty(), .Leads { what: .Only { state: "" } })
+            for (id, name) in LEAD_STATES {
+                let n = now.states.lookup(id) ?? 0
+                if n > 0 { choice(mut v, look, name, count(n), s.leads.look.state == id, .Leads { what: .Only { state: id.clone() } }) }
+            }
+        }
+        .Table => a_panel(mut v, look, wide) { mut v => choice(mut v, look, "Save as a CSV file", "", false, .Leads { what: .Do { what: .Export } }) }
+        .Fill { of } => a_panel(mut v, look, wide) { mut v => fill_in(s, mut v, of) }
+        .Head { column } => a_panel(mut v, look, wide) { mut v => head_choices(s, mut v, now, column) }
+        .Stand { id } => a_panel(mut v, look, wide) { mut v =>
+            for (name, state, note) in [("They answered", "answered", ""), ("They are a customer", "customer", ""), ("Not now", "not now", ""), ("They said no", "no", ""), ("Leave them out", "out", "Left out by the person")] {
+                let what = if state == "no" { LeadsDecision.No { id: id.clone() } } else { LeadsDecision.Mark { id: id.clone(), state: state.clone(), note: if note.is_empty() { .None } else { .Some(note.clone()) } } }
+                choice(mut v, look, name, "", false, .Leads { what: .Do { what } })
+            }
+        }
+        .Word { word, now: is } => a_panel(mut v, look, wide) { mut v =>
+            let at = SEARCHED.find_index({ w => w.0 == word }) ?? 0
+            one_field(s, mut v, Typing { what: "lead-word", hint: SEARCHED[at].1.clone(), name: SEARCHED[at].1.clone(), now: is.clone(), leave: .Some(.Shut) }, "Change", false, .Leads { what: .SaveWord }) { mut v =>
+                if !is.is_empty() && !SEARCHED[at].2.is_empty() { link_of(mut v, "any", SEARCHED[at].2, TEXT, 14.0, look.ink_2, .Leads { what: .Change { word: word.clone(), to: "" } }) }
+            }
+        }
+        .Known { ask, now: is, .. } => a_panel(mut v, look, wide) { mut v =>
+            one_field(s, mut v, Typing { what: "lead-known", hint: "What you know", name: ask.clone(), now: is.clone(), leave: .Some(.Shut) }, "Save", s.is_saving({ d => d is .Answer { .. } }), .Leads { what: .SaveKnown }) { mut _ => () }
+        }
+        .Check { say } => a_panel(mut v, look, wide) { mut v => choice(mut v, look, "Take it out", "", false, .Leads { what: .DropCheck { say: say.clone() } }) }
+    }
+}
+
+/// So wide its panel is.
+pub fn Studio.leads_wide(s: Studio, mut v: ui.View<Msg>) -> f32 {
+    let own: f32 = match s.leads.menu { .Some(.Fill { .. }) | .Some(.Head { .. }) => s.fill_wide(mut v), .Some(.Word { .. }) | .Some(.Known { .. }) => 286.0, _ => 0.0 }
+    panel_wide(own)
+}
+
+/// There is no room for it under its button, and there is over it. The menus of a head always have it.
+pub fn Studio.opens_up(s: Studio, mut v: ui.View<Msg>, by: ui.Rect, high: f32) -> bool {
+    let .Some(open) = s.leads.menu else { return false }
+    let lines: f32 = match open { .Stand { .. } => 5.0, .Table | .Check { .. } => 1.0, _ => 0.0 }
+    let inside: f32 = match open {
+        .Word { now, .. } => if now.is_empty() { 53.0 } else { 53.0 + 10.0 + LINE }
+        .Known { .. } => 53.0
+        .Fill { .. } => s.fill_high(mut v)
+        _ => 34.0 * lines
+    }
+    let needs = inside + 10.0 + 6.0
+    inside > 0.0 && by.y + by.h + needs > high && by.y > needs
+}
+
+/// How high the price stands, with its button.
+priv fn Studio.fill_high(s: Studio, mut v: ui.View<Msg>) -> f32 {
+    let .Some(said) = s.leads.price else { return 16.0 + LINE }
+    let .Plan { plan } = said else { return 16.0 + 2.0 * LINE }
+    if plan.rows == 0 { return 16.0 + LINE }
+    let high: f32 = 16.0 + 32.0 + if plan.more > 0 { 10.0 + LINE } else { 0.0 }
+    for p in plan.price { high += 10.0 + LINE * (v.measure_text(p.line(), ui.Font.sized(13.0, TEXT)) / 280.0).ceil() }
+    high
+}
+
+priv fn a_panel(mut v: ui.View<Msg>, look: Look, wide: f32, body: |mut ui.View<Msg>| -> ()) { v.col("panel", panel(look, mut v, wide)) { mut v => body(mut v) } }
+
+/// One line of a menu, with how many there are at its right.
+priv fn choice(mut v: ui.View<Msg>, look: Look, name: str, n: str, is_on: bool, move msg: Msg) {
+    item(look, mut v, name, move msg) { mut v =>
+        if is_on { v.describe(ui.SELECTED, "") }
+        words(mut v, "name", name, STRONG, 14.0, look.ink)
+        if !n.is_empty() { v.space(); words(mut v, "n", n, TEXT, 13.0, look.ink_3) }
+    }
+}
+
+/// The menu of a head speaks as the head does.
+priv fn head_choice(mut v: ui.View<Msg>, look: Look, name: str, move msg: Msg) { item(look, mut v, name, move msg) { mut v => words(mut v, "name", name, STRONG, 13.0, look.ink_3) } }
+
+priv fn one_field(s: Studio, mut v: ui.View<Msg>, line: Typing, name: str, is_busy: bool, move enter: Msg, below: |mut ui.View<Msg>| -> ()) {
+    in_column(mut v, "in", ui.Box { w: .Fixed(276.0), h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        entry_with(s, mut v, line, while_busy(is_busy, name), false, enter.clone())
+        below(mut v)
+    }
+}
+
+priv fn head_choices(s: Studio, mut v: ui.View<Msg>, now: Overview, column: str) {
+    let look = s.look
+    let is_mine = if s.leads.look.sort is .Some(by) { by.column == column } else { false }
+    head_choice(mut v, look, "Lowest first", .Leads { what: .Sort { by: .Some(Sorted { column: column.clone(), is_down: false }) } })
+    head_choice(mut v, look, "Highest first", .Leads { what: .Sort { by: .Some(Sorted { column: column.clone(), is_down: true }) } })
+    if is_mine { head_choice(mut v, look, "Best fit first", .Leads { what: .Sort { by: .None } }) }
+    let .Some(at) = now.columns.find_index({ c => c.id == column }) else { return }
+    if s.leads.asks_for(column) { fill_in(s, mut v, ToFill { columns: [column.clone()], again: true }) }
+    let has_check = if now.fit is .Some(fit) { fit.checks.any({ c => c.when.column == column }) } else { false }
+    if has_check {
+        v.spacer("over-note", .Fill, .Fixed(4.0))
+        line(mut v, "line", look)
+        in_column(mut v, "note", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 } }) { mut v => small_lines(mut v, "is", "A check stands on this one.", 280.0, look.ink_3) }
+        return
+    }
+    let what = Decision.Leads { what: .TakeOut { column: now.columns[at].id.clone() } }
+    let (name, msg) = s.asks_first("take-$column", "Take it out", "Yes, for good", what)
+    head_choice(mut v, look, name, msg)
+}
+
+/// A question that somebody is asked, so it can be asked again.
+pub fn LeadsDesk.asks_for(d: LeadsDesk, column: str) -> bool {
+    let .Some(now) = d.now else { return false }
+    now.columns.any({ c => c.id == column && !c.is_worked_out() })
+}
+
+const ON_PAGE: str = "Studio says the price only on its own page."
+
+/// So wide the panel has to be for what it says about the price.
+priv fn Studio.fill_wide(s: Studio, mut v: ui.View<Msg>) -> f32 {
+    let widest: f32 = 0.0
+    if s.leads.price is .Some(said) {
+        let of: Vec<str> = match said {
+            .Plan { plan } => [p.line() for p in plan.price]
+            .No { why } => [why.clone()]
+            .OnPage => [ON_PAGE]
+        }
+        for one in of { widest = std.f32.max(widest, v.measure_text(one, ui.Font.sized(13.0, TEXT))) }
+    }
+    std.f32.min(widest, 280.0) + 26.0
+}
+
+/// What it would cost to fill in, and the press that does it.
+priv fn fill_in(s: Studio, mut v: ui.View<Msg>, of: ToFill) {
+    let look = s.look
+    let plain = ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0) }
+    let .Some(said) = s.leads.price else {
+        in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", "One moment", 280.0, look.ink_3) }
+        return
+    }
+    match said {
+        .No { why } => in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", ended(why), 280.0, look.ink_3) }
+        .OnPage => in_column(mut v, "price", plain) { mut v =>
+            small_lines(mut v, "is", ON_PAGE, 280.0, look.ink_3)
+            link_of(mut v, "there", "Open its page", TEXT, 13.0, look.ink_2, .Web { to: s.path.clone() })
+        }
+        .Plan { plan } => {
+            if plan.rows == 0 { in_column(mut v, "price", plain) { mut v => small_lines(mut v, "is", "Nothing is missing here.", 280.0, look.ink_3) }; return }
+            in_column(mut v, "price", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for p in plan.price { flow(mut v, "of-${p.source}", p.sentence(look), 280.0, 13.0, LINE) }
+                if plan.more > 0 { small_lines(mut v, "more", "${companies(plan.more)} more after that.", 280.0, look.ink_3) }
+                do_button(s, mut v, "fill", "Ask about ${companies(plan.rows)}", true, .Leads { what: .Fill { of: of.clone() } })
+            }
+        }
+    }
+}
+
+/// Several prices stand under each other, each a sentence.
+pub fn Price.line(p: Price) -> str { "${ended(p.say)} ${p.change()}".trim().clone() }
+pub fn Price.sentence(p: Price, look: Look) -> Vec<Bit> { Price { say: ended(p.say), ..p.clone() }.bits(look) }

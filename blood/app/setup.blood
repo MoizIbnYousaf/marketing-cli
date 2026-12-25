@@ -1,0 +1,977 @@
+/// First start: three cards at the top of Home (your business, your first post, and the quiet end).
+/// Mirrors `studio/ui/screens/setup/` and `studio/lib/live/setup.ts` / `first-post.ts`.
+namespace studio
+
+const SETUP_SAY: str = "setup-business-say"
+const SETUP_POST_EDIT: str = "setup-first-post-words"
+const SETUP_POST_SAY: str = "setup-first-post-change"
+const SETUP_POST_LINK: str = "setup-first-post-link"
+const CHANGE_FIRST: str = "Change my first post: "
+const WRITES_WEEK: str = "Writing this week's posts"
+
+const SETUP_PLACES: [(str, str); 12] = [
+    ("x", "X"), ("linkedin", "LinkedIn"), ("bluesky", "Bluesky"), ("mastodon", "Mastodon")
+    ("threads", "Threads"), ("instagram", "Instagram"), ("facebook", "Facebook"), ("tiktok", "TikTok")
+    ("youtube", "YouTube"), ("discord", "Discord"), ("slack", "Slack"), ("telegram", "Telegram")
+]
+
+@derive(std.Json)
+pub struct StartAnswerWrap { data: StartView }
+
+@derive(std.Json)
+pub struct StartChangedEvent { payload: StartView }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StartView {
+    project: str = ""
+    done: Vec<str> = []
+    live: Option<StartLive> = .None
+    missing: Option<str> = .None
+    link: Option<str> = .None
+    next: StartNext = StartNext {}
+    step: str = "cmo"
+    source: StartSource = StartSource {}
+    brand: StartBrand = StartBrand {}
+    goal: Option<StartGoal> = .None
+    first_post: Option<StartPost> = .None
+    answers: Vec<StartAnswer> = []
+    worth_fixing: Option<str> = .None
+    problem: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct StartLive { place: str = "", link: Option<str> = .None, on: str = "", said: Option<str> = .None }
+
+@derive(std.Json)
+pub struct StartSource { url: Option<str> = .None, folder: Option<str> = .None, said: Option<str> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StartBrand {
+    name: str = ""
+    one_line: Option<str> = .None
+    r#for: Option<str> = .None
+    sounds: Option<str> = .None
+    colours: Vec<StartLook> = []
+    r#type: Vec<StartLook> = []
+    logo: Option<str> = .None
+    icon: Option<str> = .None
+    guesses: Vec<StartGuess> = []
+    best_line: Option<StartBestLine> = .None
+    state: str = "reading"
+}
+
+@derive(std.Json)
+pub struct StartLook { role: str = "", value: str = "", from: Option<str> = .None, guess: bool = false }
+
+@derive(std.Json)
+pub struct StartGuess { field: str = "", text: str = "", why: Option<str> = .None }
+
+@derive(std.Json)
+pub struct StartBestLine { text: str = "", from: str = "" }
+
+@derive(std.Json)
+pub struct StartGoal { outcome: str = "", metric: str = "", start: f64 = 0.0, target: f64 = 0.0, by: str = "", why: Option<str> = .None, state: str = "guess" }
+
+@derive(std.Json)
+pub struct StartPlace { id: str = "", name: str = "", road: str = "by-hand" }
+
+@derive(std.Json)
+pub struct StartPost {
+    text: str = ""
+    why: str = ""
+    place: Option<StartPlace> = .None
+    state: str = "waits"
+    shown: str = ""
+    id: Option<str> = .None
+    trouble: Option<str> = .None
+    stock: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct StartAnswer { id: str = "", choice: str = "", said: str = "", at: str = "", agent: Option<str> = .None }
+
+@derive(std.Json)
+pub struct StartNext { say: Option<str> = .None, command: Option<str> = .None, question: Option<StartQuestion> = .None }
+
+@derive(std.Json)
+pub struct StartQuestion { header: str = "", ask: str = "", answers: Vec<StartChoice> = [] }
+
+@derive(std.Json)
+pub struct StartChoice { label: str = "", means: str = "", command: str = "", input: Option<std.json.Value> = .None }
+
+pub struct SetupOpened { shown: str, words: str, link: Option<str> = .None }
+
+pub struct SetupDesk {
+    now: Option<StartView> = .None
+    over: bool = false
+    walked: bool = false
+    telling_business: bool = false
+    reading: Option<str> = .None
+    /// Unsaved brand card edits, as `(field, value)` pairs.
+    draft: Vec<(str, str)> = []
+    before_brand: Option<StartBrand> = .None
+    before_goal: Option<StartGoal> = .None
+    picking_colour: Option<str> = .None
+    is_picking_colour: bool = false
+    editing_post: bool = false
+    telling_post: bool = false
+    opened_post: Option<SetupOpened> = .None
+    more_places: bool = false
+    connect_another: bool = false
+}
+
+priv fn draft_get(all: Vec<(str, str)>, field: str) -> Option<str> {
+    for (k, v) in all { if k == field { return .Some(v.clone()) } }
+    .None
+}
+
+priv fn draft_set(mut all: Vec<(str, str)>, field: str, text: str) {
+    if all.find_index({ p => p.0 == field }) is .Some(i) { all[i] = (field.clone(), text.clone()) } else { all.push((field.clone(), text.clone())) }
+}
+
+@derive(Eq)
+pub enum SetupMsg {
+    Begin { said: Option<str> }
+    BeginTyped
+    TellBusiness
+    EditBrand { field: str, text: str }
+    PickColour { role: str }
+    SaveBrand
+    CancelBrand
+    AnswerBrand { choice: str }
+    AnswerPost { choice: str }
+    OpenPost
+    OpenDirectLink { url: str }
+    StartEditPost
+    SavePost
+    CancelPost
+    TellPost
+    SendPostChange
+    ClosePostChange
+    ToggleMorePlaces
+    ConnectPost { place: str, another: bool }
+    LeaveWeek
+}
+
+pub fn Studio.in_setup(s: Studio) -> bool {
+    if s.setup.over { return false }
+    if s.setup.now is .Some(now) { now.step != "cmo" } else { false }
+}
+
+pub fn Studio.shows_setup(s: Studio) -> bool { !s.setup.over && s.setup.walked && s.setup.now is .Some(_) }
+
+pub fn Studio.take_start(mut s: Studio, body: str) -> bool {
+    let parsed: Option<StartView> = match (try std.json.decode<StartAnswerWrap>(body)).ok() {
+        .Some(w) => .Some(w.data.clone())
+        .None => (try std.json.decode<StartView>(body)).ok()
+    }
+    let .Some(view) = parsed else { return false }
+    if view.step != "cmo" { s.setup.walked = true }
+    if view.first_post is .Some(fp) && fp.state != "waits" { s.setup.connect_another = false }
+    s.setup.over = false
+    s.setup.reading = .None
+    s.setup.now = .Some(view)
+    true
+}
+
+pub fn Studio.setup_settled(mut s: Studio, what: Decision, word: Word) {
+    s.setup.reading = .None
+    match word {
+        .Data { body } => {
+            if s.take_start(body) {
+                if what is .SetupChange { .. } {
+                    s.setup.draft.clear()
+                    s.setup.before_brand = .None
+                    s.setup.before_goal = .None
+                    s.setup.editing_post = false
+                    let _ = s.typed.remove(SETUP_POST_EDIT)
+                }
+                if what is .SetupAnswer { step: "first-post", .. } {
+                    let _ = s.typed.remove(SETUP_POST_LINK)
+                    s.setup.opened_post = .None
+                    s.setup.more_places = false
+                }
+            }
+        }
+        .Opened { words, link, is_open } => {
+            if s.setup.now is .Some(now) && now.first_post is .Some(fp) {
+                s.setup.opened_post = .Some(SetupOpened { shown: fp.shown.clone(), words: words.clone(), link: if is_open { .None } else { link.clone() } })
+            }
+        }
+        _ => {
+            if what is .SetupChange { .. } { s.setup.before_brand = .None; s.setup.before_goal = .None }
+            s.tell(word.why(), .None, true)
+        }
+    }
+}
+
+pub fn Studio.on_setup(mut s: Studio, move msg: SetupMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Begin { said } => {
+            s.setup.reading = .Some(reading_of(said))
+            s.do_once(.SetupBegin { said, again: false })
+        }
+        .BeginTyped => {
+            let text = (s.typed.lookup(SETUP_SAY) ?? "").trim().clone()
+            if text.is_empty() { return }
+            s.setup.reading = .Some(reading_of(.Some(text.clone())))
+            s.do_once(.SetupBegin { said: .Some(text), again: false })
+        }
+        .TellBusiness => s.setup.telling_business = true
+        .EditBrand { field, text } => {
+            if s.setup.draft.is_empty() && s.setup.now is .Some(now) {
+                s.setup.before_brand = .Some(now.brand.clone())
+                s.setup.before_goal = now.goal.clone()
+            }
+            draft_set(mut s.setup.draft, field, text)
+        }
+        .PickColour { role } => {
+            s.brand.picks = .None
+            s.setup.picking_colour = .Some(role)
+            s.setup.is_picking_colour = false
+        }
+        .SaveBrand => {
+            let .Some(now) = s.setup.now.clone() else { return }
+            if s.setup.draft.is_empty() { return }
+            let brand = s.setup.before_brand.clone() ?? now.brand.clone()
+            let goal = if s.setup.before_goal is .Some(_) { s.setup.before_goal.clone() } else { now.goal.clone() }
+            s.do_once(.SetupChange { input: setup_change_json(s.setup.draft, brand, goal, s.clock) })
+        }
+        .CancelBrand => {
+            s.setup.draft.clear()
+            s.setup.before_brand = .None
+            s.setup.before_goal = .None
+        }
+        .AnswerBrand { choice } => s.do_once(.SetupAnswer { step: "is-this-you", choice, shown: .None, url: .None })
+        .AnswerPost { choice } => {
+            let .Some(now) = s.setup.now.clone() else { return }
+            let .Some(fp) = now.first_post else { return }
+            let url: Option<str> = if choice == "out" { link_in(s.typed.lookup(SETUP_POST_LINK) ?? "") } else { .None }
+            s.do_once(.SetupAnswer { step: "first-post", choice, shown: .Some(fp.shown), url })
+        }
+        .OpenPost => {
+            let .Some(now) = s.setup.now.clone() else { return }
+            if id_to_open(now) is .Some(id) { s.do_once(.SetupOpen { id }) }
+        }
+        .OpenDirectLink { url } => {
+            s.to_browse = .Some(url.clone())
+            if s.setup.now is .Some(now) && now.first_post is .Some(fp) {
+                s.setup.opened_post = .Some(SetupOpened { shown: fp.shown.clone(), words: "Your post is already in it. Nothing is out until you press Post there.", link: .Some(url) })
+            }
+        }
+        .StartEditPost => {
+            if s.setup.now is .Some(now) && now.first_post is .Some(fp) {
+                s.setup.editing_post = true
+                let _ = s.typed.insert(SETUP_POST_EDIT.clone(), fp.text.clone())
+            }
+        }
+        .SavePost => {
+            let text = (s.typed.lookup(SETUP_POST_EDIT) ?? "").trim().clone()
+            if text.is_empty() { return }
+            let out = std.json.object()
+            out.push("post", .Str { value: text.clone() })
+            out.push("said", .Str { value: ground.text.first_units(text, 1_000) })
+            s.do_once(.SetupChange { input: ground.js.compact(out.finish()) })
+        }
+        .CancelPost => {
+            s.setup.editing_post = false
+            let _ = s.typed.remove(SETUP_POST_EDIT)
+        }
+        .TellPost => { s.setup.telling_post = true; let _ = s.typed.remove(SETUP_POST_SAY) }
+        .SendPostChange => {
+            let text = (s.typed.lookup(SETUP_POST_SAY) ?? "").trim().clone()
+            if text.is_empty() { return }
+            s.setup.telling_post = false
+            let _ = s.typed.remove(SETUP_POST_SAY)
+            s.do_once(.Say { what: ToSay { at: SETUP_POST_SAY, text: "$CHANGE_FIRST$text", about: .Some(Meant { page: s.page_said(), label: "Your first post" }) } })
+        }
+        .ClosePostChange => { s.setup.telling_post = false; let _ = s.typed.remove(SETUP_POST_SAY) }
+        .ToggleMorePlaces => s.setup.more_places = !s.setup.more_places
+        .ConnectPost { place, another } => {
+            s.setup.connect_another = another
+            s.connect(place, if another { .Another { account: "" } } else { .First }, mut cmds)
+        }
+        .LeaveWeek => s.do_once(.SetupAnswer { step: "week", choice: "later", shown: .None, url: .None })
+    }
+}
+
+/// Opens macOS colour panel for a brand sheet colour when requested from setup.
+pub fn Studio.pick_setup_colour(mut s: Studio) needs { MacView } {
+    let .Some(role) = s.setup.picking_colour.clone() else { return }
+    if s.setup.is_picking_colour { return }
+    s.setup.is_picking_colour = true
+    let hex_str = setup_colour_value(s, role) ?? "#999999"
+    MacView.colour(colour_in(hex_str) ?? 0x999999)
+}
+
+/// Applies colour picked on macOS panel to setup brand card when setup opened it.
+pub fn Studio.picked_setup_colour(mut s: Studio, line: str) -> bool {
+    let .Some(role) = s.setup.picking_colour.clone() else { return false }
+    if !line.starts_with("colour ") { return false }
+    let now = "#${line[7..line.len()]}"
+    if colour_in(now) is .Some(_) {
+        if s.setup.draft.is_empty() && s.setup.now is .Some(view) {
+            s.setup.before_brand = .Some(view.brand.clone())
+            s.setup.before_goal = view.goal.clone()
+        }
+        draft_set(mut s.setup.draft, "colours.$role", now)
+        s.news += 1
+    }
+    true
+}
+
+priv fn setup_colour_value(s: Studio, role: str) -> Option<str> {
+    if draft_get(s.setup.draft, "colours.$role") is .Some(v) { return .Some(v) }
+    if s.setup.now is .Some(now) {
+        for c in now.brand.colours { if c.role == role { return core.colour.read(c.value) } }
+    }
+    .None
+}
+
+priv fn setup_change_json(draft: Vec<(str, str)>, brand: StartBrand, goal: Option<StartGoal>, clock: Clock) -> str {
+    let out = std.json.object()
+    let colours = std.json.object()
+    let types = std.json.object()
+    let was = std.json.object()
+    let has_c = false
+    let has_t = false
+    for (field, val) in draft {
+        if field.starts_with("colours.") {
+            let role = field[8..field.len()].clone()
+            colours.push(role, .Str { value: val.clone() })
+            has_c = true
+        } else if field.starts_with("type.") {
+            let role = field[5..field.len()].clone()
+            types.push(role, .Str { value: val.clone() })
+            has_t = true
+        } else {
+            out.push(field, .Str { value: val.clone() })
+        }
+        if prev_value(brand, goal, field, clock) is .Some(old) { was.push(field, .Str { value: old }) } else { was.push(field, .Null) }
+    }
+    if has_c { out.push("colours", colours.finish()) }
+    if has_t { out.push("type", types.finish()) }
+    out.push("was", was.finish())
+    ground.js.compact(out.finish())
+}
+
+priv fn prev_value(b: StartBrand, goal: Option<StartGoal>, field: str, clock: Clock) -> Option<str> {
+    match field {
+        "name" => if b.name.is_empty() { .None } else { .Some(b.name.clone()) }
+        "oneLine" => b.one_line.clone()
+        "for" => b.r#for.clone()
+        "sounds" => b.sounds.clone()
+        "goal" => if goal is .Some(g) { .Some(goal_text(g, clock)) } else { .None }
+        _ => {
+            if field.starts_with("colours.") {
+                let role = field[8..field.len()].clone()
+                for c in b.colours { if c.role == role { return .Some(c.value.clone()) } }
+            } else if field.starts_with("type.") {
+                let role = field[5..field.len()].clone()
+                for t in b.r#type { if t.role == role { return .Some(t.value.clone()) } }
+            }
+            .None
+        }
+    }
+}
+
+// --- Helpers matching studio/lib/live/setup.ts and first-post.ts
+
+priv fn answer_to(now: StartView, step: str) -> Option<StartAnswer> {
+    let found: Option<StartAnswer> = .None
+    for a in now.answers { if a.id == step { found = .Some(a.clone()) } }
+    found
+}
+
+priv fn in_chat(words: str, a: Option<StartAnswer>) -> str {
+    if a is .Some(ans) && ans.agent is .Some(_) { "$words in the chat" } else { words.clone() }
+}
+
+priv fn noun_of(now: StartView) -> str {
+    if now.source.url is .Some(_) && now.problem is .None { "your site" }
+    else if now.source.folder is .Some(_) { "your project" }
+    else { "what you told me" }
+}
+
+priv fn reading_of(said: Option<str>) -> str {
+    match said {
+        .None => "your project"
+        .Some(w) => if w == "." { "your project" } else if w.contains(" ") { "what you told me" } else { w.clone() }
+    }
+}
+
+priv fn brand_title(now: StartView, reading: Option<str>) -> str {
+    if reading is .Some(r) { return "Reading $r" }
+    if now.step == "begin" { return "First, your business" }
+    if now.step == "brand" {
+        let n = noun_of(now)
+        return if n == "what you told me" { "This is what you told me" } else { "This is what I read in $n" }
+    }
+    "Is this you?"
+}
+
+priv fn answered_label(choice: str) -> str {
+    match choice { "yes" => "You said yes", "changed" => "You changed it", "later" => "You left it for later", _ => "This is you" }
+}
+
+priv fn writes_when(s: Studio) -> str {
+    let agents = s.home.agents()
+    if agents.any({ a => a.state == "working" }) { "now" }
+    else if agents.any({ a => a.state == "listening" }) { "next" }
+    else { "when it is here" }
+}
+
+priv fn is_week_coming(s: Studio) -> bool {
+    !s.is_down && s.home.cmo() is .Some(lead) && lead.state != "quiet" && lead.doing == WRITES_WEEK
+}
+
+priv fn is_at_end(now: StartView) -> bool {
+    now.live is .Some(_) && (now.step == "week" || now.step == "first-gap") && !now.answers.any({ a => a.id == "week" })
+}
+
+priv fn goal_text(g: StartGoal, clock: Clock) -> str {
+    if !g.outcome.is_empty() { return g.outcome.clone() }
+    let by = if g.by.is_empty() { "" } else { " by ${clock.said_day(g.by)}" }
+    "${g.target.to_i64()} ${g.metric}$by"
+}
+
+priv fn id_to_open(now: StartView) -> Option<str> {
+    let cmd = now.next.command.clone() ?? (if now.next.question is .Some(q) && q.answers.len() > 0 { q.answers[0].command.clone() } else { "" })
+    if cmd.starts_with("mktg outbox open ") {
+        let rest = cmd[17..cmd.len()].clone()
+        let parts = rest.split(" ")
+        if parts.len() > 0 && !parts[0].is_empty() { return .Some(parts[0].clone()) }
+    }
+    if now.first_post is .Some(fp) { fp.id.clone() } else { .None }
+}
+
+priv fn is_stuck(now: StartView) -> bool {
+    now.first_post is .Some(fp) && fp.state == "going" && now.next.command == .Some(core.start.START)
+}
+
+priv fn is_for_tomorrow(now: StartView) -> bool {
+    if answer_to(now, "first-post") is .Some(a) { a.choice == "tomorrow" } else { false }
+}
+
+priv fn is_to_open(now: StartView, opened: Option<SetupOpened>) -> bool {
+    let .Some(fp) = now.first_post else { return false }
+    let .Some(place) = fp.place else { return false }
+    fp.state == "waits" && place.road != "direct" && opened is .None && (fp.id is .Some(_) || now.link is .Some(_))
+}
+
+priv fn open_for(fp: StartPost, opened: Option<SetupOpened>) -> Option<SetupOpened> {
+    if (fp.state == "waits" || fp.state == "open") && opened is .Some(o) && o.shown == fp.shown { .Some(o.clone()) } else { .None }
+}
+
+priv fn asked_post_change(s: Studio) -> Option<str> {
+    let found: Option<str> = .None
+    for r in s.home.requests {
+        if r.state != "done" && r.text.starts_with(CHANGE_FIRST) { found = .Some(r.text[CHANGE_FIRST.len()..r.text.len()].clone()) }
+    }
+    let .Some(what) = found else { return .None }
+    let here = s.home.agents().any({ a => a.state != "quiet" })
+    .Some("You asked: $what. Your CMO ${if here { "changes it now" } else { "changes it when your agent runs next" }}.")
+}
+
+priv fn under_post_text(now: StartView, opened: Option<SetupOpened>) -> Option<str> {
+    let .Some(fp) = now.first_post else { return .None }
+    if fp.trouble is .Some(t) { return .Some(t.clone()) }
+    if opened is .Some(o) { return .Some(o.words.clone()) }
+    let name = if fp.place is .Some(p) { p.name.clone() } else { "" }
+    let road = if fp.place is .Some(p) { p.road.clone() } else { "" }
+    let said = answer_to(now, "first-post")
+    let tomorrow = is_for_tomorrow(now)
+    let asks = fp.state == "waits" || fp.state == "open"
+    if fp.state == "going" {
+        return .Some(if tomorrow { "It goes out tomorrow at nine." } else if is_stuck(now) { "It is not on its way yet." } else { "It goes out in ten seconds." })
+    }
+    if fp.state == "sign-in" { return .Some("One press on $name, then it goes out.") }
+    if asks && road == "direct" && said is .Some(a) && (a.choice == "yes" || SETUP_PLACES.any({ p => p.0 == a.choice })) {
+        let is_acct = if now.next.question is .Some(q) { q.header.starts_with("Account") } else { false }
+        if !is_acct { return .Some("The words changed after your yes, so it waits for a new one.") }
+    }
+    if asks && said is .Some(a) && a.choice == "back" {
+        let q = if now.next.question is .Some(nq) { nq.ask.clone() } else { "" }
+        return .Some("Nothing went out. $q")
+    }
+    if asks && tomorrow { return .Some("It waits here for you.") }
+    if is_to_open(now, opened) {
+        return .Some(if road == "window" { "$name opens with your post in it. Nothing is out until you press Post there." } else { "The button copies the words and opens $name. Nothing is out until you send them there." })
+    }
+    if fp.place is .Some(_) && road != "direct" && fp.state == "waits" {
+        return .Some("Copy the words, open $name and paste them there.")
+    }
+    if now.next.question is .Some(q) && !q.ask.is_empty() { .Some(q.ask.clone()) } else { .None }
+}
+
+priv fn choice_string(c: StartChoice) -> Option<str> {
+    if c.input is .Some(v) { core.shape.text(v, "choice") } else { .None }
+}
+
+priv fn role_label(role: str) -> str {
+    match role { "primary" => "Primary", "accent" => "Accent", "background" => "Background", "text" => "Text", "headings" => "Headings", "body" => "Text", _ => capital(role) }
+}
+
+// --- Rendering the three Home setup cards
+
+pub fn setup_cards(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let .Some(now) = s.setup.now.clone() else { return }
+    let about = now.step is "begin" | "brand" | "is-this-you"
+    let no_posts = now.live is .None && (if answer_to(now, "first-post") is .Some(a) { a.choice == "none" } else { false })
+    v.col("setup-feed", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+        if about || answer_to(now, "is-this-you") is .Some(_) { setup_brand_card(s, mut v, now, wide) }
+        if !(about && now.live is .None) && !no_posts { setup_post_card(s, mut v, now, wide) }
+        if is_at_end(now) { setup_end_card(s, mut v, now, wide) }
+    }
+}
+
+priv fn setup_card_box(s: Studio, mut v: ui.View<Msg>, key: str, label: str, is_open: bool, wide: f32, header: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>, f32| -> ()) {
+    let look = s.look
+    let (left, right) = beside_it(v)
+    let room = wide - 2.0 - left - right
+    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 20.0, fade_enter: true })
+    v.col(key, ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
+        v.describe(0u8, label)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(47.0), gap: 10.0, align: .Center, pad: ui.Insets { left, top: 0.0, right, bottom: 0.0 } }) { mut v => header(mut v) }
+        if !is_open { return }
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) })
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets { left, top: 16.0, right, bottom: 16.0 } }) { mut v => body(mut v, room) }
+    }
+}
+
+priv fn setup_brand_card(s: Studio, mut v: ui.View<Msg>, now: StartView, wide: f32) {
+    let asked = now.step == "is-this-you"
+    let changed = !s.setup.draft.is_empty()
+    let is_open = changed || asked || now.step == "begin" || now.step == "brand"
+    let said = answer_to(now, "is-this-you")
+    let heading = if s.setup.reading is .Some(_) || asked || now.step == "begin" || now.step == "brand" {
+        brand_title(now, s.setup.reading)
+    } else {
+        let prefix = in_chat(answered_label(if said is .Some(a) { a.choice.clone() } else { "" }), said)
+        "$prefix. ${now.brand.name}"
+    }
+    setup_card_box(s, mut v, "setup-brand", "Your business", is_open, wide, { mut v => setup_brand_head(s, mut v, now, is_open, heading) }, { mut v, room => setup_brand_body(s, mut v, now, asked, changed, room) })
+}
+
+priv fn setup_brand_head(s: Studio, mut v: ui.View<Msg>, now: StartView, is_open: bool, heading: str) {
+    let look = s.look
+    if !is_open { v.on_click(.Go { to: "/brand" }) }
+    if is_open || now.brand.colours.len() == 0 {
+        agent_mark(mut v, "mark", "C", 20.0, false, look)
+    } else {
+        v.row("dots", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+            for i in 0..std.num.min<u64>(3, now.brand.colours.len()) {
+                let c = core.colour.read(now.brand.colours[i].value) ?? "#999999"
+                let rgb = colour_in(c) ?? 0x999999
+                v.rect("dot-$i", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(hex(rgb)), border: .Some(look.line), border_w: 1.0 }), w: .Fixed(10.0), h: .Fixed(10.0) })
+            }
+        }
+    }
+    words(mut v, "title", heading, STRONG, 14.0, look.ink)
+}
+
+priv fn setup_brand_body(s: Studio, mut v: ui.View<Msg>, now: StartView, asked: bool, changed: bool, room: f32) {
+    let look = s.look
+    if s.setup.reading is .Some(what) {
+        paragraph(mut v, "reading", "Reading $what...", look.ink_3)
+        return
+    }
+    if now.step == "begin" { setup_begin_body(s, mut v, now, room); return }
+    brand_sheet(s, mut v, now, room)
+    if now.problem is .Some(_) {
+        v.row("problem", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            dot(mut v, look, .Wait)
+            paragraph(mut v, "is", "I could not read your site, so this comes from ${noun_of(now)}.", look.ink_2)
+        }
+    }
+    if now.worth_fixing is .Some(fix) {
+        v.row("worth", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            dot(mut v, look, .Wait)
+            flow(mut v, "is", [Bit { text: "One thing worth fixing: ", ink: look.ink, face: STRONG }, Bit { text: fix.clone(), ink: look.ink_2 }], room - 16.0, 14.0, LINE)
+        }
+    }
+    if now.step == "brand" {
+        let what = if s.home.posts.len() > 0 { "who it is for" } else { "who it is for, and your first post" }
+        writer_line(s, mut v, what)
+    } else {
+        setup_brand_facts(s, mut v, now, room)
+    }
+    if changed || asked { setup_brand_actions(s, mut v, now, asked, changed) }
+}
+
+priv fn setup_begin_body(s: Studio, mut v: ui.View<Msg>, now: StartView, room: f32) {
+    let look = s.look
+    let asks = now.next.question is .Some(_)
+    let prompt = if s.setup.telling_business { "What do you sell, and to whom? One sentence is enough." }
+        else if now.next.question is .Some(q) && !q.ask.is_empty() { q.ask.clone() }
+        else if now.next.say is .Some(said) && !said.is_empty() { said.clone() }
+        else { "My notes were damaged, so I read once more. Your own words stay." }
+    paragraph(mut v, "prompt", prompt, look.ink)
+    if now.problem is .Some(p) && asks { paragraph(mut v, "why", "Why: $p", look.ink_3) }
+    if asks || s.setup.telling_business {
+        entry_with(s, mut v, Typing { what: SETUP_SAY, name: "Your business", hint: "A sentence, or your site" }, "Go on", true, .Setup { what: .BeginTyped })
+    } else {
+        let has_say = now.next.say is .Some(_)
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            if has_say { button(mut v, look, Act { key: "tell", name: "I tell you instead", msg: .Setup { what: .TellBusiness } }) }
+            button(mut v, look, Act { key: "go", name: if has_say { "Read my project" } else { "Go on" }, msg: .Setup { what: .Begin { said: if has_say { .Some(".") } else { .None } } }, is_go: true })
+        }
+    }
+}
+
+priv fn brand_sheet(s: Studio, mut v: ui.View<Msg>, now: StartView, room: f32) {
+    let b = now.brand
+    let paints: Vec<(str, str, bool)> = []
+    for c in b.colours {
+        let raw = draft_get(s.setup.draft, "colours.${c.role}") ?? c.value
+        paints.push((c.role.clone(), core.colour.read(raw) ?? "#ffffff", c.guess && draft_get(s.setup.draft, "colours.${c.role}") is .None))
+    }
+    let bg_hex = find_paint(paints, "background") ?? "#ffffff"
+    let text_hex = find_paint(paints, "text")
+    let primary_hex = find_paint(paints, "primary")
+    let wanted_on: Vec<str> = []
+    if text_hex is .Some(t) { wanted_on.push(t.clone()) }
+    if primary_hex is .Some(p) { wanted_on.push(p.clone()) }
+    let on_hex = core.colour.ink_on(bg_hex, wanted_on, 4.5)
+    let ground = hex(colour_in(bg_hex) ?? 0xFFFFFF)
+    let ink = hex(colour_in(on_hex) ?? 0x141414)
+    let soft_ink = ink.with_alpha(0.72)
+    let inner = room - 32.0
+    let box_style = v.style(ui.Style { bg: .Some(ground), border: .Some(s.look.line), border_w: 1.0, radius: 14.0 })
+    v.col("brandsheet", ui.Box { style: box_style, w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.describe(0u8, "Your brand")
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            if b.logo is .Some(logo_file) && s.pictures.lookup(shown_as(logo_file)) is .Some(pic) && pic.w > 0.0 && pic.is == .Held {
+                let h: f32 = 28.0
+                v.image("logo", ui.Size { w: std.f32.min(h * pic.w / pic.h, 80.0), h }, pic.id)
+            }
+            let name_val = draft_get(s.setup.draft, "name") ?? b.name
+            v.field("name", "Name", name_val, ui.FieldSpec { w: .Fill, style: v.style(ui.Style { bg: .Some(ground), font: ui.Font.sized(18.0, TITLE), color: .Some(ink) }) }) { move text => .Setup { what: .EditBrand { field: "name", text } } }
+        }
+        if b.best_line is .Some(bl) {
+            let site = now.source.url is .Some(_) && now.problem is .None
+            v.col("best", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                flow(mut v, "quote", [Bit { text: bl.text.clone(), ink, face: TITLE }], inner, 17.0, 23.0)
+                flow(mut v, "cap", [Bit { text: "Your best line, already ${if site { "on your site" } else { "in your project" }}. I build on that.", ink: soft_ink }], inner, 12.0, 17.0)
+            }
+        }
+        if b.one_line is .Some(_) || b.best_line is .None {
+            let line_val = draft_get(s.setup.draft, "oneLine") ?? (b.one_line.clone() ?? "")
+            v.field("one-line", "What it is", line_val, ui.FieldSpec { w: .Fill, style: v.style(ui.Style { bg: .Some(ground), font: ui.Font.sized(14.0, TEXT), color: .Some(ink) }) }) { move text => .Setup { what: .EditBrand { field: "oneLine", text } } }
+        }
+        if b.r#type.len() > 0 {
+            v.row("faces", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                for t in b.r#type {
+                    let val = draft_get(s.setup.draft, "type.${t.role}") ?? t.value
+                    let role = t.role.clone()
+                    v.row("face-$role", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        words(mut v, "aa", "Aa", TITLE, 20.0, ink)
+                        v.col("f", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.field("val", "Typeface for ${std.text.lower(role_label(role))}", val, ui.FieldSpec { w: .Fill, style: v.style(ui.Style { bg: .Some(ground), font: ui.Font.sized(13.0, STRONG), color: .Some(ink) }) }) { move text => .Setup { what: .EditBrand { field: "type.$role", text } } }
+                            words(mut v, "role", role_label(role), TEXT, 11.0, soft_ink)
+                        }
+                    }
+                }
+            }
+        }
+        if paints.len() > 0 {
+            v.row("paints", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for (role, val, guessed) in paints {
+                    let bg_p = hex(colour_in(val) ?? 0xFFFFFF)
+                    let fg_p = hex(colour_in(core.colour.ink_on(val, [], 4.5)) ?? 0x141414)
+                    let sub = if guessed { "$val, my guess" } else { val.clone() }
+                    v.col("paint-$role", ui.Box { style: v.style(ui.Style { bg: .Some(bg_p), border: .Some(s.look.line), border_w: 1.0, radius: 10.0 }), w: .Fill, h: .Fixed(56.0), justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+                        v.on_click(.Setup { what: .PickColour { role: role.clone() } })
+                        v.describe(0u8, "${role_label(role)} $sub")
+                        words(mut v, "n", role_label(role), STRONG, 12.0, fg_p)
+                        words(mut v, "v", sub, TEXT, 11.0, fg_p.with_alpha(0.85))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn find_paint(paints: Vec<(str, str, bool)>, role: str) -> Option<str> {
+    for (r, v, _) in paints { if r == role { return .Some(v.clone()) } }
+    .None
+}
+
+priv fn setup_brand_facts(s: Studio, mut v: ui.View<Msg>, now: StartView, room: f32) {
+    let b = now.brand
+    let g_for = find_guess(b.guesses, "for")
+    let g_sounds = find_guess(b.guesses, "sounds")
+    v.col("you", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        setup_fact_row(s, mut v, "for", "For", b.r#for, g_for is .Some(_), if g_for is .Some(g) { g.why.clone() } else { .None })
+        setup_fact_row(s, mut v, "sounds", "I write", b.sounds, g_sounds is .Some(_), if g_sounds is .Some(g) { g.why.clone() } else { .None })
+        if now.goal is .Some(g) {
+            setup_fact_row(s, mut v, "goal", "Goal", .Some(goal_text(g, s.clock)), g.state == "guess", g.why)
+        }
+    }
+}
+
+priv fn find_guess(all: Vec<StartGuess>, field: str) -> Option<StartGuess> {
+    for g in all { if g.field == field { return .Some(g.clone()) } }
+    .None
+}
+
+priv fn setup_fact_row(s: Studio, mut v: ui.View<Msg>, field: str, label: str, current: Option<str>, is_guess: bool, why: Option<str>) {
+    let look = s.look
+    let val = draft_get(s.setup.draft, field) ?? (current.clone() ?? "")
+    let untouched_guess = is_guess && draft_get(s.setup.draft, field) is .None
+    v.row("fact-$field", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+        v.col("k", ui.Box { w: .Fixed(68.0), h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            words(mut v, "is", label, TEXT, 13.0, look.ink_3)
+        }
+        v.col("v", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(if untouched_guess { hex(WAIT) } else { look.line_field }), border_w: 1.0, radius: 10.0 })
+            v.row("box", ui.Box { style: shape, w: .Fill, h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.field("words", label, val, ui.FieldSpec { w: .Fill, style: v.style(ui.Style { bg: .Some(look.paper), font: ui.Font.sized(14.0, TEXT), color: .Some(look.ink) }) }) { move text => .Setup { what: .EditBrand { field: field.clone(), text } } }
+            }
+            if untouched_guess {
+                let cap = if why is .Some(w) && !w.is_empty() { "My guess: $w" } else { "My guess" }
+                words(mut v, "guess", cap, TEXT, 12.0, look.ink_3)
+            }
+        }
+    }
+}
+
+priv fn setup_brand_actions(s: Studio, mut v: ui.View<Msg>, now: StartView, asked: bool, changed: bool) {
+    let look = s.look
+    let is_busy = s.is_doing({ d => d is .SetupAnswer { .. } | .SetupChange { .. } })
+    let answers = if asked && now.next.question is .Some(q) { q.answers.clone() } else { [] }
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        if changed {
+            button(mut v, look, Act { key: "cancel", name: "Cancel", msg: .Setup { what: .CancelBrand } })
+        } else {
+            let rest: Vec<StartChoice> = if answers.len() > 1 { answers.slice(1, answers.len()) } else { [] }
+            for i in 0..rest.len() {
+                let c = rest[rest.len() - 1 - i]
+                if choice_string(c) is .Some(ch) {
+                    button(mut v, look, Act { key: "ans-$ch", name: while_busy(is_busy, c.label), msg: .Setup { what: .AnswerBrand { choice: ch } } })
+                }
+            }
+        }
+        let main_label = if !changed { if answers.len() > 0 { answers[0].label.clone() } else { "Yes, this is us" } }
+            else if asked { "Yes, with my changes" } else { "Save" }
+        let main_msg: Msg = if changed { .Setup { what: .SaveBrand } } else { .Setup { what: .AnswerBrand { choice: "yes" } } }
+        button(mut v, look, Act { key: "main", name: while_busy(is_busy, main_label), msg: main_msg, is_go: asked })
+    }
+}
+
+priv fn setup_post_card(s: Studio, mut v: ui.View<Msg>, now: StartView, wide: f32) {
+    let look = s.look
+    let .Some(fp) = now.first_post.clone() else {
+        if now.live is .Some(_) || s.home.posts.len() > 0 { return }
+        setup_card_box(s, mut v, "setup-post", "Your first post", true, wide, { mut v =>
+            agent_mark(mut v, "mark", "C", 20.0, false, look)
+            words(mut v, "title", "Your first post comes next", STRONG, 14.0, look.ink)
+        }, { mut v, _ => writer_line(s, mut v, "your first post") })
+        return
+    }
+    let is_open = fp.state != "out"
+    let heading = if fp.state == "out" { "Your first post is out" } else if fp.state == "going" { "Your first post is on its way" } else { "Your first post" }
+    setup_card_box(s, mut v, "setup-post", "Your first post", is_open, wide, { mut v =>
+        if fp.place is .Some(p) {
+            let pid = if now.live is .Some(l) && !l.place.is_empty() { l.place.clone() } else { p.id.clone() }
+            platform(mut v, "place", pid, 20.0, look)
+        } else {
+            agent_mark(mut v, "mark", "C", 20.0, false, look)
+        }
+        words(mut v, "title", heading, STRONG, 14.0, look.ink)
+        v.space()
+        if now.live is .Some(l) && l.link is .Some(url) {
+            link_of(mut v, "see", "See it", TEXT, 13.0, look.ink_2, .Browse { url: url.clone() })
+        }
+    }, { mut v, room => setup_post_body(s, mut v, now, fp, room) })
+}
+
+priv fn setup_post_body(s: Studio, mut v: ui.View<Msg>, now: StartView, fp: StartPost, room: f32) {
+    let look = s.look
+    let opened = open_for(fp, s.setup.opened_post)
+    let is_asked = fp.state == "waits" || fp.state == "open"
+    let stuck = is_stuck(now)
+    let tomorrow = is_for_tomorrow(now)
+    let said = answer_to(now, "first-post")
+
+    if !fp.why.is_empty() {
+        let bubble = v.style(ui.Style { bg: .Some(look.soft), radii: .Some(ui.CornerRadii.new(14.0, 14.0, 14.0, 2.0)) })
+        v.col("bubble", ui.Box { style: bubble, w: .Fill, h: .Hug, pad: ui.Insets.xy(13.0, 10.0) }) { mut v => paragraph(mut v, "why", fp.why, look.ink_2) }
+    }
+    if fp.place is .Some(p) {
+        v.row("where", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            words(mut v, "on", "On", TEXT, 13.0, look.ink_3)
+            words(mut v, "name", p.name, STRONG, 13.0, look.ink)
+            v.space()
+            button(mut v, look, Act { is_small: true, ..s.copying(fp.text) })
+        }
+    }
+    if s.setup.editing_post {
+        entry_field(s, mut v, Typing { what: SETUP_POST_EDIT, name: "The words", hint: "Write your first post", now: fp.text.clone(), leave: .Some(.Setup { what: .CancelPost }) }, .Setup { what: .SavePost })
+    } else {
+        let box = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line_field), border_w: 1.0, radius: 10.0 })
+        v.col("words", ui.Box { style: box, w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+            if is_asked { v.on_click(.Setup { what: .StartEditPost }) }
+            paragraph(mut v, "is", fp.text, look.ink)
+        }
+        if is_asked && fp.stock.len() > 0 {
+            paragraph(mut v, "stock", "Reads like AI: ${std.text.join(fp.stock, ", ")}. Click the post to reword it.", look.ink_3)
+        }
+    }
+    if (fp.state == "sign-in" || s.setup.connect_another) && fp.place is .Some(p) {
+        if s.signing is .Some(_) { sign_in(s, mut v, room) } else {
+            button(mut v, look, Act { key: "connect", name: "Connect ${p.name}", msg: .Setup { what: .ConnectPost { place: p.id.clone(), another: s.setup.connect_another } }, is_go: true })
+        }
+    }
+    if asked_post_change(s) is .Some(asked) { paragraph(mut v, "asked", asked, look.ink_3) }
+    if under_post_text(now, opened) is .Some(line) {
+        let prefix = if fp.state == "going" || fp.state == "sign-in" { "${in_chat("You said yes", said)}. " } else { "" }
+        let ink = if fp.trouble is .Some(_) { look.bad } else { look.ink_2 }
+        let bits = bold("$prefix$line", ink)
+        if opened is .Some(o) && o.link is .Some(_) && fp.id is .Some(_) && fp.place is .Some(p) {
+            bits.push(Bit { text: " ", ink })
+            bits.push(Bit { text: "Open ${p.name}", ink: look.ink, msg: .Some(.Setup { what: .OpenPost }) })
+        }
+        flow(mut v, "under", bits, room, 14.0, LINE)
+    }
+    if is_asked && fp.place is .None { setup_place_picker(s, mut v, now, room) }
+    if !s.setup.editing_post && !s.setup.telling_post && (opened is .Some(_) || fp.state == "open") {
+        entry_field(s, mut v, Typing { what: SETUP_POST_LINK, name: "The link to your post", hint: "Its link, if you have it" }, .Setup { what: .AnswerPost { choice: "out" } })
+    }
+    setup_post_actions(s, mut v, now, fp, opened, is_asked, stuck, tomorrow)
+}
+
+priv fn setup_place_picker(s: Studio, mut v: ui.View<Msg>, now: StartView, room: f32) {
+    let look = s.look
+    let first: Vec<(str, str, str)> = []
+    if now.next.question is .Some(q) {
+        for c in q.answers {
+            if choice_string(c) is .Some(id) { first.push((id, c.label.clone(), c.means.clone())) }
+        }
+    }
+    v.col("places", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        for (id, name, note) in first {
+            let shape = v.style(ui.Style { bg: .Some(look.paper), hover_bg: .Some(look.soft), border: .Some(look.line), border_w: 1.0, radius: 10.0 })
+            v.row("place-$id", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                v.on_click(.Setup { what: .AnswerPost { choice: id.clone() } })
+                platform(mut v, "mark", id, 18.0, look)
+                words(mut v, "name", name, STRONG, 14.0, look.ink)
+                if !note.is_empty() { words(mut v, "note", note, TEXT, 13.0, look.ink_3) }
+            }
+        }
+        v.row("more", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            link_of(mut v, "other", "Somewhere else", TEXT, 13.0, look.ink_2, .Setup { what: .ToggleMorePlaces })
+            link_of(mut v, "none", "No posts for now", TEXT, 13.0, look.ink_2, .Setup { what: .AnswerPost { choice: "none" } })
+        }
+        if s.setup.more_places {
+            let rest: Vec<(str, str)> = [(id.clone(), name.clone()) for (id, name) in SETUP_PLACES if !first.any({ f => f.0 == id })]
+            let widths = [34.0 + v.measure_text(name, ui.Font.sized(13.0, STRONG)) for (_, name) in rest]
+            wrapped(mut v, "rest", widths, 8.0, 8.0, room) { mut v, i =>
+                let (id, name) = rest[i]
+                pill(mut v, look, id, false, .Setup { what: .AnswerPost { choice: id.clone() } }) { mut v => words(mut v, "n", name, STRONG, 13.0, look.ink) }
+            }
+        }
+    }
+}
+
+priv fn setup_post_actions(s: Studio, mut v: ui.View<Msg>, now: StartView, fp: StartPost, opened: Option<SetupOpened>, is_asked: bool, stuck: bool, tomorrow: bool) {
+    let look = s.look
+    let is_busy = s.is_doing({ d => d is .SetupAnswer { .. } | .SetupChange { .. } | .SetupBegin { .. } | .SetupOpen { .. } })
+    if s.setup.editing_post {
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, look, Act { key: "cancel", name: "Cancel", msg: .Setup { what: .CancelPost } })
+            button(mut v, look, Act { key: "save", name: while_busy(is_busy, "Save"), msg: .Setup { what: .SavePost }, is_go: true })
+        }
+        return
+    }
+    if s.setup.telling_post {
+        say_line(s, mut v, "What should change", "Say what should change", s.typed.lookup(SETUP_POST_SAY) ?? "", .Setup { what: .SendPostChange }, .Setup { what: .ClosePostChange }) { move text => .Typed { what: SETUP_POST_SAY, text } }
+        return
+    }
+    if fp.state == "going" {
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, look, Act { key: "back", name: while_busy(is_busy, "Take it back"), msg: .Setup { what: .AnswerPost { choice: "back" } } })
+            if stuck { button(mut v, look, Act { key: "send-now", name: while_busy(is_busy, "Send it now"), msg: .Setup { what: .Begin { said: .None } }, is_go: true }) }
+        }
+        return
+    }
+    if fp.state == "sign-in" {
+        let name = if fp.place is .Some(p) { p.name.clone() } else { "there" }
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, look, Act { key: "not-on", name: while_busy(is_busy, "Not on $name"), msg: .Setup { what: .AnswerPost { choice: "elsewhere" } } })
+        }
+        return
+    }
+    if !is_asked { return }
+    let .Some(place) = fp.place else {
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+            button(mut v, look, Act { key: "change", name: "Change it", before: studio.signs.PEN, msg: .Setup { what: .TellPost } })
+        }
+        return
+    }
+    let to_open = is_to_open(now, opened)
+    let can_wait = opened is .None && fp.state != "open" && !tomorrow
+    let given = if now.next.question is .Some(q) { q.answers.clone() } else { [] }
+    let others: Vec<StartChoice> = if given.len() > 0 { given.slice(1, given.len()) } else {
+        [StartChoice { label: "Change it", input: .Some(std.json.object().finish()) }, StartChoice { label: "Not on ${place.name}", input: .Some(ground.js.ours("{\"choice\":\"elsewhere\"}")) }]
+    }
+    let main_label = if to_open { "Open in ${place.name}" }
+        else if opened is .Some(_) || given.len() == 0 { "Yes, it is out" }
+        else { given[0].label.clone() }
+    let main_msg: Msg = if to_open {
+        if fp.id is .None && now.link is .Some(url) { .Setup { what: .OpenDirectLink { url: url.clone() } } } else { .Setup { what: .OpenPost } }
+    } else if opened is .Some(_) || given.len() == 0 {
+        .Setup { what: .AnswerPost { choice: "out" } }
+    } else {
+        choice_msg(given[0], place.id)
+    }
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        if can_wait { button(mut v, look, Act { key: "tomorrow", name: while_busy(is_busy, "Tomorrow"), msg: .Setup { what: .AnswerPost { choice: "tomorrow" } } }) }
+        for i in 0..others.len() {
+            let c = others[i]
+            let is_tell = c.input is .Some(_) && choice_string(c) is .None
+            button(mut v, look, Act { key: "other-$i", name: while_busy(is_busy, c.label), before: if is_tell { studio.signs.PEN } else { "" }, msg: choice_msg(c, place.id) })
+        }
+        button(mut v, look, Act { key: "main", name: while_busy(is_busy, main_label), msg: main_msg, is_go: true })
+    }
+}
+
+priv fn choice_msg(c: StartChoice, place_id: str) -> Msg {
+    if choice_string(c) is .Some(ch) { return .Setup { what: .AnswerPost { choice: ch } } }
+    if c.input is .Some(_) { return .Setup { what: .TellPost } }
+    if c.command.contains("--another") { return .Setup { what: .ConnectPost { place: place_id.clone(), another: true } } }
+    .Setup { what: .OpenPost }
+}
+
+priv fn setup_end_card(s: Studio, mut v: ui.View<Msg>, now: StartView, wide: f32) {
+    let look = s.look
+    let direct = now.first_post is .Some(fp) && fp.place is .Some(p) && p.road == "direct"
+    let title_s = "That was the set-up${if now.first_post is .Some(_) && !direct { ", and you did not have to connect anything" } else { "" }}."
+    let coming = is_week_coming(s)
+    let waits = !coming && s.home.cmo() is .Some(lead) && lead.state == "working"
+    let text = "${if coming { "Your CMO writes this week's other posts now" } else { "This week's other posts come next" }}, and you read each one before it goes out.${if waits { " Say \"go on\" to your agent in the chat." } else { "" }}"
+    let bits: Vec<Bit> = [Bit { text: "$title_s ", ink: look.ink, face: STRONG }, Bit { text, ink: look.ink_3 }]
+    if now.worth_fixing is .Some(_) {
+        bits.push(Bit { text: " What I would fix first stands in your ", ink: look.ink_3 })
+        bits.push(Bit { text: "Notebook", ink: look.ink, msg: .Some(.Go { to: "/notebook" }) })
+        bits.push(Bit { text: ".", ink: look.ink_3 })
+    }
+    v.col("setup-end", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
+        flow(mut v, "say", bits, wide - 4.0, 14.0, LINE)
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            if !coming { ask_cmo(s, mut v, "Ask for them", ToAsk { text: "Write this week's posts" }, false) }
+            link_of(mut v, "not-now", "Not now", TEXT, 13.0, look.ink_2, .Setup { what: .LeaveWeek })
+        }
+    }
+}
+
+priv fn writer_line(s: Studio, mut v: ui.View<Msg>, what: str) {
+    let look = s.look
+    v.row("writer", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        agent_mark(mut v, "mark", "C", 20.0, false, look)
+        words(mut v, "who", "Your CMO", STRONG, 14.0, look.ink)
+        words(mut v, "does", "writes $what ${writes_when(s)}", TEXT, 14.0, look.ink_3)
+    }
+}

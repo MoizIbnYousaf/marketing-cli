@@ -1,0 +1,171 @@
+/// What stands on the canvas, ready to be drawn. The page that opens from the disk ([[board]]), the web Studio and the
+/// window draw this.
+namespace core.teardown
+
+/// `label`: what it is, such as "Facebook ad". `brand`: whose it is, on a canvas of several brands. `why`: why it is
+/// here, `.None` until somebody looked. The picture stays at its source.
+@derive(std.Json)
+pub struct Shown { pub id: str, pub label: str, pub brand: Option<str>, pub title: str, pub words: Option<str>, pub url: str, pub picture: Option<str>, pub facts: Vec<str>, pub why: Option<str> }
+@derive(std.Json)
+pub struct Said { pub brand: Option<str>, pub text: str, pub seen: bool, pub url: Option<str>, pub site: Option<str>, pub day: str }
+@derive(std.Json)
+pub struct ShownColumn { pub title: str, pub note: Option<str>, pub shown: Vec<Shown> }
+@derive(std.Json)
+pub struct ShownPlay { pub title: str, pub what: str, pub proof: Vec<Said>, pub copy: str, pub change: str, pub leave: Option<str> }
+@derive(std.Json)
+pub struct SaidOf { pub title: str, pub said: Vec<Said> }
+@derive(std.Json)
+pub struct Unseen { pub what: str, pub why: str, pub link: Option<str> }
+@derive(std.Json)
+pub struct OneBrand { pub name: str, pub say: str, pub domain: str }
+
+@derive(std.Json)
+pub struct Canvas {
+    pub title: str
+    @std.Json(rename: "in") pub sells: Option<str>
+    pub facts: Vec<str>
+    pub you: Option<You>
+    pub columns: Vec<ShownColumn>
+    pub plays: Vec<ShownPlay>
+    pub found: Vec<SaidOf>
+    pub gaps: Vec<Unseen>
+    /// Each brand on its own, on the canvas of all of them.
+    pub brands: Vec<OneBrand>
+}
+
+priv fn says(l: core.firecrawl.Level) -> str {
+    match l {
+        .All => "Pages, ads, search, links, AI answers and posts were read"
+        .Free => "Read without an account: only its pages, search results and public records. Its ads, search numbers, links, AI answers and posts were not read"
+        .Pasted => "Only what somebody pasted was read"
+    }
+}
+priv fn heading(k: Kind) -> str {
+    match k { .Offer => "What it promises", .Ads => "Ads", .Search => "Google search", .Links => "Who links to it", .Ai => "What AI answers say", .Social => "Posts", .Email => "First steps and email", .Growth => "How it got here", .People => "What people say" }
+}
+/// Before anybody has looked, the pieces stand by where they came from.
+const FIRST_COLUMNS: [str; 5] = ["Pages and email", "Ads", "Search, links and AI", "Posts and people", "How it got here"]
+priv fn first_column(k: Kind) -> u64 { match k { .Offer | .Email => 0, .Ads => 1, .Search | .Links | .Ai => 2, .Social | .People => 3, .Growth => 4 } }
+const IN_FIRST_COLUMN: u64 = 8
+
+/// Whose a finding or a piece is, on the canvas of all brands: its id begins with the brand's website.
+priv fn brand_of(id: str, brands: [Findings]) -> Option<str> { for b in brands { if id.starts_with("${b.domain}:") { return .Some(b.brand.clone()) } }; .None }
+
+/// Nothing stands on the canvas without a page to look it up on.
+priv fn show(p: Piece, why: Option<str>, brands: [Findings]) -> Option<Shown> {
+    let url = read.web(p.url)?
+    let facts = p.facts.clone()
+    if p.at is .Some(day) && core.days.is_day(day) { facts.push(core.days.short(day)) }
+    .Some(.{
+        id: p.id.clone(), label: p.label.clone(), brand: brand_of(p.id, brands), title: p.title.clone(), words: if p.words == .Some(p.title.clone()) { .None } else { p.words.clone() }
+        url, picture: if p.picture is .Some(at) { read.web(at) } else { .None }, facts, why: why.clone()
+    })
+}
+priv fn said_of(f: Finding, brands: [Findings]) -> Said {
+    let url = read.web(f.url)
+    .{ brand: brand_of(f.id, brands), text: f.text.clone(), seen: f.seen, url: url.clone(), site: if url is .Some(u) { .Some(core.site.address.site_of(u)) } else { .None }, day: core.days.short(f.at) }
+}
+
+/// The first piece of each brand, then the second of each, so that no brand fills a column alone. A page that several
+/// brands led to stands there once.
+priv fn in_turns(pieces: [Piece], brands: [Findings]) -> Vec<Piece> {
+    let lists: Map<str, Vec<Piece>> = Map.new()
+    let longest: u64 = 0
+    for p in pieces { let whose = brand_of(p.id, brands) ?? ""; lists.push_entry(whose.clone(), p.clone()); longest = std.num.max(longest, (lists.lookup(whose) ?? []).len()) }
+    let out: Vec<Piece> = []
+    for i in 0..longest { for (_, list) in lists.entries() { if i < list.len() && !out.any({ q => q.url == list[i].url }) { out.push(list[i].clone()) } } }
+    out
+}
+
+priv fn columns_of(look: Option<Look>, pieces: [Piece], brands: [Findings]) -> Vec<ShownColumn> {
+    let out: Vec<ShownColumn> = []
+    if look is .Some(l) && l.columns.len() > 0 {
+        for c in l.columns {
+            let shown: Vec<Shown> = []
+            for chosen in c.pieces { for p in pieces { if p.id == chosen.id { if show(p, .Some(chosen.why.clone()), brands) is .Some(s) { shown.push(s.clone()) }; break } } }
+            out.push(.{ title: c.title.clone(), note: .Some(c.note.clone()), shown })
+        }
+        return out
+    }
+    for i in 0..FIRST_COLUMNS.len() {
+        let here: Vec<Piece> = [p.clone() for p in pieces if first_column(p.kind) == i]
+        let turned = in_turns(here, brands)
+        let shown: Vec<Shown> = []
+        for j in 0..std.num.min(turned.len(), IN_FIRST_COLUMN) { if show(turned[j], .None, brands) is .Some(s) { shown.push(s.clone()) } }
+        if shown.len() > 0 { out.push(.{ title: FIRST_COLUMNS[i].clone(), note: .None, shown }) }
+    }
+    out
+}
+priv fn plays_of(look: Option<Look>, findings: [Finding], brands: [Findings]) -> Vec<ShownPlay> {
+    let out: Vec<ShownPlay> = []
+    for p in (if look is .Some(l) { l.plays.clone() } else { [] }) {
+        let proof: Vec<Said> = []
+        for id in p.proof { for f in findings { if f.id == id { proof.push(said_of(f, brands)) } } }
+        out.push(.{ title: p.title.clone(), what: p.what.clone(), proof, copy: p.copy.clone(), change: p.change.clone(), leave: p.leave.clone() })
+    }
+    out
+}
+priv fn found_of(findings: [Finding]) -> Vec<SaidOf> {
+    let out: Vec<SaidOf> = []
+    for f in findings {
+        let title = heading(f.kind)
+        let i = 0
+        while i < out.len() && out[i].title != title { i += 1 }
+        if i == out.len() { out.push(.{ title, said: [] }) }
+        out[i].said.push(said_of(f, []))
+    }
+    out
+}
+priv fn yours(like: Option<LikeYours>) -> Option<You> { if like is .Some(l) { .Some(l.you.clone()) } else { .None } }
+
+priv fn brand_canvas(b: Findings, look: Option<Look>, like: Option<LikeYours>) -> Canvas {
+    let facts: Vec<str> = if b.place is .Some(p) { [read.capital(p)] } else { [] }
+    facts.push("Read on ${core.days.short(b.at)}")
+    facts.push("${b.findings.len()} findings")
+    facts.push(b.level_says.clone())
+    .{
+        title: b.brand.clone(), sells: read.or(b.sells, b.why), you: yours(like), facts, columns: columns_of(look, b.pieces, []), plays: plays_of(look, b.findings, []), found: found_of(b.findings)
+        gaps: [Unseen { what: read.capital(g.what), why: g.why.clone(), link: if g.link is .Some(at) { read.web(at) } else { .None } } for g in b.gaps], brands: []
+    }
+}
+
+/// Findings and pieces of all brands. Their ids carry the brand's website in front.
+priv fn together(brands: [Findings]) -> Found {
+    let out = Found { findings: [], pieces: [] }
+    for b in brands {
+        for f in b.findings { let own = f.clone(); own.id = "${b.domain}:${f.id}"; out.findings.push(own) }
+        for p in b.pieces { let own = p.clone(); own.id = "${b.domain}:${p.id}"; out.pieces.push(own) }
+    }
+    out
+}
+priv fn all_canvas(brands: [Findings], look: Option<Look>, like: Option<LikeYours>) -> Canvas {
+    let there = together(brands)
+    let findings: Vec<Finding> = if look is .Some(l) { l.findings.clone() } else { [] }
+    let own = found_of(findings)
+    for f in there.findings { findings.push(f.clone()) }
+    if look is .Some(l) { for p in l.pieces { there.pieces.push(p.clone()) } }
+    let names: Vec<str> = [b.brand.clone() for b in brands]
+    let last = ""
+    for b in brands { if core.days.is_after(b.at, last) { last = b.at.clone() } }
+    .{
+        title: if like is .Some(l) { "References for ${l.you.brand}" } else { "References" }, sells: if look is .Some(l) { .Some(l.sells.clone()) } else { .None }, you: yours(like)
+        facts: ["From ${std.text.join(names, ", ")}", "Read on ${core.days.short(last)}"], columns: columns_of(look, there.pieces, brands), plays: plays_of(look, findings, brands), found: own, gaps: []
+        brands: [OneBrand { name: b.brand.clone(), say: b.sells.clone() ?? b.why.clone() ?? "", domain: b.domain.clone() } for b in brands]
+    }
+}
+
+/// The canvas of one brand, or of all with "together", from what `mktg teardown build` saved. `.None` when nothing was
+/// built.
+pub fn canvas(of: str) -> Option<Canvas> needs { core.Place, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let like = like_yours()?
+    if of == ALL {
+        let look = saved_look(ALL_LOOK)?
+        let brands = built(like)?
+        return if brands.is_empty() { .None } else { .Some(all_canvas(brands, look, like)) }
+    }
+    let look = saved_look(look_file(of))?
+    let .Some(b) = findings(of)? else { return .None }
+    .Some(brand_canvas(b, look, like))
+}
+/// What the canvas of all brands is called.
+pub const ALL: str = "together"

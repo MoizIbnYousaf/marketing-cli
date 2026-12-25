@@ -1,0 +1,423 @@
+/// Native Blood Excalidraw-style callout markup overlay and state for the Review Stage (/review).
+/// Supports Select (with swipe triage), Box (highlight rectangle), Arrow (pointer arrow), and Pin
+/// (numbered dot), stored in normalized 0.0..1.0 coordinates over the active platform preview.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum ReviewTool { Select, Box, Arrow, Pin }
+
+@derive(Copy, Eq)
+pub enum ReviewDeck { ToReview, ReviewPile }
+
+@derive(Copy)
+pub enum MarkKind {
+    Box { x0: f32, y0: f32, x1: f32, y1: f32 }
+    Arrow { x0: f32, y0: f32, x1: f32, y1: f32 }
+    Pin { x: f32, y: f32, num: u64 }
+}
+
+pub struct Markup {
+    id: u64
+    post: u64
+    platform: str
+    kind: MarkKind
+}
+
+@derive(Copy)
+pub enum ReviewMsg {
+    Deck { which: ReviewDeck }
+    Tool { which: ReviewTool }
+    UndoMark
+    ClearMarks
+    Step { by: i64 }
+    Park
+    Approve
+    SendFeedback
+    Platform { idx: u64 }
+    MediaStep { post: u64, by: i64 }
+    FocusInput
+    StageDown { x: f32, y: f32, w: f32, h: f32 }
+    StageMove { x: f32, y: f32, w: f32, h: f32 }
+    StageUp { x: f32, y: f32, w: f32, h: f32 }
+    StageLeave
+    ClearFeedback
+}
+
+pub struct ReviewState {
+    deck: ReviewDeck = .ToReview
+    tool: ReviewTool = .Select
+    active_post: Option<u64> = .None
+    left_pile: Vec<u64> = []
+    passed_count: u64 = 0
+    piled_count: u64 = 0
+    marks: Vec<Markup> = []
+    next_mark_id: u64 = 1
+    /// Normalized 0..1 drag points while sketching a Box or Arrow.
+    drag_start: Option<(f32, f32)> = .None
+    drag_now: Option<(f32, f32)> = .None
+    /// Horizontal drag offset in pixels while swiping a card in Select mode.
+    swipe_dx: f32 = 0.0
+    swipe_start_x: Option<f32> = .None
+    /// Active image index for multi-media post previews.
+    media_index: Map<u64, u64>
+    /// Last rendered preview dimensions (used by tests and fallback sizing).
+    stage_w: f32 = 0.0
+    stage_h: f32 = 0.0
+}
+
+pub fn ReviewState.new() -> ReviewState { ReviewState { media_index: Map.new() } }
+
+/// Feedback composer field key in Studio.typed.
+pub const REVIEW_FIELD: str = "review-feedback"
+
+/// Swipe commit threshold in points.
+pub const SWIPE_THRESHOLD: f32 = 105.0
+/// Swipe stamp reveal threshold in points.
+pub const SWIPE_STAMP_AT: f32 = 38.0
+/// Minimum normalized drag length for a Box or Arrow to be recorded.
+const MIN_MARK_SPAN: f32 = 0.02
+
+/// Annotation colors strictly scoped to the active markup overlay (matching Moiz's reference).
+const MARK_YELLOW_FILL: u32 = 0xFDE047
+const MARK_YELLOW_EDGE: u32 = 0xD99B00
+const MARK_CORAL_FILL: u32 = 0xF87171
+const MARK_CORAL_EDGE: u32 = 0xD9483B
+const MARK_CORAL_INK: u32 = 0xE05246
+
+pub fn ReviewTool.label(t: ReviewTool) -> str {
+    match t { .Select => "Select", .Box => "Box", .Arrow => "Arrow", .Pin => "Pin" }
+}
+
+pub fn ReviewTool.shortcut(t: ReviewTool) -> str {
+    match t { .Select => "V", .Box => "B", .Arrow => "W", .Pin => "P" }
+}
+
+pub fn clamp01(v: f32) -> f32 { std.f32.clamp(v, 0.0, 1.0) }
+
+pub fn mark_pct(v: f32) -> u64 { std.f32.round(clamp01(v) * 100.0).to_u64() }
+
+/// Returns all markups attached to a specific post and platform, in creation order.
+pub fn Studio.marks_for(s: Studio, post_id: u64, platform: str) -> Vec<Markup> {
+    [m.clone() for m in s.review.marks if m.post == post_id && m.platform == platform]
+}
+
+/// Counts pins already placed on a post+platform so the next pin is numbered sequentially.
+pub fn Studio.next_pin_num(s: Studio, post_id: u64, platform: str) -> u64 {
+    let n: u64 = 0
+    for m in s.review.marks {
+        if m.post == post_id && m.platform == platform && m.kind is .Pin { .. } { n += 1 }
+    }
+    n + 1
+}
+
+/// Generates a compact spatial summary of all callouts for the CMO prompt.
+/// Example:
+/// [Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]
+pub fn format_markup_summary(platform: str, marks: Vec<Markup>) -> str {
+    if marks.len() == 0 { return "" }
+    let parts: Vec<str> = []
+    for i in 0..marks.len() {
+        let num = i + 1
+        match marks[i].kind {
+            .Box { x0, y0, x1, y1 } => {
+                let lx = mark_pct(std.f32.min(x0, x1))
+                let ty = mark_pct(std.f32.min(y0, y1))
+                let rx = mark_pct(std.f32.max(x0, x1))
+                let by = mark_pct(std.f32.max(y0, y1))
+                parts.push("Box $num ($lx%, $ty% to $rx%, $by%)")
+            }
+            .Arrow { x1, y1, .. } => {
+                parts.push("Arrow $num -> (${mark_pct(x1)}%, ${mark_pct(y1)}%)")
+            }
+            .Pin { x, y, .. } => {
+                parts.push("Pin $num at (${mark_pct(x)}%, ${mark_pct(y)}%)")
+            }
+        }
+    }
+    "[Stage markup on ${platform_name(platform)}: ${std.text.join(parts, "; ")}]"
+}
+
+/// Combines typed/dictated Superwhisper feedback with the spatial markup summary.
+pub fn compose_review_feedback(text: str, platform: str, marks: Vec<Markup>) -> str {
+    let body = text.trim()
+    let summary = format_markup_summary(platform, marks)
+    if body.is_empty() { summary }
+    else if summary.is_empty() { body.clone() }
+    else { "$body\n\n$summary" }
+}
+
+/// Floating Excalidraw-style markup pill bar directly above the center preview stage.
+pub fn draw_markup_bar(s: Studio, mut v: ui.View<Msg>, post_id: u64, platform: str) {
+    let look = s.look
+    let marks = s.marks_for(post_id, platform)
+    let has_marks = marks.len() > 0
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let bar_shape = v.style(ui.Style {
+        bg: .Some(look.paper)
+        border: .Some(look.line)
+        border_w: 1.0
+        corners: .Capsule
+        shadow_blur: 10.0
+        shadow_dy: 2.0
+        shadow_alpha: if look.light == .Day { 0.06 } else { 0.25 }
+    })
+    v.row("markup-bar", ui.Box { style: bar_shape, w: .Hug, h: .Fixed(if phone { 48.0 } else { 36.0 }), gap: if phone { 1.0 } else { 3.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        v.describe(0u8, "Markup tools")
+        for tool in [ReviewTool.Select, .Box, .Arrow, .Pin] {
+            markup_tool_pill(mut v, look, tool, s.review.tool == tool)
+        }
+        v.row("div", ui.Box { w: .Fixed(9.0), h: .Hug, align: .Center, justify: .Center }) { mut v =>
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(1.0), h: .Fixed(16.0) })
+        }
+        markup_action_pill(mut v, look, "undo-mark", "Undo", has_marks, .Review { what: .UndoMark })
+        markup_action_pill(mut v, look, "clear-marks", "Clear", has_marks, .Review { what: .ClearMarks })
+        if has_marks && !phone {
+            markup_count_chip(mut v, look, marks.len())
+        }
+    }
+}
+
+priv fn markup_count_chip(mut v: ui.View<Msg>, look: Look, n: u64) {
+    let badge_bg = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(MARK_YELLOW_FILL, if look.light == .Day { 0.55 } else { 0.28 })), border: .Some(ui.Color.from_rgb(MARK_YELLOW_EDGE, 0.7)), border_w: 1.0 })
+    v.row("count-chip", ui.Box { style: badge_bg, w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let ink = if look.light == .Day { hex(0x5B4100) } else { hex(0xFDE68A) }
+        words(mut v, "is", "$n", STRONG, 11.5, ink)
+    }
+}
+
+priv fn markup_tool_pill(mut v: ui.View<Msg>, look: Look, tool: ReviewTool, is_on: bool) {
+    let shape = v.style(ui.Style {
+        corners: .Capsule
+        bg: if is_on { .Some(look.ink) } else { .None }
+        hover_bg: .Some(if is_on { look.ink } else { look.softer })
+    })
+    let ink = if is_on { look.paper } else { look.ink_2 }
+    let hint_ink = if is_on { look.paper.with_alpha(0.65) } else { look.ink_3 }
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let tap = std.f32.clamp((v.vp().w - 54.0) / 6.0, 44.0, 60.0)
+    in_row(mut v, "tool-${tool.label()}", ui.Box { style: shape, w: if phone { .Fixed(tap) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 26.0 }), gap: 5.0, align: .Center, justify: .Center, pad: ui.Insets.xy(if phone { 1.0 } else { 10.0 }, 0.0) }) { mut v =>
+        v.on_click(.Review { what: .Tool { which: tool } })
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, "${tool.label()} tool (${tool.shortcut()})")
+        words(mut v, "name", tool.label(), STRONG, 12.0, ink)
+        if !phone { words(mut v, "key", tool.shortcut(), TEXT, 10.5, hint_ink) }
+    }
+}
+
+priv fn markup_action_pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, enabled: bool, move msg: Msg) {
+    let shape = v.style(ui.Style {
+        corners: .Capsule
+        hover_bg: if enabled { .Some(look.softer) } else { .None }
+    })
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let tap = std.f32.clamp((v.vp().w - 54.0) / 6.0, 44.0, 60.0)
+    v.row(key, ui.Box { style: shape, w: if phone { .Fixed(tap) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 26.0 }), align: .Center, justify: .Center, pad: ui.Insets.xy(if phone { 1.0 } else { 9.0 }, 0.0) }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(if enabled { 0u8 } else { ui.DISABLED }, label)
+        words(mut v, "name", label, TEXT, 12.0, if enabled { look.ink_2 } else { look.off_ink })
+    }
+}
+
+/// Renders all committed markups, live drag preview, and pointer capture over the preview stage.
+pub fn draw_markup_overlay(s: Studio, mut v: ui.View<Msg>, post_id: u64, platform: str, wide: f32, high: f32) {
+    let marks = s.marks_for(post_id, platform)
+    let box_n: u64 = 0
+    let active_w = std.f32.max(wide, 1.0)
+    let active_h = std.f32.max(high, 1.0)
+    v.stack("markup-layer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // Interactive pointer capture surface (always active for Select swipe or markup sketching).
+        v.rect("hit", ui.Box { w: .Fill, h: .Fill })
+        v.on_input { move e =>
+            let rw = std.f32.max(e.rect.w, 1.0)
+            let rh = std.f32.max(e.rect.h, 1.0)
+            match e.kind {
+                .Down { .. } => .Send(.Review { what: .StageDown { x: e.x, y: e.y, w: rw, h: rh } })
+                .Move => .Send(.Review { what: .StageMove { x: e.x, y: e.y, w: rw, h: rh } })
+                .Up { .. } => .Send(.Review { what: .StageUp { x: e.x, y: e.y, w: rw, h: rh } })
+                .Leave => .Send(.Review { what: .StageLeave })
+                _ => .Pass
+            }
+        }
+        v.decorative()
+
+        // Committed rounded callout boxes + numbered pills.
+        for i in 0..marks.len() {
+            let num = i + 1
+            match marks[i].kind {
+                .Box { x0, y0, x1, y1 } => {
+                    let is_coral = box_n % 2 == 1
+                    box_n += 1
+                    draw_callout_box(mut v, "mark-${marks[i].id}", num, x0, y0, x1, y1, is_coral, active_w, active_h)
+                }
+                .Pin { x, y, .. } => {
+                    draw_pin(mut v, "mark-${marks[i].id}", num, x, y, active_w, active_h)
+                }
+                .Arrow { .. } => ()
+            }
+        }
+
+        // Committed pointer arrows rendered cleanly via Blood pkg/ui vector canvas.
+        let has_arrow = marks.any({ m => m.kind is .Arrow { .. } })
+            || (s.review.tool == .Arrow && s.review.drag_start is .Some(_) && s.review.drag_now is .Some(_))
+        if has_arrow {
+            v.canvas_static("arrows", ui.Size { w: active_w, h: active_h }) { mut c =>
+                for m in marks {
+                    if m.kind is .Arrow { x0, y0, x1, y1 } {
+                        draw_vector_arrow(mut c, x0 * active_w, y0 * active_h, x1 * active_w, y1 * active_h, ui.Color.from_rgb(MARK_CORAL_INK, 0.96))
+                    }
+                }
+                if s.review.tool == .Arrow && s.review.drag_start is .Some((ax0, ay0)) && s.review.drag_now is .Some((ax1, ay1)) {
+                    draw_vector_arrow(mut c, ax0 * active_w, ay0 * active_h, ax1 * active_w, ay1 * active_h, ui.Color.from_rgb(MARK_CORAL_INK, 0.72))
+                }
+            }
+        }
+
+        // Arrow number badges near their start points.
+        for i in 0..marks.len() {
+            if marks[i].kind is .Arrow { x0, y0, .. } {
+                let num = i + 1
+                let px = std.f32.clamp(x0 * active_w - 9.0, 2.0, std.f32.max(2.0, active_w - 20.0))
+                let py = std.f32.clamp(y0 * active_h - 9.0, 2.0, std.f32.max(2.0, active_h - 20.0))
+                in_col_at(mut v, "arrow-badge-${marks[i].id}", px, py) { mut v =>
+                    badge(mut v, "n", "$num", 18.0, ui.Style { corners: .Circle, bg: .Some(hex(MARK_CORAL_EDGE)), border: .Some(hex(0xFFFFFF)), border_w: 1.5 }, STRONG, 10.0, hex(0xFFFFFF))
+                }
+            }
+        }
+
+        // Live drag preview for Box tool.
+        if s.review.tool == .Box && s.review.drag_start is .Some((bx0, by0)) && s.review.drag_now is .Some((bx1, by1)) {
+            draw_callout_box(mut v, "drag-box", marks.len() + 1, bx0, by0, bx1, by1, box_n % 2 == 1, active_w, active_h)
+        }
+    }
+}
+
+priv fn in_col_at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        body(mut v)
+        v.decorative()
+    }
+}
+
+priv fn draw_callout_box(mut v: ui.View<Msg>, key: str, num: u64, x0: f32, y0: f32, x1: f32, y1: f32, is_coral: bool, wide: f32, high: f32) {
+    let lx = std.f32.min(x0, x1) * wide
+    let ty = std.f32.min(y0, y1) * high
+    let bw = std.f32.max((std.f32.max(x0, x1) - std.f32.min(x0, x1)) * wide, 8.0)
+    let bh = std.f32.max((std.f32.max(y0, y1) - std.f32.min(y0, y1)) * high, 8.0)
+    let fill = ui.Color.from_rgb(if is_coral { MARK_CORAL_FILL } else { MARK_YELLOW_FILL }, if is_coral { 0.24 } else { 0.30 })
+    let edge = ui.Color.from_rgb(if is_coral { MARK_CORAL_EDGE } else { MARK_YELLOW_EDGE }, 0.92)
+    let badge_bg = if is_coral { MARK_CORAL_EDGE } else { MARK_YELLOW_EDGE }
+    let badge_ink = if is_coral { hex(0xFFFFFF) } else { hex(0x1E1600) }
+    in_col_at(mut v, key, lx, ty) { mut v =>
+        in_stack(mut v, "frame", ui.Box { w: .Fixed(bw), h: .Fixed(bh) }) { mut v =>
+            v.rect("box", ui.Box { style: v.style(ui.Style { bg: .Some(fill), border: .Some(edge), border_w: 2.2, radius: 10.0 }), w: .Fill, h: .Fill })
+            let bx = -7.0f32
+            let by = -7.0f32
+            in_col_at(mut v, "num", std.f32.max(0.0, bx + 10.0), std.f32.max(0.0, by + 10.0)) { mut v =>
+                badge(mut v, "b", "$num", 18.0, ui.Style { corners: .Circle, bg: .Some(hex(badge_bg)), border: .Some(hex(0xFFFFFF)), border_w: 1.5 }, STRONG, 10.0, badge_ink)
+            }
+        }
+    }
+}
+
+priv fn draw_pin(mut v: ui.View<Msg>, key: str, num: u64, x: f32, y: f32, wide: f32, high: f32) {
+    let px = std.f32.clamp(x * wide - 12.0, 0.0, std.f32.max(0.0, wide - 24.0))
+    let py = std.f32.clamp(y * high - 12.0, 0.0, std.f32.max(0.0, high - 24.0))
+    in_col_at(mut v, key, px, py) { mut v =>
+        badge(mut v, "pin", "$num", 24.0, ui.Style { corners: .Circle, bg: .Some(hex(MARK_CORAL_EDGE)), border: .Some(hex(0xFFFFFF)), border_w: 2.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.28 }, STRONG, 11.5, hex(0xFFFFFF))
+    }
+}
+
+/// Crisp vector arrow with rounded shaft, origin dot, and solid triangular arrowhead.
+priv fn draw_vector_arrow(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 4.0 { return }
+    let ux = dx / len
+    let uy = dy / len
+    let head_len = std.f32.min(13.0, len * 0.42)
+    let head_w: f32 = 5.5
+    let shaft_end_x = x1 - ux * (head_len * 0.72)
+    let shaft_end_y = y1 - uy * (head_len * 0.72)
+    let p0 = ui.canvas.Pt.new(x0, y0)
+    let p_end = ui.canvas.Pt.new(shaft_end_x, shaft_end_y)
+    let tip = ui.canvas.Pt.new(x1, y1)
+    let base_x = x1 - ux * head_len
+    let base_y = y1 - uy * head_len
+    let left = ui.canvas.Pt.new(base_x - uy * head_w, base_y + ux * head_w)
+    let right = ui.canvas.Pt.new(base_x + uy * head_w, base_y - ux * head_w)
+    // Subtle origin anchor ring (matching the reference screenshot's clean dots).
+    c.arc(p0, 3.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.0, ink })
+    c.line(p0, p_end, ui.canvas.StrokeStyle { width: 2.6, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) })
+    c.tri_solid(tip, left, right, ink, 0u32)
+}
+
+/// Applies pointer events on the markup stage (handles both Select swiping and markup drawing).
+pub fn Studio.handle_stage_down(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
+    let .Some(post) = s.review_active_post() else { return }
+    let platform = s.review_platform(post)
+    let rw = std.f32.max(w, 1.0)
+    let rh = std.f32.max(h, 1.0)
+    let nx = clamp01(x / rw)
+    let ny = clamp01(y / rh)
+    match s.review.tool {
+        .Select => {
+            s.review.swipe_start_x = .Some(x)
+            s.review.swipe_dx = 0.0
+        }
+        .Pin => {
+            let num = s.next_pin_num(post.id, platform)
+            let id = s.review.next_mark_id
+            s.review.next_mark_id += 1
+            s.review.marks.push(Markup { id, post: post.id, platform, kind: .Pin { x: nx, y: ny, num } })
+        }
+        .Box | .Arrow => {
+            s.review.drag_start = .Some((nx, ny))
+            s.review.drag_now = .Some((nx, ny))
+        }
+    }
+}
+
+pub fn Studio.handle_stage_move(mut s: Studio, x: f32, y: f32, w: f32, h: f32) {
+    let rw = std.f32.max(w, 1.0)
+    let rh = std.f32.max(h, 1.0)
+    if s.review.tool == .Select {
+        if s.review.swipe_start_x is .Some(sx) {
+            s.review.swipe_dx = std.f32.clamp(x - sx, -220.0, 220.0)
+        }
+        return
+    }
+    if s.review.drag_start is .Some(_) {
+        s.review.drag_now = .Some((clamp01(x / rw), clamp01(y / rh)))
+    }
+}
+
+pub fn Studio.handle_stage_up(mut s: Studio, x: f32, y: f32, w: f32, h: f32, mut cmds: ui.Cmds<Msg>) {
+    let rw = std.f32.max(w, 1.0)
+    let rh = std.f32.max(h, 1.0)
+    if s.review.tool == .Select {
+        let dx = s.review.swipe_dx
+        s.review.swipe_start_x = .None
+        s.review.swipe_dx = 0.0
+        if dx >= SWIPE_THRESHOLD { s.review_approve(mut cmds) }
+        else if dx <= -SWIPE_THRESHOLD { s.review_park(mut cmds) }
+        return
+    }
+    let .Some((x0, y0)) = s.review.drag_start else { return }
+    let x1 = clamp01(x / rw)
+    let y1 = clamp01(y / rh)
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+    let .Some(post) = s.review_active_post() else { return }
+    let platform = s.review_platform(post)
+    let dx = x1 - x0
+    let dy = y1 - y0
+    if std.f32.sqrt(dx * dx + dy * dy) < MIN_MARK_SPAN { return }
+    let id = s.review.next_mark_id
+    s.review.next_mark_id += 1
+    let kind: MarkKind = match s.review.tool {
+        .Box => .Box { x0, y0, x1, y1 }
+        .Arrow => .Arrow { x0, y0, x1, y1 }
+        _ => return
+    }
+    s.review.marks.push(Markup { id, post: post.id, platform, kind })
+}

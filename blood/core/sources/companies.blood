@@ -1,0 +1,123 @@
+/// What can be asked about one company, and how to read it out of the many shapes that providers answer in. A field
+/// nobody gave is `.None`, never a guess.
+namespace core.companies
+
+@derive(std.Json)
+pub struct Facts {
+    pub what: Option<str>
+    pub industry: Option<str>
+    /// As the source says it: "42" or "11-50".
+    pub people: Option<str>
+    pub place: Option<str>
+    pub country: Option<str>
+    pub founded: Option<f64>
+}
+@derive(std.Json)
+pub struct Role { pub title: str, pub place: Option<str>, pub url: Option<str>, pub on: Option<str> }
+@derive(std.Json)
+pub struct News { pub title: str, pub url: Option<str>, pub on: Option<str> }
+/// A company in a list of them, with what the source says about it.
+pub struct Listed { pub site: str, pub name: Option<str>, pub facts: Facts }
+/// Somebody at a company, by their work: the page that says so, and a work address only when that is published on it.
+@derive(std.Json)
+pub struct Person { pub name: Option<str>, pub role: Option<str>, pub address: Option<str>, pub page: str }
+
+/// The first of these fields that holds words or a number that can be.
+priv fn words(from: std.json.Value, names: [str]) -> Option<str> from {} {
+    for name in names {
+        match core.shape.child(from, name) {
+            .Str { value } => { let t = ground.text.trim(ground.rx.of(r"\s+", "").replace_all(value, { _ => " " })); if t != "" { return .Some(ground.text.first_units(t, 400)) } }
+            .Number { value } => if ground.text.number(value.text) is .Some(n) && n >= 0.0 { return .Some(ground.js.float_text(n)) }
+            .Object { .. } => if words(core.shape.child(from, name), ["name", "value", "city", "title"]) is .Some(inside) { return .Some(inside) }
+            _ => {}
+        }
+    }
+    .None
+}
+priv fn day(text: Option<str>) -> Option<str> { if text is .Some(t) && ground.dates.moment(t) is .Some(at) { .Some(ground.dates.iso(at)[0..10].clone()) } else { .None } }
+priv fn link(text: Option<str>) -> Option<str> from {} { if text is .Some(t) && ground.rx.of(r"^https?:\/\/", "").test(t) && (try std.url.parse(t)).is_ok() { .Some(t.clone()) } else { .None } }
+
+/// The list in an answer, wherever the provider put it: the first one with something in it, at most three levels down.
+priv fn list_in(v: std.json.Value, deep: u64 = 3) -> Vec<std.json.Value> {
+    if v is .List { .. } { return core.shape.items(v) }
+    if deep == 0 { return [] }
+    for name in core.shape.names(v) {
+        let list = list_in(core.shape.child(v, name), deep - 1)
+        if !list.is_empty() { return list }
+    }
+    []
+}
+priv fn rows_in(v: std.json.Value) -> Vec<std.json.Value> { [r.clone() for r in list_in(v) if core.shape.is_object(r)] }
+/// The company itself, when the provider wrapped it.
+priv fn inner(v: std.json.Value) -> std.json.Value {
+    if words(v, ["name", "description"]) is .Some(_) { return v.clone() }
+    for name in ["company", "organization", "data"] { let one = core.shape.child(v, name); if core.shape.is_object(one) { return inner(one) } }
+    v.clone()
+}
+
+priv fn facts_of(v: std.json.Value) -> Facts {
+    let year = ground.text.number(words(v, ["founded", "founded_year", "year_founded"]) ?? "") ?? 0.0
+    Facts {
+        what: words(v, ["description", "short_description", "summary", "tagline"]), industry: words(v, ["industry", "industry_category", "category"])
+        people: words(v, ["employees", "employee_count", "size", "company_size", "headcount"]), place: words(v, ["location", "city", "address", "headquarters"])
+        country: words(v, ["country", "country_code"]), founded: if year > 1_500.0 && year < 2_200.0 { .Some(year) } else { .None }
+    }
+}
+pub fn read_facts(v: std.json.Value) -> Option<Facts> {
+    let f = facts_of(inner(v))
+    if f.what is .None && f.industry is .None && f.people is .None && f.place is .None && f.country is .None && f.founded is .None { .None } else { .Some(f) }
+}
+/// Names of tools: a list of words, or of things with a name.
+pub fn read_tools(v: std.json.Value) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for t in list_in(v) {
+        let n = t.as_str() ?? words(t, ["name", "technology", "title"]) ?? continue
+        if !out.contains(n) { out.push(n) }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+pub fn read_roles(v: std.json.Value) -> Option<Vec<Role>> {
+    let out: Vec<Role> = []
+    for r in rows_in(v) {
+        let .Some(title) = words(r, ["title", "job_title", "name", "text"]) else { continue }
+        out.push(Role {
+            title, place: words(r, ["location", "place", "city"]), url: link(words(r, ["url", "absolute_url", "job_url", "link", "hostedUrl"]))
+            on: day(words(r, ["posted_at", "date_posted", "published_at", "first_published", "first_seen_at", "updated_at"]))
+        })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+pub fn read_news(v: std.json.Value) -> Option<Vec<News>> {
+    let out: Vec<News> = []
+    for r in rows_in(v) {
+        let .Some(title) = words(r, ["title", "headline", "summary"]) else { continue }
+        out.push(News { title, url: link(words(r, ["url", "link", "source_url"])), on: day(words(r, ["published_at", "date", "published", "event_date", "found_at"])) })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+pub fn read_listed(v: std.json.Value) -> Option<Vec<Listed>> {
+    let out: Vec<Listed> = []
+    for r in rows_in(v) {
+        let .Some(site) = words(r, ["domain", "website", "website_url", "company_domain", "url"]) else { continue }
+        out.push(Listed { site, name: words(r, ["name", "company_name", "organization"]), facts: facts_of(r) })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+pub fn read_people(v: std.json.Value) -> Option<Vec<Person>> needs { ground.text.Icu } {
+    let out: Vec<Person> = []
+    for r in rows_in(v) {
+        let listed: Option<str> = .None
+        for s in core.shape.list(r, "sources") { if listed is .None { listed = link(words(s, ["uri", "url", "page"])) } }
+        let other = link(words(r, ["source_url", "page", "profile_url", "linkedin_url", "url"]))
+        let page: str = if listed is .Some(l) { l.clone() } else if other is .Some(l) { l.clone() } else { continue }
+        let both: Vec<str> = []
+        if words(r, ["first_name"]) is .Some(n) { both.push(n) }
+        if words(r, ["last_name"]) is .Some(n) { both.push(n) }
+        let whole = words(r, ["full_name", "name"])
+        let name: Option<str> = if whole is .Some(n) { .Some(n.clone()) } else if both.is_empty() { .None } else { .Some(std.text.join(both, " ")) }
+        let address: Option<str> = if listed is .Some(_) && words(r, ["email", "address", "value"]) is .Some(a) { .Some(ground.text.lower(a)) } else { .None }
+        if name is .None && address is .None { continue }
+        out.push(Person { name: name.clone(), role: words(r, ["title", "position", "job_title", "role", "headline"]), address, page })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}

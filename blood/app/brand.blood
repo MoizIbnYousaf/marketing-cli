@@ -1,0 +1,310 @@
+/// Brand: who they are, for whom, how they sound and how they look. The CMO reads the same, and what
+/// is only a guess says so. The words are changed where they are read, see `brand_line.blood`.
+namespace studio
+
+@derive(std.Json)
+pub struct BrandAnswer { data: Brand }
+
+@derive(std.Json)
+pub struct Brand {
+    @std.Json(rename_all: "camelCase") begun: bool
+    name: str
+    /// "reading", "draft" or "agreed".
+    state: str
+    agreed_at: Option<str> = .None
+    logo: Option<str> = .None
+    icon: Option<str> = .None
+    guesses: u64
+    parts: Vec<BrandPart>
+    colours: Vec<BrandLine>
+    pictures: Vec<BrandPicture>
+    files: Vec<BrandFile>
+}
+
+@derive(std.Json)
+pub struct BrandPart { part: str, card: Vec<BrandLine>, lines: Vec<BrandLine> }
+
+@derive(std.Json)
+pub struct BrandPicture { file: str, alt: str }
+
+@derive(std.Json)
+pub struct BrandFile {
+    @std.Json(rename_all: "camelCase") file: str
+    purpose: str
+    /// "fresh", "stale", "missing" or "template".
+    state: str
+    age_days: Option<u64> = .None
+    /// The CMO can be asked to write it.
+    again: bool
+}
+
+@derive(std.Json)
+priv struct FileAnswer { data: FileWords }
+@derive(std.Json)
+priv struct FileWords { content: str }
+
+/// What the person decides here.
+@derive(Eq)
+pub enum BrandDecision {
+    /// The words of the card: "name", or "colours.primary".
+    /// `was` is what they saw there. One that says something else by now is not written over.
+    Change { field: str, text: str, was: Option<str> }
+    /// A line in a file. Without words it is taken out.
+    Line { file: str, was: str, text: str }
+    Agree
+    /// Empties every brand file. A copy is kept.
+    Reset
+}
+
+/// What a press on this page does beside a decision.
+pub enum BrandMsg {
+    /// Changes these words where they stand. By hand, the caret goes where it was pressed.
+    Edit { line: BrandLine, by_hand: bool }
+    /// Picks a colour on the Mac's own panel.
+    Pick { line: BrandLine }
+    /// Saves words that stand there unsaved, or puts back what the files say.
+    Settle { line: BrandLine, is_saved: bool }
+    /// Tells the CMO what is missing or wrong.
+    Wrong
+}
+
+/// What the window knows of the brand, and what is being written on its page.
+pub struct BrandDesk {
+    now: Option<Brand> = .None
+    /// The files that were opened, as they are read here.
+    files: Vec<ReadFile> = []
+    edits: Vec<Rewrite> = []
+    begun: u64 = 0
+    /// Changes of the card that wait until it is written down that the person has seen them.
+    next: Vec<BrandDecision> = []
+    /// The colour that stands on the Mac's panel, and whether the panel has it.
+    picks: Option<BrandLine> = .None
+    is_picking: bool = false
+}
+pub struct ReadFile { file: str, lines: Vec<str> }
+
+const WRITE_BRAND: str = "Read our website and our app, and write down who we are, for whom, and how we sound. Show it to me on Brand in Marketing Studio."
+/// The field for what is missing or wrong.
+const WRONG: str = "brand-wrong"
+const PARTS: [(str, str); 5] = [("who", "Who you are"), ("whom", "Who it is for"), ("sound", "How you sound"), ("look", "How you look"), ("others", "Others like you")]
+
+pub fn Studio.brand_wants(s: Studio) -> Vec<Ask> {
+    let out: Vec<Ask> = [.Brand, .Changes { of: "brand" }]
+    if s.brand.now is .Some(now) { for f in now.files { if f.is_written() && s.opened.contains(fold_of(f.file)) { out.push(.BrandFile { file: f.file.clone() }) } } }
+    out
+}
+
+pub fn Studio.know_brand(mut s: Studio, said: Said) -> bool {
+    match said.ask {
+        .Brand => if (try std.json.decode<BrandAnswer>(said.body)).ok() is .Some(a) { s.brand.now = .Some(a.data.clone()); s.stay_with_lines(); return true }
+        .BrandFile { file } => if (try std.json.decode<FileAnswer>(said.body)).ok() is .Some(a) {
+            s.brand.files = [f.clone() for f in s.brand.files if f.file != file]
+            s.brand.files.push(ReadFile { file: file.clone(), lines: readable(a.data.content) })
+            return true
+        }
+        _ => ()
+    }
+    false
+}
+
+/// The files changed, and with them what stands open.
+pub fn Studio.brand_changed(mut s: Studio) { for ask in s.brand_wants() { s.refresh(ask) } }
+
+pub fn Studio.on_brand(mut s: Studio, move msg: BrandMsg) {
+    match move msg {
+        .Edit { line, by_hand } => s.edit_line(line, by_hand)
+        .Pick { line } => { s.setup.picking_colour = .None; s.brand.picks = .Some(line); s.brand.is_picking = false }
+        .Settle { line, is_saved } => s.settle_line(line, is_saved)
+        .Wrong => if s.wrong() is .Some(text) { s.do_once(.Ask { what: ToAsk { text } }) }
+    }
+}
+
+/// What the CMO is told is wrong. It stays in its field until that is kept.
+pub fn Studio.wrong(s: Studio) -> Option<str> {
+    let said = (s.typed.lookup(WRONG) ?? "").trim().clone()
+    if said.is_empty() { .None } else { .Some("Change the brand: $said") }
+}
+
+pub fn Studio.brand_settled(mut s: Studio, what: BrandDecision, is_kept: bool) {
+    s.line_settled(what, is_kept)
+    if what is .Change { field, .. } { s.decide(.Seen { of: "brand", only: .Some(field.clone()), text: .None }, .None) }
+    if is_kept && what == .Reset { s.decide(.Seen { of: "brand", only: .None, text: .None }, .None) }
+    if is_kept && what == .Agree { if s.brand.now is .Some(now) { s.brand.now = .Some(Brand { state: "agreed", ..now.clone() }) } }
+}
+
+pub fn brand_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    page(mut v, "brand", room, false) { mut v, column =>
+        unread(s, mut v)
+        if s.brand.now is .Some(now) { if now.begun { known_brand(s, mut v, now, column) } else { nobody_yet(s, mut v, column) } }
+    }
+}
+
+priv fn nobody_yet(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    v.col("welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        title(mut v, "name", "Who are you?", s.look.ink)
+        paragraph(mut v, "why", "Every post, page and message starts here: who you are, for whom, how you sound and how you look. Your CMO reads your website and your app and writes it down. You put right what is wrong, once.", s.look.ink_3)
+        ask_cmo(s, mut v, "Ask your CMO to write it", ToAsk { text: WRITE_BRAND }, true)
+        v.col("or", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => ask_with(s, mut v, "Or say this to any agent.", s.look.ink_3, WRITE_BRAND, room) }
+    }
+}
+
+priv fn known_brand(s: Studio, mut v: ui.View<Msg>, now: Brand, room: f32) {
+    let look = s.look
+    let agreed = if now.agreed_at is .Some(day) { "You said yes to this on ${s.clock.said_day(day)}. " } else { "" }
+    let has_bare = now.parts.any({ p => p.card.any({ l => l.text is .Some(_) && l.whence(s.clock).is_empty() }) || p.lines.any({ l => l.text is .Some(_) && l.whence(s.clock).is_empty() }) })
+        || now.colours.any({ l => l.text is .Some(_) && l.whence(s.clock).is_empty() })
+    let bare = if has_bare { " $NO_SOURCE" } else { "" }
+    top(mut v, look, "Your brand", now.name, [Bit { text: "${agreed}Your CMO writes everything from this page. Press any words to change them.$bare", ink: look.ink_3 }], room)
+    if now.state != "reading" { news(s, mut v, "brand", room) }
+    if now.state == "reading" {
+        next_box(mut v, look, "The words are not written yet", "This is what can be read without an agent. Your CMO writes the rest.") { mut v => ask_cmo(s, mut v, "Ask your CMO to write it", ToAsk { text: WRITE_BRAND }, true) }
+    } else if now.state == "draft" {
+        let guesses = if now.guesses == 0 { "" } else { "${many(now.guesses, "line")} with dots ${if now.guesses == 1 { "is a guess" } else { "are guesses" }}. " }
+        next_box(mut v, look, "Is this you?", "${guesses}Put right what is wrong, then say yes.") { mut v => do_button(s, mut v, "agree", "Yes, this is us", true, .Brand { what: .Agree }) }
+    }
+    for i in 0..now.parts.len() {
+        let one = now.parts[i].clone()
+        if one.card.len() + one.lines.len() == 0 { continue }
+        let name = if PARTS.find_index({ p => p.0 == one.part }) is .Some(at) { PARTS[at].1.clone() } else { capital(one.part) }
+        block(mut v, look, "part-$i", name, "", 28.0, 12.0 - RIM) { mut v =>
+            if one.part == "look" { colours(s, mut v, now.colours, room) }
+            brand_lines(s, mut v, one, room)
+            if one.part == "look" { brand_pictures(s, mut v, now.shows(), room) }
+        }
+    }
+    block(mut v, look, "wrong", "Something is missing or wrong", "Your CMO puts it right, and you see it here again.") { mut v =>
+        let is_going = if s.wrong() is .Some(text) { s.is_on_its_way(.Ask { what: ToAsk { text } }) } else { false }
+        entry_with(s, mut v, Typing { what: WRONG, hint: "Such as our logo is out of date" }, while_busy(is_going, "Tell your CMO"), false, .Brand { what: .Wrong })
+    }
+    block(mut v, look, "files", "What your CMO reads", "It reads these files before it writes a word. What you change above is changed in them.") { mut v =>
+        rows(mut v, look, "files") { mut v => for file in now.files { a_file(s, mut v, file, room) } }
+    }
+    block(mut v, look, "again", "Start again", "Empties every brand file. A copy is kept in the folder .mktg of your project.") { mut v =>
+        sure_button(s, mut v, "empty", "Empty the brand", "Yes, empty them all", .Brand { what: .Reset })
+    }
+}
+
+/// The logo, the icon and the first pictures.
+pub fn Brand.shows(b: Brand) -> Vec<BrandPicture> {
+    let out: Vec<BrandPicture> = []
+    if b.logo is .Some(file) { out.push(BrandPicture { file: file.clone(), alt: "Logo" }) }
+    if b.icon is .Some(file) { out.push(BrandPicture { file: file.clone(), alt: "Icon" }) }
+    for p in b.pictures { out.push(p.clone()) }
+    out
+}
+
+/// The height of a picture here, and the most pixels it is wide.
+pub const SHOWN_HIGH: f32 = 96.0
+pub const SHOWN_WIDE: u32 = 1_200
+
+/// The window holds a picture of the brand smaller than that of a post, so under a name of its own.
+pub fn shown_as(file: str) -> str { "brand:$file" }
+
+/// The panel is opened once for each press on a colour.
+pub fn Studio.pick_colour(mut s: Studio) needs { MacView } {
+    if s.setup.picking_colour is .Some(_) { s.pick_setup_colour(); return }
+    let .Some(line) = s.brand.picks else { return }
+    if s.brand.is_picking { return }
+    s.brand.is_picking = true
+    MacView.colour(colour_in(line.text.clone() ?? "") ?? 0x999999)
+}
+
+/// What the panel said. False when the line is from somebody else.
+pub fn Studio.picked_colour(mut s: Studio, line: str) -> bool {
+    if s.setup.picking_colour is .Some(_) { return s.picked_setup_colour(line) }
+    if !line.starts_with("colour ") { return false }
+    let now = "#${line[7..line.len()]}"
+    if s.brand.picks is .Some(of) && colour_in(now) is .Some(_) { s.do_once(.Brand { what: of.put(now) }); s.news += 1 }
+    true
+}
+
+priv fn brand_pictures(s: Studio, mut v: ui.View<Msg>, all: Vec<BrandPicture>, room: f32) {
+    let sizes: Vec<(f32, f32)> = []
+    let held: Vec<(BrandPicture, Picture)> = []
+    for one in all {
+        let .Some(p) = s.pictures.lookup(shown_as(one.file)) else { continue }
+        if p.w <= 0.0 { continue }
+        let wide = std.f32.min(SHOWN_HIGH * p.w / p.h, room)
+        sizes.push((wide, SHOWN_HIGH))
+        held.push((one.clone(), p))
+    }
+    if held.len() == 0 { return }
+    v.spacer("room", .Fill, .Fixed(14.0))
+    wrapped(mut v, "pictures", [size.0 for size in sizes], 9.0, 9.0, room) { mut v, i =>
+        let (one, p) = held[i]
+        let (wide, high) = (sizes[i].0, std.f32.min(SHOWN_HIGH, sizes[i].0 * p.h / p.w))
+        in_column(mut v, one.alt, ui.Box { w: .Fixed(wide), h: .Fixed(SHOWN_HIGH), justify: .Center }) { mut v =>
+            round_picture(mut v, s.look, one.alt, p, ui.Size { w: wide, h: high }, 6.0)
+        }
+    }
+}
+
+fn BrandFile.is_written(f: BrandFile) -> bool { f.state is "fresh" | "stale" }
+priv fn fold_of(file: str) -> str { "file-$file" }
+
+pub fn BrandFile.age(f: BrandFile) -> str {
+    if !f.is_written() { return "Not written yet" }
+    let days = f.age_days ?? 0
+    let ago = if days == 0 { "Written today" } else { "${many(days, "day")} old" }
+    if f.state == "stale" { "$ago, worth another look" } else { ago }
+}
+
+priv fn a_file(s: Studio, mut v: ui.View<Msg>, f: BrandFile, room: f32) {
+    let look = s.look
+    fold(s, mut v, fold_of(f.file), if f.purpose.is_empty() { f.file.clone() } else { f.purpose.clone() }, f.age(), room) { mut v =>
+        if f.is_written() { reader(s, mut v, f.file, room) } else if !f.again { paragraph(mut v, "later", "Your CMO writes this one while it works.", look.ink_3) }
+        if f.again {
+            let again = if f.is_written() { " again" } else { "" }
+            ask_cmo(s, mut v, "Ask your CMO to write it$again", ToAsk { text: "${if f.is_written() { "Research" } else { "Write" }} brand/${f.file}$again: ${std.text.lower(f.purpose)}" }, false)
+        }
+    }
+}
+
+/// So many lines of a file are drawn at once.
+const FILE_LINES: u64 = 300
+
+priv fn reader(s: Studio, mut v: ui.View<Msg>, file: str, room: f32) {
+    if s.misread.lookup(Ask.BrandFile { file: file.clone() }.path()) is .Some(why) { paragraph(mut v, "why", why, s.look.ink) }
+    let .Some(at) = s.brand.files.find_index({ f => f.file == file }) else { return }
+    let list = "lines-$file"
+    let n = s.brand.files[at].lines.len()
+    let (from, to) = s.part_of(list, n, FILE_LINES)
+    let lines = s.brand.files[at].lines[from..to].to_vec()
+    in_column(mut v, "words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..lines.len() {
+            let (text, face) = if heading_in(lines[i]) is .Some(name) { (name, STRONG) } else { (lines[i].clone(), TEXT) }
+            if text.is_empty() { v.spacer("gap-$i", .Fill, .Fixed(OPEN_LINE)) } else { flow(mut v, "line-$i", [Bit { text, ink: s.look.ink, face }], room, 14.0, OPEN_LINE) }
+        }
+        other_parts(s, mut v, list, n, room, FILE_LINES)
+    }
+}
+
+priv fn heading_in(line: str) -> Option<str> {
+    let at: u64 = 0
+    while line[at..line.len()].starts_with("#") { at += 1 }
+    let name = line[at..line.len()].trim().clone()
+    if at == 0 || name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The words of a file without the signs of its format, in lines.
+pub fn readable(content: str) -> Vec<str> {
+    let said = ""
+    let pieces = content.replace("\r\n", "\n").split("<!--")
+    for i in 0..pieces.len() {
+        if i == 0 { said.push(pieces[0]); continue }
+        let halves = pieces[i].splitn("-->", 2)
+        if halves.len() == 2 { said.push(halves[1]) } else { said.push("<!--"); said.push(pieces[i]) }
+    }
+    let out: Vec<str> = []
+    let has_gap = false
+    for line in said.replace("**", "").split("\n") {
+        let text = line.trim()
+        if text.is_empty() { has_gap = true; continue }
+        if text.len() >= 3 && text.replace("-", "").is_empty() { has_gap = true; continue }
+        let is_point = text.starts_with("- ") || text.starts_with("* ") || text.starts_with("+ ")
+        if has_gap && !is_point && out.len() > 0 { out.push("") }
+        has_gap = false
+        out.push(if is_point { "\u{2022} ${text[2..text.len()].trim()}" } else { text.clone() })
+    }
+    out
+}

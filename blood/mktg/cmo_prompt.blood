@@ -1,0 +1,145 @@
+/// `mktg cmo <prompt>`: hands one prompt for the /cmo skill to an agent program on this computer, and answers in a fixed
+/// shape. It costs what that program costs. `--dry-run` shows what would be started.
+namespace mktg.cmo
+
+const USUAL_TOOLS: str = "Bash(mktg *)"
+const MOST_SECONDS: u64 = 600
+
+@derive(std.Json)
+struct Routing { @std.Json(rename: "skillSuggested") skill: str, confidence: str, evidence: str }
+/// `claude_…`: the same as `binary` and `version`, for callers from before there was more than one program.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Metadata {
+    runner: str, binary: str, version: str, claude_binary: str, claude_version: str, cwd: str, allowed_tools: str, timeout_ms: u64
+    @std.Json(omit_empty) model: Option<str>
+}
+@derive(std.Json)
+struct Around { @std.Json(rename: "PATH") path: str, @std.Json(rename: "CLAUDE_CODE_SIMPLE") simple: str }
+@derive(std.Json)
+struct Preview { cmd: Vec<str>, env: Around }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Response {
+    prompt: str, response: str, @std.Json(omit_empty) session_id: Option<str>, duration_ms: u64, exit_code: u8, mode: str
+    @std.Json(omit_empty) routing: Option<Routing>, metadata: Metadata, @std.Json(omit_empty) preview: Option<Preview>
+}
+
+priv fn prompt(c: mktg.call.Call) -> mktg.output.Done needs { ground.programs.Family, mktg.shell.Here, std.sys.Signals } fails { core.Refusal } {
+    let words = ground.text.trim(std.text.join(c.words, " "))
+    if words == "" { fail core.invalid("mktg cmo requires a prompt", ["Example: mktg cmo \"help me market this app\" --json", "Use --dry-run to preview the spawn without calling claude"]) }
+    printable(words, "prompt")?
+    let prompt = if words.starts_with("/cmo ") || words == "/cmo" { words } else { "/cmo $words" }
+
+    let time = c.text("--timeout") ?? "120"
+    let seconds = if ground.rx.of(r"^\s*\+?(\d{1,9})", "").first(time, 0) is .Some(f) { ground.text.count(f.text(time, 1)) ?? 0 } else { 0 }
+    if seconds < 1 || seconds > MOST_SECONDS { fail core.invalid("--timeout must be an integer in [1, $MOST_SECONDS] seconds; got '$time'", ["Example: --timeout 60"]) }
+    let model = c.text("--model")
+    printable(model ?? "", "model")?
+    let runner = c.text("--runner") ?? "claude"
+    if !["claude", "codex", "agy", "auto"].any({ r => r == runner }) { fail core.invalid("Invalid --runner '$runner'. Use claude, codex, agy, or auto.", []) }
+    let tools = c.text("--allowed-tools") ?? USUAL_TOOLS
+    printable(tools, "allowed-tools")?
+
+    let claude = std.sys.Env.var_non_empty("MKTG_CMO_BIN") ?? "claude"
+    let programs: Vec<str> = if runner == "auto" { [claude, "codex", "agy"] } else if runner == "claude" { [claude] } else { [runner] }
+    let found: Option<str> = .None
+    for p in programs { if found is .None { found = core.ready.program(p) } }
+    if found is .None && !c.shared.dry {
+        fail core.Refusal {
+            code: "MISSING_DEPENDENCY", exit: 3, message: "${std.text.join(programs, " / ")} binary not found on PATH"
+            fixes: ["Install Claude Code, Codex, or Antigravity CLI, or set MKTG_CMO_BIN", "Fallback: use deterministic `mktg route` and `mktg status --json`"]
+        }
+    }
+    let binary: str = found.clone() ?? programs[0].clone()
+    let version = if found is .Some(p) { version_of(p) } else { "unresolved" }
+    let which = match std.path.file_name(binary) ?? "" { "codex" => "codex", "agy" => "agy", _ => "claude" }
+    let cmd: Vec<str> = match which {
+        "codex" => [binary.clone(), "exec", prompt.clone()]
+        "agy" => [binary.clone(), "-p", prompt.clone()]
+        _ => [binary.clone(), "-p", "--output-format", "json", "--no-session-persistence", "--allowedTools", tools.clone()]
+    }
+    if which == "claude" {
+        if model is .Some(m) { cmd.append_move(["--model", m.clone()]) }
+        cmd.push("--")
+        cmd.push(prompt.clone())
+    }
+    let about = Metadata {
+        runner: which.clone(), binary: binary.clone(), version: version.clone(), claude_binary: binary, claude_version: version, cwd: c.shared.cwd.clone(), allowed_tools: tools, timeout_ms: seconds * 1_000, model
+    }
+
+    if c.shared.dry {
+        let path = std.sys.Env.var("PATH") ?? ""
+        let r = Response { prompt, response: "", session_id: .None, duration_ms: 0, exit_code: 0, mode: "dry-run", routing: .None, metadata: about, preview: .Some(.{ cmd, env: .{ path, simple: "0" } }) }
+        return .{ json: std.json.encode(r), display: .Some(r.previewed(c.shared)) }
+    }
+
+    let from = std.sys.Clock.now()
+    let ran = ground.programs.led(cmd[0], cmd[1..cmd.len()], about.timeout_ms, c.shared.cwd, ground.programs.env_of(std.sys.Env.snapshot()))
+    let duration_ms = (std.sys.Clock.now() - from + 500_000) / 1_000_000
+    if ran.timed_out {
+        fail core.Refusal {
+            code: "TIMEOUT", exit: 4, message: "mktg cmo: $which exceeded --timeout ${seconds}s"
+            fixes: ["Try a longer --timeout (max ${MOST_SECONDS}s)", "Use --dry-run first to verify the prompt routes correctly"]
+        }
+    }
+    let (response, session_id) = said_by(ran.out)
+    if ran.code != .Some(0) {
+        let (half, last) = (last_letters(response, 4_000), last_letters(ran.err, 500))
+        let fixes: Vec<str> = []
+        // Nobody takes half an answer for the whole one.
+        if half != "" { fixes.push("What it wrote: $half") }
+        if last != "" { fixes.push("stderr tail: $last") }
+        if fixes.len() == 0 { fixes.push("Verify `${std.path.file_name(cmd[0]) ?? ""} --version` runs successfully") }
+        fail core.Refusal {
+            code: "CMO_SPAWN_FAILED", exit: 4, fixes
+            message: "$which ${if ran.code is .Some(n) { "exited $n" } else { "stopped" }} ${if half == "" { "with no stdout" } else { "before its answer was whole" }}"
+        }
+    }
+    let routing = routing_in(response)
+    .{ json: std.json.encode(Response { prompt, response, session_id, duration_ms, exit_code: 0, mode: "execute", routing, metadata: about, preview: .None }) }
+}
+
+/// Only what breaks JSON and shells is refused. Line ends and tabs may stay.
+priv fn printable(text: str, name: str) fails { core.Refusal } {
+    for b in std.bytes.of_str(text) {
+        if (b < 32 && b != '\t' && b != '\n' && b != '\r') || b == 127 { fail core.invalid("$name contains disallowed control char \\x${std.enc.hex_str([b])}", []) }
+    }
+}
+
+/// One that never answers is "unknown".
+priv fn version_of(program: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let ran = ground.programs.run(program, ["--version"], 10_000, .Some(ground.programs.env_of(std.sys.Env.snapshot())))
+    let line = ground.text.trim(ran.out).split("\n").get_cloned(0) ?? ""
+    if ran.code == .Some(0) && line != "" && ground.text.units(line) < 64 { line } else { "unknown" }
+}
+
+/// claude answers in JSON, the other two in plain text.
+priv fn said_by(out: str) -> (str, Option<str>) {
+    let v = ground.js.or_null(out)
+    (core.shape.text(v, "result") ?? out.clone(), core.shape.text(v, "session_id"))
+}
+
+priv fn last_letters(text: str, most: u64) -> str { ground.text.trim(ground.programs.last_of(ground.text.trim(text), most)) }
+
+const NAMES_A_SKILL: [str; 4] = [r"routing to [`/]?([a-z][a-z0-9-]+)", r"I(?:'ll| will) run [`/]?([a-z][a-z0-9-]+)", r"(?:let'?s|let us) run [`/]?([a-z][a-z0-9-]+)", r"skill[:\s]+[`/]?([a-z][a-z0-9-]+)"]
+
+/// The skill that the answer names, read out of its words. Words that hedge make it less sure.
+pub fn routing_in(response: str) -> Option<Routing> {
+    for pattern in NAMES_A_SKILL {
+        let .Some(f) = ground.rx.of(pattern, "i").first(response, 0) else { continue }
+        let confidence = if ground.rx.of(r"\b(definitely|clearly|recommend|let'?s)\b", "i").test(response) { "high" }
+            else if ground.rx.of(r"\b(might|maybe|consider|could)\b", "i").test(response) { "low" } else { "medium" }
+        return .Some(.{ skill: f.text(response, 1), confidence, evidence: f.text(response, 0) })
+    }
+    .None
+}
+
+priv fn Response.previewed(r: Response, s: mktg.call.Shared) -> str {
+    let cmd: Vec<str> = if r.preview is .Some(p) { p.cmd.clone() } else { [] }
+    std.text.join([
+        "", "  ${s.bold("mktg cmo")} ${s.dim("(dry-run)")}", "  ${s.dim("runner:")}  ${r.metadata.runner}", "  ${s.dim("binary:")}  ${r.metadata.binary}", "  ${s.dim("version:")} ${r.metadata.version}"
+        "  ${s.dim("prompt:")}  ${r.prompt}", "  ${s.dim("timeout:")} ${r.metadata.timeout_ms / 1_000}s", "  ${s.dim("would run:")}"
+        "    ${s.green(std.text.join([cmd[0].clone(), cmd[1].clone()], " "))} ${s.dim("... + ${cmd.len() - 2} args")}"
+    ], "\n")
+}

@@ -1,0 +1,235 @@
+/// The window without a screen, for a judge that asks from outside (`window.ts`). One line of JSON goes in, one comes
+/// out, and what is done is done with the events the Mac itself would send. Nothing here touches the person's screen,
+/// clipboard or browser: what would lie over the window is written on `Paper`.
+namespace studio
+
+@derive(std.Json)
+priv struct AtDoor {
+    ask: str
+    /// Each one: kind, keys held, and two numbers, as `ui.engine.EV_*` says.
+    events: Vec<Vec<i64>> = []
+    text: str = ""
+    file: str = ""
+    is_night: bool = false
+    /// Of which page of the CMO: its place among the web views.
+    place: u32 = 0
+}
+
+/// What would lie over the window.
+@derive(std.Json)
+pub struct Paper {
+    /// The words that stand open to be changed, and what they are called.
+    is_open: bool = false
+    words: str = ""
+    name: str = ""
+    copied: Vec<str> = []
+    browsed: Vec<str> = []
+    /// The page of the web screens that lies over the window.
+    web: Option<str> = .None
+    /// The calendar, the panel for a colour or for a file, and what it stands at.
+    panel: str = ""
+    /// The film playing inside a post preview, when any.
+    video: Option<str> = .None
+    is_night: bool = false
+}
+
+@derive(std.Json)
+priv struct DoorSays { window: WindowInWords, over: Paper }
+
+pub shareable service Door {
+    fn ask(line: str)
+    fn next() -> Option<str>
+    fn paper() -> Paper
+    fn put(p: Paper)
+    /// Whether there is a real window behind it.
+    fn is_unseen() -> bool
+}
+
+pub layer Door.Open(real: bool): Door {
+    fn is_unseen() -> bool { real }
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    let over: std.sync.Mutex<Paper> = std.sync.Mutex.new<Paper>(Paper {})
+
+    fn ask(line: str) { std.sync.Mutex.with(asked, { mut v => v.push(line.clone()) }) }
+    fn next() -> Option<str> { std.sync.Mutex.with(asked, { mut v => (try v.remove(0)).ok() }) }
+    fn paper() -> Paper { std.sync.Mutex.with(over, { mut p => p.clone() }) }
+    fn put(p: Paper) { std.sync.Mutex.with(over, { mut now => now = p.clone() }) }
+}
+
+/// Reads what is asked until nobody asks any more. The window is on another thread, so it is woken.
+pub fn listen_at_the_door() needs { Door, server.near.Knock, std.sys.Stdio } {
+    let came = std.bytes.Bytes.new()
+    loop {
+        let more = (try std.sys.Stdio.read_in(mut came)).ok() ?? 0
+        let text = std.text.from_utf8_lossy(came)
+        let lines = text.split("\n")
+        for i in 0..lines.len() - 1 { Door.ask(lines[i]) }
+        came.clear()
+        came.push_str(lines[lines.len() - 1])
+        if more == 0 { Door.ask("{\"ask\":\"close\"}") }
+        server.near.Knock.knock()
+        if more == 0 || text.contains("\"ask\":\"close\"") { return }
+    }
+}
+
+/// How long each event took until what came of it was drawn, in nanoseconds.
+@derive(std.Json)
+priv struct DoorTimes { took: Vec<i64> }
+
+/// The events that are timed, one after the other.
+pub struct Timed { events: Vec<Vec<i64>> = [], took: Vec<i64> = [], from: i64 = 0, left: u64 = 0 }
+/// An event is heard in one turn, and what came of it is drawn in the next.
+const HEARD_AND_DRAWN: u64 = 2
+
+/// So many turns the window has after something was done, before it says what stands there now.
+const TURNS: u64 = 3
+
+/// What the door does on every turn of the window. `left` counts the turns until an answer goes out.
+pub fn at_the_door(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Studio, mut left: u64, mut timed: Timed) -> bool needs { Door, server.near.Near, std.sys.Stdio, std.sys.Clock, ui.WindowHost, Views, Unseen } {
+    if timed.left > 0 {
+        // A picture that the Mac has not taken yet is not drawn.
+        let waits = if r.find_slot(ui.app.MAIN) is .Some(at) { r.live[at].sh.has_pending_submit() } else { false }
+        if timed.left > 1 || !waits { timed.left -= 1 }
+        r.wake_now()
+        if timed.left == 0 { timed.took.push(std.time.wall_ns() - timed.from); next_timed(r, mut timed) }
+        return true
+    }
+    if left > 0 {
+        left -= 1
+        r.wake_now()
+        if left == 0 { tell(std.json.encode(DoorSays { window: window_in_words(mut r, s), over: Door.paper() })) }
+        return true
+    }
+    let .Some(line) = Door.next() else { return true }
+    r.wake_now()
+    let .Ok(wanted) = try std.json.decode<AtDoor>(line) else { tell("{\"error\":\"This is not a question\"}"); return true }
+    match wanted.ask {
+        "close" => return false
+        "beat" => { tell("{}"); return true }
+        "events" => for e in wanted.events { if e.len() == 4 { as_the_mac(r, e) } }
+        "time" => { timed = Timed { events: wanted.events.clone() }; next_timed(r, mut timed); return true }
+        // As the Mac itself brings it, so the web view under the pointer gets it.
+        "mac" => for e in wanted.events { if e.len() == 5 { Unseen.event(e[0].to_u64(), e[1].to_f64(), e[2].to_f64(), e[3].to_u16(), e[4].to_u64(), std.bytes.of_str(wanted.text).view_of()) } }
+        "page" => Unseen.picture(wanted.place, std.bytes.of_str(wanted.file).view_of())
+        "words" => { Door.put(Paper { words: wanted.text, ..Door.paper() }); Views.say(std.bytes.of_str("words").view_of()) }
+        "say" => Views.say(std.bytes.of_str(wanted.text).view_of())
+        "go" => { let cmds = ui.Cmds.new<Msg>(); on(mut s, .Go { to: wanted.text.clone() }, mut cmds); let _ = cmds.len() }
+        "light" => Door.put(Paper { is_night: wanted.is_night, ..Door.paper() })
+        "picture" => if screen_of(r) is .Some(host) { let _ = ui.WindowHost.screenshot(host, std.bytes.of_str(wanted.file).view_of()) }
+        _ => ()
+    }
+    left = TURNS
+    true
+}
+
+priv fn next_timed_hl(host: u64, mut timed: Timed) needs { std.sys.Clock, std.sys.Stdio, HeadlessUi } {
+    let at = timed.took.len()
+    if at >= timed.events.len() { tell(std.json.encode(DoorTimes { took: timed.took.clone() })); return }
+    timed.left = HEARD_AND_DRAWN
+    timed.from = std.time.wall_ns()
+    if timed.events[at].len() == 4 {
+        let e = timed.events[at]
+        let _ = HeadlessUi.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3])
+    }
+}
+
+/// What the door does on every turn of the headless Linux Cairo renderer.
+pub fn at_the_door_headless(host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, mut left: u64, mut timed: Timed, mut force_draw: bool) -> bool needs { Door, HeadlessUi, server.near.Near, std.sys.Stdio, std.sys.Clock, Views, Unseen } {
+    if timed.left > 0 {
+        timed.left -= 1
+        if timed.left == 0 { timed.took.push(std.time.wall_ns() - timed.from); next_timed_hl(host, mut timed) }
+        return true
+    }
+    if left > 0 {
+        left -= 1
+        if left == 0 { tell(std.json.encode(DoorSays { window: window_in_words_scene(mut scene, s), over: Door.paper() })) }
+        return true
+    }
+    let .Some(line) = Door.next() else { return true }
+    let .Ok(wanted) = try std.json.decode<AtDoor>(line) else { tell("{\"error\":\"This is not a question\"}"); return true }
+    match wanted.ask {
+        "close" => return false
+        "beat" => { tell("{}"); return true }
+        "events" => for e in wanted.events { if e.len() == 4 { let _ = HeadlessUi.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3]) } }
+        "time" => { timed = Timed { events: wanted.events.clone() }; next_timed_hl(host, mut timed); return true }
+        "mac" => for e in wanted.events { if e.len() == 5 { Unseen.event(e[0].to_u64(), e[1].to_f64(), e[2].to_f64(), e[3].to_u16(), e[4].to_u64(), std.bytes.of_str(wanted.text).view_of()) } }
+        "page" => Unseen.picture(wanted.place, std.bytes.of_str(wanted.file).view_of())
+        "words" => { Door.put(Paper { words: wanted.text, ..Door.paper() }); Views.say(std.bytes.of_str("words").view_of()) }
+        "say" => Views.say(std.bytes.of_str(wanted.text).view_of())
+        "go" => { force_draw = true; let cmds = ui.Cmds.new<Msg>(); on(mut s, .Go { to: wanted.text.clone() }, mut cmds); let _ = cmds.len() }
+        "light" => { force_draw = true; Door.put(Paper { is_night: wanted.is_night, ..Door.paper() }); HeadlessUi.set_dark(wanted.is_night) }
+        "picture" => if HeadlessUi.screenshot(host, std.bytes.of_str(wanted.file).view_of()) == 0 {
+            tell("{\"error\":\"Studio could not save the picture\"}")
+            return true
+        }
+        _ => ()
+    }
+    left = TURNS
+    true
+}
+
+/// Sends the next one, or says how long all of them took.
+priv fn next_timed(r: ui.app.Runner<ui.app.Main, Msg>, mut timed: Timed) needs { std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+    let at = timed.took.len()
+    if at >= timed.events.len() { tell(std.json.encode(DoorTimes { took: timed.took.clone() })); return }
+    timed.left = HEARD_AND_DRAWN
+    timed.from = std.time.wall_ns()
+    if timed.events[at].len() == 4 { as_the_mac(r, timed.events[at]) }
+}
+
+priv fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn screen_of(r: ui.app.Runner<ui.app.Main, Msg>) -> Option<u64> {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return .None }
+    .Some(r.live[at].sh.host_handle())
+}
+
+priv fn as_the_mac(r: ui.app.Runner<ui.app.Main, Msg>, e: Vec<i64>) needs { ui.WindowHost } {
+    if screen_of(r) is .Some(host) { let _ = ui.WindowHost.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3]) }
+}
+
+/// `Views` holds the pages of the CMO in the unseen window, where they are what is judged.
+pub layer OnPaper: MacView needs { Door, Views } {
+    fn is_dark() -> bool { Door.paper().is_night }
+    fn reduce_motion() -> bool { true }
+    fn copy(text: [u8]) { let p = Door.paper(); p.copied.push(letters_of(text)); Door.put(p) }
+    fn go(_port: u16, path: [u8]) { Door.put(Paper { web: .Some(letters_of(path)), ..Door.paper() }) }
+    fn show(_x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {}
+    fn hide() { if Door.paper().web is .Some(_) { Door.put(Paper { web: .None, ..Door.paper() }) } }
+    fn write(text: [u8], name: [u8], _pt: f64, _high: f64, _title: bool, _by_hand: bool) { Door.put(Paper { is_open: true, words: letters_of(text), name: letters_of(name), ..Door.paper() }) }
+    fn lay(_x: f64, _y: f64, _wide: f64, _cx: f64, _cy: f64, _cw: f64, _ch: f64, _ink: u32, _tag: u32) -> f64 { Door.paper().words.split("\n").len().to_f64() * 22.0 }
+    fn put_away() {}
+    fn words(from: u64, mut into: [u8]) -> u64 { copy_into(Door.paper().words, from, mut into) }
+    fn close() { Door.put(Paper { is_open: false, words: "", name: "", ..Door.paper() }) }
+    fn own(name: [u8], _is_line: bool) { Door.put(Paper { name: letters_of(name), ..Door.paper() }) }
+    fn face(_file: [u8]) {}
+    fn day(_x: f64, _y: f64, _wide: f64, _high: f64, moment: f64) { Door.put(Paper { panel: "day ${moment.to_i64()}", ..Door.paper() }) }
+    fn made_script(text: [u8]) { if Door.is_unseen() { Views.made_script(text) } }
+    fn made_load(place: u32, load: u32, port: u16, path: [u8]) { if Door.is_unseen() { Views.made_load(place, load, port, path) } }
+    fn made_lay(place: u32, over: bool, x: f64, y: f64, wide: f64, high: f64, radius: f64, zoom: f64) { if Door.is_unseen() { Views.made_lay(place, over, x, y, wide, high, radius, zoom) } }
+    fn made_tell(place: u32, ask: [u8]) { if Door.is_unseen() { Views.made_tell(place, ask) } }
+    fn made_keys(place: u32, into: bool) { if Door.is_unseen() { Views.made_keys(place, into) } }
+    fn made_drop(place: u32) { if Door.is_unseen() { Views.made_drop(place) } }
+    fn made_hear(mut into: [u8]) -> u64 { if Door.is_unseen() { Views.made_hear(mut into) } else { 0 } }
+    fn video_show(path: [u8], _x: f64, _y: f64, _wide: f64, _high: f64, _radius: f64) {
+        let next = letters_of(path)
+        if Door.paper().video != .Some(next.clone()) { Door.put(Paper { video: .Some(next), ..Door.paper() }) }
+    }
+    fn video_hide() { if Door.paper().video is .Some(_) { Door.put(Paper { video: .None, ..Door.paper() }) } }
+    fn browse(link: [u8]) { let p = Door.paper(); p.browsed.push(letters_of(link)); Door.put(p) }
+    fn colour(now: u32) { Door.put(Paper { panel: "colour $now", ..Door.paper() }) }
+    fn file(ends: [u8]) { Door.put(Paper { panel: "file ${letters_of(ends)}", ..Door.paper() }) }
+}
+
+priv fn letters_of(from: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(from)
+    out.into_str_lossy()
+}
+
+priv fn copy_into(text: str, from: u64, mut into: [u8]) -> u64 {
+    let all = std.bytes.of_str(text)
+    let n: u64 = 0
+    while from + n < all.len() && n < into.len() { into[n] = all[from + n]; n += 1 }
+    n
+}

@@ -1,0 +1,19 @@
+namespace core.letters
+
+test "a page says in which letters it is written, and the first of them that says it counts" {
+    provide { std.os.Libc, core.Mac } {
+        let cyrillic: [u8] = [0xca, 0xee, 0xf4, 0xe5]
+        assert text(cyrillic, "text/html; charset=windows-1251") == "Кофе"
+        let page: Vec<u8> = std.bytes.of_str("<meta charset=\"windows-1251\">")
+        for b in cyrillic { page.push(b) }
+        assert text(page, "text/html").ends_with("Кофе")
+        assert text(std.bytes.of_str("Café"), "text/html; charset=utf-8") == "Café"
+        assert text(std.bytes.of_str("Café"), "") == "Café"
+        // A sign at the very start says more than the server.
+        assert text([0xef, 0xbb, 0xbf, 0x43, 0xc3, 0xa9], "text/html; charset=windows-1251") == "Cé"
+        assert text([0xff, 0xfe, 0x43, 0x00, 0xe9, 0x00], "") == "Cé"
+        // Nobody says it, and it is no UTF-8: what browsers take then.
+        assert text([0x43, 0x61, 0x66, 0xe9, 0x20, 0x80], "text/html") == "Café \u{20ac}"
+        assert text([0x43, 0xe9], "text/html; charset=no-such-letters").len() > 0
+    }
+}

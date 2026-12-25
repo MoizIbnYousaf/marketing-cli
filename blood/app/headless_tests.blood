@@ -1,0 +1,236 @@
+/// Headless Linux pixel renderer, dirty-band 0-bad-pixel parity, ICU lead normalization,
+/// and responsive phone ergonomics (<= 560 pt) tests.
+namespace studio
+
+priv fn hl_sample_studio() -> Studio {
+    let s = Studio {
+        home: Home {
+            project: Project {
+                name: "Harbor Coffee"
+                awake: ["plan", "calendar", "made", "results", "seo", "aeo", "leads", "rules", "brand"]
+            }
+            posts: [
+                Post {
+                    id: 1, title: "Friday Lisbon Drop", status: .NeedsYou
+                    due_at: .Some("2026-12-27T09:00:00Z"), rev: 1, doing: .None, why: .None
+                    say: .Some("Drafted for X and LinkedIn with route highlights.")
+                    question: .None, choices: []
+                    versions: [
+                        Version { platform: "x", text: "Six cafes before 06:00 on our Lisbon route. Reply sample for a blind box.", goes_out: .Some("as @harbor on X"), notes: [] }
+                        Version { platform: "linkedin", text: "Visited six cafes last Tuesday. Every owner asked one question first.", goes_out: .Some("as Harbor Coffee on LinkedIn"), notes: [] }
+                    ]
+                    media: [], delivery: [], can_undo: false
+                }
+            ]
+            has_posts: true
+            has_rules: true
+        }
+        look: look(.Night)
+        clock: Clock { now: std.time.Timestamp { ns: 1_798_036_200_000_000_000 }, zone: time.TimeZone.utc() }
+        desk: Desk.new(), made_now: MadeNow.new()
+        seen_as: Map.new(), opened: Set.new(), stories: Map.new(), read: [], typed: Map.new(), misread: Map.new(), pictures: Map.new(), near: Set.new(), measuring: Set.new(), films: Set.new(), sights: Map.new()
+    }
+    s.lay_out()
+    s
+}
+
+test "phone ergonomics show sticky bottom bar at <= 560 pt and debounce touch jitter" {
+    let s = hl_sample_studio()
+    assert s.shows_phone_bar(420.0)
+    assert s.shows_phone_bar(560.0)
+    assert !s.shows_phone_bar(561.0)
+    assert !s.shows_phone_bar(1280.0)
+
+    s.wide = 420.0
+    assert !s.debounce_phone_tap("approve", 1_000_000_000)
+    // Tap within 180 ms is suppressed as touch jitter.
+    assert s.debounce_phone_tap("approve", 1_100_000_000)
+    // Different action is not suppressed.
+    assert !s.debounce_phone_tap("skip", 1_110_000_000)
+    // Same action after 180 ms passes through.
+    assert !s.debounce_phone_tap("skip", 1_300_000_000)
+
+    // Renders cleanly at iPhone width (420x840) across Home, Calendar, Leads, Review.
+    for route in ["/", "/calendar", "/leads", "/review", "/results"] {
+        s.path = route.clone()
+        let scene = ui.Scene.open<Msg>(2_000, 420.0, 840.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    }
+}
+
+test "lead_name normalizes company suffixes and accents identically across macOS and Linux" {
+    provide { Views } {
+        let cases = [
+            ("Harbor Coffee, Inc. (Lisbon)", "harbor-coffee")
+            ("Café Ünal GmbH \u{2014} Best Beans", "cafe-u-nal")
+            ("Acme L.L.C.", "acme")
+            ("Northwind Pty Ltd", "northwind")
+        ]
+        for (raw, want) in cases {
+            let out: [u8; 128] = [0; 128]
+            let n = Views.lead_name(std.bytes.of_str(raw).view_of(), mut out)
+            assert n > 0
+            let got = std.text.from_utf8_lossy(out[0..n.to_u64()])
+            assert got == want
+        }
+    }
+}
+
+test "headless linux pixel renderer draws frames, switches themes, supports 3x iPhone, and has 0 dirty-band diff pixels" {
+    if !std.os.linux() { return }
+    provide { HeadlessUi, Views, Ring, std.sys.Host } {
+        HeadlessUi.set_scale(2.0)
+        let host = HeadlessUi.open(640u64, 480u64, std.bytes.of_str("Studio Test").view_of(), 0u64)
+        assert host != 0u64
+        defer { let _ = HeadlessUi.close(host) }
+
+        // Font metrics & text measurement must return real FreeType/HarfBuzz metrics.
+        let metrics: [f32; 4] = [0.0; 4]
+        assert HeadlessUi.font_metrics(host, 14.0, 0u64, mut metrics) == 4u64
+        assert metrics[0] > 5.0 && metrics[1] > 1.0 && metrics[3] > 4.0
+        let w_text = HeadlessUi.measure_text(host, std.bytes.of_str("Approve post").view_of(), 14.0, 0u64, std.bytes.of_str("").view_of())
+        assert w_text > 40.0
+
+        // Watch wake pipe fd and verify studio_ring wakes poll cleanly.
+        let pipe_fd = Views.open()
+        assert pipe_fd >= 0
+        let watch = HeadlessUi.watch_fd(host, pipe_fd, 99u32)
+        assert watch != 0u64
+        Ring.ring()
+        let evs: [ui.engine.HostEvent; 8] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 8]
+        let got = HeadlessUi.poll(host, 50u64, mut evs)
+        assert got > 0u64
+        let _ = HeadlessUi.unwatch_fd(watch)
+
+        // Render full Studio screens into Cairo framebuffer and verify 0-bad-pixel dirty-band patching.
+        let s = hl_sample_studio()
+        let sh = CairoShell.new(host, ui.tokens.Theme.Dark)
+        let scene = ui.Scene.open<Msg>(2_000, 640.0, 480.0)
+        let _ = scene.step_with(s, mut sh, CAIRO_TEXT, draw)
+        assert sh.flush() > 0u64
+        let empty: [u8; 0] = []
+        let sz = ui.PixelSize.unpack(HeadlessUi.read_pixels(host, mut empty))
+        assert sz.w == 1280u32 && sz.h == 960u32
+        assert HeadlessUi.dirty_patch_diff(host, 16u32) == 0u64
+
+        // Frame 2: toggle light theme -> dirty bands update with 0 diff pixels.
+        s.look = look(.Day)
+        sh.theme = ui.tokens.Theme.Light
+        s.news += 1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, CAIRO_TEXT, draw)
+        assert sh.flush() > 0u64
+        assert HeadlessUi.dirty_patch_diff(host, 16u32) == 0u64
+
+        // Frame 3: resize to iPhone 420x840 @ 3x DPR -> verify 1260x2520 framebuffer + 0 diff pixels.
+        HeadlessUi.set_scale(3.0)
+        HeadlessUi.set_logical_size(host, 420u32, 840u32)
+        let phone_scene = ui.Scene.open<Msg>(2_000, 420.0, 840.0)
+        s.path = "/review"
+        let _ = phone_scene.step_with(s, mut sh, CAIRO_TEXT, draw)
+        assert sh.flush() > 0u64
+        let psz = ui.PixelSize.unpack(HeadlessUi.read_pixels(host, mut empty))
+        assert psz.w == 1260u32 && psz.h == 2520u32
+        assert HeadlessUi.dirty_patch_diff(host, 16u32) == 0u64
+
+        // Verify PNG screenshot writes a valid PNG header.
+        let tmp = (try std.r#test.TempDir.with_prefix("mktg-hl-")).ok()
+        if move tmp is .Some(td) {
+            let png = "${td.path()}/shot.png"
+            assert HeadlessUi.screenshot(host, std.bytes.of_str(png).view_of()) == 1u64
+            let bytes = (try std.sys.Fs.read(png)).ok() ?? []
+            assert bytes.len() > 100 && bytes[0] == 137u8 && bytes[1] == 80u8 && bytes[2] == 78u8 && bytes[3] == 71u8
+            let _ = try td.close()
+        }
+    }
+}
+
+test "Linux capture flags validate the scale, frame limit and source of input" {
+    let o = started_with(["--wide", "420", "--high", "840", "--scale", "3", "--page", "review", "--frames", "4", "--headless-render", "out.png"])?
+    assert o.wide == 420.0 && o.high == 840.0 && o.scale == 3.0
+    assert o.open_path == .Some("/review") && o.frames == 4 && o.headless_render == .Some("out.png")
+    assert (try started_with(["--scale", "4"])) is .Err(_)
+    assert (try started_with(["--frames", "zero"])) is .Err(_)
+    assert (try started_with(["--frames", "0"])) is .Err(_)
+    assert (try started_with(["--asked", "--headless-render", "out.png"])) is .Err(_)
+}
+
+test "a resize already in points does not feed the same event back forever" {
+    if !std.os.linux() { return }
+    provide { HeadlessUi } {
+        HeadlessUi.set_scale(1.0)
+        let host = HeadlessUi.open(420, 840, std.bytes.of_str("Resize").view_of(), 0)
+        assert host != 0
+        defer { HeadlessUi.close(host) }
+        let events: [ui.engine.HostEvent; 8] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 8]
+        assert HeadlessUi.poll(host, 0, mut events) >= 1
+        assert events[0].a == 420 * 16 && events[0].b == 840 * 16
+        HeadlessUi.set_logical_size(host, 420, 840)
+        assert HeadlessUi.poll(host, 0, mut events) == 0
+    }
+}
+
+test "the phone bar never targets a post on another page or behind a platform filter" {
+    let s = hl_sample_studio()
+    s.wide = 420.0
+    s.path = "/"
+    assert s.phone_target_post() is .Some(p) && p.id == 1
+    s.desk.has_keys = .Some(1)
+    s.only = .Some("instagram")
+    assert s.phone_target_post() is .None
+    s.only = .None
+    for path in ["/leads", "/calendar", "/results", "/made"] {
+        s.path = path.clone()
+        assert s.phone_target_post() is .None
+    }
+    s.path = "/review"
+    assert s.phone_target_post() is .Some(current) && current.id == 1
+}
+
+test "phone feedback keeps unsent words and a late file replacement cannot leave the project" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-picker")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all("$root/lists")?
+        std.sys.write_text("${tmp.path()}/other.csv", "unrelated")?
+        std.sys.write_text("$root/lists/one.csv", "name\nHarbor")?
+        std.sys.Fs.symlink(tmp.path(), "$root/another")?
+        std.sys.Fs.symlink("${tmp.path()}/other.csv", "$root/link.csv")?
+        let s = hl_sample_studio()
+        s.wide = 420.0
+        s.path = "/"
+        s.home.project.root = .Some(root.clone())
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Wrote { post: 1, text: "Keep this thought" }, mut cmds)
+        s.on_phone(.Feedback, mut cmds)
+        assert s.desk.writing.lookup(1) == .Some("Keep this thought")
+        assert s.open_inline_picker("pick-file csv")
+        assert s.file_picker is .Some(picker) && picker.files == ["lists/one.csv"]
+        assert FileFor.LeadList.read_project(root, "lists/one.csv") == .Some("name\nHarbor")
+        std.sys.Fs.remove("$root/lists/one.csv")?
+        std.sys.Fs.symlink("${tmp.path()}/other.csv", "$root/lists/one.csv")?
+        assert FileFor.LeadList.read_project(root, "lists/one.csv") is .None
+        assert FileFor.LeadList.read_project(root, "another/other.csv") is .None
+        assert FileFor.LeadList.read_project(root, "../other.csv") is .None
+    }
+}
+
+test "Accounts and brand work have no post controls covering their last row" {
+    let s = hl_sample_studio()
+    for path in ["/accounts/youtube", "/brand", "/made", "/calendar", "/leads", "/settings"] {
+        s.path = path.clone()
+        assert !s.shows_phone_bar(420.0)
+    }
+    s.path = "/review"
+    assert s.shows_phone_bar(420.0)
+}
+
+test "rounding the two sides of a fitted button keeps the last glyph on its row" {
+    let text = CairoText { widths: Vec.filled<f32>(256 * 26, 0.5) }
+    let word = std.bytes.of_str("Copy")
+    assert text.row_end(word, 0, TEXT, 13.0, 25.1).end == 4
+    assert text.row_end(word, 0, TEXT, 13.0, 24.9).end == 3
+    assert text.row_end(std.bytes.of_str("Go to"), 0, TEXT, 13.0, 26.0).end == 2
+}

@@ -1,0 +1,210 @@
+/// Made services at the end of a line that loses answers, for the tests of every road.
+namespace core.roads
+
+/// What a service took: its own name for it, the key it came with, and all that was in it.
+struct Got { id: str, key: str, at_ms: i64, body: std.json.Value }
+/// `plan`: what goes wrong with each call, in order; nothing when it is over. `dies_at`: at this call the program stops:
+/// nothing it does afterwards counts, and its book is as it was then.
+/// `posts`: the calendar of the made Postiz.
+struct Far {
+    posts: Vec<Kept> = []
+    plan: Vec<str> = [], calls: u64 = 0, dies_at: u64 = 0, is_dead: bool = false, file: str = "", kept: Option<str> = .None
+    lines: Vec<str> = [], got: Vec<Got> = [], made: u64 = 0
+}
+/// One post at Postiz, which goes out when its time comes. Deleting it there does not take it off the platform.
+struct Kept { id: str, words: str, at_ns: i64, state: str, deleted_ns: Option<i64> = .None, is_moved: bool = false }
+fn Kept.is_out(k: Kept, now: i64) -> bool { k.state == "QUEUE" && k.at_ns <= now && !(k.deleted_ns is .Some(d) && d < k.at_ns) }
+shareable service Away {
+    fn see() -> Far
+    fn set(t: Far)
+}
+layer Away.Made(): Away {
+    let all: std.sync.Shared<std.sync.Mutex<Far>> = std.sync.Shared.new_mutex<Far>(Far {})
+    fn see() -> Far { all.with_mutex({ mut t => t.clone() }) }
+    fn set(now: Far) { all.with_mutex({ mut t => { t = now.clone() } }) }
+}
+
+const KEY: str = "re_made_up_0000000001"
+fn said_in(r: ground.web.Request) -> std.json.Value { if r.body is .Bytes { data } { ground.js.or_null(std.text.from_utf8_lossy(data)) } else { .Null } }
+fn header(r: ground.web.Request, name: str) -> str {
+    for h in r.headers { if ground.text.after(h, "$name: ") is .Some(v) { return v } }
+    ""
+}
+/// It takes it, unless it has the same key from the last 24 hours.
+fn take(mut t: Far, r: ground.web.Request, key: str) -> Got needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    for g in t.got.view_of() { if key != "" && g.key == key && now - g.at_ms < 24 * 3_600_000 { return g.clone() } }
+    t.made += 1
+    let g = Got { id: "id-${t.made}", key: key.clone(), at_ms: now, body: said_in(r) }
+    t.got.push(g.clone())
+    g
+}
+
+layer Wire: core.calls.Line needs { Away, std.sys.Clock, std.sys.Fs } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        let t = Away.see()
+        if t.is_dead { fail .NotSent { why: "The program is gone" } }
+        let what = if t.calls < t.plan.len() { t.plan[t.calls].clone() } else { "" }
+        t.calls += 1
+        t.lines.push("${r.method} ${r.url}")
+        if t.calls == t.dies_at { t.is_dead = true; t.kept = core.disk.text_or_none(t.file) }
+        let is_dead = t.is_dead
+        let is_done = !["not sent", "eaten", "busy", "refused", "too many", "too fast"].any({ w => w == what })
+        let a = if is_done { answers(mut t, r) } else { core.calls.made(500, [], "") }
+        Away.set(t)
+        // Every refusal repeats the key it was asked with, as some services do.
+        match what {
+            "not sent" => fail .NotSent { why: "Couldn't connect" }
+            "eaten" | "lost" => fail .NoAnswer { why: "Timeout", timeout: true }
+            "busy" | "broken" => core.senders.json(503, "{\"message\":\"Oops $KEY\"}")
+            "late" => core.senders.json(408, "{\"message\":\"That took too long\"}")
+            "refused" => core.senders.json(403, "{\"name\":\"validation_error\",\"message\":\"Not with $KEY.\"}")
+            "too many" => core.senders.json(429, "{\"message\":\"Too many requests.\"}")
+            "too fast" => core.calls.made(429, [("retry-after", "1")], "{\"message\":\"Too many requests.\"}")
+            "odd" => core.calls.made(200, [], "<html>")
+            _ => if is_dead { fail .NoAnswer { why: "Timeout", timeout: true } } else { a }
+        }
+    }
+}
+fn answers(mut t: Far, r: ground.web.Request) -> ground.web.Answer needs { std.sys.Clock } {
+    if r.url == "https://api.resend.com/emails" { return core.senders.json(200, "{\"id\":\"${take(mut t, r, header(r, "Idempotency-Key")).id}\"}") }
+    if ground.text.after(r.url, "https://api.typefully.com/v2/social-sets") is .Some(path) { return typefully(mut t, r, path) }
+    if ground.text.after(r.url, "https://api.postiz.com/public/v1/") is .Some(path) { return postiz(mut t, r, path) }
+    if r.url == "https://files.example/up" { return core.calls.made(200, [], "") }
+    core.senders.json(404, "{\"message\":\"Nothing here\"}")
+}
+/// One account, and a file is worked through at the second look.
+fn typefully(mut t: Far, r: ground.web.Request, path: str) -> ground.web.Answer needs { std.sys.Clock } {
+    let looked = [l.clone() for l in t.lines.view_of() if l.ends_with("/media/m1")].len()
+    match path {
+        "" => core.senders.json(200, "{\"results\":[{\"id\":7}]}")
+        "/7" => core.senders.json(200, "{\"id\":7,\"platforms\":{\"x\":{\"profile_url\":\"https://X.com/harborcoffee/\"}}}")
+        "/7/media/upload" => core.senders.json(201, "{\"media_id\":\"m1\",\"upload_url\":\"https://files.example/up\"}")
+        "/7/media/m1" => core.senders.json(200, "{\"status\":\"${if looked > 1 { "ready" } else { "processing" }}\"}")
+        "/7/drafts" => {
+            let g = take(mut t, r, "")
+            let time = core.shape.said(g.body, "publish_at")
+            core.senders.json(201, "{\"id\":\"${g.id}\",\"status\":\"${if time == "" { "draft" } else if time == "now" { "publishing" } else { "scheduled" }}\"}")
+        }
+        _ => core.senders.json(404, "{\"message\":\"Nothing here\"}")
+    }
+}
+
+const CHANNELS: str = r#"[{"id":"x1","identifier":"x","name":"Harbor"},{"id":"li1","identifier":"linkedin-page","name":"Harbor Coffee"},{"id":"ig1","identifier":"instagram","name":"harbor.one"},{"id":"ig2","identifier":"instagram","name":"harbor.two"},{"id":"rd1","identifier":"reddit","name":"harbor"},{"id":"fb1","identifier":"facebook","name":"Harbor","disabled":true}]"#
+const SLOT_NS: i64 = 2_000_000_000_000_000_000
+
+fn postiz(mut t: Far, r: ground.web.Request, path: str) -> ground.web.Answer needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    if path == "integrations" { return core.senders.json(200, CHANNELS) }
+    if path == "is-connected" { return core.senders.json(200, "{\"connected\":true}") }
+    if path == "find-slot/x1" { return core.senders.json(200, "{\"date\":\"${ground.dates.iso(std.time.Timestamp { ns: SLOT_NS })}\"}") }
+    if path == "upload" || path == "upload-from-url" { return core.senders.json(201, "{\"id\":\"file-1\",\"path\":\"https://files.example/1\"}") }
+    if path == "posts" {
+        let g = take(mut t, r, "")
+        let made: Vec<str> = []
+        let kind = core.shape.said(g.body, "type")
+        for p in core.shape.list(g.body, "posts") {
+            t.made += 1
+            let at = core.postiz_posts.utc(core.shape.said(g.body, "date")) ?? std.sys.Clock.wall()
+            t.posts.push(Kept { id: "p-${t.made}", words: core.shape.said(core.shape.list(p, "value")[0], "content"), at_ns: at.ns, state: if kind == "draft" { "DRAFT" } else { "QUEUE" } })
+            made.push("{\"postId\":\"p-${t.made}\"}")
+        }
+        return core.senders.json(201, "[${std.text.join(made, ",")}]")
+    }
+    if ground.text.after(path, "posts/") is .Some(id) {
+        for i in 0..t.posts.len() { if t.posts[i].id == id && t.posts[i].deleted_ns is .None { t.posts[i].deleted_ns = .Some(now); return core.senders.json(200, "{\"id\":\"$id\"}") } }
+        return core.senders.json(500, "{\"message\":\"No such post\"}")
+    }
+    if path.starts_with("posts?") {
+        let part = path.split("&")
+        let from = core.postiz_posts.utc(part[0].replace("posts?startDate=", "").replace("%3A", ":")) ?? std.sys.Clock.wall()
+        let to = core.postiz_posts.utc(part[1].replace("endDate=", "").replace("%3A", ":")) ?? std.sys.Clock.wall()
+        let all: Vec<str> = [
+            "{\"id\":\"${p.id}\",\"state\":\"${if p.is_out(now) { "PUBLISHED" } else { p.state.clone() }}\",\"publishDate\":\"${ground.dates.iso(std.time.Timestamp { ns: p.at_ns })}\"}"
+            for p in t.posts.view_of() if p.deleted_ns is .None && p.at_ns >= from.ns && p.at_ns <= to.ns
+        ]
+        return core.senders.json(200, "{\"posts\":[${std.text.join(all, ",")}]}")
+    }
+    core.senders.json(404, "{\"message\":\"Nothing here\"}")
+}
+
+fn well() -> Vec<str> { [] }
+fn goes_wrong(plan: Vec<str>, dies_at: u64, file: str) needs { Away } {
+    let t = Away.see()
+    t.plan = plan.clone(); t.dies_at = dies_at; t.calls = 0; t.is_dead = false; t.lines = []; t.file = file.clone()
+    Away.set(t)
+}
+/// The program was stopped: what stands on the disk is what stood there then.
+fn starts_again() needs { Away, std.sys.Fs } fails { std.sys.IoError } {
+    let t = Away.see()
+    if t.is_dead { if t.kept is .Some(text) { std.sys.Fs.make_dir_all(std.path.parent(t.file) ?? "")?; std.sys.Fs.write(t.file, std.bytes.of_str(text))? } else { ground.files.clear(t.file) } }
+    goes_wrong(well(), 0, t.file)
+}
+
+fn keys() -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("RESEND_API_KEY", KEY), ("TYPEFULLY_API_KEY", KEY), ("POSTIZ_API_KEY", KEY)])? }
+fn an_item(content: str, metadata: str) -> Item { Item { content: content.clone(), metadata: ground.js.or_null(metadata) } }
+fn a_run(root: str, items: Vec<Item>, confirm: bool) -> Run { Run { root: root.clone(), campaign: "winter-hours", items: items.clone(), confirm } }
+fn go(road: str, r: Run) -> Result needs { Goes } {
+    match road {
+        "resend" => core.resend.publish(r, { _ => () })
+        "typefully" => core.typefully.publish(r, { _ => () })
+        "postiz" => core.postiz.publish(r, { _ => () })
+        _ => result(road, [])
+    }
+}
+/// `sent: Resend took it (id-1)`, one line for each item.
+fn lines(r: Result) -> str {
+    let all: Vec<str> = ["${ground.js.of(t.status).as_str() ?? ""}: ${t.detail}" for t in r.results.view_of()]
+    std.text.join(all, "\n")
+}
+
+/// How often a service has these words.
+fn times(words: str) -> u64 needs { Away } {
+    let n: u64 = 0
+    for g in Away.see().got.view_of() { if ground.js.compact(g.body).contains(words) { n += 1 } }
+    n
+}
+
+test "whatever the line loses and wherever the program stops, nothing goes out twice and nobody hears that it did not when it did" (seed: u64) {
+    provide { std.sys.Host, std.os.Libc, core.Mac, std.sim.SimClockStore, Away.Made } { provide { std.sim.SimClock } {
+        let r = std.rand.seeded(seed)
+        provide { Wire, core.calls.Kept, std.sys.Env.Fixed(keys()?) } {
+            for (road, metadata) in [
+                ("resend", "{\"to\":\"ana@example.com\"}"), ("typefully", "{\"social_set_id\":7,\"publish_at\":\"now\"}")
+                ("typefully", "{\"publish_at\":\"2031-03-01T09:00:00Z\",\"media_paths\":[\"cup.png\"]}"), ("typefully", "{}")
+                ("postiz", "{\"platforms\":[\"x\",\"linkedin\"],\"publish_at\":\"now\"}"), ("postiz", "{\"providers\":[\"ig2\"],\"publish_at\":\"2031-03-01T09:00:00Z\",\"mediaPath\":\"cup.png\"}")
+            ] {
+                for _ in 0..3 {
+                    let tmp = std.r#test.TempDir.with_prefix("roads")?
+                    defer std.r#test.TempDir.close_quiet(move tmp)
+                    std.sys.Fs.write("${tmp.path()}/cup.png", std.bytes.of_str("a picture"))?
+                    let file = "${tmp.path()}/${core.book.file_of("winter-hours", road)}"
+                    let words: Vec<str> = ["${tmp.path()} $n" for n in 0..1 + r.below(3)]
+                    let items: Vec<Item> = [an_item(w, metadata) for w in words]
+                    for _ in 0..5 {
+                        let plan: Vec<str> = [["", "", "lost", "eaten", "not sent", "busy", "broken", "late", "refused", "too many", "odd"][r.below(11)].clone() for _ in 0..r.below(9)]
+                        goes_wrong(plan, if r.below(3) == 0 { 1 + r.below(6) } else { 0 }, file)
+                        let before: Vec<u64> = [times(w) for w in words]
+                        let told = go(road, a_run(tmp.path(), items, true))
+                        let stopped = Away.see().is_dead
+                        assert !std.json.encode(told).contains(KEY) && !(core.disk.text_or_none(file) ?? "").contains(KEY)
+                        for t in told.results.view_of() {
+                            let n = times(words[t.item])
+                            assert n <= 1
+                            if stopped { continue }
+                            if t.status == .Sent || t.status == .DraftExternal { assert n == 1 }
+                            if t.detail.ends_with("Nothing was sent.") { assert n == before[t.item] }
+                        }
+                        starts_again()?
+                        std.sim.ClockCtrl.advance(r.below(14 * 3_600_000) * 1_000_000)
+                    }
+                    // Then nothing goes wrong any more. What is not out either goes now or says that somebody has to look.
+                    let told = go(road, a_run(tmp.path(), items, true))
+                    for t in told.results.view_of() {
+                        assert times(words[t.item]) == 1 || (t.status == .Failed && ["Look for it", "Check Typefully", "Check Postiz"].any({ w => t.detail.contains(w) }))
+                    }
+                }
+            }
+        }
+    } }
+}

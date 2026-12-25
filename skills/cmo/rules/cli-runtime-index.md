@@ -1,51 +1,37 @@
-# CLI Runtime Index
+# Looking up a command
 
-Live schema wins: if this file disagrees with `mktg schema --json`, trust the live CLI.
-
-## Startup Discovery
+No list of commands is kept here: it would be wrong after the next release. Ask `mktg` itself.
 
 ```bash
-mktg grow --json
-mktg status --json --fields health,brandSummary,integrations,nextActions
-mktg doctor --json --fields passed,checks
-mktg index status --json
-mktg schema --json --fields commands.name,commands.flags,commands.subcommands
+mktg route "<what you want to do>" --json                      # the command for it, with the skill
+mktg schema --json --fields commands.name,commands.description # all of them, one line each
+mktg schema <command> --json                                   # its flags, parts, answer and examples
+mktg studio do --list --json                                   # what you can do in the open Studio, and what runs it
+mktg studio read <page> --json                                 # what a page of Studio shows the person
+mktg doctor --json --fields passed,checks                      # what is not set up on this computer
 ```
 
-## Core Command Families
-
-| Command | Subcommands / Role |
-|---|---|
-| `schema` | Discover flags, subcommands, output JSON Schema (`mktg schema <cmd> --json`). |
-| `init` | Bootstrap `brand/`, skills, agents (`--from <url>` for site import). |
-| `doctor` | Health checks (`--fix` auto-remediates; `--dry-run` previews). |
-| `status` | Project marketing state, brand summary, integration checks, next actions. |
-| `index` | Local lookup index: `build` (default, `--check`), `query <term>`, `status`. |
-| `list` | Installed skills and routing metadata (`--routing`, `--format toon`). |
-| `route` | Deterministic no-LLM skill routing (`mktg route "<ask>" --json`). |
-| `run` | Load skill (`--with-context --budget <n>`, `--strict`), close loop (`--complete --writes <paths> --result success`; leaves out the skill text unless `--with-skill`). |
-| `skill` | `info`, `validate`, `graph`, `check`, `register`, `evaluate`, `unregister`, `add`, `history`, `log`. |
-| `brand` | `export`, `import`, `update`, `freshness`, `diff`, `append-learning`, `claims`, `evidence` (`--strict`), `kit`, `refs` (`list\|scan\|add\|update\|rename\|retire\|verify`), `research` (`init\|check\|blind-review-packet`), `delete`, `reset`. |
-| `context` | Compile token-budgeted brand context (`--layer`, `--budget`). |
-| `grow` | The growth loop: bare for the next step; `goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop` save a step (`--input '{...}'`, or `--input -` for stdin). |
-| `plan` | Task queue, the growth step first: default list, `next`, `complete <id>`, `--save`. |
-| `publish` | Route to `mktg-native`, `postiz`, `typefully`, `resend`, `file` (dry-run default; exit 4 on any failed item). |
-| `compete` | `list` (default, offline), `watch <url>`, `scan` (network), `diff <url>`. |
-| `seo` | OpenSEO state: `status`, `link-project`, `sync-keywords` (`--confirm`), `open`. |
-| `catalog` | External REST/MCP catalogs: `list`, `info`, `sync`, `status`, `add`. |
-| `email` | Versioned templates & QA: `list`, `get`, `new`, `save`, `versions` (`--diff`), `preview`, `snapshot` (`--images-off`), `qa`. |
-| `media` | Video pipeline: `probe`, `check`, `encode` (`--preset`), `loudnorm`, `sample` (`--cuts`), `readability`. |
-| `ad` | Visual ad packs: `init`, `concept add`, `render`, `check`, `pack`. |
-| `lint` | Structural copy QA: `copy` (em dashes, markers, Claims Blacklist, unsourced customer counts and results, unattributed numbers, empty words, duplicates, meta-commentary). |
-| `transcribe` | Audio/video -> transcript (`yt-dlp` + `ffmpeg` + `whisper-cli`). |
-| `tool` | Inspect/run integrated helper tools (`mktg tool --list`). |
-| `studio` | Launch/preview local Studio dashboard (`--dry-run --intent cmo`). |
-| `verify` / `ship-check` | For releasing marketing-cli itself, not a project: verification suites and a go/no-go verdict (`block` = exit 4). |
-| `cmo` / `update` / `release` / `setup` | Headless `/cmo`, package/skill refresh (`--check`, `--upgrade`), release, SessionStart hook. |
+`mktg verify`, `ship-check` and `release` are for releasing marketing-cli itself, not for a project.
 
 ## Discipline
-- Always pass `--json` (use `--format toon` for large read lists if supported).
-- Always pass `--fields` to keep payloads compact.
-- Always pass `--dry-run` before mutating or external calls; `--confirm` for destructive ops.
-- Always pass `--cwd <path>` across repos; never assume `process.cwd()` matches a sibling checkout (`marketing-cli/`, `mktg-site/`, legacy `mktg-studio/`).
-- Never hardcode command or skill counts in agent logic.
+
+- Always pass `--json`, and `--fields` to keep the answer small.
+- Always pass `--dry-run` before anything that changes files or goes outside. `--confirm` is for what cannot be undone here. What leaves the computer or costs money needs the person's yes: `publish-index.md`.
+- Always pass `--cwd <path>` for another project. The current folder may not be the one you mean.
+- `mktg run <skill> --complete` leaves out the skill's text unless you add `--with-skill`.
+
+## Backup Terminal Browser Publishing
+
+When a due, approved direct post fails definitively, waits on sign-in, or uses a manual route (never when delivery is `unclear` or `mayBeOut` is true), hand off that single post safely instead of opening tabs ad hoc:
+
+```bash
+mktg outbox browser <id> --dry-run --json                      # preview expectedAccount, exact approved draft, media, and fixed first-party URL
+mktg outbox browser <id> --json                                # atomically reserve this post (state=yours, browserAt) and open the verified site in Terminal Browser
+mktg studio do outbox.browser --as <you> --json '{"id":"<id>"}'
+mktg studio do outbox.receipt --as <you> --json '{"id":"<id>","account":"@handle","platform":"x","url":"https://x.com/handle/status/...","reservedAt":"...","verifiedAt":"..."}'
+```
+
+- Always preview with `--dry-run` first. Never pass draft text in a URL, shell argument, or clipboard.
+- Reconnecting an API app later will not re-queue a post with `browserAt` set; it stays reserved for the browser handoff.
+- Verify the signed-in account in the open Terminal Browser tab matches `handoff.expectedAccount` and check recent posts before publishing.
+- Record the clean public permalink with `outbox.receipt` only after verifying the live post on the intended account, or let the person confirm in Studio. Never retry an uncertain delivery.

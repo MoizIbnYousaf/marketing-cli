@@ -1,0 +1,78 @@
+/// The pictures the person puts into the talk. They come with the message, so nothing is kept of one that was not sent.
+///
+/// A file is named after what is in it: the same picture twice is one file, and nobody who sends one has a say in where
+/// it lies. That is outside the project, so nothing that publishes the project hands it out.
+namespace core.requests
+
+pub struct Picture { pub name: str, pub bytes: Vec<u8> }
+
+const MOST_BYTES: u64 = 10_485_760
+/// For one project. Beyond it the oldest go, of messages that are done.
+const MOST_ON_DISK: u64 = 524_288_000
+
+/// `sent`: each in base64.
+pub fn pictures_in(sent: Vec<str>) -> Vec<Picture> needs { ground.hash.CommonCrypto } fails { core.Refusal } {
+    let out: Vec<Picture> = []
+    for one in sent {
+        let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(one), .Standard, .Lenient) catch { _ => fail no_picture() }
+        if bytes.len() > MOST_BYTES { fail core.Refusal { code: "PAYLOAD_TOO_LARGE", exit: 2, message: "A picture is larger than 10 MB", fixes: ["Send a smaller one"] } }
+        let kind = kind_of(bytes) ?? fail no_picture()
+        let name = "${ground.hash.sha256(bytes)}.$kind"
+        if !out.any({ p => p.name == name }) { out.push(Picture { name, bytes: move bytes }) }
+    }
+    out
+}
+priv fn no_picture() -> core.Refusal {
+    core.Refusal { code: "NO_PICTURE", exit: 2, message: "One of the files is no picture that can go along", fixes: ["Send a PNG, JPEG, WebP or GIF picture"] }
+}
+
+/// By its first bytes. What a file calls itself says nothing.
+priv fn kind_of(b: [u8]) -> Option<str> {
+    let head = std.enc.hex_str(b[0..std.num.min(b.len(), 12)])
+    if head.starts_with("89504e47") { .Some("png") } else if head.starts_with("ffd8ff") { .Some("jpg") } else if head.starts_with("47494638") { .Some("gif") }
+    else if head.starts_with("52494646") && head.ends_with("57454250") { .Some("webp") } else { .None }
+}
+
+/// Writes them down, and makes room. Only inside a change, once the message is there: a file that cannot be written
+/// takes the message back.
+fn keep_pictures(pictures: Vec<Picture>, dry: bool) needs { core.World } fails { core.Refusal } {
+    if pictures.is_empty() { return }
+    let folder = folder()
+    let there: Map<str, u64> = Map.new()
+    for name in core.disk.names_or_none(folder) { if is_picture(name) && core.disk.size(std.path.join(folder, name)) is .Some(n) { let _ = there.insert(name.clone(), n) } }
+    let sizes = there.clone()
+    for p in pictures { let _ = sizes.insert(p.name.clone(), p.bytes.len()) }
+
+    let stay: Set<str> = Set.new()
+    let taken: u64 = 0
+    // What still waits comes first, then the newest.
+    let saved = core.sql.rows("SELECT pictures, state <> 'done' AS waits FROM agent_requests WHERE pictures IS NOT NULL ORDER BY waits DESC, id DESC", [])?
+    for i in 0..saved.rows.len() {
+        for name in names_in(.Some(saved.text(i, "pictures"))) {
+            if stay.contains(name) { continue }
+            taken += sizes.get_cloned(name) ?? 0
+            if taken <= MOST_ON_DISK { let _ = stay.insert(name.clone()) } else if saved.int(i, "waits") == 1 {
+                fail core.conflict("There is no room for more pictures while so many wait for your CMO", "Let your CMO answer some messages first")
+            }
+        }
+    }
+    if dry { return }
+    for name in there.keys() { if !stay.contains(name) { ground.files.clear(std.path.join(folder, name)) } }
+    for p in pictures {
+        let at = std.path.join(folder, p.name)
+        if there.get_cloned(p.name) is .Some(n) {
+            if n == p.bytes.len() { continue }
+            // Half of one, from a computer that stopped.
+            ground.files.clear(at)
+        }
+        let _ = ground.files.write_new_bytes(at, p.bytes, .Secret) catch { std.sys.IoError { kind, .. } => fail core.io(at, "The picture cannot be kept (${core.disk.why(kind)})") }
+    }
+}
+
+/// One of them, and what it is. `.None`: it is not kept any more, or that is no name of a picture.
+pub fn picture(name: str) -> Option<(Vec<u8>, str)> needs { core.Place, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    if !is_picture(name) { return .None }
+    let .Some(now) = ground.files.look(std.path.join(folder(), name)) catch { std.sys.IoError { .. } => return .None } else { return .None }
+    let kind = std.path.extension(name) ?? ""
+    .Some((now.bytes.clone(), "image/${if kind == "jpg" { "jpeg" } else { kind }}"))
+}

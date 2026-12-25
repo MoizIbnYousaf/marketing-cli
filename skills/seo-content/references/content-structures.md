@@ -1,148 +1,44 @@
-# Content Structure Templates
+# The order of a page
 
-Outline templates by content type. Choose based on search intent and keyword.
+Take the kind of page that already stands on page one. When all five results are lists, an essay does not get in, however good it is.
 
----
+No lengths are given. A page is as long as its rows from the table need. Padding loses the reader, and Google says it has no length it prefers.
 
-## Pillar Guide Structure (5,000-8,000 words)
+## How to do something
 
-```
-1. Hook Intro (150-250 words)
-   - Answer the title question immediately
-   - Why this matters NOW
-   - Who this is for (and who it's not for)
+1. The answer: what to do, in two sentences, with the numbers.
+2. What they need before they start, and how long it takes.
+3. The steps. One action each, in the order it happens. Where people go wrong stands at the step where it happens, not in a list at the end.
+4. How they can tell that it worked.
+5. What to change when it did not.
 
-2. Quick Answer Section (200-300 words)
-   - Direct answer for Featured Snippet
-   - TL;DR for skimmers
+## What something is, or a guide to a subject
 
-3. Core Sections (3-5 major sections)
-   - Each 800-1,500 words
-   - Each answers a major sub-question
-   - H2 headers with keyword variations
-   - PAA questions as H2s where appropriate
+1. The answer in plain words, short enough to be read out.
+2. The rows that are the reason this page exists.
+3. The rest of what this person needs, in the order the questions come up.
+4. What to do next, on this site or elsewhere.
 
-4. Implementation / How to Apply (300-500 words)
-   - Specific actionable steps
-   - Decision framework if applicable
+## This or that
 
-5. FAQ Section (5-10 questions)
-   - From PAA research
-   - Schema-ready format (used for JSON-LD)
+1. The verdict: "Take A when ... Take B when ..."
+2. One table with what decides it: price with the day you looked, limits, who it is for.
+3. The two or three cases where the choice changes, each worked through.
+4. What neither of them does.
 
-6. Conclusion with CTA (150-200 words)
-   - Summarize key takeaway
-   - Clear next action
-```
+Say it when the owner sells one of the two.
 
----
+## A list of things to choose from
 
-## How-To Tutorial Structure (2,000-3,000 words)
+1. How the list was made: what was looked at, what was left out, who tried what.
+2. All of them in one table.
+3. Each one: who it is for, what is good, what is not. Give the good ones more room.
+4. How to choose when two fit.
 
-```
-1. What You'll Achieve (150-200 words)
-   - End result shown first
-   - Time estimate
-   - Prerequisites
+Tried means tried by the owner. "Read their site on 3 March" is honest too.
 
-2. Why This Method (200-300 words)
-   - Context and alternatives
-   - Why this approach works
+## In every page
 
-3. Step-by-Step Instructions (1,200-2,000 words)
-   - Numbered steps
-   - One action per step
-   - Troubleshooting inline
-
-4. Variations / Advanced Tips (300-400 words)
-
-5. Common Mistakes (200-300 words)
-
-6. FAQ (3-5 questions from PAA)
-
-7. Next Steps with CTA (100-150 words)
-```
-
----
-
-## Comparison Structure (2,500-4,000 words)
-
-```
-1. Quick Verdict (200-300 words)
-   - Bottom line recommendation
-   - "Choose X if... Choose Y if..."
-
-2. Comparison Table
-   - 8-12 key differentiators
-   - Pricing, best for, key features
-
-3. Deep Dive: Option A (800-1,000 words)
-   - What it is
-   - Key features
-   - Pros/cons
-   - Best for
-   - Real example
-
-4. Deep Dive: Option B (800-1,000 words)
-   - Same structure
-
-5. Head-to-Head Comparison (300-500 words)
-   - Specific scenarios
-   - When to pick each
-
-6. FAQ (3-5 questions from PAA)
-
-7. Final Recommendation with CTA
-```
-
----
-
-## Listicle Structure (2,000-3,000 words)
-
-```
-1. Intro with Context (150-200 words)
-   - Why this list matters
-   - How items were selected
-
-2. Quick Summary Table/List
-   - All items at a glance
-   - For skimmers
-
-3. Individual Items (150-300 words each)
-   - What it is
-   - Why it's included
-   - Best for / Use case
-   - Limitations (honesty builds trust)
-
-4. How to Choose (200-300 words)
-   - Decision framework
-
-5. FAQ (3-5 questions from PAA)
-
-6. Conclusion with CTA
-```
-
----
-
-## Writing Rules (All Types)
-
-### The First Paragraph Rule
-Answer the search query in the first 2-3 sentences. Do not make them scroll.
-
-### The "So What?" Chain
-For every point, ask "so what?" until you hit something the reader cares about.
-Write from the bottom of the chain, not the top.
-
-### Specificity Over Generality
-- Weak: "This tool saves time."
-- Strong: "This tool cut our email outreach from 4 hours to 15 minutes per day."
-
-### Show Your Work
-- "After testing 23 AI writing tools over 6 months, three stood out..."
-- "We analyzed 147 high-ranking articles in this space. The pattern was clear..."
-
-### Positioning-Informed Angle
-If positioning.md is loaded, use it to shape perspective:
-- "The Anti-Agency" angle: write from someone who's seen the model fail
-- "Practitioner, Not Theorist" angle: lead with implementation stories
-- "Data-First" angle: lead every section with numbers and evidence
+- **Questions people also ask** that need more than three sentences are a heading of their own, in the words people use. The short ones go together under "Questions" near the end, and only when they are not answered above.
+- **One next step.** Somebody who came to learn is offered the next thing to learn. Somebody who came to buy is offered the product.
+- **Headings tell the story on their own.** Read only them: the answer should still come across.

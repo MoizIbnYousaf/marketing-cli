@@ -1,0 +1,186 @@
+/// One check, kept in `.aeo/runs/<day>/`. `run.json` holds what was asked and what each answer names and cites, and goes
+/// into Git. `raw/` holds the whole answers, and stays on this computer.
+namespace core.aeo
+
+const RUNS: str = ".aeo/runs"
+const ANSWERS_TURN: core.project.Turn = .{ lock: ".aeo/runs.lock", busy: "Somebody else is saving answers. Try again in a moment" }
+/// After this many days a check that was never finished is left as it is.
+const OPEN_DAYS: i64 = 6
+/// The questions that matter most are asked this often, because the same question gets different answers.
+const SAMPLES: u64 = 3
+
+/// The place of one answer in a check, as chatgpt/q1-1.
+@derive(Eq)
+pub struct Key { pub engine: core.sources.Engine, pub question: str, pub sample: u64 }
+pub fn Key.text(k: Key) -> str { "${id_of(k.engine)}/${k.question}-${k.sample}" }
+pub fn key_of(text: str) -> Option<Key> {
+    let .Some(slash) = ground.text.place(text, "/") else { return .None }
+    let last = text.len()
+    while last > slash && text.byte(last - 1) != '-' { last -= 1 }
+    if last <= slash + 2 { return .None }
+    let (name, question, sample) = (text[0..slash].clone(), text[slash + 1..last - 1].clone(), text[last..text.len()].clone())
+    let .Some(engine) = engine_called(name) else { return .None }
+    if id_of(engine) != name || !is_id(question) || !ground.text.is_digits(sample) { return .None }
+    .Some(.{ engine, question, sample: ground.text.count(sample) ?? 0 })
+}
+/// Those that a check names are keys already, or it was refused when it was read.
+priv fn keys_in(texts: [str]) -> Vec<Key> { let out: Vec<Key> = []; for t in texts { if key_of(t) is .Some(k) { out.push(k) } } ; out }
+
+/// "q2" comes before "q10", and a day before its second check.
+priv fn by_name(a: str, b: str) -> std.Ordering {
+    let (i, j): (u64, u64) = (0, 0)
+    while i < a.len() && j < b.len() {
+        let (m, n) = (number_end(a, i), number_end(b, j))
+        if m > i && n > j {
+            let order = (ground.text.count(a[i..m].clone()) ?? 0).cmp(ground.text.count(b[j..n].clone()) ?? 0)
+            if order != .Equal { return order }
+            i = m
+            j = n
+        } else {
+            let order = a.byte(i).cmp(b.byte(j))
+            if order != .Equal { return order }
+            i += 1
+            j += 1
+        }
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+priv fn number_end(t: str, from: u64) -> u64 { let i = from; while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 } ; i }
+
+priv fn is_run_folder(name: str) -> bool { ground.rx.of(r"^\d{4}-\d{2}-\d{2}", "").test(name) }
+pub fn Run.day(r: Run) -> str { r.id[0..10].clone() }
+
+priv fn file_of(id: str) -> str { "$RUNS/$id/run.json" }
+/// Where the words of an answer stand.
+pub fn answer_file(id: str, key: str) -> str { "$RUNS/$id/raw/$key.md" }
+
+priv fn run_in(root: str, id: str) -> Option<Run> needs { std.sys.Fs } fails { core.Refusal } {
+    let file = file_of(id)
+    let .Some(v) = core.project.read_json(root, file)? else { return .None }
+    let run = ground.js.decoded<Run>(ground.js.compact(v)) ?? fail core.project.damaged(file)
+    let fits = run.schema_version == 2 && is_run_folder(run.id) && run.asks.all({ k => key_of(k) is .Some(_) }) && run.answers.keys_view().all({ k => key_of(k) is .Some(_) })
+    if !fits { fail core.project.damaged(file) }
+    .Some(run)
+}
+
+/// Every check, the oldest first. A folder of 0.10.0 counts too.
+pub fn runs_in(root: str, setup: Setup) -> Vec<Run> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<Run> = []
+    for id in core.disk.names_or_none("$root/$RUNS") {
+        if !is_run_folder(id) { continue }
+        if run_in(root, id)? is .Some(run) { out.push(run) } else if older_run(root, id, setup)? is .Some(run) { out.push(run) }
+    }
+    out.sort_by({ a, b => by_name(a.id, b.id) })
+    out
+}
+
+/// One answer with its place.
+pub struct Row { pub key: Key, pub answer: Answer }
+/// Always in the same order, however they came in.
+pub fn Run.answered(r: Run) -> Vec<Row> { [row.clone() for row in r.rows() if row.answer.state == .Answered] }
+priv fn Run.rows(r: Run) -> Vec<Row> {
+    let names = r.answers.keys()
+    names.sort_by({ a, b => by_name(a, b) })
+    let out: Vec<Row> = []
+    for name in names { if key_of(name) is .Some(key) && r.answers.lookup(name) is .Some(answer) { out.push(.{ key, answer }) } }
+    out
+}
+
+/// What is still to ask. A failed one is asked again, and "the engine shows nothing" is an answer.
+pub fn Run.waits(r: Run, key: str) -> bool { if r.answers.get_view(key) is .Some(a) { a.state == .Failed } else { true } }
+pub fn Run.unanswered(r: Run) -> Vec<str> { [k.clone() for k in r.asks if r.waits(k)] }
+
+pub fn open_run(runs: [Run], version: i64, today: str) -> Option<Run> {
+    if runs.is_empty() { return .None }
+    let last = runs[runs.len() - 1]
+    if last.version == version && !last.unanswered().is_empty() && core.days.between(last.day(), today) <= OPEN_DAYS { .Some(last.clone()) } else { .None }
+}
+
+/// Every question once on every engine, and only then the most important ones again. A check that stops early has asked
+/// them all.
+pub fn new_run(s: Setup, version: i64, runs: [Run], today: str) -> Run {
+    let same: u64 = 1
+    for r in runs { if r.day() == today { same += 1 } }
+    let out = Run { id: if same == 1 { today.clone() } else { "$today-$same" }, country: s.country.clone(), version, questions: Map.new(), asks: [], answers: Map.new() }
+    for q in s.questions { out.questions.insert(q.id.clone(), q.text.clone()) }
+    for sample in 1..=SAMPLES {
+        for q in s.questions { if sample == 1 || q.top { for engine in s.engines { out.asks.push(Key { engine, question: q.id.clone(), sample }.text()) } } }
+    }
+    out
+}
+
+/// Reads, changes and writes one check as one step, also while answers come in side by side.
+priv fn change_run(root: str, start: Run, dry: bool, change: |mut Run| -> () from { change } fails E) -> Run needs { ground.files.Turns } fails { core.Refusal, E } {
+    ANSWERS_TURN.run(root, dry, { =>
+        let run = run_in(root, start.id)? ?? start.clone()
+        change(mut run)?
+        if !dry { core.project.write_json(root, file_of(start.id), std.json.encode(run))? }
+        run
+    })?
+}
+
+/// An answer as it came, before anybody looked for names in it.
+pub struct NewAnswer { pub at: str, pub way: str, pub state: AnswerState, pub say: Option<str>, pub searched: Option<bool>, pub sources: Vec<core.ai_answers.Page>, pub text: str }
+pub struct Placed { pub key: str, pub answer: NewAnswer }
+
+/// Keeps answers: their words on this computer, and what they name and cite in the check. `place` finds a free place for
+/// each, while nobody else can take it. A page linked in the words is cited too.
+pub fn keep(root: str, run: Run, setup: Setup, dry: bool, place: |Run| -> Vec<Placed> from { place } fails E) -> Run needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal, E } {
+    let find = finder(setup.everyone())
+    change_run(root, run, dry, { mut now =>
+        let texts: Vec<(str, str)> = []
+        for p in place(now)? {
+            let a = p.answer
+            let is_there = a.state == .Answered
+            if is_there { texts.push((answer_file(run.id, p.key), "${ground.text.trim(a.text)}\n")) }
+            let sources = a.sources.clone()
+            sources.append_move(links_in(a.text))
+            if !now.asks.contains(p.key) { now.asks.push(p.key.clone()) }
+            now.answers.insert(p.key.clone(), .{
+                at: a.at.clone(), way: a.way.clone(), state: a.state, say: a.say.clone(), searched: a.searched, sources: clean_sources(sources)
+                names: if is_there { find.within(plain_text(a.text)) } else { [] }, judged: .None
+            })
+        }
+        if !dry && !texts.is_empty() { keep_out_of_git(root)?; core.project.write_all(root, texts)? }
+    })?
+}
+
+/// `.None` when they are on another computer.
+pub fn words_of(root: str, id: str, key: str) -> Option<str> needs { std.sys.Fs } { core.disk.text_or_none("$root/${answer_file(id, key)}") }
+
+/// What an engine said to one question.
+@derive(std.Json)
+pub struct Said {
+    pub key: str
+    pub engine: core.sources.Engine
+    pub at: str
+    pub way: str
+    pub state: AnswerState
+    pub say: Option<str>
+    pub searched: Option<bool>
+    pub sources: Vec<core.ai_answers.Page>
+    pub names: Vec<Seen>
+    pub judged: Option<Judged>
+    pub text: Option<str>
+}
+pub fn said_about(root: str, run: Run, question: str) -> Vec<Said> needs { std.sys.Fs } {
+    [.{
+        key: r.key.text(), engine: r.key.engine, at: r.answer.at.clone(), way: r.answer.way.clone(), state: r.answer.state, say: r.answer.say.clone(), searched: r.answer.searched
+        sources: r.answer.sources.clone(), names: r.answer.names.clone(), judged: r.answer.judged.clone(), text: words_of(root, run.id, r.key.text())
+    } for r in run.rows() if r.key.question == question]
+}
+
+/// After a competitor is added: looks for its name in every answer whose words are still here.
+priv fn look_again(root: str, runs: [Run], setup: Setup) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let find = finder(setup.everyone())
+    for run in runs {
+        if run.version == 0 { continue }
+        let _ = change_run(root, run, false, { mut now =>
+            for key in now.answers.keys() {
+                let .Some(text) = words_of(root, run.id, key) else { continue }
+                let names = find.within(plain_text(text))
+                let _ = now.answers.modify(key, { mut a => a.names = names.clone() })
+            }
+        })?
+    }
+}

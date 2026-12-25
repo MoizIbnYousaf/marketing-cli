@@ -1,0 +1,55 @@
+/// Where somebody posts, told by the address of their page there.
+namespace core.profiles
+
+@derive(std.Json)
+pub struct Profile { pub platform: str, pub url: str }
+
+/// What an address on each place looks like when it is somebody's page, and no button to share or a single post.
+const SITES: [(str, str); 11] = [
+    ("x", r"^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/(?!intent|share|home|search|hashtag|i\/)[A-Za-z0-9_]{1,15}\/?$")
+    ("linkedin", r"^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/(?:company|in|school|showcase)\/[^/?#]+\/?$")
+    ("youtube", r"^https?:\/\/(?:www\.)?youtube\.com\/(?:@[^/?#]+|c\/[^/?#]+|channel\/[^/?#]+|user\/[^/?#]+)\/?$")
+    ("instagram", r"^https?:\/\/(?:www\.)?instagram\.com\/(?!p\/|reel|explore)[A-Za-z0-9._]+\/?$")
+    ("threads", r"^https?:\/\/(?:www\.)?threads\.(?:net|com)\/@[A-Za-z0-9._]+\/?$")
+    ("bluesky", r"^https?:\/\/bsky\.app\/profile\/[^/?#]+\/?$")
+    ("discord", r"^https?:\/\/(?:www\.)?discord\.(?:gg|com\/invite)\/[A-Za-z0-9-]+\/?$")
+    ("telegram", r"^https?:\/\/t\.me\/(?!share)[A-Za-z0-9_]+\/?$")
+    ("tiktok", r"^https?:\/\/(?:www\.)?tiktok\.com\/@[A-Za-z0-9._]+\/?$")
+    ("facebook", r"^https?:\/\/(?:www\.)?facebook\.com\/(?!sharer|share|dialog)[A-Za-z0-9.]+\/?$")
+    ("github", r"^https?:\/\/github\.com\/[A-Za-z0-9-]+(?:\/[A-Za-z0-9._-]+)?\/?$")
+]
+const MASTODON: str = r"^https:\/\/[a-z0-9.-]+\/@[A-Za-z0-9_]+(?:@[a-z0-9.-]+)?\/?$"
+
+/// `is_own`: the page says that this one is theirs (`rel="me"`). Without that any "/@name" could be anybody's.
+pub fn of(address: str, is_own: bool) -> Option<Profile> {
+    let url = ground.rx.of("[?#].*$", "s").replace_all(address, { _ => "" })
+    for (platform, shape) in SITES { if ground.rx.of(shape, "i").test(url) { return .Some(.{ platform: platform.clone(), url }) } }
+    if is_own && ground.rx.of(MASTODON, "i").test(url) { .Some(.{ platform: "mastodon", url }) } else { .None }
+}
+
+/// As a page links to them or names them for search engines, the first of each place.
+pub fn on_page(html: str, address: str) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    let own = ground.rx.of(r"\bme\b", "i")
+    for t in core.html.tags(html, ["a", "link"]) {
+        if core.site.address.whole_from(t.said("href"), address) is .Some(to) { add(mut out, of(to, own.test(t.said("rel")))) }
+    }
+    for t in core.html.tags(html, ["script"]) {
+        if std.text.ascii_lower_str(t.said("type")) == "application/ld+json" && ground.js.or_none(t.inside(html)) is .Some(facts) { named_in(facts, 0, mut out) }
+    }
+    out
+}
+priv fn add(mut out: Vec<Profile>, one: Option<Profile>) {
+    if one is .Some(p) && out.len() < 12 && !out.view_of().any({ o => o.platform == p.platform }) { out.push(p.clone()) }
+}
+/// "sameAs" of whatever the page describes, one address or a list, however deep it stands.
+priv fn named_in(v: std.json.Value, depth: u64, mut out: Vec<Profile>) {
+    if depth > 6 { return }
+    for one in core.shape.items(v) { named_in(one, depth + 1, mut out) }
+    for name in core.shape.names(v) {
+        let inside = core.shape.child(v, name)
+        if name != "sameAs" { named_in(inside, depth + 1, mut out); continue }
+        if inside.as_str() is .Some(url) { add(mut out, of(url, false)) }
+        for one in core.shape.items(inside) { if one.as_str() is .Some(url) { add(mut out, of(url, false)) } }
+    }
+}

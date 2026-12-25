@@ -1,0 +1,65 @@
+/// `--format toon`: the answer in fewer tokens. A list of items with the same fields becomes a table.
+namespace mktg.toon
+
+pub fn text(data: std.json.Value, help: Vec<str>) -> str {
+    let out: Vec<str> = []
+    match data {
+        .List { items } => { out.push("count: ${items.len()}"); put_list(mut out, "items", items.view_of(), 0) }
+        .Object { keys, values } => for i in 0..keys.len() { put(mut out, keys[i], values[i], 0) }
+        _ => out.push("value: ${quoted(plain(data), false)}")
+    }
+    if help.len() > 0 && data.get_view("help") is .None {
+        let lines: Vec<std.json.Value> = []
+        for h in help { lines.push(.Str { value: h.clone() }) }
+        put_list(mut out, "help", lines, 0)
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn put(mut out: Vec<str>, key: str, v: std.json.Value, depth: u64) {
+    let pad = "  ".repeat(depth)
+    match v {
+        .List { items } => put_list(mut out, key, items.view_of(), depth)
+        .Object { keys, values } => {
+            out.push("$pad$key:")
+            for i in 0..keys.len() { put(mut out, keys[i], values[i], depth + 1) }
+        }
+        _ => out.push("$pad$key: ${quoted(plain(v), false)}")
+    }
+}
+
+priv fn put_list(mut out: Vec<str>, key: str, items: [std.json.Value], depth: u64) {
+    let pad = "  ".repeat(depth)
+    if items.len() == 0 { out.push("$pad$key[0]:"); return }
+    if same_names(items) is .Some(names) {
+        out.push("$pad$key[${items.len()}]{${std.text.join(names, ",")}}:")
+        for item in items {
+            let cells: Vec<str> = []
+            for n in names { cells.push(if item.get_view(n) is .Some(v) { quoted(plain(v), true) } else { "" }) }
+            out.push("$pad  ${std.text.join(cells, ",")}")
+        }
+        return
+    }
+    out.push("$pad$key[${items.len()}]:")
+    for item in items { out.push("$pad  ${quoted(plain(item), true)}") }
+}
+
+priv fn same_names(items: [std.json.Value]) -> Option<Vec<str>> {
+    let names: Vec<str> = []
+    if items[0] is .Object { keys, .. } { for k in keys.view_of() { names.push(k.clone()) } }
+    if names.len() == 0 { return .None }
+    for item in items {
+        let .Object { keys, .. } = item else { return .None }
+        if keys.len() != names.len() { return .None }
+        for i in 0..names.len() { if keys[i] != names[i] { return .None } }
+    }
+    .Some(names)
+}
+
+priv fn plain(v: std.json.Value) -> str {
+    match v { .Null => "", .Str { value } => value.clone(), _ => ground.js.compact(v) }
+}
+
+priv fn quoted(text: str, in_a_row: bool) -> str {
+    if text.contains("\"") || text.contains("\n") || text.contains("\r") || (in_a_row && text.contains(",")) { "\"${text.replace("\"", "\"\"")}\"" } else { text.clone() }
+}

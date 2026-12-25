@@ -1,0 +1,109 @@
+/// What the person's screen shows because somebody asked for it: a page, a short line, or where to look.
+/// Nothing here is saved: each one is a live event, and an open window follows it. The answer says in `shown` whether
+/// one was there to hear it. It is not kept for one that opens later.
+namespace server.screen
+
+bundle Here = { core.World, server.live.Audience, http.SseHub, server.bell.Bell }
+
+/// Every page, by the name a person would use, and where it is. The set-up stands on Home.
+const PAGES: [(str, str); 20] = [
+    ("for-you", "/"), ("posts", "/posts"), ("review", "/review"), ("calendar", "/calendar"), ("results", "/results"), ("rules", "/rules"), ("seo", "/seo"), ("aeo", "/aeo"), ("leads", "/leads"), ("plan", "/plan")
+    ("notebook", "/notebook"), ("sources", "/sources"), ("activity", "/activity"), ("made", "/made"), ("library", "/made"), ("brand", "/brand"), ("settings", "/settings"), ("accounts", "/accounts")
+    ("keys", "/settings"), ("setup", "/")
+]
+/// What `/api/navigate` has always called four of them, and older names of the same pages.
+const TABS: [(str, str); 4] = [("activity", "pulse"), ("library", "signals"), ("posts", "publish"), ("brand", "brand")]
+const PAGE_OF: [(str, str); 9] = [
+    ("pulse", "activity"), ("hq", "activity"), ("audience", "activity"), ("opportunities", "activity"), ("signals", "library"), ("content", "library"), ("trends", "library"), ("publish", "posts"), ("brand", "brand")
+]
+priv fn of(all: [(str, str)], name: str) -> Option<str> {
+    for (k, v) in all { if k == name { return .Some(v.clone()) } }
+    .None
+}
+
+/// What an agent does with something that only the window has.
+pub fn open_for(page: str) -> str { "Open the page for them: mktg studio do screen.open --as <you> --json '{\"page\":\"$page\"}'" }
+
+/// Opens a page or a post, and answers with what the screens were told.
+pub fn open(a: server.asked.Asked) -> str needs { Here } fails { core.Refusal } {
+    let post = post_in(a)?
+    if a.maybe("page") is .Some(page) { return std.json.encode(opened(a, page, post)) }
+    if post is .None && a.maybe("made") is .None { fail core.invalid("Nothing to open", ["Send page or post"]) }
+    std.json.encode(opened(a, if post is .Some(_) { "posts" } else { "made" }, post))
+}
+
+@derive(std.Json)
+struct Page { tab: Option<str>, filter: std.json.Value, page: str, post: Option<i64>, made: Option<str>, path: str, @std.Json(omit_empty) shown: Option<bool> = .None }
+
+/// Tells the screens, and answers whether one is there. A dry run only answers.
+priv fn seen(kind: str, payload: str, dry: bool) -> Option<bool> needs { Here } {
+    if !dry { server.live.show_text(kind, payload) }
+    .Some(server.live.listeners() > 0)
+}
+
+priv fn opened(a: server.asked.Asked, page: str, post: Option<i64>) -> Page needs { Here } {
+    let filter = std.json.object()
+    let is_empty = true
+    if a.body.get_view("filter") is .Some(.Object { keys, values }) { for i in 0..keys.len() { if keys[i] != "mode" { filter.push(keys[i], values[i]); is_empty = false } } }
+    let made = a.maybe("made")
+    let path = if post is .Some(id) { "/posts/$id" } else if made is .Some(id) { "/made/$id" } else { of(PAGES, page) ?? "/" }
+    let shown = Page { tab: of(TABS, page), filter: if is_empty { .Null } else { filter.finish() }, page: page.clone(), post, made, path }
+    shown.shown = seen("navigate", std.json.encode(shown), a.dry)
+    shown
+}
+
+/// Opens something that was made.
+pub fn go_to_made(id: str) needs { Here } { server.live.show("navigate", Page { tab: .None, filter: .Null, page: "made", post: .None, made: .Some(id.clone()), path: "/made/$id" }) }
+
+pub fn say(a: server.asked.Asked) -> str needs { Here } {
+    let said = Toast { level: a.must("level"), message: a.must("message"), duration: a.number("duration") ?? 4_000 }
+    said.shown = seen("toast", std.json.encode(said), a.dry)
+    std.json.encode(said)
+}
+/// One short line, for so many milliseconds.
+pub fn line(message: str, duration: i64) needs { Here } { server.live.show("toast", Toast { level: "info", message: message.clone(), duration }) }
+@derive(std.Json)
+struct Toast { level: str, message: str, duration: i64, @std.Json(omit_empty) shown: Option<bool> = .None }
+
+pub fn highlight(a: server.asked.Asked) -> str needs { Here } fails { core.Refusal } {
+    let post = post_in(a)?
+    let tab = a.maybe("tab")
+    let page = a.maybe("page")
+    if page is .None && tab is .Some(t) { page = of(PAGE_OF, t) }
+    if page is .None && post is .Some(_) { page = .Some("posts") }
+    if page is .None && tab is .None { fail core.invalid("Nothing to point at", ["Send page or post, and what to look at in reason"]) }
+    if tab is .None && page is .Some(p) { tab = .Some(of(TABS, p) ?? p.clone()) }
+    let there = Point { tab, selector: a.maybe("selector"), reason: a.maybe("reason"), page, post }
+    there.shown = seen("highlight", std.json.encode(there), a.dry)
+    std.json.encode(there)
+}
+@derive(std.Json)
+struct Point { tab: Option<str>, selector: Option<str>, reason: Option<str>, page: Option<str>, post: Option<i64>, @std.Json(omit_empty) shown: Option<bool> = .None }
+
+priv fn post_in(a: server.asked.Asked) -> Option<i64> needs { core.World } fails { core.Refusal } {
+    let post = a.number("post")
+    if post is .Some(id) && core.sql.rows("SELECT id FROM posts WHERE id = ?", [.Int(id)])?.rows.len() == 0 {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Post $id does not exist", fixes: ["Call GET /api/posts for the ones that do"] }
+    }
+    post
+}
+
+// --- The older addresses, which answer only that it was done
+
+pub fn navigate(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let tab = a.must("tab")
+    let .Some(page) = of(PAGE_OF, tab) else { fail core.invalid("Invalid navigation tab: $tab", ["Use one of: pulse, signals, publish, brand (legacy ids hq/content are normalised)"]) }
+    let shown = opened(a, page, .None)
+    if !a.dry { return done() }
+    server.answer.of(200, Would { data: Where { tab: shown.tab, filter: shown.filter } })
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Would { ok: bool = true, dry_run: bool = true, data: Where }
+@derive(std.Json)
+struct Where { tab: Option<str>, filter: std.json.Value }
+pub fn toast(a: server.asked.Asked) -> http.Response needs { Here } { let _ = say(a); if a.dry { server.answer.dry() } else { done() } }
+pub fn point(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } { let _ = highlight(a)?; if a.dry { server.answer.dry() } else { done() } }
+@derive(std.Json, Copy)
+struct Fine { ok: bool = true }
+priv fn done() -> http.Response { server.answer.of(200, Fine {}) }

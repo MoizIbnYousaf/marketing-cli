@@ -1,0 +1,55 @@
+namespace core.x
+
+fn a_film(folder: str, bytes: u64) -> core.sending.Media needs { std.sys.Fs } fails { std.sys.IoError } {
+    core.clips.put(folder, "door.mp4", core.clips.film(core.clips.Film { bytes }), "video/mp4", "")?
+}
+fn with(m: core.sending.Media) -> core.platforms.Job {
+    let job = core.senders.a_job(harbor(), core.senders.a_draft("New teas", "{}"))
+    job.draft.media = [m.clone()]
+    job
+}
+
+test "a video goes up in pieces that are the whole of it, and is posted only when X is done with it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let m = a_film(tmp.path(), 9_000_000)?
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            give(200, "{\"data\":{\"id\":\"77\"}}")
+            give(200, "{}")
+            // One piece gets no clear answer and is sent once more: the same number, so X keeps it once.
+            give(503, "{}")
+            for _ in 0..2 { give(200, "{}") }
+            give(200, "{\"data\":{\"id\":\"77\",\"processing_info\":{\"state\":\"pending\",\"check_after_secs\":5}}}")
+            give(200, "{\"data\":{\"processing_info\":{\"state\":\"in_progress\",\"check_after_secs\":1e9}}}")
+            give(200, "{\"data\":{\"processing_info\":{\"state\":\"succeeded\"}}}")
+            give(201, "{\"data\":{\"id\":\"10\"}}")
+            assert send(with(m)).answer is .Out { .. }
+            let asked = core.calls.Desk.asked()
+            let pieces = [a.split("segment_index=")[1].clone() for a in asked if a.contains("segment_index=")]
+            assert pieces == ["0&media=@door.mp4 video/mp4 4194304", "1&media=@door.mp4 video/mp4 4194304", "1&media=@door.mp4 video/mp4 4194304", "2&media=@door.mp4 video/mp4 ${m.bytes - 2 * PIECE}"]
+            assert asked[8].ends_with("{\"text\":\"New teas\",\"media\":{\"media_ids\":[\"77\"]}}")
+        } }
+    }
+}
+
+test "a video X cannot read, one it is never done with, and one that changed under way are never posted" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-x")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let m = a_film(tmp.path(), 200)?
+        provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+            let start = [ "{\"data\":{\"id\":\"77\"}}", "{}" ]
+            for body in start { give(200, body) }
+            give(200, "{\"data\":{\"processing_info\":{\"state\":\"failed\"}}}")
+            assert core.calls.words(send(with(m)).answer) == "no: X could not read this video. Save it again as MP4, with H.264 for the picture and AAC for the sound."
+            for body in start { give(200, body) }
+            for _ in 0..8 { give(200, "{\"data\":{\"processing_info\":{\"state\":\"in_progress\",\"check_after_secs\":300}}}") }
+            assert core.calls.words(send(with(m)).answer) == "no in 1800 s: X is still working on this video. Nothing was posted."
+            let asked = core.calls.Desk.asked().len()
+            std.sys.Fs.write(m.path, core.clips.nothing(m.bytes + 1))?
+            assert send(with(m)).answer is .No { later: .None, .. }
+            assert !core.calls.Desk.asked()[asked..core.calls.Desk.asked().len()].any({ a => a.contains("/2/tweets") || a.contains("segment_index") })
+        } }
+    }
+}

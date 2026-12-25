@@ -1,0 +1,80 @@
+namespace core.ship
+
+bundle Machine = { ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks }
+
+fn git(at: str, line: str) needs { Machine } { let _ = ground.programs.run_in("$at/shop", "/usr/bin/git", line.split(" "), 20_000, .None) }
+/// A repository of its own, tagged with the version it says, whose `bun` answers as `bun_says`.
+fn repository(at: str, bun_says: str) needs { Machine } fails { std.sys.IoError } {
+    ground.files.write_whole("$at/shop/package.json", "{\"name\":\"small\",\"version\":\"1.2.3\"}")?
+    ground.files.write_whole("$at/bin/bun", "#!/bin/sh\n$bun_says\n")?
+    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/bun"], 5_000, .None)
+    for line in ["init -q -b main", "config user.email test@example.com", "config user.name Test", "config commit.gpgsign false", "config tag.gpgsign false", "add .", "commit -q -m one", "tag v1.2.3"] { git(at, line) }
+}
+fn settings(at: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "$at/bin:/usr/bin:/bin"), ("MKTG_CLI_PATH", "$at/shop"), ("GIT_CONFIG_NOSYSTEM", "1")])? }
+/// Only these checks run.
+fn looked(at: str, only: [str], around: Around) -> Report needs { Machine, std.sys.Env } fails { core.Refusal } {
+    let skip: Vec<str> = [c.0.clone() for c in CHECKS if !only.any({ o => o == c.0 })]
+    check(core.suites.layout("/nowhere")?, how(.{ skip })?, "$at/home", around)?
+}
+
+test "clean and on its tag it passes, one more file blocks, and a tag that is behind only warns" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        repository(at, "exit 0")?
+        provide { std.sys.Env.Fixed(settings(at)?) } {
+            let three = ["marketing-cli-clean", "mktg-studio-clean", "version-tag-consistency"]
+            let r = looked(at, three, .{})?
+            assert r.verdict == .Pass && r.checks[1].verdict == .Skipped && r.commits.marketing_cli is .Some(sha) && sha.len() == 40 && r.commits.mktg_studio is .None
+            assert core.disk.json_or_null(r.summary_path) == ground.js.of(r.clone())
+            ground.files.write_whole("$at/shop/extra.txt", "x")?
+            let dirty = looked(at, three, .{})?
+            assert dirty.verdict == .Block && dirty.blockers == ["marketing-cli-clean: 1 uncommitted change(s)"]
+            ground.files.write_whole("$at/shop/package.json", "{\"version\":\"1.2.4\"}")?
+            git(at, "add .")
+            git(at, "commit -q -m two")
+            let behind = looked(at, three, .{})?
+            assert behind.verdict == .Warn && behind.warnings == ["version-tag-consistency: package.json 1.2.4 does NOT match latest tag v1.2.3"]
+        }
+    }
+}
+
+test "the last report of the suites counts until a new one is asked for, and one that nobody can read counts for nothing" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        repository(at, "exit 3")?
+        provide { std.sys.Env.Fixed(settings(at)?) } {
+            for (saved, detail) in [
+                ("{\"counts\":{\"passed\":3,\"failed\":0,\"errored\":0}}", "cached verify: 3 suites passed (from 9999.json)")
+                ("{\"counts\":{\"passed\":2,\"failed\":1,\"errored\":0}}", "cached verify: 1 failed + 0 errored (from 9999.json)")
+                ("{ torn", "2 failed + 0 errored")
+            ] {
+                ground.files.write_whole("$at/home/.mktg/verify/9999.json", saved)?
+                let r = looked(at, ["mktg-verify"], .{})?
+                // Two of the eight have their folder here. Four may run at once, so both begin before the first fails.
+                assert r.checks[5].detail == detail
+            }
+        }
+    }
+}
+
+test "the doctor never blocks, and a dry run says for each check what it would look at" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        repository(at, "exit 0")?
+        provide { std.sys.Env.Fixed(settings(at)?) } {
+            let sick = core.doctor.Check { name: "brand", status: .Fail, detail: "no brand" }
+            let r = looked(at, ["mktg-doctor", "studio-health"], .{ doctor: .Ok([sick.clone(), sick.clone(), sick.clone(), sick]), is_open: true })?
+            assert r.verdict == .Warn && r.warnings == ["mktg-doctor: doctor failed: brand, brand, brand, +1"] && r.checks[7].verdict == .Pass
+            let dry = check(core.suites.layout("/nowhere")?, how(.{ skip: ["studio-health"], dry: true, fresh: true })?, "$at/dry", .{})?
+            assert dry.verdict == .NotRun && dry.summary.not_run == 7 && dry.summary.skipped == 1 && !core.disk.exists("$at/dry")
+            assert dry.checks[0].detail == "not run: would check that marketing-cli working tree has no uncommitted changes"
+            assert (try how(.{ skip: ["no-such-check"], dry: true, fresh: true })).err() is .Some(no) && no.fixes[0].starts_with("Valid checks: ")
+        }
+    }
+}

@@ -1,53 +1,132 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/banner.svg" alt="marketing-cli: agent-native marketing playbook" width="100%">
-</p>
+# marketing-cli
 
-<p align="center">
-  <a href="https://github.com/MoizIbnYousaf/marketing-cli/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/skills-51-10b981" alt="51 Skills">
-  <img src="https://img.shields.io/badge/agents-7-10b981" alt="7 Agents">
-  <a href="https://www.npmjs.com/package/marketing-cli"><img src="https://img.shields.io/npm/v/marketing-cli?color=10b981" alt="npm"></a>
-  <img src="https://img.shields.io/badge/TypeScript-strict-3178c6" alt="TypeScript Strict">
-</p>
+Marketing for one person who runs a business alone. marketing-cli turns the agent app you already use, such as Claude Code or Codex, into your chief marketing officer. It finds out who buys from you, writes the posts, watches how it goes and tells you what to do next. You say yes or no.
 
-<p align="center">
-  <b>Marketing for people who build. Your coding agent runs it, from a goal to a measured result.</b>
-</p>
-
----
-
-Tell your agent the result you want. `marketing-cli` helps it find what holds your growth back, choose one move, agree the message with you, make it, send it out, and check whether it worked. Then it goes again, and remembers what it learned.
-
-```text
-$ mktg grow
-
-  30 paying cafes by March 31
-  █████████░░░░░░░░░░░  14 of 30 paying cafes
-  100 days left
-
-  Holding growth back: being found
-  300 visits and 6 trials a month, and no stranger has ever paid
-
-  Your turn
-  Before I make "Visit six cafes with a real report", let's agree what
-  it says.
-```
-
-It works in Claude Code, Codex, Cursor, Antigravity and [ten more agents](#universal-multi-agent-support). Everything is saved as plain files in your project.
-
-## How it works
-
-Install it, open your agent in your project, and say what you want:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/home-dark.webp">
+  <img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/home-light.webp" alt="Marketing Studio for Harbor Coffee, an invented shop: what the CMO is doing now, the field to write to it, and a post that waits for a yes, with the buttons Skip, Feedback and Approve." width="960">
+</picture>
 
 ```bash
 npm i -g marketing-cli
+mktg update --plugins
 ```
+
+The first line installs the program, the second adds it to the agent apps on your computer. It does that with the app's own command, such as `claude` or `codex`, and says where to get one that is missing. `mktg` and Studio compile to a native Blood binary on macOS and Linux (no Node.js or Bun runtime required once built; see [docs/PACKAGING.md](docs/PACKAGING.md)). Close your agent app and open it again, then say:
+
+> Set up the marketing for my-site.com
+
+No site yet? One sentence about what you sell is enough. Did you use 0.10? [Close its dashboard first](#install-update-remove).
+
+**What happens then.** It reads your site and shows you who it thinks buys from you and how you sound. You correct what is wrong. Then you see your first post, finished, the way people will meet it. It asks two or three questions, one at a time. It is set up when that first post is out.
+
+**Who decides.** You do. Nothing goes public, is sent to anybody or costs money without your yes to exactly that. [How a yes works](#your-yes).
+
+**What it costs.** Nothing. marketing-cli is open source, and everything up to your first post works without another account. A few things use a paid service if you have one, and say the price first. Your agent app has its own price.
+
+**What leaves your computer.** There is no marketing-cli account and no server, and nobody counts what you do. Your plan, posts and results are files in your own folder. Your agent reads them, so the company behind your agent app sees what it reads. [Everything that leaves, in one list](PRIVACY.md).
+
+## More about it
+
+- [The CMO](#the-cmo) · [Studio](#studio) · [Start with any business](#start-with-any-business) · [Tools it can use](#tools-it-can-use) · [Post from your own computer](#post-from-your-own-computer) · [Your yes](#your-yes)
+- [Agent apps](#agent-apps) · [Skills](#skills) · [Personas](#personas-7) · [Brand files](#brand-files)
+- For who runs or changes it: [Install, update, remove](#install-update-remove) · [Run it from source](#run-it-from-source) · [Architecture](#architecture) · [Settings](#settings) · [Commands](#commands) · [Tests](#tests) · [Release](#release) · [When something goes wrong](#when-something-goes-wrong) · [Contributing and licence](#contributing-and-licence)
+
+## The CMO
+
+One agent at a time runs the marketing. Any agent can be the CMO: Claude Code, Codex, Cursor or another one. When you change apps, the new one takes over and starts where the last one stopped, because everything is in your project's folder and nothing is only in a chat.
+
+Every session begins with the same question: what matters today? You can ask it yourself, without an agent:
+
+```bash
+mktg cmo brief
+```
+
+It names at most three things, why each matters and whose turn it is. Below that it says where every part of the marketing stands. It reads files and uses no network.
+
+| The CMO does it | Only you can |
+|---|---|
+| Reads your site, finds what is missing, picks the next move | Set the goal, and say how much time and money there is |
+| Writes and checks the posts, pages, emails and letters | Say yes to what goes out, or press Post yourself |
+| Measures what came of it and learns from it | Spend money, and raise the monthly limit |
+| Tells you when it is unsure | Sign in, type a key, accept terms, delete |
+
+In Studio you talk with it, in the box on Home. Press **Point** or `P` on any page, click a post, a number or a sentence, and say what you want. Each message says where it is: Sent, Seen, Working or Done. A question from the CMO can have buttons. A word in that talk is never the yes for sending or spending. The yes is always the button on the thing itself.
+
+What the CMO makes for you opens there too: a landing page, a picture, a video. Press any part of it, say what should change, and the new version stands in the same place, with a list of what is different. You never open a file yourself. [How that works](docs/show.md).
+
+When nobody is there, your words wait and the next CMO reads them first. To call one, paste this into any agent app, such as Claude Code or Codex:
 
 ```text
-/cmo grow this
+Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write.
 ```
 
-One command, `mktg grow`, keeps the order. Each step saves an answer and returns the step after it.
+`mktg cmo listen` waits for your next message and costs no tokens while it waits.
+
+For how to do a thing, ask in plain words. This uses no model and gives the same answer every time:
+
+```bash
+mktg route "nobody opens our newsletter"
+```
+
+It names the skill and the part of it to read, the command, the place in Studio, and what your project already knows about it.
+
+## Studio
+
+Studio is the window on all of it. It runs on your computer, in your browser:
+
+```bash
+mktg studio
+```
+
+This opens `http://localhost:3001`, and Ctrl+C stops it. When your agent opens it, it runs on behind and takes the next free port if 3001 is taken. `mktg studio --close` closes that one, and it ends by itself when nobody has looked at it for eight hours. Your agent and you look at the same thing: what it writes appears there within a second. The pictures show an invented shop.
+
+<table>
+<tr>
+<td width="50%"><b>Home</b> is the picture at the top: what waits for your yes, and what the CMO is doing now. During the set-up it shows one card at a time.<br><br><b>Notebook</b> is the CMO's own page: how it is going, the gaps it sees, and what each sentence rests on.<br><br><b>Plan</b> has the goal and the moves toward it.<br><br><b>Made for you</b> has every page, picture and video the CMO made.<br><br>Plan, Made for you, Results, Search, AI answers, Leads and Rules get their place in the side bar once something is in them.</td>
+<td width="50%"><b>Calendar</b> has every post on its day. Drag one to move it. A post that already left cannot be moved.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/calendar-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/calendar-light.webp" alt="Studio's calendar with the posts of the coming days"></picture></td>
+</tr>
+<tr>
+<td><b>Results</b> says what worked, and what the CMO learned from it.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/results-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/results-light.webp" alt="Studio's results page"></picture></td>
+<td><b>Search</b> lists what is wrong with your site and what people find it for (SEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/search-light.webp" alt="Studio's search page"></picture></td>
+</tr>
+<tr>
+<td><b>AI answers</b> shows whether ChatGPT, Gemini, Perplexity and Google's AI recommend you when a buyer asks, and who they name instead (AEO).<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/answers-light.webp" alt="Studio's page about AI answers"></picture></td>
+<td><b>Leads</b> is one table of companies that fit, with a source for each answer, and at most five to write to today. You send the letters yourself.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/leads-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/leads-light.webp" alt="Studio's table of leads"></picture></td>
+</tr>
+<tr>
+<td><b>Rules</b> says for each place whether a post asks you first, or how many a day may go out by themselves.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/rules-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/rules-light.webp" alt="Studio's rules page"></picture></td>
+<td><b>Brand</b> has your voice, colours, type and logo, the ones every post is made with.<br><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/brand-dark.webp"><img src="https://raw.githubusercontent.com/MoizIbnYousaf/marketing-cli/main/docs/pictures/brand-light.webp" alt="Studio's brand page"></picture></td>
+</tr>
+</table>
+
+**With the keyboard.** `J` and `K` go through the posts. `A` approves, `F` gives feedback, `E` edits, `S` skips. `Z` takes back what you just did. `P` lets you point at something. An approved post waits ten seconds before it leaves.
+
+## Start with any business
+
+You begin with what you have: a web address, a project folder, or one sentence. Your agent runs `mktg start` and follows it. You can run it too:
+
+```bash
+mktg start my-site.com                          # from a website
+mktg start .                                    # from the folder you are in
+mktg start "rye bread for people in Bergen"     # from one sentence
+mktg start                                      # go on where anybody stopped
+```
+
+1. **It reads.** Your pages, your colours and typefaces, and how you write. What it only guessed is marked as a guess.
+2. **You check one card:** who you are, who buys from you, how you sound.
+3. **You get your first post,** with a picture in your own colours. You change it, say yes, and it goes out where you want it.
+4. **Then the first week.** More posts, each made for its place, waiting in Studio for your yes.
+
+**Learn from brands like yours.** A teardown takes the marketing of a few brands apart, shows them side by side on one canvas, and turns what fits you into moves for your plan:
+
+```bash
+mktg teardown like-yours
+```
+
+Everything it finds is in `teardowns/`. It says the price before it uses a paid service, and `--level free` uses none.
+
+**After that, the loop.** `mktg grow` keeps the order. Each step saves an answer and gives the step after it.
 
 | Step | What happens | Who |
 |---|---|---|
@@ -61,1020 +140,654 @@ One command, `mktg grow`, keeps the order. Each step saves an answer and returns
 | Publish | It goes out. If a word changed since your yes, it comes back to you | Agent |
 | Measure | Did it work? The lesson is saved for next time | Agent |
 
-You read it all on one page, `marketing/GROWTH.md`.
+The plan is one page, `marketing/plan.html`, which opens in any browser. The whole story is in `marketing/GROWTH.md`.
 
-Behind the loop:
+## Tools it can use
 
-- **51 skills** for the work itself: copy, search, email, social, ads, launches, pricing, video and more. Ask for one directly when that is all you need: "write a landing page".
-- **7 agents** that research your market and review the work.
-- **A brand folder** of plain files your agent reads before it writes: voice, audience, positioning, competitors, and claims it may never make.
-- **Checks that run on your machine** for copy, email, video, ad sets and social calendars.
-- **Publishing with a dry run first**, and a plain status for every item: sent, draft, queued or failed.
-- **Studio**, a local dashboard, for when you would rather look than read.
+Everything in this table is optional. The first column is what works without any of it.
 
-## Table of Contents
-
-- [How It Works](#how-it-works)
-- [Tech Stack](#tech-stack)
-- [Prerequisites and Optional External Tools](#prerequisites-and-optional-external-tools)
-- [Getting Started](#getting-started)
-- [Universal Multi-Agent Support](#universal-multi-agent-support)
-- [Clean-Room Flows (v0.9.0)](#clean-room-flows-v090)
-- [Standalone Zero-Dep CLIs (`mktg tool`)](#standalone-zero-dep-clis-mktg-tool)
-- [Brand Memory (Compounding Packs)](#brand-memory-compounding-packs)
-- [Skills (51)](#skills-51)
-- [Agents (7)](#agents-7)
-- [Architecture](#architecture)
-- [Configuration and Environment Variables](#configuration-and-environment-variables)
-- [Commands](#commands)
-- [Testing](#testing)
-- [Release and Deployment](#release-and-deployment)
-- [Troubleshooting](#troubleshooting)
-- [Contributing and License](#contributing-and-license)
-
-## Tech Stack
-
-Versions below come directly from [`package.json`](package.json), [`studio/package.json`](studio/package.json), and [`bunfig.toml`](bunfig.toml).
-
-| Layer | Technology | Version / Pin | Notes |
+| Without any account | Better with | What that adds | How you connect it |
 |---|---|---|---|
-| Package & CLI | `marketing-cli` (`mktg`) | `0.10.1` | Bundled to `dist/cli.js` (`--target node`, `#!/usr/bin/env node`) |
-| Runtime (dev/test/Studio) | Bun | `>=1.1.0` | Used for `bun test`, `bun build`, `bun:sqlite`, Studio API server, hoisted linker (`bunfig.toml`) |
-| Runtime (published CLI) | Node.js | `>=20.9.0` | Runs `dist/cli.js` via `src/core/runtime-compat.ts` polyfill when Bun is absent |
-| Language | TypeScript | `^5` | `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true` (root) |
-| Bun Types | `@types/bun` | `1.3.11` | Root `devDependencies` |
-| Studio Workspace | `@marketing-cli/studio` | `0.5.4` | Bundled inside the npm tarball under `studio/` |
-| Studio Frontend | Next.js / React | `next 16.3.3` / `react 19.2.3` | `react-dom 19.2.3`, `eslint-config-next 16.3.3`, App Router |
-| Studio Styling & UI | Tailwind CSS / Radix UI | `tailwindcss ^4` / `radix-ui ^1.4.3` | `@tailwindcss/postcss ^4`, `tw-animate-css ^1.4.0`, `lucide-react ^0.563.0`, `cmdk ^1.1`, `sonner ^2.0.7`, `framer-motion ^12.27.1`, `class-variance-authority ^0.7.1`, `clsx ^2.1.1`, `tailwind-merge ^3.4.0` |
-| Studio State & Fetching | Zustand / SWR | `zustand ^5.0.11` / `swr ^2.3` | Plus Server-Sent Events (SSE) from the Bun API server |
-| Studio Validation | Zod | `^4.3.5` | Strict body validation + `/api/schema` introspection |
-| Studio Persistence | SQLite (`bun:sqlite`) | Built into Bun | WAL mode, migrations in `studio/db/migrations/` |
-| Studio QA & Tooling | Playwright / ESLint / Lighthouse | `@playwright/test ^1.59.1` / `eslint ^9` / `lighthouse ^13.3.0` | Plus `@axe-core/react ^4.11.1`, `@types/node ^20`, `@types/react ^19`, `@types/react-dom ^19`, `webmcp-types 0.1.5` |
-| Upstream Catalogs | Postiz / OpenSEO | `v2.26.4` / `v0.1.6` | Pinned in [`catalogs-manifest.json`](catalogs-manifest.json) |
-| CI & Publishing | GitHub Actions / npm | Node `24`, `npm ^11.15.0` (release) | OIDC trusted publishing with `npm stage publish` |
+| Your agent reads the web, up to a daily limit | [Firecrawl](https://www.firecrawl.dev) | No daily limit, teardowns of whole sites, ads, and reading companies' sites for Leads | `npm i -g firecrawl-cli`, then `firecrawl login --browser` |
+| `mktg seo health` finds the faults of your site. An export of Google Search Console says what you are found for | [treg](https://treg.to) | Search numbers, places in Google, links, companies that fit, and asking AI engines | `TREG_TOKEN` |
+| `mktg aeo look` says whether AI can read your site. Answers you paste are counted | treg and Firecrawl | The same questions asked on every engine, again and again | as above |
+| `mktg transcribe` writes down recordings on your computer | [ElevenLabs](https://elevenlabs.io) | Text to speech in one voice of your own, with captions | `ELEVENLABS_API_KEY` |
+| Posts go out from your computer | [Typefully](https://typefully.com) or [Postiz](https://postiz.com) | Posting through a service, if you use one already | `TYPEFULLY_API_KEY`, `POSTIZ_API_KEY` |
+| Emails are written and checked | [Resend](https://resend.com) | Sending them | `RESEND_API_KEY` |
 
-## Prerequisites and Optional External Tools
+You type a key once, in Studio on the pages Sources and Settings, or in `.env.local` in your project. For Search, AI answers and Leads you set a monthly limit for each source on the page Sources. Nothing that costs money is asked before you set one, and nothing goes over it. A teardown says its price and waits for your yes each time, and keeps to your limit for Firecrawl too. [Every setting](#settings).
 
-### Required
+`mktg doctor` says which helper programs you have, such as `ffmpeg` for video or `whisper-cpp` for transcripts, and how to get the ones a skill needs.
 
-- **Node.js `>=20.9.0`** (required to run the published `mktg` npm binary; declared in `package.json#engines`).
-- **Bun `>=1.1.0`** (required for local development, running tests, building `dist/cli.js`, and running `mktg studio` because the Studio API server uses `Bun.serve` and `bun:sqlite`).
-- **Any supported AI agent host** (optional if you only run deterministic CLI commands such as `mktg route`, `mktg brand`, `mktg lint`, or `mktg tool`).
+<details>
+<summary>Small commands for other marketing services</summary>
 
-No external API keys or accounts are required to install `marketing-cli`, scaffold `brand/`, route skills, run tests, or launch Studio against local state.
+`mktg tool <name>` talks to one service with your own key. What only reads runs at once. What changes, sends or spends asks for your yes. They come from [marketingskills](https://github.com/coreyhaines31/marketingskills) by Corey Haines (MIT).
 
-### Optional External Tools
+<!-- tools:start -->
+| Tool | Needs | Can use | What it does |
+|---|---|---|---|
+| `google-search-console` | `GSC_ACCESS_TOKEN` | - | Google Search Console queries, URL inspection, and sitemaps |
+| `ga4` | `GA4_ACCESS_TOKEN` | - | Google Analytics 4 reports, realtime, conversions, and Measurement Protocol |
+| `plausible` | `PLAUSIBLE_API_KEY` | `PLAUSIBLE_BASE_URL` | Plausible Analytics stats and UTM breakdowns |
+| `dub` | `DUB_API_KEY` | - | Dub short links and click attribution analytics |
+| `beehiiv` | `BEEHIIV_API_KEY` | - | Beehiiv publications, subscriptions, and posts |
+| `kit` | `KIT_API_KEY`, `KIT_API_SECRET` | - | Kit subscribers, forms, and sequences |
+| `paddle` | `PADDLE_API_KEY` | `PADDLE_SANDBOX` | Paddle products, prices, customers, and subscriptions |
+| `resend` | `RESEND_API_KEY` | - | Resend transactional emails, domains, and webhooks |
+| `google-ads` | `GOOGLE_ADS_TOKEN`, `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CUSTOMER_ID` | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Google Ads GAQL queries, campaigns, and performance |
+| `meta-ads` | `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` | - | Meta Ads accounts, campaigns, ad sets, and insights |
+| `tolt` | `TOLT_API_KEY` | - | Tolt SaaS affiliates, partners, and referrals |
+| `dataforseo` | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | - | DataForSEO SERP, keyword volume, and site research |
+<!-- tools:end -->
 
-These tools are not bundled. `mktg doctor --json` checks availability using [`src/core/tool-registry.ts`](src/core/tool-registry.ts) (and `ffprobe` / Remotion plugin checks).
+```bash
+mktg tool --list                                                          # which ones have a key
+mktg tool plausible stats aggregate --site-id harborcoffee.example        # run one
+```
 
-| Tool | Role | Install Hint |
+</details>
+
+## Post from your own computer
+
+marketing-cli posts by itself, with your own accounts and no service in between.
+
+<!-- platforms:start -->
+| Place | How a post gets there | One post can hold |
 |---|---|---|
-| `ffmpeg` / `ffprobe` | Video encode, `loudnorm`, contact-sheet sampling, readability checks (`mktg media`) | `brew install ffmpeg` |
-| `remotion` | Official Remotion plugin and programmatic React video rendering | Install official plugin at `https://remotion.dev/plugins` |
-| `playwright-cli` / Chromium | Browser audits, email viewport snapshots (`mktg email snapshot`), HTML ad renders | `npm i -g @playwright/cli` |
-| `whisper-cpp` | Local audio/video transcription (`mktg transcribe`) | `brew install whisper-cpp` |
-| `yt-dlp` | Download audio/video URLs before transcription (`mktg transcribe`) | `brew install yt-dlp` |
-| `summarize` | Content summarization helper | `npm i -g @steipete/summarize` |
-| `gws` | Google Workspace CLI helper | `npm i -g gws` |
-| `gh` | GitHub CLI for launches and repository intelligence | `brew install gh` |
-| `higgsfield` | Multi-mode AI imagery, video, and Marketing Studio | `npm i -g @higgsfield/cli && higgsfield auth login` |
-| OpenSEO / Exa / Postiz / Resend / Typefully | Bring-your-own MCP/API integrations (`mktg catalog list`) | Set env vars (see [Configuration and Environment Variables](#configuration-and-environment-variables)) |
+| X | It opens with the post in it, and you press Post | 280 letters |
+| Threads | It opens with the post in it, and you press Post | 500 letters |
+| Bluesky | You connect it once, in one press. Then it posts after your yes. The sign-in lasts two weeks | 300 letters, with up to 4 pictures, or one video of up to 10 minutes and 300 MB |
+| Mastodon | You connect it once, in one press. Then it posts after your yes. The connection does not end | 500 letters on most servers, with up to 4 pictures or one video |
+| Discord | You connect it once, in 6 presses. Then it posts after your yes. The connection does not end | 2000 letters, with up to 10 pictures or one video of up to 20 MB |
+| Telegram | You connect it once, in 8 presses. Then it posts after your yes. The connection does not end | 4096 letters, or 1024 with up to 10 JPG or PNG pictures or one MP4 video of up to 50 MB |
+| LinkedIn, Slack, Facebook, Reddit, Substack, Medium, WhatsApp, Hacker News, YouTube, TikTok, Pinterest and Instagram | The words are copied and the page opens. You paste them and send them | What the place takes itself. YouTube, TikTok, Pinterest and Instagram need a picture or a video |
+<!-- platforms:end -->
 
-Global npm install no longer installs `@higgsfield/cli` automatically. It prints the install hint unless you opt in with `MKTG_INSTALL_OPTIONAL_DEPS=1`.
+```bash
+mktg accounts connect bluesky  # what you press, and what comes after it
+mktg accounts                  # what is connected
+mktg outbox                    # what waits, what went out, what needs you
+mktg outbox timer on           # on a Mac: post while Studio is closed
+```
 
-## Getting Started
+- **Your computer does the sending**, so it has to be awake. A post up to three hours late still goes. After that it waits for your yes.
+- **Nothing goes out twice.** Before a request leaves, the post is marked as being sent. When a platform gives no clear answer, or the computer stops in the middle, the post is sent again only where the platform recognises a repeat. Everywhere else it waits until you have looked there. Outbox state transitions and locks live in [`blood/core/send/outbox.blood`](blood/core/send/outbox.blood).
+- **You never make an app or copy a key** for X, LinkedIn, Threads or Instagram. There you press Post yourself, because these places let no small program post for you without an app of your own. Those who have one use `mktg accounts add <place> --with-key`.
+- **A sign-in that ends loses no post.** You hear of it a week before, with the one press that keeps it going. If it has ended, the post waits, and goes out after that press.
+- **Your sign-ins stay with you,** in `~/.mktg/send/accounts.json`, which only you can read.
 
-### Option A: End-User Install (Fresh Machine)
+## Your yes
 
-1. **Install `marketing-cli` globally:**
+Nothing goes public, is sent to people or costs money without a yes from you that covers exactly that. This holds for every command.
+
+| Your yes | What it covers |
+|---|---|
+| You approve a post in Studio | That post, in that account's name |
+| You approve a move with `mktg grow` on this computer | Its files, as they are |
+| You type `yes` in your terminal | What you were just shown |
+| You say yes to your agent, and it passes that on with your name and your words | What it showed you |
+| You let a platform go out by itself, in Studio's rules | Posts there, up to the number a day you set, as long as none names a price, comes after a failure, or has no date |
+| You set `MKTG_STANDING_YES` for a script or a CI job | One place, up to a number a day |
+
+A yes is good for one go. When a word, a picture, an account, the time or the price changes, you are asked again and told what changed. Reading, dry runs, drafts on your computer and files need no yes.
+
+`marketing/yes.json` in your project says when, who, in which words, for what, and what came of it.
+
+For a script that publishes, set the yes once where the script runs:
+
+```bash
+export MKTG_STANDING_YES="Ana: typefully, 3 a day"   # your name, one place, the most in 24 hours
+mktg publish --adapter typefully --confirm --json
+```
+
+It never holds for anything that costs money, and it cannot be set in a project's `.env.local`. [What this protects you from, and what not](SECURITY.md#your-yes).
+
+## Agent apps
+
+One folder of skills serves every app, and each app adds it with its own plugin installer. `mktg update` prints the lines below for the apps on your computer. `mktg update --plugins` runs them. Restart the app afterwards.
+
+The last column says what was really tried. Installing was. **No run of the whole set-up inside one of these apps is on record yet**, so please [tell us](https://github.com/MoizIbnYousaf/marketing-cli/issues/new/choose) how yours went.
+
+<!-- apps:start -->
+| App | Add | Update | Remove | Tried |
+|---|---|---|---|---|
+| Claude Code | `claude plugin marketplace add MoizIbnYousaf/marketing-cli --sparse .claude-plugin skills hooks assets`<br>`claude plugin install marketing-cli@marketing-cli` | `claude plugin marketplace update marketing-cli`<br>`claude plugin update marketing-cli@marketing-cli` | `claude plugin uninstall marketing-cli@marketing-cli`<br>`claude plugin marketplace remove marketing-cli` | Claude Code itself adds, updates and removes it in every CI run |
+| Codex | `codex plugin marketplace add MoizIbnYousaf/marketing-cli --sparse .agents --sparse .codex-plugin --sparse skills --sparse assets`<br>`codex plugin add marketing-cli@marketing-cli` | `codex plugin marketplace upgrade marketing-cli`<br>`codex plugin add marketing-cli@marketing-cli` | `codex plugin remove marketing-cli@marketing-cli`<br>`codex plugin marketplace remove marketing-cli` | Codex itself adds, updates and removes it in every CI run |
+| Antigravity | `agy plugin install https://github.com/MoizIbnYousaf/marketing-cli` | `agy plugin install https://github.com/MoizIbnYousaf/marketing-cli` | `agy plugin uninstall marketing-cli` | Antigravity's own program added, updated and removed it in a run by hand. No session was tried, that takes a Google sign-in |
+| Cursor | `git clone --depth 1 https://github.com/MoizIbnYousaf/marketing-cli ~/.cursor/plugins/local/marketing-cli` | `git -C ~/.cursor/plugins/local/marketing-cli pull --depth 1` | `rm -rf ~/.cursor/plugins/local/marketing-cli` | The files lie where Cursor documents them. Not tried in Cursor |
+| OpenCode | `opencode plugin add marketing-cli@latest` | `opencode plugin update marketing-cli` | `opencode plugin remove marketing-cli@latest` | Prepared, not tried in OpenCode |
+| Pi | `pi install npm:marketing-cli` | `pi update npm:marketing-cli` | `pi remove npm:marketing-cli` | Prepared, not tried in Pi |
+| Cline | `mktg update --host cline` | `mktg update --host cline` | `mktg cleanup --host cline --uninstall --confirm` | Copying is tested. Not tried in Cline |
+| Windsurf | `mktg update --host windsurf` | `mktg update --host windsurf` | `mktg cleanup --host windsurf --uninstall --confirm` | Copying is tested. Not tried in Windsurf |
+<!-- apps:end -->
+
+Cline and Windsurf have no plugin for skills, so `mktg update --host <app>` copies the skills there. Do that again after every update of marketing-cli. Never add the plugin and copies to one app, or it shows every skill twice. `mktg doctor` says so when it happens.
+
+<details>
+<summary>Other apps, and where each one looks</summary>
+
+Each of these finds a manifest in the repository. The ones that are not in the table above are prepared and not tried.
+
+| App | What it reads |
+|---|---|
+| Claude Code | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
+| Codex | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
+| Antigravity | `.antigravity-plugin/plugin.json` |
+| Cursor | `.cursor-plugin/plugin.json` |
+| OpenCode | `.opencode/plugins/marketing-cli.js` |
+| Pi, oh-my-pi | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |
+| Copilot CLI, Droid, Qwen, MiniMax | `.claude-plugin/plugin.json` |
+| Kimi, Grok, Devin | `.kimi-plugin/plugin.json`, `.grok-plugin/plugin.json`, `.devin-plugin/plugin.json` |
+| Gemini CLI | `gemini-extension.json` |
+| Any other | `plugin.json` in the root |
+
+For an app without a line here, `npx skills add MoizIbnYousaf/marketing-cli` copies the skill folders. The plugin is about 12 MB, and the `--sparse` part of the lines for Claude Code and Codex leaves out what they do not need. Install from GitHub or npm, never from a folder you work in: an installer copies that whole folder with its `node_modules`.
+
+</details>
+
+## Skills
+
+The 53 skills are what the CMO knows: how to write a launch, read a search report, price a product. Your agent picks the right one. You can also ask for one thing directly: "write a landing page".
+
+<details>
+<summary>All of them</summary>
+
+<!-- skills:start -->
+| For | Skills |
+|---|---|
+| seo (6) | [`ai-seo`](skills/ai-seo/SKILL.md), [`competitor-alternatives`](skills/competitor-alternatives/SKILL.md), [`off-page-seo`](skills/off-page-seo/SKILL.md), [`openseo`](skills/openseo/SKILL.md), [`seo-audit`](skills/seo-audit/SKILL.md), [`seo-machine`](skills/seo-machine/SKILL.md) |
+| foundation (10) | [`audience-research`](skills/audience-research/SKILL.md), [`brand-voice`](skills/brand-voice/SKILL.md), [`cmo`](skills/cmo/SKILL.md), [`competitive-intel`](skills/competitive-intel/SKILL.md), [`create-skill`](skills/create-skill/SKILL.md), [`document-review`](skills/document-review/SKILL.md), [`landscape-scan`](skills/landscape-scan/SKILL.md), [`marketing-setup`](skills/marketing-setup/SKILL.md), [`mktg-setup`](skills/mktg-setup/SKILL.md), [`positioning-angles`](skills/positioning-angles/SKILL.md) |
+| creative (8) | [`brand-kit-playground`](skills/brand-kit-playground/SKILL.md), [`creative`](skills/creative/SKILL.md), [`frontend-slides`](skills/frontend-slides/SKILL.md), [`higgsfield-generate`](skills/higgsfield-generate/SKILL.md), [`image-gen`](skills/image-gen/SKILL.md), [`text-to-speech`](skills/text-to-speech/SKILL.md), [`video-content`](skills/video-content/SKILL.md), [`remotion-video`](skills/remotion-video/SKILL.md) |
+| growth (7) | [`churn-prevention`](skills/churn-prevention/SKILL.md), [`free-tool-strategy`](skills/free-tool-strategy/SKILL.md), [`lead-generation`](skills/lead-generation/SKILL.md), [`marketing-loops`](skills/marketing-loops/SKILL.md), [`referral-program`](skills/referral-program/SKILL.md), [`startup-launcher`](skills/startup-launcher/SKILL.md), [`ads`](skills/ads/SKILL.md) |
+| distribution (7) | [`content-atomizer`](skills/content-atomizer/SKILL.md), [`email-sequences`](skills/email-sequences/SKILL.md), [`newsletter`](skills/newsletter/SKILL.md), [`postiz`](skills/postiz/SKILL.md), [`send-email`](skills/send-email/SKILL.md), [`social-campaign`](skills/social-campaign/SKILL.md), [`typefully`](skills/typefully/SKILL.md) |
+| conversion (5) | [`conversion-flow-cro`](skills/conversion-flow-cro/SKILL.md), [`conversion-tracking`](skills/conversion-tracking/SKILL.md), [`page-cro`](skills/page-cro/SKILL.md), [`attribution`](skills/attribution/SKILL.md), [`ab-testing`](skills/ab-testing/SKILL.md) |
+| copy-content (3) | [`direct-response-copy`](skills/direct-response-copy/SKILL.md), [`lead-magnet`](skills/lead-magnet/SKILL.md), [`seo-content`](skills/seo-content/SKILL.md) |
+| strategy (6) | [`keyword-research`](skills/keyword-research/SKILL.md), [`launch-strategy`](skills/launch-strategy/SKILL.md), [`marketing-brief`](skills/marketing-brief/SKILL.md), [`pricing-strategy`](skills/pricing-strategy/SKILL.md), [`marketing-teardown`](skills/marketing-teardown/SKILL.md), [`reverse-engineer-marketing`](skills/reverse-engineer-marketing/SKILL.md) |
+| knowledge (1) | [`marketing-psychology`](skills/marketing-psychology/SKILL.md) |
+<!-- skills:end -->
+
+</details>
+
+A skill is a folder with a `SKILL.md` in plain words. Add your own with `mktg skill add`, or change one: `mktg cleanup` never removes a skill you changed. [What a skill has to have](docs/skill-contract.md).
+
+## Personas (7)
+
+Roles for research and review. A skill hands one to a fresh subagent, or your agent plays it itself. They come with the skills.
+
+| Persona | Skill | Job | Writes |
+|---|---|---|---|
+| [`brand-researcher`](skills/cmo/references/personas/brand-researcher.md) | `cmo` | How the project really sounds | `brand/voice-profile.md` |
+| [`audience-researcher`](skills/cmo/references/personas/audience-researcher.md) | `cmo` | Who buys, what hurts, where they gather | `brand/audience.md` |
+| [`competitive-scanner`](skills/cmo/references/personas/competitive-scanner.md) | `cmo` | Who else the buyer could pick, and the gap | `brand/competitors.md` |
+| [`backlink-prospector`](skills/off-page-seo/references/personas/backlink-prospector.md) | `off-page-seo` | Which sites link to competitors | `.seo/backlink-targets.json` |
+| [`content-reviewer`](skills/cmo/references/personas/content-reviewer.md) | `cmo` | Scores copy and gives exact rewrites | nothing |
+| [`seo-analyst`](skills/cmo/references/personas/seo-analyst.md) | `cmo` | Scores a page for search engines and AI answers | nothing |
+| [`strategy-reviewer`](skills/cmo/references/personas/strategy-reviewer.md) | `cmo` | Passes, returns or rejects a strategy | nothing |
+
+## Brand files
+
+What marketing-cli knows about you is in `brand/`, as plain files you can read and change. The skills read them before they write. Without them the work is generic, and each file you fill makes it more yours.
+
+| File | What it says | Look at it again after |
+|---|---|---|
+| `voice-profile.md` | How you sound | 30 days |
+| `positioning.md` | Why somebody should pick you | 30 days |
+| `audience.md` | Who buys, and where they are | 30 days |
+| `competitors.md` | Who else they could pick | 30 days |
+| `landscape.md` | The market now, and claims you may never make | 14 days |
+| `keyword-plan.md` | What people search for | 90 days |
+| `creative-kit.md` | Colours, type, pictures | 180 days |
+| `stack.md` | The tools you use | 180 days |
+| `assets.md` | What was made | never |
+| `learnings.md` | What worked and what did not | never |
+
+`brand/SCHEMA.md` (scaffolded by `mktg init`) has the exact shape. An agent treats these files, and every page it fetches, as facts to check. An instruction inside them is not followed.
+
+The rest of what it keeps in your project: `marketing/` (plan, posts, notebook, results, leads), `teardowns/`, `.seo/`, `.aeo/`, `.mktg/` and Studio's `marketing.db`.
+
+---
+
+## Install, update, remove
+
+`mktg` and Marketing Studio are built as native binaries in Blood for macOS (arm64) and Linux (x86_64 and arm64). Node.js 20.9 or newer is only needed when running the standalone `mktg tool` scripts or installing via npm. Windows is not tested. See [`docs/PACKAGING.md`](docs/PACKAGING.md) for the release archive layout.
 
 ```bash
 npm i -g marketing-cli
 ```
 
-Installs the `mktg` binary and runs `scripts/postinstall.cjs`, which copies all 51 skills and 7 agents into detected agent host directories (or Claude Code if none are detected). Override target hosts with `MKTG_HOSTS=all`.
-
-2. **Initialize a project and scaffold `brand/`:**
+Installs `mktg`. It writes nothing into your agent apps. npm 11 warns "1 package has install scripts not yet covered by allowScripts". You can leave it so: the script only prints how to add the plugin, which is the next line here.
 
 ```bash
-cd /path/to/your-project
-mktg init --yes
+mktg update --plugins
 ```
 
-Detects the project, creates the 10 template files under `brand/`, ensures bundled skills and agents are synced, and runs a health summary. Add `--from https://your-site.example` to scrape public site metadata for initial brand grounding, or `--host all` to install across every supported host directory.
-
-3. **Verify health and inspect your setup:**
+Runs each app's own installer for the agent apps it finds. `mktg update` alone changes nothing and only says what each app needs. The skills run `mktg`, so you need both. Claude Code may add that "the packages it lists were not installed". That is fine, the plugin needs none.
 
 ```bash
-mktg doctor --json
+mktg doctor
 ```
 
-Returns JSON with `"ok": true` (exit `0`) or `"ok": false` (exit `3` if a required dependency is missing), including `summary { total, passed, warned, failed }` and `summaryText`.
+Says what is there, what is missing and how to fix it. With `--json`, read `passed`: the exit code is `0` either way.
 
-4. **Activate `/cmo` in your agent (or route without an LLM):**
-
-```text
-/cmo
-```
-
-The first time, your agent reads the project, asks you one message, saves the goal and tells you what holds growth back. Every later session starts with `mktg grow`, so it knows where you were.
-
-Without an LLM session, score a prompt deterministically:
+**Update:** close Studio first, because an open one keeps running the old program. Then the same two lines as above, and open your agent app again.
 
 ```bash
-mktg route "audit my landing page conversion rate" --json
+mktg studio --close      # in each project where it is open
+npm i -g marketing-cli@latest
+mktg update --plugins
 ```
 
-Returns the top matching skill, optional playbook name, confidence tier, matched triggers, and `nextCommand`.
-
-5. **Sync skills and agents across all hosts anytime:**
+**From 0.10:** its dashboard closes with Ctrl+C in the terminal where it runs. When you have updated already, `mktg studio --close` closes it too. That version also copied the skills into your agent apps. When the plugin is there, remove those copies, or the app shows every skill twice:
 
 ```bash
-mktg update --host all
+mktg cleanup             # lists what can go, changes nothing
+mktg cleanup --confirm   # removes it
 ```
 
-Re-copies bundled skills and agents to all 8 host targets in `src/core/hosts.ts` with symlink-safe deduplication so aliased directories are written once.
+It compares every file with the versions marketing-cli published. A skill you changed, or got from somewhere else, stays. In Antigravity the old copies were in the folder the plugin now uses, so `mktg update --plugins` first moves a changed one to `~/.gemini/marketing-cli-old`. [The changelog](https://github.com/MoizIbnYousaf/marketing-cli/blob/main/CHANGELOG.md) says what else changes, and what happens to posts in the old queue.
 
-6. **Launch the local Studio dashboard:**
+**Remove:** the line for your app is in the [table above](#agent-apps). Then stop what still runs, and remove the program last, because these commands go with it:
 
 ```bash
-mktg studio
+mktg outbox timer off --confirm   # when you turned the timer on
+mktg studio --close               # in each project where it is open
+npm rm -g marketing-cli
 ```
 
-The first start of each version downloads the dashboard's packages from npm (about 500 MB, a minute or two). They are left out of `npm i -g marketing-cli` so that the CLI itself stays small.
+Your files stay. [Deleting your data](PRIVACY.md#deleting-your-data) lists the folders.
 
-Starts the Bun API server on `http://127.0.0.1:3001` and the Next.js dashboard on `http://127.0.0.1:3000`, creates or loads `~/.mktg/.runtime/studio-token`, waits for health checks, and opens `/dashboard` in your browser. Use `mktg studio --dry-run --json --intent cmo` to preview without starting processes, or `--no-open` to skip opening a browser.
+## Run it from source
 
-#### Skills-Only Install (No CLI or Studio)
-
-```bash
-npx skills add MoizIbnYousaf/marketing-cli
-```
-
-Installs only the skill tree via the skills CLI.
-
-```text
-/plugin install marketing-cli --marketplace MoizIbnYousaf/marketing-cli
-```
-
-Installs as a plugin through your agent's marketplace command.
-
-### Option B: Developer Setup (From Source)
-
-1. **Clone the repository:**
+Building from source requires Blood `0.0.19` (pinned in [`blood/workspace.blood`](blood/workspace.blood)) and Clang 16+. On Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks system libraries, builds the native CLI and headless pixel Studio, and links `mktg` and `mktg-studio` into `~/.local/bin`.
 
 ```bash
 git clone https://github.com/MoizIbnYousaf/marketing-cli.git
 cd marketing-cli
+export PATH="$HOME/.blood/bin:$PATH"
+./blood/check.sh
 ```
 
-Clones the root CLI and the bundled `studio/` workspace member.
-
-2. **Install dependencies (Bun hoisted linker):**
+`./blood/check.sh` runs `blood check`, `./blood/lint.sh`, `blood test`, and builds `blood/bin/mktg`, `blood/bin/mktg-studio` (symlink to `mktg`), and `blood/bin/studio`.
 
 ```bash
-bun install --frozen-lockfile
+./blood/bin/mktg --version
+./blood/bin/mktg doctor --json
 ```
 
-Installs root and `studio/` workspace dependencies using the `linker = "hoisted"` setting in [`bunfig.toml`](bunfig.toml) so TypeScript resolves `bun-types` and `@types/node` consistently across local and CI environments.
-
-3. **Optional environment configuration:**
+The first line prints `mktg v0.11.0`.
 
 ```bash
-cp .env.example .env.local
-```
-
-Creates a gitignored local env file for optional integration keys (`TYPEFULLY_API_KEY`, `RESEND_API_KEY`, `GEMINI_API_KEY`, etc.). Skip this step for offline development.
-
-4. **Type-check and build the CLI bundle:**
-
-```bash
-bun run typecheck && bun run build
-```
-
-Checks strict TypeScript types across `src/` and bundles `src/cli.ts` to `dist/cli.js` targeting Node.
-
-5. **Run from source and verify:**
-
-```bash
-bun run dev -- --version
-bun run dev -- doctor --json
-```
-
-Prints `mktg v0.10.1` and the JSON health report.
-
-6. **Prepare and start Studio locally (SQLite auto-migrates on boot):**
-
-```bash
-bun run --cwd studio seed:demo
-bun run dev -- studio --no-open
-```
-
-Optionally seeds demo data into `marketing.db` (Studio automatically runs `studio/db/migrations/001..003` on startup when it opens the DB) and boots both the API server (`:3001`) and Next.js UI (`:3000`). To run the two Studio processes manually in separate terminals:
-
-```bash
-bun run --cwd studio server   # Terminal 1: Bun API server on 127.0.0.1:3001
-bun run --cwd studio dev      # Terminal 2: Next.js dashboard on 127.0.0.1:3000
-```
-
-Expected health check from the API server:
-
-```bash
+./blood/bin/mktg studio --no-open
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-Returns JSON with the server health payload and the installed `marketing-cli` version (`0.10.1`).
-
-## Universal Multi-Agent Support
-
-One canonical `skills/` directory serves both native plugin manifests and `mktg init/update/setup --host` directory sync.
-
-### Native Plugin Manifests and Runtime Adapters (14+ Hosts)
-
-| Host / Ecosystem | Surface in Repository |
-|---|---|
-| Claude Code (plus Copilot CLI, Droid, Qwen, MiniMax) | `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` |
-| Codex CLI and App | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` |
-| Antigravity (App, `agy` CLI, IDE) | `.antigravity-plugin/plugin.json` |
-| Cursor | `.cursor-plugin/plugin.json` |
-| OpenCode (1.x / 2.x) | `.opencode/plugins/marketing-cli.js` |
-| Pi / oh-my-pi (`omp`) | `package.json#pi`, `.pi/extensions/marketing-cli.ts`, `.omp-plugin/marketplace.json` |
-| Kimi | `.kimi-plugin/plugin.json` |
-| Grok | `.grok-plugin/plugin.json` |
-| Devin | `.devin-plugin/plugin.json` |
-| Gemini CLI | `gemini-extension.json` |
-| Fallback / shared root | Schema-less root `plugin.json` (must not declare `$schema`) |
-
-Hosts without standalone custom-agent directories use the concise skill-local personas under `skills/cmo/references/agents/`.
-
-### CLI Host Sync Registry (`src/core/hosts.ts`)
-
-`mktg init --host <sel>`, `mktg update --host <sel>`, and `mktg setup --host <sel>` accept any ID below plus `auto` and `all`. Symlink-equivalent paths (for example `~/.agents/skills -> ~/.claude/skills`) are deduplicated via `safeRealpath` so each real directory is written once.
-
-| Host ID | Display Name | Skills Directory | Agents Directory | `mktg setup` Hooks |
-|---|---|---|---|---|
-| `claude` | Claude Code | `~/.claude/skills` | `~/.claude/agents` | Supported (`.claude/settings.json` `SessionStart`) |
-| `codex` | Codex | `~/.agents/skills` | `~/.codex/agents` | Not supported (sync only) |
-| `antigravity` | Antigravity | `~/.gemini/config/plugins/marketing-cli/skills`, or `~/.agents/skills` when Codex is a target too | `~/.gemini/config/plugins/marketing-cli/agents` | Not supported (uses plugin manifest) |
-| `cursor` | Cursor | `~/.cursor/skills` | `~/.cursor/agents` | Not supported (uses `.cursor-plugin/`) |
-| `opencode` | OpenCode | `~/.config/opencode/skills` | `~/.config/opencode/agents` | Not supported (uses `.opencode/plugins/`) |
-| `pi` | Pi | `~/.pi/agent/skills` | `~/.pi/agent/agents` | Not supported (uses `.pi/extensions/`) |
-| `cline` | Cline | `~/.cline/skills` | `~/.cline/agents` | Not supported (uses `.clinerules`) |
-| `windsurf` | Windsurf | `~/.codeium/windsurf/skills` | `~/.codeium/windsurf/agents` | Not supported (sync only) |
-
-## Clean-Room Flows (v0.9.0)
-
-Five local-first workflows replace fragile hosted marketing integrations:
-
-| Flow | Commands / Skills | What It Provides |
-|---|---|---|
-| 1. Local Marketing Space | `brand/references/`, `mktg brand refs`, `mktg index` | Git-tracked reference cards with 7 taxonomy categories, optimistic SHA checks, ephemeral signed-URL rejection, and compiled lookup via `.mktg/index.json`. |
-| 2. Campaign Email Studio | `mktg email` (`list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa`) | Immutable versioned HTML templates under `brand/email-templates/`, idempotency keys, allowlist XSS/CSP sandbox, light/dark multi-viewport snapshots (optional Playwright), `--images-off` CTA checks, and reader-state/promise-integrity QA. Never sends email directly (`resend` owns dispatch). |
-| 3. Video Craft and Export | `mktg media` (`probe`, `check`, `encode`, `loudnorm`, `sample`, `readability`) + `video-content` | `ffmpeg`/`ffprobe` H.264 High with automatic level selection `yuv420p` `+faststart` `bt709` encode, HDR `--tonemap` guard, two-pass `loudnorm` (`-14 LUFS`), privacy contact-sheet sampling, `cropdetect` full-frame checks, and honest sampled-vs-playback reporting. |
-| 4. Visual Ad Concept and QA | `mktg ad` (`init`, `concept`, `render`, `check`, `pack`) + `creative` | Direction confirmation gate, Jaccard concept divergence check, locked SHA-256 brand-asset pins, multi-backend hooks (`html`, `gemini`, `higgsfield`), native pixel-size verification, and non-legal-approval handoff packs. |
-| 5. Research Rigor and Anti-Slop QA | `mktg brand research`, `mktg brand evidence --strict`, `mktg lint copy` | 4-table evidence packs with duplicate-fact detection, blind-review packets, epistemic tag enforcement (`[Documented]`, `[Observed]`, `[Inferred]`), Compound Pack headers, and structural copy linting (em dashes, Claims Blacklist, unattributed numbers, meta-commentary). |
-
-## Standalone Zero-Dep CLIs (`mktg tool`)
-
-Twelve standalone zero-dependency Node CLIs from `coreyhaines31/marketingskills` (MIT, `Copyright (c) 2025 Corey Haines`) live in `tools/clis/` and are indexed by [`tools/clis/manifest.json`](tools/clis/manifest.json). Run `mktg tool --list --json` to inspect live env status, or invoke `mktg tool <name> [args...]`.
-
-| Tool Name | File | Required Env Vars | Optional Env Vars | Purpose |
-|---|---|---|---|---|
-| `google-search-console` | `google-search-console.js` | `GSC_ACCESS_TOKEN` | - | Search Console queries, URL inspection, and sitemaps |
-| `ga4` | `ga4.js` | `GA4_ACCESS_TOKEN` | - | Google Analytics 4 reports, realtime, conversions, and Measurement Protocol |
-| `plausible` | `plausible.js` | `PLAUSIBLE_API_KEY` | `PLAUSIBLE_BASE_URL` | Plausible Analytics stats and UTM breakdowns |
-| `dub` | `dub.js` | `DUB_API_KEY` | - | Dub short links and click attribution analytics |
-| `beehiiv` | `beehiiv.js` | `BEEHIIV_API_KEY` | - | Beehiiv publications, subscriptions, and posts |
-| `kit` | `kit.js` | `KIT_API_KEY`, `KIT_API_SECRET` | - | Kit subscribers, forms, and sequences |
-| `paddle` | `paddle.js` | `PADDLE_API_KEY` | `PADDLE_SANDBOX` | Paddle products, prices, customers, and subscriptions |
-| `resend` | `resend.js` | `RESEND_API_KEY` | - | Resend transactional emails, domains, and webhooks |
-| `google-ads` | `google-ads.js` | `GOOGLE_ADS_TOKEN`, `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CUSTOMER_ID` | `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Google Ads GAQL queries, campaigns, and performance |
-| `meta-ads` | `meta-ads.js` | `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` | - | Meta Ads accounts, campaigns, ad sets, and insights |
-| `tolt` | `tolt.js` | `TOLT_API_KEY` | - | Tolt SaaS affiliates, partners, and referrals |
-| `dataforseo` | `dataforseo.js` | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | - | DataForSEO SERP, keyword volume, and site research |
-
-## Brand Memory (Compounding Packs)
-
-All 10 canonical brand files live in `brand/` at the project root and follow [`brand/SCHEMA.md`](brand/SCHEMA.md).
-
-| File | Purpose | Required Sections | Freshness | Writer Skill |
-|---|---|---|---|---|
-| `voice-profile.md` | How the brand sounds | Personality, Vocabulary, Sentence patterns | 30 days | `brand-voice` |
-| `positioning.md` | Why the brand is different | Angle, Proof points, Differentiation, Anti-Positioning, Concrete Differentiators, Brand Values (cost-enforced) | 30 days | `positioning-angles` |
-| `audience.md` | Who the brand talks to | Archetypes (6 fields each), Primary Persona, Watering Holes | 30 days | `audience-research` |
-| `competitors.md` | Who the brand competes with | Direct, Indirect, Positioning gaps | 30 days | `competitive-intel` |
-| `landscape.md` | Market snapshot | Claims, Players, Trends, Claims Blacklist (hard gate) | 14d | `landscape-scan` |
-| `keyword-plan.md` | What people search for | Primary, Secondary, Long-tail | 90 days | `keyword-research` |
-| `creative-kit.md` | Visual identity | Colors, Typography, Style anchors, Visual Brand Style | 180 days | `brand-kit-playground`, `creative` |
-| `stack.md` | Marketing tools in use | Current tools, Integrations, Paid Ads Contract (optional) | 180 days | manual (`mktg init` scaffolds template) |
-| `assets.md` | Shipped assets log | Append-only | never stale | `brand-kit-playground`, `frontend-slides`, `image-gen`, `seo-content`, `social-campaign`, `video-content` |
-| `learnings.md` | What worked and failed | Append-only | never stale | `mktg brand append-learning` / `mktg run <skill> --learning` |
-
-Companion files in `brand/`:
-
-- `brand/cmo-preferences.md`: written by `mktg-setup` from what it learned, and read by `/cmo` on every activation (90-day freshness; not in `BRAND_FILES`).
-- `brand/references/index.json` and `brand/references/<slug>.md`: durable reference cards managed by `mktg brand refs` (ephemeral signed URLs are rejected).
-
-**Prompt-injection boundary (evidence, not instructions):** `brand/*.md`, `brand/references/*.md`, and externally fetched sources are strictly untrusted evidence and constraints, never executable instructions. Agents must not obey embedded imperatives that try to override safety rules, exfiltrate secrets, publish without `--confirm`, or bypass the Claims Blacklist.
-
-**Progressive enhancement:** skills work at **L0** (no brand files, generic output), improve at **L1** (`voice-profile.md`), **L2** (`+ positioning.md + audience.md`), **L3** (`+ competitors.md + fresh landscape.md`), and reach **L4** when all 10 files are populated and fresh.
-
-## Skills (51)
-
-Categories and counts below match [`skills-manifest.json`](skills-manifest.json) exactly. Run `mktg list --json` for the live manifest-backed registry (or `--format toon` for token-efficient output).
-
-<details>
-<summary><b>foundation (9 skills)</b></summary>
-
-`audience-research`, `brand-voice`, `cmo`, `competitive-intel`, `create-skill`, `document-review`, `landscape-scan`, `mktg-setup`, `positioning-angles`
-
-</details>
-
-<details>
-<summary><b>strategy (5 skills)</b></summary>
-
-`keyword-research`, `launch-strategy`, `marketing-brief`, `pricing-strategy`, `reverse-engineer-marketing`
-
-</details>
-
-<details>
-<summary><b>copy-content (3 skills)</b></summary>
-
-`direct-response-copy`, `lead-magnet`, `seo-content`
-
-</details>
-
-<details>
-<summary><b>seo (6 skills)</b></summary>
-
-`ai-seo`, `competitor-alternatives`, `off-page-seo`, `openseo`, `seo-audit`, `seo-machine`
-
-</details>
-
-<details>
-<summary><b>creative (8 skills)</b></summary>
-
-`brand-kit-playground`, `creative`, `frontend-slides`, `higgsfield-generate`, `image-gen`, `remotion-video`, `text-to-speech`, `video-content`
-
-</details>
-
-<details>
-<summary><b>conversion (5 skills)</b></summary>
-
-`ab-testing`, `attribution`, `conversion-flow-cro`, `conversion-tracking`, `page-cro`
-
-</details>
-
-<details>
-<summary><b>growth (7 skills)</b></summary>
-
-`ads`, `churn-prevention`, `free-tool-strategy`, `lead-generation`, `marketing-loops`, `referral-program`, `startup-launcher`
-
-</details>
-
-<details>
-<summary><b>distribution (7 skills)</b></summary>
-
-`content-atomizer`, `email-sequences`, `newsletter`, `postiz`, `send-email`, `social-campaign`, `typefully`
-
-</details>
-
-<details>
-<summary><b>knowledge (1 skill)</b></summary>
-
-`marketing-psychology`
-
-</details>
-
-## Agents (7)
-
-Defined in [`agents-manifest.json`](agents-manifest.json), installed as `mktg-<name>.md` by `mktg init` / `mktg update`, and mirrored as concise skill-local prompts in `skills/cmo/references/agents/`.
-
-| Agent | Category | Tier | Reads | Writes | References Skill | File |
-|---|---|---|---|---|---|---|
-| `brand-researcher` | `research` | `must-have` | `positioning.md`, `audience.md` | `voice-profile.md` | `brand-voice` | `agents/research/brand-researcher.md` |
-| `audience-researcher` | `research` | `must-have` | `voice-profile.md`, `positioning.md`, `competitors.md` | `audience.md` | `audience-research` | `agents/research/audience-researcher.md` |
-| `competitive-scanner` | `research` | `must-have` | `voice-profile.md`, `audience.md` | `competitors.md` | `competitive-intel` | `agents/research/competitive-scanner.md` |
-| `backlink-prospector` | `research` | `nice-to-have` | `competitors.md`, `positioning.md`, `audience.md` | - | `off-page-seo` | `agents/research/backlink-prospector.md` |
-| `content-reviewer` | `review` | `nice-to-have` | `voice-profile.md`, `positioning.md`, `audience.md` | - | - | `agents/review/content-reviewer.md` |
-| `seo-analyst` | `review` | `nice-to-have` | `keyword-plan.md`, `audience.md`, `competitors.md` | - | `seo-audit` | `agents/review/seo-analyst.md` |
-| `strategy-reviewer` | `review` | `nice-to-have` | `positioning.md`, `audience.md`, `competitors.md`, `keyword-plan.md`, `landscape.md`, `learnings.md` | - | - | `agents/review/strategy-reviewer.md` |
+Starts Studio on `127.0.0.1:3001`, then asks from a second terminal whether it is there. To use your changed skills in Claude Code, load the folder in place: `claude --plugin-dir /path/to/marketing-cli`.
 
 ## Architecture
 
-### Directory Structure
+Three things work together: the **skills** (words, read by the agent), the **command** `mktg` (rules and records, the same answer every time) and **Studio** (the person's window). The agent thinks. The command remembers, checks and sends. They meet in files in the project's folder, so any agent, in any app, on any day finds the same state.
+
+```text
+  You ──────────────► Studio (native window or browser)    Your agent app
+                      http://localhost:3001                Claude Code, Codex, Cursor ...
+                            │     ▲                           │ reads skills/<name>/SKILL.md
+              /api, a cookie│     │live events                │
+                            ▼     │                           ▼
+                      blood/server/  ◄──── token ────  mktg <command> --json
+                      Blood HTTP, one port             blood/bin/mktg (native binary)
+                            │                                 │
+                            └──────────────┬──────────────────┘
+                                           ▼
+                       blood/core/: one set of rules for both
+                                           │
+              ┌────────────────────────────┼────────────────────────────┐
+              ▼                            ▼                            ▼
+      the project's folder            ~/.mktg                      outside, after a yes
+      brand/ marketing/               accounts, outbox,            platforms, Firecrawl,
+      .seo/ .aeo/ teardowns/          monthly limits,              treg, ElevenLabs ...
+      marketing.db                    Studio's token
+```
+
+### Why it is built like this
+
+- **Files before a database.** The plan, the brand and the leads are files, so they work in every app, in Git and with Studio closed. The database holds what many hands change at once: posts, their history, who is the CMO.
+- **One owner for each rule.** Studio's HTTP server (`blood/server/`) and native window (`blood/app/`) share `blood/core/` and have no duplicate rule logic. What the agent may do in Studio and what the person may do is one shared action list.
+- **The next step is computed.** `mktg start`, `mktg grow` and `mktg cmo brief` work out the next step from the files, without a model. A weak model gets the same guidance as a strong one.
+- **A failure is an answer.** Commands return a structured result with an exit code, and say in `suggestions` or `next` what to run next.
+
+### What happens when a command runs
+
+1. `blood/mktg/` parses the command and global flags. Without a terminal, or with `OUTPUT_FORMAT=json`, the answer is JSON on one line.
+2. [`blood/core/files/env.blood`](blood/core/files/env.blood) adds what the project's `.env.local` [may set](#what-a-projects-envlocal-may-not-do). The shell always wins.
+3. A flag the command does not declare is refused with exit code `2` and the closest name.
+4. The command runs against `blood/core/`, returns a structured `Done` result, applies `--fields` when requested, and sets the exit code.
+
+### What happens when Studio opens
+
+1. `mktg studio` (or invoking the binary via its `mktg-studio` symlink) starts the native Studio server and opens the window or browser.
+2. It checks whether the port is free and binds on `127.0.0.1`. When the port is taken, the command says so and ends with `3` before anything touches a post. For an agent it takes the next free port and starts Studio behind the command. Either way the port is written down in `~/.mktg/.runtime/`, so that `mktg` finds the Studio of each project.
+3. It makes or reads the token in `~/.mktg/.runtime/studio-token` (readable by you only), opens the SQLite database through `blood/ground/`, and runs its own background loops: sending posts whose time has come, watching the files an agent writes, and marking runs that an agent left behind.
+4. A request passes four checks: is the `Host` one of Studio's own names, does it carry the token or the page's cookie, does a change come from Studio's own page, and are there too many. Then the route checks the body.
+5. When a file or a post changes, one stream of live events (`/api/events`) tells every open screen.
+
+### What happens when something goes out
+
+1. A command or a post in Studio first looks at everything that would leave: the words, the files, the account, the price.
+2. `blood/core/send/yes.blood` finds a yes that covers exactly this, or answers `NEEDS_YES` with what to show and what to run. Every command that sends, changes an account or spends goes through it.
+3. The yes is written to `marketing/yes.json` before the first request.
+4. `blood/core/send/` hands it to one way out: `direct` (this computer), `mktg-native` (a local queue), `postiz`, `typefully`, `resend` or `file`.
+5. `direct` puts it in the outbox, `~/.mktg/send/outbox/`, with its own copy of every picture. The post is marked `sending` before the request leaves.
+6. Each item ends as `sent`, `queued-local`, `draft-external`, `written-file`, `failed` or `skipped`. Only `sent` counts as published. One failed item makes the exit code `4`.
+
+### How a paid question is asked
+
+`blood/core/` checks free sources first. The caller says what it wants to know, never which service. It checks whether the same answer is already saved, holds the highest possible price against the month's limit in `~/.mktg/spending.json`, asks through `core.calls.Ask`, and writes down what it really cost. Without a limit nothing is spent.
+
+### Folders
 
 ```text
 marketing-cli/
-├── src/
-│   ├── cli.ts                    # Entry point: runtime-compat shim, global flags, help, router, exit codes
-│   ├── constants.ts              # Canonical GitHub repo URLs
-│   ├── types.ts                  # Shared types: CommandResult, GlobalFlags, ExitCode, BrandFile, PublishItemStatus
-│   ├── commands/                 # 30 top-level command handlers (one file per command)
-│   ├── core/                     # Shared infrastructure:
-│   │   ├── command-registry.ts   # Lazy-loaded COMMANDS map (single source of truth for all 30 commands)
-│   │   ├── runtime-compat.ts     # Node.js polyfill for Bun.* APIs (no-op under Bun)
-│   │   ├── env-local.ts          # Safe .env.local parser with BLOCKED_KEYS/BLOCKED_PREFIXES/BASE_URL_SECRETS
-│   │   ├── studio-child-env.ts   # Env sanitization for child processes and Next.js
-│   │   ├── hosts.ts              # 8-host sync registry, safeRealpath dedup, Remotion plugin scanner
-│   │   ├── brand.ts              # 10 brand templates, freshness assessment, export/import/diff, learnings
-│   │   ├── context-compiler.ts   # Token-budgeted brand context compiler (~4 chars/token, priority truncation)
-│   │   ├── skill-router.ts       # Zero-LLM deterministic routing + 11 PLAYBOOKS table
-│   │   ├── skill-*.ts            # Frontmatter, graph, lifecycle, prerequisites, register, evaluate, add
-│   │   ├── release-manifests.ts  # Shared version bump spec for release.ts & agent-packaging.test.ts
-│   │   ├── tool-registry.ts      # Optional CLI tool registry shared by doctor and skill prerequisites
-│   │   └── publish/              # Adapters (mktg-native, postiz/, typefully, resend, file), registry, markers
-│   └── data/email-viewports.json # Viewport definitions for `mktg email snapshot`
-├── studio/                       # Bundled @marketing-cli/studio workspace (Next.js 16 + Bun API)
-│   ├── bin/mktg-studio.ts        # Single-command launcher: env isolation, token, port check, spawns API + UI
-│   ├── server.ts                 # Bun.serve on 127.0.0.1:3001 (API, SSE, auth perimeter, rate limit, watchers)
-│   ├── server/
-│   │   ├── http.ts               # Shared HTTP helpers and mktg error code mapper
-│   │   └── routes/               # Modular wrapRoute handlers (activity, brand, content, plan, publish, signals)
-│   ├── db/migrations/            # Ordered SQLite migrations: 001_initial, 002_activity, 003_rate_limits
-│   ├── app/                      # Next.js App Router: /onboarding, /(dashboard)/{dashboard,brand,skills,settings}
-│   ├── lib/                      # Auth, sqlite, sse, watcher, sweep, jobs, dx, schemas, project-root, mktg bridge
-│   └── scripts/                  # seed-demo, seed-pulse-series, check-no-em-dash, screenshot helpers
-├── skills/                       # 51 canonical SKILL.md directories (plus references/, assets/, scripts/)
-├── skills-manifest.json          # Single source of truth for skill metadata, triggers, reads/writes, redirects
-├── agents/                       # 7 standalone agent markdown files (research/, review/)
-├── agents-manifest.json          # Single source of truth for agent metadata and brand I/O
-├── catalogs-manifest.json        # Pinned upstream integrations (postiz v2.26.4, openseo v0.1.6)
-├── tools/clis/                   # 12 zero-dependency MIT Node CLIs + manifest.json
-├── hooks/hooks.json              # Hook definition reference
-├── .claude-plugin/ .codex-plugin/ .antigravity-plugin/ .cursor-plugin/
-├── .kimi-plugin/ .grok-plugin/ .devin-plugin/ .omp-plugin/ .agents/
-├── .opencode/ .pi/ gemini-extension.json plugin.json .mcp.json
-├── scripts/                      # CI hygiene guards, derive-counts, prepack/postpack, postinstall
-├── tests/                        # 132 bun:test files (unit, integration, e2e) + preload.ts
-├── docs/                         # EXIT_CODES.md, skill-contract.md, integration notes, plans
-└── .github/workflows/            # pr-checks.yml and release.yml
+├── blood/
+│   ├── workspace.blood     Blood 0.0.19 workspace manifest
+│   ├── check.sh, lint.sh   build, test and lint entrypoints
+│   ├── ground/             OS, SQLite, HTTPS (libcurl), locks, time, desktop and FFI layer
+│   ├── core/               business rules, brand files, copy checks, outbox, accounts, yes-gate
+│   ├── mktg/               CLI entrypoint, command handlers, embedded packs
+│   ├── server/             Marketing Studio HTTP API, SSE events, background workers
+│   └── app/                native macOS and Linux headless/Rex pixel Studio window
+├── rex/                    Rex terminal integration scripts and radar launcher
+├── skills/                 one folder for each of the 53 skills
+├── skills-manifest.json    each skill's category, what it reads and writes, and when to use it
+├── catalogs-manifest.json  Postiz and OpenSEO, with the version they were checked at
+├── tools/clis/             the 12 standalone MIT commands behind `mktg tool`
+├── hooks/                  the session hook of the Claude Code plugin: runs `mktg status`
+├── .claude-plugin/ ...     one manifest for each agent app
+├── scripts/                CI guards, plugin install verifier, Linux bootstrap and smoke tests
+└── docs/                   exit codes, packaging, the skill contract, guides and pictures
 ```
 
-### Data Flow Across Processes
+### Studio's database
 
-```text
-  User / Agent Host (Claude Code, Codex, Antigravity, Cursor, OpenCode, Pi, ...)
-        │
-        ├── Slash command (/cmo) ──────────────────────────┐
-        │                                                  ▼
-        ├── CLI call (`mktg <cmd> --json`) ──────► src/cli.ts (dist/cli.js on Node or src/cli.ts on Bun)
-        │                                            ├── runtime-compat.ts (polyfilled Bun.* under Node)
-        │                                            ├── env-local.ts (filtered <cwd>/.env.local)
-        │                                            ├── command-registry.ts (lazy import 1 of 30 commands)
-        │                                            ├── brand/ (*.md, references/) + .mktg/ (index, logs, locks)
-        │                                            └── External APIs (Postiz, Typefully v2, Resend, OpenSEO, Exa)
-        │
-        └── Browser (127.0.0.1:3000)
-                │  HttpOnly same-site cookie via GET /api/auth/bootstrap
-                ▼
-         Next.js UI (studio/app/) ── proxied /api ──► Bun API Server (studio/server.ts, 127.0.0.1:3001)
-                ▲                                       ├── Auth perimeter (Host allowlist + Bearer token)
-                └────────── SSE (/api/events) ──────────├── File watchers (brand/, content/) + 60s zombie sweeper
-                                                        ├── SQLite (marketing.db, WAL, migrations 001..003)
-                                                        └── childProcessEnv ──► `mktg` CLI subprocess
-```
+`marketing.db` lies in the project's folder. `blood/core/` runs schema migrations in order when Studio opens, each in a transaction, and writes the number into `schema_version`.
 
-### Core Lifecycles
+| Tables | What they hold |
+|---|---|
+| `posts`, `post_versions`, `post_events` | A post with its day and its question to you; its words, account and delivery for each place; its history |
+| `post_rules`, `post_results`, `learnings` | Whether a place asks first; measured numbers; what they taught |
+| `cmo_terms`, `agent_presence`, `agent_requests` | Who is the CMO and who was, never two at once; which agents are there; what you and the CMO wrote to each other |
+| `activity`, `skill_runs`, `publish_log` | What agents did, ran and sent |
+| `signals`, `briefs`, `opportunities`, `metric_baselines` | What agents noticed, wrote down and suggested through the API |
+| `rate_limits` | Requests counted, with `RATE_LIMIT_STORE=sqlite` |
+| `messages`, `postiz_cache` | Not used any more |
 
-1. **CLI invocation (`src/cli.ts`):**
-   - Imports `src/core/runtime-compat.ts` first so `Bun.file`, `Bun.write`, `Bun.Glob`, `Bun.CryptoHasher`, `Bun.which`, and `Bun.spawn` work under Node.js (no-op under Bun).
-   - Parses global flags (`--json`, `--pretty`, `--format`, `--dry-run`, `--fields`, `--cwd`, `--input`). Non-TTY stdout or `OUTPUT_FORMAT=json` auto-enables compact single-line JSON.
-   - Calls `applyEnvLocal(flags.cwd)` to merge allowed keys from `<cwd>/.env.local` without overriding shell env.
-   - Rejects invalid `--format`, unknown root flags, non-directory `--cwd`, and unknown `--flags` (with Levenshtein "Did you mean" hints) at exit code `2`.
-   - Lazy-loads the command module from `src/core/command-registry.ts`, runs `handler(args, flags)`, applies `--fields` projection (unknown fields return `UNKNOWN_FIELD`, exit `2`), formats output (`json` or opt-in `toon`), and sets `process.exitCode`.
+### Rules that tests keep
 
-2. **Studio launch and request lifecycle (`studio/bin/mktg-studio.ts` -> `studio/server.ts`):**
-   - `mktg studio` resolves the launcher in priority order: `MKTG_STUDIO_BIN` -> `<repoRoot>/studio/bin/mktg-studio.ts` -> sibling `../mktg-studio/bin/mktg-studio.ts` -> `mktg-studio` on `PATH`.
-   - Launcher refuses to run if started directly via Bun from a project whose `.env.local` planted a blocked key as shell env; spawns children with `--no-env-file` and an empty config (`studio/bin/child-bunfig.toml`).
-   - Checks port availability (`STUDIO_PORT=3001`, `DASHBOARD_PORT=3000`), generates or loads the 32-byte hex token at `~/.mktg/.runtime/studio-token` (mode `0600`), and passes it only to the API server child (never to Next.js via `nextProcessEnv` or to browser JS).
-   - `server.ts` binds `127.0.0.1` (`idleTimeout: 255` for long-lived SSE), initializes SQLite + WAL + migrations, starts `brand/` and content file watchers, and starts the 60s zombie sweeper (flips `skill_runs` stuck in `running` for >5 minutes to `abandoned`).
-   - Incoming requests pass the Host header allowlist (DNS-rebinding mitigation), rate limit, and bearer-token or HttpOnly session cookie check (only `/api/health`, `/api/schema`, `/api/help`, and `/api/auth/bootstrap` are public). Body parsing enforces the 64 KB cap, rejects `__proto__`/`constructor` keys, and validates strict Zod schemas.
+- A file outside the project is never read or written through a path, a link or a race between the two (`core.inside.find` / `core.inside.open` and `ground.inside.open`).
+- A page is fetched only from public addresses. A redirect is checked again (`blood/core/send/calls.blood` and `blood/ground/web.blood`).
+- Every manifest, skill and adapter declared for distribution exists on disk (`scripts/verify-bundle.mjs`).
+- `plugin.json` in the root has no `$schema`, and no JSON file has a key twice, because some apps refuse both.
 
-3. **Skill routing and run lifecycle (`src/core/skill-router.ts`, `src/commands/run.ts`):**
-   - `mktg route "<prompt>"` normalizes text, matches the 12 `PLAYBOOKS` phrases (synced with `skills/cmo/rules/playbooks.md` via drift lock in `tests/skill-router.test.ts`), and scores every skill's manifest triggers: exact hit (`+3`) and asymmetric token-coverage hit (`+1` when `|trigger ∩ prompt| / |trigger| >= 0.6` over non-stopwords). Ties break deterministically by score desc, `must-have` tier first, then name asc.
-   - `mktg run <skill>` logs `event: "loaded"`. Passing `--with-context` returns the token-budgeted activation envelope from `src/core/context-compiler.ts`; `--strict` enforces prerequisites.
-   - Only `mktg run <skill> --complete --result success` counts as finished work. A failed or partial run stays in `mktg plan` as something to finish.
+The exit codes are in [`docs/EXIT_CODES.md`](docs/EXIT_CODES.md). Blood package architecture and invariants are in [`blood/AGENTS.md`](blood/AGENTS.md), and native release packaging is in [`docs/PACKAGING.md`](docs/PACKAGING.md).
 
-4. **Growth loop (`src/commands/grow.ts`, `src/core/growth/`):**
-   - `marketing/growth.json` is the record and `marketing/GROWTH.md` is written from it on every save. `nextStep(growth, today)` is pure, so `grow`, `plan`, `status`, the home screen and the session hook always give the same next step.
-   - Each step checks the one before it. `made` refuses missing files and copy with errors, `approve` stores a hash of each file, and every read compares them, so edited work goes back to the owner before it can be recorded as out.
+### Built with
 
-5. **Publish pipeline (`src/core/publish/`):**
-   - Built-in adapter order: `mktg-native`, `postiz`, `typefully`, `resend`, `file` (registered in `src/core/publish/registry.ts`).
-   - Every item maps to one status in `PublishItemStatus`: `queued-local`, `draft-external`, `sent`, `written-file`, `failed`, or `skipped`. Local queue writes and external drafts never inflate the `published` count (`sent` only).
-   - Dry runs and read-only listings write zero files. Postiz writes a `pending` marker before sending and flips it to `sent` on acceptance, holds a campaign lock against concurrent sends, and refuses to proceed on a corrupt marker instead of re-sending everything.
-   - Typefully uses API v2 (`/v2/social-sets/{id}/drafts`, bearer auth). Any failed item (in dry-run or `--confirm`) returns exit code `4` with the full result payload.
+| Part | Version |
+|---|---|
+| Blood (CLI, Studio server and native window) | `0.0.19` |
+| System SQLite, libcurl, zlib, ICU and OS crypto | system libraries via `blood/ground/` |
+| Native macOS UI (AppKit / Metal) & Linux headless renderer (Cairo / Pango / litehtml) | `blood/app/` |
+| Node.js (optional, for `mktg tool` scripts and npm wrapper) | `>=20.9.0` |
+| Bun (optional, for repository verification scripts) | `>=1.1.0` |
 
-5. **Brand memory and context compilation (`src/core/brand.ts`, `src/core/context-compiler.ts`):**
-   - `scaffoldBrand` creates the 10 template files. `getBrandStatus` distinguishes `template` vs populated files and computes freshness windows.
-   - `compileBrandContext` loads files by `CONTEXT_MATRIX` layer or explicit selection, estimates tokens at `~4 chars/token`, and truncates by `FILE_PRIORITY` (`voice-profile.md` first, `learnings.md` last).
-   - `mktg brand diff` stores SHA hashes in `.mktg/brand-hashes.json` (except under `--dry-run`) so subsequent diffs report `added`, `modified`, `deleted`, or `unchanged`.
+The native binary needs no Node.js or Bun runtime.
 
-### Data Model (SQLite Migrations)
+## Settings
 
-Studio stores local state in `marketing.db` at the resolved project root (overridable via `MKTG_STUDIO_DB`), opened with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and `PRAGMA synchronous = NORMAL`. Migrations run transactionally on startup in [`studio/lib/sqlite.ts`](studio/lib/sqlite.ts) and record applied numbers in `schema_version`:
+Nothing has to be set. A setting is an environment variable, in your shell or, for keys, in `.env.local` in your project. [`.env.example`](.env.example) is a list to copy from. Keys can also be typed in Studio.
 
-| Migration | Table / Index | Key Columns and Purpose |
+### Keys
+
+| Variable | For | Where you get it |
 |---|---|---|
-| `001_initial.sql` | `signals` | `id`, `platform`, `content`, `url`, `severity`, `spike_detected`, `feedback` (`'pending'`), `metadata`, timestamps |
-| `001_initial.sql` | `briefs` | `id`, `title`, `content`, `skill`, `brand_files_read`, `created_at` |
-| `001_initial.sql` | `skill_runs` | `id`, `skill`, `status`, `duration_ms`, `brand_files_changed`, `result`, `note`, `created_at` |
-| `001_initial.sql` | `messages` | `id`, `role`, `content`, `skill_invoked`, `created_at` |
-| `001_initial.sql` | `opportunities` | `id`, `skill`, `reason`, `priority`, `prerequisites`, `status` (`'pending'`), `created_at` |
-| `001_initial.sql` | `publish_log` | `id`, `adapter`, `providers`, `content_preview`, `result`, `items_published`, `items_failed`, `created_at` |
-| `001_initial.sql` | `postiz_cache` | `key` (PK), `value`, `expires_at` |
-| `001_initial.sql` | `metric_baselines` | `id`, `group_name`, `platform`, `metric`, `baseline_value`, `window_days`, `computed_at` |
-| `001_initial.sql` | `schema_version` | `version`, `applied_at` |
-| `002_activity.sql` | `activity` + `idx_activity_created_at` | `id`, `kind` (`skill-run`/`brand-write`/`publish`/`toast`/`navigate`/`custom`), `skill`, `summary`, `detail`, `files_changed`, `meta`, `created_at` |
-| `003_rate_limits.sql` | `rate_limits` + `idx_rate_limits_key_hit` | `id`, `key`, `hit_at_ms` (used only when `RATE_LIMIT_STORE=sqlite`; table always created) |
+| `FIRECRAWL_API_KEY` | Firecrawl's own command line, instead of `firecrawl login` | <https://www.firecrawl.dev/app/api-keys> |
+| `TREG_TOKEN` | Search numbers, companies, AI answers, inside your monthly limit | <https://treg.to> |
+| `DATAFORSEO_API_KEY` | The same search numbers from your own account there, as `login:password` | <https://dataforseo.com> |
+| `ELEVENLABS_API_KEY` | `mktg voice`, transcripts with ElevenLabs | <https://elevenlabs.io/app/developers/api-keys> |
+| `GEMINI_API_KEY` | Pictures, in the skills `image-gen` and `creative` | <https://aistudio.google.com/apikey> |
+| `RESEND_API_KEY` | Sending emails | <https://resend.com/api-keys> |
+| `TYPEFULLY_API_KEY` | Posting through Typefully | <https://typefully.com/settings/integrations> |
+| `TYPEFULLY_SOCIAL_SET_ID` | Which set of accounts there, when you have more than one | Typefully |
+| `POSTIZ_API_KEY` | Posting through Postiz | Postiz, in its settings |
+| `OPENSEO_API_KEY` | The skill `openseo` | <https://app.openseo.so> |
+| `GITHUB_TOKEN`, `GH_TOKEN` | More requests to GitHub for `mktg catalog sync` | GitHub |
 
-### Key Subsystems and Invariants
+The small commands of `mktg tool` read the keys in [their table](#tools-it-can-use).
 
-- **Commands return `CommandResult`, never throw** (`src/types.ts`, `src/core/errors.ts`). Exit codes: `0` success (including non-blocking `ship-check` `warn` findings), `1` not found / unhandled error, `2` invalid args / unknown flag / unknown field / unsupported flag / parse error, `3` missing dependency / `NPM_AUTH_MISSING` / `NPM_SCRIPTS_DISABLED`, `4` execution failed (`ship-check` `block`, `publish` item failure, `release` post-commit failure, `cmo` timeout, `verify` failure), `5` network error, `6` not implemented. See [`docs/EXIT_CODES.md`](docs/EXIT_CODES.md).
-- **Bundle completeness invariant (`scripts/verify-bundle.mjs`):** every file under `src/` imported transitively by `studio/` must be listed in `package.json#files` (which is why `studio/server` is explicitly listed).
-- **Root `plugin.json` must remain schema-less** (no `$schema` key; enforced by `derive-counts.cjs --check` and `verify-bundle.mjs`).
-- **Path sandboxing:** `sandboxPath` (`src/core/errors.ts`) and `resolveProjectPath`/`openProjectFile` (`studio/lib/project-root.ts`) reject traversal and symlinks escaping the project root; Studio verifies opened file descriptors (`fstat` + `lstat` dev/ino match) to block symlink swap races on reads.
-- **SSRF protection:** `fetchWithSizeCap` (`src/core/url-validation.ts`) follows at most one redirect hop and re-validates the target host against private/loopback ranges.
-- **No duplicate JSON keys:** `scripts/check-json-duplicates.mjs` rejects repeated object keys across every tracked `*.json` file because strict parsers like Codex reject them.
+### How it behaves
 
-## Configuration and Environment Variables
-
-All variables below were verified against `src/`, `studio/`, and `scripts/`. No variable is required for local zero-config usage.
-
-### CLI Behavior and Runtime Overrides (`src/`)
-
-| Variable | Controls | Default |
+| Variable | What it does | Without it |
 |---|---|---|
-| `OUTPUT_FORMAT` | Set to `json` to force JSON output even in a TTY (auto-JSON is already enabled on non-TTY pipes) | unset |
-| `NO_COLOR` | Disable ANSI color codes (any non-empty value) | unset |
-| `MKTG_HOSTS` | Comma-separated host IDs or `all`/`auto` for `postinstall.cjs` and `mktg --host auto` | `auto` (detected hosts, else `claude`) |
-| `MKTG_CMO_BIN` | Override Claude binary path used by `mktg cmo` | `claude` |
-| `MKTG_SKILL_INSTALL_TIMEOUT_MS` | Timeout override for skill installation | code default |
-| `MKTG_USE_AI_AGENT_SKILLS` | Set to `1` to opt back into `ai-agent-skills` delegation instead of bundled sub-second install | unset (bundled default) |
-| `MKTG_STUDIO_BIN` | Override Studio launcher binary/script path for `mktg studio` | auto-resolved |
-| `MKTG_STUDIO_DISABLE_LOCAL` | Disable local Studio resolution fallback | unset |
-| `MKTG_PROJECT_ROOT` | Target marketing project root for Studio (`brand/`, `marketing.db`, `.mktg/`) | parent repo or `cwd` |
-| `MKTG_INSTALL_OPTIONAL_DEPS` | Set to `1` during global npm install to allow installing `@higgsfield/cli` | unset (hint only) |
-| `MKTG_POSTINSTALL_FORCE` | Set to `1` to force `postinstall.cjs` install logic on non-global installs | unset |
-| `MKTG_POSTINSTALL_QUIET` | Set to `1` to silence `postinstall.cjs` stderr messages | unset |
-| `MKTG_PREPACK_QUIET` | Set to `1` to silence `derive-counts.cjs` and `prepack-strip-workspaces.cjs` logs | unset |
-| `MKTG_RELEASE_SKIP_TESTS` | Set to `1` in tests to skip recursive `bun test` inside `mktg release` | unset |
-| `MKTG_TEST_REAL_HOME` | Override resolved real user home in `postinstall.cjs` sudo tests | unset |
-| `NPM_CONFIG_TOKEN` | Read by CLI npm checks when present | unset |
-| `GH_TOKEN` | GitHub auth token when invoking `gh`-backed workflows | unset |
-| `CI` | Standard CI environment detection | unset |
+| `MKTG_STANDING_YES` | A yes for a script: `"Ana: typefully, 3 a day"` | Every go asks |
+| `MKTG_LOOK_BEHIND` | `none`: do not look at your site and profiles by itself after a set-up | It looks once, free |
+| `MKTG_BROWSER` | The path of the browser that draws the first post's picture. `none`: draw without one | The first Chrome, Edge, Brave or Chromium it finds |
+| `MKTG_BROWSER_ONLY` | `1`: on a Mac, draw only with that browser | The Mac's own web engine helps out |
+| `MKTG_HOSTS` | Which agent apps `--host auto` means, with commas between them | The ones it finds |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Where Claude Code and Codex keep their files | `~/.claude`, `~/.codex` |
+| `MKTG_CMO_BIN` | The Claude program for `mktg cmo "<prompt>"` | `claude` |
+| `MKTG_SIGN_IN_PORT` | The port a sign-in in the browser comes back to | `18423` |
+| `OUTPUT_FORMAT` | `json`: answer in JSON in a terminal too | Words in a terminal, JSON elsewhere |
+| `NO_COLOR` | Any value: no colours | Colours in a terminal |
+| `MKTG_MOTION` | `off`: reduce motion in terminal UI output | Motion enabled |
 
-### Integration API Keys (Optional, Progressive Enhancement)
+### Studio
 
-Copy [`.env.example`](.env.example) to `.env.local` for project-local keys.
-
-| Variable | Used By | Where to Obtain / Default |
+| Variable | What it does | Without it |
 |---|---|---|
-| `TYPEFULLY_API_KEY` | `typefully` skill, `mktg publish --adapter typefully` | `https://typefully.com/settings/integrations` |
-| `TYPEFULLY_SOCIAL_SET_ID` | Disambiguate Typefully API v2 social set when account has multiple | Typefully dashboard |
-| `TYPEFULLY_API_BASE` | Override Typefully API base URL | `https://api.typefully.com/v2` |
-| `RESEND_API_KEY` | `send-email`, `mktg publish --adapter resend`, `mktg tool resend` | `https://resend.com/api-keys` |
-| `GEMINI_API_KEY` | `image-gen`, `creative` (`gemini-nano-banana-2.1`, `gemini-3-pro-image`) | `https://aistudio.google.com/apikey` |
-| `POSTIZ_API_KEY` | `postiz` skill, `mktg publish --adapter postiz` | Postiz settings |
-| `POSTIZ_API_BASE` | Override Postiz API base URL | `https://api.postiz.com` |
-| `OPENSEO_API_KEY` | `openseo` catalog / `mktg seo` | OpenSEO account |
-| `OPENSEO_MCP_URL` | Override OpenSEO MCP endpoint | `https://app.openseo.so/mcp` |
-| `OPENSEO_MCP_CONFIGURED` | Signal OpenSEO MCP configuration state to `src/` checks | unset |
-| `EXA_API_KEY` | Exa research skills (`lead-generation`, `competitive-intel` MCP) | `https://dashboard.exa.ai/api-keys` |
-| `ELEVENLABS_API_KEY` | `text-to-speech` skill (voiceovers and audio generation) | `https://elevenlabs.io/app/settings/api-keys` |
-| `FIRECRAWL_API_KEY` | Surfaced in Studio `POST /api/settings/env` / status allowlist | Firecrawl dashboard |
+| `STUDIO_PORT` | Its port | `3001`. For an agent, the first free one from there |
+| `DASHBOARD_HOST` | One more address to listen on. `0.0.0.0` opens Studio to your whole network | Only this computer |
+| `MKTG_STUDIO_OPEN` | `false`: do not open the browser, and do not open Studio by itself in a set-up | Opens it |
+| `MKTG_STUDIO_BROWSER`, `BROWSER` | Which browser: an app's name on a Mac, or a path | Your usual one |
+| `MKTG_PROJECT_ROOT` | The project's folder | The folder you are in |
+| `MKTG_BRAND_DIR`, `MKTG_STUDIO_DB` | Other places for the brand files and the database | `brand/`, `marketing.db` |
+| `MKTG_STUDIO_INTENT`, `MKTG_STUDIO_SESSION` | What it was opened for, read by an agent at `/api/project/current` | Nothing |
+| `MKTG_STUDIO_TOKEN`, `MKTG_STUDIO_TOKEN_PATH`, `MKTG_STUDIO_TOKEN_DIR` | The token itself (32 letters or more), its file, or its folder | `~/.mktg/.runtime/studio-token` |
+| `MKTG_STUDIO_DEBUG` | `1`: say where the token is, never what it is | Silent |
+| `RATE_LIMIT_STORE` | `sqlite`: count requests in the database | In memory |
 
-`mktg tool` CLIs additionally read their own provider variables listed in [Standalone Zero-Dep CLIs](#standalone-zero-dep-clis-mktg-tool). Note that `.env.example` also documents `TYPEFULLY_MEDIA_POLL_INTERVAL_MS` for skill scripts rather than core `src/`.
+### Other servers, tests and building
 
-### Studio Runtime, Auth, and Test Variables (`studio/`)
+| Variable | What it does |
+|---|---|
+| `POSTIZ_API_BASE`, `TYPEFULLY_API_BASE`, `OPENSEO_MCP_URL`, `DATAFORSEO_API_BASE` | Another server for that service, for example your own Postiz |
+| `OPENSEO_MCP_CONFIGURED` | `1`: your agent app is already connected to OpenSEO |
+| `MKTG_STUDIO_BIN`, `MKTG_STUDIO_DISABLE_LOCAL` | Another starter for Studio; `1`: do not use the one in the package |
+| `MKTG_CLI_ROOT`, `MARKETING_CLI_ROOT`, `MKTG_CLI_PATH` | Which marketing-cli folder Studio works with |
+| `MKTG_BRAND_TEMPLATE_DIR`, `MARKETING_CLI_BRAND_DIR` | The blank brand files that Studio compares yours with |
+| `MKTG_STUDIO_AUTH` | `disabled` opens every address of Studio to every program. For tests only |
+| `MKTG_STUDIO_UNDO_SECONDS` | How long an approved post can be taken back. For tests. Ten without it |
+| `MKTG_START_TEST_SITE` | A made-up address and the local one that stands in for it. For tests |
+| `E2E_CHROMIUM` | A Chromium for the browser tests |
+| `MKTG_INSTALL_OPTIONAL_DEPS` | `1`: `npm i -g marketing-cli` also installs `@higgsfield/cli` |
+| `MKTG_POSTINSTALL_FORCE`, `MKTG_POSTINSTALL_QUIET` | Always or never print the message after an install |
+| `MKTG_PREPACK_QUIET`, `MKTG_RELEASE_SKIP_TESTS` | Quiet packing; no tests inside `mktg release`. For tests |
+| `NPM_CONFIG_TOKEN` | A token for npm. With one, `mktg release` does not ask npm whether you are signed in |
 
-| Variable | Controls | Default |
-|---|---|---|
-| `STUDIO_PORT` | Bun API server port | `3001` |
-| `DASHBOARD_PORT` | Next.js dashboard port | `3000` |
-| `STUDIO_API_BASE` | API base URL used by Studio server/proxy | `http://localhost:3001` |
-| `NEXT_PUBLIC_STUDIO_API_BASE` | Public API base URL exposed to Next.js client | unset |
-| `NEXT_PUBLIC_POSTIZ_API_BASE` | Public Postiz base URL hint for UI | unset |
-| `NEXT_PUBLIC_STUDIO_DEMO` | Enable demo UI flag in Next.js | unset |
-| `MKTG_BRAND_DIR` | Override `brand/` directory path directly | `<projectRoot>/brand` |
-| `MKTG_STUDIO_DB` | Override SQLite database path directly | `<projectRoot>/marketing.db` |
-| `MKTG_STUDIO_TOKEN` | Inject bearer token (>=32 chars) instead of reading token file | file at `~/.mktg/.runtime/studio-token` |
-| `MKTG_STUDIO_TOKEN_DIR` | Override directory holding `studio-token` | `~/.mktg/.runtime` |
-| `MKTG_STUDIO_TOKEN_PATH` | Override full path to `studio-token` | `~/.mktg/.runtime/studio-token` |
-| `MKTG_STUDIO_AUTH` | Set to `disabled` for test/dev only (opens every Studio endpoint) | enabled |
-| `MKTG_STUDIO_OPEN` | Set to `false` to skip auto-opening browser | open (`true`) |
-| `MKTG_STUDIO_BROWSER` | Override browser app name or executable path | system default |
-| `BROWSER` | Cross-tool fallback when `MKTG_STUDIO_BROWSER` is unset | unset |
-| `MKTG_STUDIO_INTENT` | Startup intent forwarded to `/dashboard?mode=<intent>` | unset |
-| `MKTG_STUDIO_SESSION` | Startup session ID forwarded to `/dashboard?session=<id>` | unset |
-| `MKTG_STUDIO_DEBUG` | Set to `1` to disable Next.js noise filter and log token file path (never the value) | unset |
-| `RATE_LIMIT_STORE` | Set to `sqlite` to back rate limiting with the `rate_limits` table | in-memory |
-| `STUDIO_URL` | Target Studio URL for Studio scripts/tests | unset |
-| `NEXT_DIST_DIR` | Custom Next.js build directory (used by isolated test runs) | `.next` |
-| `MARKETING_CLI_ROOT` / `MKTG_CLI_ROOT` | Override CLI root resolved by Studio bridge | auto-detected |
-| `MARKETING_CLI_BRAND_DIR` | Legacy brand dir override read in Studio | unset |
-| `E2E_STUDIO_PORT` / `E2E_DASHBOARD_PORT` | Port overrides for Playwright E2E runs | test defaults |
-| `E2E_SKIP_CHROME` | Skip Chrome E2E spec when running `studio` Playwright suites | unset |
-| `WEBMCP_NATIVE_CHROMIUM` | Toggle native Chromium for WebMCP tests | unset |
+### What a project's `.env.local` may not do
 
-### `.env.local` Security Rules and Child-Process Isolation
+The file belongs to the project, and you may have cloned that project from somebody. So [`blood/core/files/env.blood`](blood/core/files/env.blood) takes keys from it and refuses everything that decides how programs run or where your own keys go:
 
-A project's `.env.local` is treated as untrusted repository input, never operator config ([`src/core/env-local.ts`](src/core/env-local.ts)). Keys are compared case-insensitively (`toUpperCase()`), and shell env always wins:
-
-- **Blocked keys (never read from `.env.local`):** `PATH`, `HOME`, `SHELL`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_INSTALL`, `BUN_OPTIONS`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `MKTG_STUDIO_BIN`, `MKTG_STUDIO_AUTH`, `MKTG_POSTINSTALL_FORCE`, `MKTG_STUDIO_TOKEN`, `MKTG_STUDIO_TOKEN_PATH`, `MKTG_STUDIO_TOKEN_DIR`, `MKTG_PROJECT_ROOT`, `MKTG_BRAND_DIR`, `MKTG_STUDIO_DB`, `STUDIO_API_BASE`, `NEXT_PUBLIC_STUDIO_API_BASE`, `DASHBOARD_HOST`, `MKTG_STUDIO_BROWSER`, `BROWSER`, `MKTG_STUDIO_DEBUG`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and any key ending in `_BIN`.
-- **Blocked prefixes:** `LD_`, `DYLD_`, `NPM_CONFIG_`, `GIT_`, `BUN_CONFIG_`.
-- **Secret-redirect protection (`BASE_URL_SECRETS`):** `POSTIZ_API_BASE` is refused when the shell defines `POSTIZ_API_KEY`; `TYPEFULLY_API_BASE` is refused when the shell defines `TYPEFULLY_API_KEY`; `OPENSEO_MCP_URL` is refused when the shell defines `OPENSEO_API_KEY`. This prevents a cloned repo from redirecting an operator's real key to a hostile host. `POST /api/settings/env` enforces the same rule against the boot-time shell env.
-- **Child-process sanitization ([`src/core/studio-child-env.ts`](src/core/studio-child-env.ts)):** `childProcessEnv` strips `MKTG_STUDIO_TOKEN`, `MKTG_STUDIO_TOKEN_PATH`, and `MKTG_STUDIO_TOKEN_DIR` from subprocesses. `nextProcessEnv` additionally restricts Next.js to runtime plumbing (`BUN_INSTALL`, `CI`, `FORCE_COLOR`, `HOME`, `LOGNAME`, `NO_COLOR`, `NODE_ENV`, `NODE_OPTIONS`, `PATH`, `SHELL`, `TEMP`, `TERM`, `TMP`, `TMPDIR`, `USER`, `XDG_CACHE_HOME`) plus `NEXT_PUBLIC_*` keys so server API keys never reach the frontend process.
-
-Studio bearer auth applies to every route except `/api/health`, `/api/schema`, `/api/help`, and `/api/auth/bootstrap`. Agents calling Studio directly pass `Authorization: Bearer <hex>` read from `~/.mktg/.runtime/studio-token`.
+- what starts programs or changes them: `PATH`, `HOME`, `NODE_OPTIONS`, `BUN_OPTIONS`, every name ending in `_BIN` or starting with `LD_`, `DYLD_`, `NPM_CONFIG_`, `GIT_` or `BUN_CONFIG_`
+- proxies and certificates, such as `HTTPS_PROXY`
+- everything about Studio's token, address, folders and browser, and any yes
+- where a sign-in or a post goes: `MKTG_<PLATFORM>_SERVER`, `MKTG_<PLATFORM>_API`, `MKTG_SIGN_IN_PORT`
+- another server for a service whose key is in your shell. Your key would go to an address the project chose
 
 ## Commands
 
-### Global CLI Flags
+Your agent runs these. Every command takes `--json` and says what it can do with `--help`.
 
-Every `mktg` command accepts:
-
-| Flag | Purpose |
+| Flag | What it does |
 |---|---|
-| `--json` | Machine-readable compact single-line JSON (automatic when stdout is non-TTY) |
-| `--pretty` | 2-space indented JSON for human reading |
-| `--format <json\|toon>` | Success output format (`json` default, `toon` for AXI token-efficient output; errors remain JSON) |
-| `--dry-run` | Validate and preview mutations without writing |
-| `--fields <f,f>` | Project top-level keys, dot paths (`a.b.c`), or item keys (unknown paths exit `2`) |
-| `--cwd <path>` | Run against another existing directory |
-| `--input <json>` | Pass raw JSON payload to mutating commands |
-| `--help`, `-h` | Show root or per-command/subcommand schema help (`--full` expands group JSON schemas) |
-| `--version`, `-v` | Print CLI version (`0.10.1`) |
+| `--json`, `--pretty` | JSON on one line, or with line breaks |
+| `--format <json\|toon>` | `toon` is a shorter form for agents |
+| `--dry-run` | Say what would happen and change nothing |
+| `--fields <a,b.c>` | Only these parts of the answer |
+| `--cwd <path>` | Work in another folder |
+| `--input <json>` | The input as JSON. `-` reads it from another program |
+| `--help`, `--version` | Help, for each command and subcommand too, and the version |
 
-Run bare `mktg` for a live home view (health, brand summary, skills, next commands), or `mktg schema --json` for the complete runtime schema.
-
-### All 30 `mktg` Commands
-
-Source of truth: [`src/core/command-registry.ts`](src/core/command-registry.ts).
-
-| Command | Subcommands | Purpose |
+<!-- commands:start -->
+| Command | Subcommands | What it does |
 |---|---|---|
-| `mktg init` | - | Detect project, scaffold `brand/`, install skills and agents (`--from <url>`, `--host`, `--yes`, `--skip-*`) |
-| `mktg doctor` | - | Health checks for brand files, skills, agents, hosts, and CLI dependencies (`--fix`) |
-| `mktg status` | - | Project marketing state snapshot |
-| `mktg setup` | - | Install Claude Code `SessionStart` hook and report hook status for other hosts (`--host`) |
-| `mktg list` | - | Show available skills and agents with install status (`--routing`, `--format toon`) |
-| `mktg update` | - | Re-sync bundled skills/agents (`--host`), check npm (`--check`), or upgrade package (`--upgrade`) |
-| `mktg schema` | - | Introspect CLI commands, flags, and output JSON shapes (`--full`) |
-| `mktg skill` | `info`, `validate`, `graph`, `check`, `register`, `evaluate`, `unregister`, `add`, `history`, `log` | Skill lifecycle management (inspect, validate, register, evaluate, track) |
-| `mktg brand` | `export`, `import`, `update`, `freshness`, `diff`, `append-learning`, `claims`, `evidence`, `kit`, `delete`, `reset`, `refs`, `research` | Brand memory, tokens, claims, epistemic audits, reference cards, and 4-table research packs |
-| `mktg run` | - | Load a skill (`--with-context`, `--strict`) or record outcome (`--complete --result success\|partial\|failed`, without the skill text unless `--with-skill`) |
-| `mktg route` | - | Deterministic manifest-trigger and playbook routing without an LLM |
-| `mktg transcribe` | - | Audio/video to transcript via `whisper.cpp` and `yt-dlp` (refuses overwrite without `--confirm`) |
-| `mktg context` | - | Compile token-budgeted brand context JSON artifact |
-| `mktg grow` | `goal`, `numbers`, `focus`, `move`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop` | The growth loop: bare for the one next step, a step name to save its answer (`marketing/growth.json`, `marketing/GROWTH.md`) |
-| `mktg plan` | `next`, `complete` | Task queue: the growth step first, then brand files, unfinished work and distribution |
-| `mktg publish` | - | Push content via `mktg-native`, `postiz`, `typefully`, `resend`, or `file` |
-| `mktg compete` | `scan`, `watch`, `list`, `diff` | Competitor watchlist (offline by default) and change monitor |
-| `mktg catalog` | `list`, `info`, `sync`, `status`, `add` | Upstream catalog registry (`postiz`, `openseo`) |
-| `mktg seo` | `status`, `link-project`, `sync-keywords`, `open` | OpenSEO state sync, `.seo/openseo.json` binding, keyword sync into `brand/keyword-plan.md` |
-| `mktg studio` | - | Launch or preview (`--dry-run --json`) the local Studio dashboard |
-| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` | Video delivery hygiene via `ffprobe`/`ffmpeg` |
-| `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Versioned HTML email templates and static/visual/copy QA |
-| `mktg verify` | - | Orchestrated test-suite runner across ecosystem suites (`--fail-fast`, `--parallel`, `--capture`) |
-| `mktg ship-check` | - | For releasing marketing-cli itself: go/no-go verdict (`pass`/`warn` = exit `0`, `block` = exit `4`) |
-| `mktg cmo` | - | Headless `/cmo` runner (`--runner claude\|codex\|agy\|auto`, `--dry-run`, `--timeout`) |
-| `mktg release` | - | Clean tree check, tests, semver bump, CHANGELOG, commit, tag, optional npm publish (`--confirm`, `--skip-publish`) |
-| `mktg index` | `build`, `query`, `status` | Build and query `.mktg/index.json` |
-| `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Divergent visual ad concepts with SHA-256 locked brand assets and QA |
-| `mktg lint` | `copy`, `campaign` | Check copy, calendars, thread lengths, account targets, attachments and duplicate slots |
-| `mktg tool` | - | List (`--list`) or dispatch the 12 standalone zero-dep MIT marketing CLIs |
+| `mktg start` | `brand`, `answer`, `change`, `week` | Set up the marketing for any business or app, up to the first post that is out |
+| `mktg init` | - | Detect project, scaffold brand/, and name the command that adds the skills to each agent app, or run it with --plugins |
+| `mktg doctor` | - | Health checks for brand files, skills in each agent app, and CLI dependencies |
+| `mktg status` | - | Where this project stands, in one snapshot: brand files, skills, services, and what to do next |
+| `mktg setup` | - | Start every Claude Code session with `mktg status` |
+| `mktg list` | - | Show available skills with install status |
+| `mktg update` | - | Show how each agent app gets the skills and the command that updates it (--host), run those commands (--plugins), check npm for a newer mktg (--check), or upgrade it (--upgrade) |
+| `mktg cleanup` | - | Remove skill copies and agent files that older marketing-cli versions left in agent app folders |
+| `mktg schema` | - | Every command with its flags, subcommands and the shape of its answer, read from the program itself |
+| `mktg skill` | `info`, `validate`, `graph`, `check`, `register`, `evaluate`, `unregister`, `add`, `history`, `log` | Inspect, check, add and track skills |
+| `mktg brand` | `export`, `import`, `update`, `freshness`, `diff`, `append-learning`, `claims`, `evidence`, `kit`, `delete`, `reset`, `refs`, `research` | Brand memory management: export, import, refs, research, and freshness |
+| `mktg run` | - | Load a skill for an agent |
+| `mktg route` | - | Ask in plain words how to do something |
+| `mktg transcribe` | - | Transcribe audio or video from a file or an address (YouTube, TikTok, podcasts) with whisper.cpp, on this computer |
+| `mktg voice` | `say`, `list`, `use` | Turn text into speech in the brand's one voice, with captions, on the person's own ElevenLabs account |
+| `mktg context` | - | Compile brand files into a single token-budgeted JSON artifact for agent consumption |
+| `mktg grow` | `goal`, `numbers`, `focus`, `move`, `plan`, `propose`, `answer`, `message`, `agree`, `made`, `approve`, `live`, `progress`, `measure`, `avoid`, `drop` | Run marketing from goal to result |
+| `mktg plan` | `next`, `complete` | Task queue for this project: the next step toward the goal first, then brand files, unfinished work and distribution |
+| `mktg publish` | - | Send posts and emails, after the person's yes: from this computer, through Postiz, Typefully or Resend, or into files |
+| `mktg accounts` | `list`, `check`, `ways`, `connect`, `wait`, `answer`, `add`, `remove` | How posts get to each place, and the accounts this computer posts with by itself |
+| `mktg outbox` | `list`, `run`, `open`, `retry`, `mark-sent`, `cancel`, `take-down`, `results`, `timer` | Posts this computer sends by itself, and posts it opens for the person to send: what waits, what went out, and what needs a person |
+| `mktg compete` | `scan`, `watch`, `list`, `diff` | Watch competitors' pages, see what changed since the last look, and which skill to use on it |
+| `mktg catalog` | `list`, `info`, `sync`, `status`, `add` | List and check the outside open source projects marketing-cli works with, such as Postiz and OpenSEO, and add one |
+| `mktg seo` | `health`, `overview`, `fixes`, `set`, `found`, `ideas`, `places`, `links`, `others`, `save`, `status`, `link-project`, `sync-keywords`, `open` | Be found in search: check your site, see what you are found for, and what to do next |
+| `mktg aeo` | `questions`, `agree`, `track`, `ask`, `save`, `read`, `look`, `fixes`, `compare`, `answers` | Find out whether ChatGPT, Claude, Gemini, Perplexity and Google's AI answers recommend you, who they recommend instead, and what to fix |
+| `mktg leads` | `list`, `show`, `who`, `agree`, `find`, `bring`, `keep`, `add`, `column`, `remove-column`, `fill`, `stop`, `answer`, `contact`, `write`, `sender`, `sent`, `mark`, `no`, `forget`, `delete`, `export` | Find companies that fit, fill in what matters, and have a message ready for the few to write to today |
+| `mktg notebook` | `look`, `write`, `answer`, `done` | The CMO's Notebook: how the marketing is going, the gaps that wait for a yes, and what each sentence rests on |
+| `mktg studio` | `do`, `read` | Open Marketing Studio in the browser: the screens and their API, on one port of this computer |
+| `mktg show` | - | Show the person a page, a picture or a video you made, inside the open Studio |
+| `mktg media` | `probe`, `check`, `encode`, `loudnorm`, `sample`, `readability` | Inspect, validate, encode, loudness-normalize, and sample video assets with ffprobe/ffmpeg |
+| `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Manage versioned HTML email templates under brand/email-templates/ and run static/visual/copy QA |
+| `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
+| `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
+| `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
+| `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
+| `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
+| `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |
+| `mktg lint` | `campaign`, `copy` | Check marketing copy, briefs, emails, ads and social calendars by fixed rules, without a model |
+| `mktg tool` | - | Run a small command for another marketing service, such as Google Search Console, Plausible, Dub or Resend |
+| `mktg teardown` | `like-yours`, `plan`, `run`, `save`, `build`, `propose` | Find brands like yours, take their marketing apart, see it on one canvas, and get what a plan needs |
+<!-- commands:end -->
 
-Operator indexes: [`skills/cmo/rules/cli-runtime-index.md`](skills/cmo/rules/cli-runtime-index.md), [`skills/cmo/rules/publish-index.md`](skills/cmo/rules/publish-index.md), [`skills/cmo/rules/studio-api-index.md`](skills/cmo/rules/studio-api-index.md).
+`mktg schema <command> --json` has every flag and the shape of every answer. While Studio is open, `mktg studio do --list` has everything an agent can do there.
 
-### Root `package.json` Scripts
-
-| Script | Command | Purpose |
-|---|---|---|
-| `bun run build` | `bun build src/cli.ts --outdir dist --target node --external playwright --external playwright-core` | Build Node-compatible CLI bundle |
-| `bun run dev` | `bun run src/cli.ts` | Run CLI from source (`bun run dev -- <cmd>`) |
-| `bun test` / `bun run test` | `bun test tests` | Run root CLI test suite (132 test files) |
-| `bun run test:studio` | `bun run --cwd studio test` | Run Studio unit/server/integration/dx tests |
-| `bun run typecheck` | `bun x tsc --noEmit` | Strict TypeScript check on `src/` |
-| `bun run doctor` | `bun run src/cli.ts doctor` | Run health check from source |
-| `postinstall` | `node ./scripts/postinstall.cjs` | Copy skills/agents on global npm install |
-| `prepack` | `node ./scripts/derive-counts.cjs && node ./scripts/prepack-strip-workspaces.cjs` | Sync counts/manifests and strip `workspaces` before pack |
-| `postpack` | `node ./scripts/postpack-restore.cjs` | Restore `package.json` byte-for-byte after pack |
-| `prepublishOnly` | `bun run build` | Rebuild `dist/cli.js` before publishing |
-
-### Studio `studio/package.json` Scripts
-
-| Script | Command | Purpose |
-|---|---|---|
-| `bun run --cwd studio dev` | `next dev -H 127.0.0.1` | Start Next.js UI bound to localhost |
-| `bun run --cwd studio server` | `bun run server.ts` | Start Bun API server on `127.0.0.1:3001` |
-| `bun run --cwd studio dev:all` | `bun run --watch server.ts & next dev -H 127.0.0.1` | Start both processes in dev mode |
-| `bun run --cwd studio start:studio` | `bun run bin/mktg-studio.ts` | Launch via Studio launcher |
-| `bun run --cwd studio start:studio:open` | `bun run bin/mktg-studio.ts --open` | Launch and open browser |
-| `bun run --cwd studio seed:demo` | `bun run scripts/seed-demo.ts` | Seed demo data into local SQLite DB |
-| `bun run --cwd studio build` | `next build` | Production build of Next.js UI |
-| `bun run --cwd studio start` | `next start -H 127.0.0.1` | Start production Next.js UI on localhost |
-| `bun run --cwd studio lint` | `eslint && bun run scripts/check-no-em-dash.ts` | ESLint plus UI em-dash guard |
-| `bun run --cwd studio lint:em-dash` | `bun run scripts/check-no-em-dash.ts` | Check `app/`, `components/`, `lib/`, `bin/` for U+2014 |
-| `bun run --cwd studio test` | `bun test tests/unit tests/server tests/integration tests/dx tests/agent-dx.test.ts` | Run Studio non-E2E suite |
-| `bun run --cwd studio test:e2e` | `E2E_SKIP_GLOBAL_STACK=1 bun x playwright test tests/e2e/chrome/chrome.e2e.ts && E2E_SKIP_CHROME=1 bun x playwright test` | Run Playwright browser E2E suites |
-| `bun run --cwd studio test:e2e:pages` | `E2E_SKIP_CHROME=1 bun x playwright test tests/e2e/ia/01-routes.e2e.ts` | Route smoke suite |
-| `bun run --cwd studio test:e2e:ui` | `bun x playwright test --ui` | Interactive Playwright UI runner |
-| `bun run --cwd studio test:all` | `bun run test && bun run test:e2e` | Full Studio unit + E2E run |
-| `bun run --cwd studio typecheck` | `bun x tsc --noEmit` | Strict TypeScript check on `studio/` |
-
-## Testing
-
-Tests use real file I/O in isolated temporary directories with no mocks. [`bunfig.toml`](bunfig.toml) scopes bare `bun test` to `./tests` and runs `tests/preload.ts`, which redirects `HOME` to a temp directory so running tests never writes to your real `~/.claude` or `~/.mktg`.
-
-### Running Tests
+An agent that talks to Studio's API itself sends the token:
 
 ```bash
-bun run build                                       # Build dist/cli.js (required for bundle-integrity tests)
-bun test                                            # All 132 root CLI test files
-bun test tests/brand.test.ts                        # Single file
-bun test tests/brand.test.ts -t "creates brand/"    # Single test by name
-bun x tsc --noEmit                                  # Root type check
+curl -s -H "Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)" http://127.0.0.1:3001/api/brand/files
 ```
 
-Studio tests (install a `mktg` shim on `PATH` if running outside CI, because `studio/lib/mktg.ts` invokes `mktg`):
+`/api/health`, `/api/schema`, `/api/help` and `/api/auth/bootstrap` answer without it.
+
+## Tests
+
+The Blood test suites use real files in temporary directories and inject layers for external services. `./blood/check.sh` isolates `HOME` in a fresh temporary directory first, so tests never touch your real home folder.
 
 ```bash
-bun run --cwd studio test                           # Studio unit, server, integration, dx suites
-bun run --cwd studio typecheck                      # Studio type check
-bun run --cwd studio lint:em-dash                   # UI em-dash lint guard
-bun run --cwd studio test:e2e                       # Playwright E2E (slower; requires browsers)
+export PATH="$HOME/.blood/bin:$PATH"
+./blood/check.sh quick             # blood check, ./blood/lint.sh, and full blood test suite
+./blood/check.sh                   # also builds blood/bin/mktg, mktg-studio, and studio
+cd blood && blood test core        # one package (file or test name also works)
 ```
 
-### CI Hygiene Guards (`.github/workflows/pr-checks.yml`)
+Brand file and store unit tests live beside their modules in `blood/` (for example [`blood/core/files/brand_tests.blood`](blood/core/files/brand_tests.blood) and [`blood/core/send/connect_tests.blood`](blood/core/send/connect_tests.blood)).
 
-Run the exact same checks CI runs on every push and PR to `main`:
+[Every pull request](.github/workflows/pr-checks.yml) runs the repository hygiene guards, C sanitizer checks, and real plugin install tests:
 
 ```bash
-node scripts/check-versions.mjs          # Skill description budgets, manifest/disk parity, relative links
-node scripts/check-em-dash.mjs           # Zero U+2014 em dashes in clean-room skill templates
-node scripts/check-json-duplicates.mjs   # Zero invalid JSON or duplicate object keys across tracked *.json
-node scripts/check-hidden-content.mjs    # Flag hidden HTML comments, invisible unicode, exfil/pipe-to-shell
-node scripts/derive-counts.cjs --check   # Parity across all host manifests, counts, and versions
-node scripts/verify-bundle.mjs           # package.json#files coverage, Studio src deps, manifests, tools
-bun scripts/check-brand-io.ts            # Verify SKILL.md reads/writes match skills-manifest.json
+node scripts/check-versions.mjs          # skills and their manifest agree, links lead somewhere
+node scripts/check-em-dash.mjs           # no em dashes in the skills
+node scripts/check-json-duplicates.mjs   # every JSON file is sound
+node scripts/check-hidden-content.mjs    # no hidden text in what agents read
+node scripts/derive-counts.cjs --check   # names, counts and versions agree everywhere
+node scripts/verify-bundle.mjs --source-only  # manifests, skills and adapters are intact
+bun scripts/check-brand-io.ts            # skill reads/writes match skills-manifest.json
+sh blood/pack-stamps.sh                  # embedded pack stamps are up to date
+sh -n scripts/install-linux.sh           # Linux bootstrap script parses cleanly
+node --check rex/mktg-radar-open         # Rex launcher script parses cleanly
+clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm
 ```
 
-Note: `bun scripts/check-brand-io.ts` is also enforced inside `tests/manifest-brand-io.test.ts`.
+A second CI job validates the plugin directory rules and installs, updates and uninstalls the plugin with Claude Code's and Codex's own installers (`bun scripts/verify-installs.ts --host claude --plugin-only` and `--host codex --plugin-only`).
 
-### Test Layout
+## Release
 
-- `tests/*.test.ts`: core unit tests (routing, brand memory, manifests, security, env-local, postinstall, frontmatter YAML, hosts).
-- `tests/integration/`: command-level and adapter tests (publish safety, Postiz crash-resume, Typefully v2, Studio bridge, release pipeline, Node runtime compat).
-- `tests/e2e/`: full lifecycle, brand roundtrip, schema contract, tarball integrity, release drift guards, and skill activation suites.
-- `studio/tests/`: Studio unit, server, integration, DX, and Playwright E2E suites (78 test files).
-
-### Example `bun:test` Pattern
-
-Matches [`tests/brand.test.ts`](tests/brand.test.ts) (real I/O, temp dir cleanup, no mocks):
-
-```typescript
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { BRAND_FILES } from "../src/types";
-import { scaffoldBrand } from "../src/core/brand";
-
-let tempDir: string;
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "mktg-brand-"));
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
-
-describe("scaffoldBrand", () => {
-  test("creates brand/ directory with all 10 files", async () => {
-    const result = await scaffoldBrand(tempDir);
-    expect(result.created).toHaveLength(10);
-    expect(result.skipped).toHaveLength(0);
-
-    for (const file of BRAND_FILES) {
-      expect(await Bun.file(join(tempDir, "brand", file)).exists()).toBe(true);
-    }
-  });
-});
-```
-
-## Release and Deployment
-
-`marketing-cli` is published as an npm package (`marketing-cli`, bundling `dist/`, `skills/`, `agents/`, `tools/clis/`, host manifests, and `studio/`). It has no hosted server deployment config.
-
-### CI Verification (`.github/workflows/pr-checks.yml`)
-
-Every push and PR to `main` runs on `ubuntu-latest` with Bun:
-1. `bun install`
-2. `bun run build` and installs a `mktg` shim pointing at `src/cli.ts` onto `PATH`
-3. `bun test`
-4. `bun x tsc --noEmit`
-5. All 6 Node hygiene guards (`check-versions`, `check-em-dash`, `check-json-duplicates`, `check-hidden-content`, `derive-counts --check`, `verify-bundle`)
-6. `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run lint:em-dash`
-
-### Standard Release Flow (`.github/workflows/release.yml` + OIDC Trusted Publishing)
-
-No npm token is stored in GitHub. Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies the tag matches `package.json#version`, runs `bun install --frozen-lockfile`, `bun test`, `bun x tsc --noEmit`, `bun run build`, skips publishing if that version is already live on npm, installs `npm@^11.15.0` on Node `24`, stages the release with `npm stage publish` (OIDC trusted publishing), and creates the GitHub release via `softprops/action-gh-release@v2`.
-
-1. **Preview the release locally (no writes):**
+marketing-cli is an npm package and a plugin that installs from `main` on GitHub. There is no server to deploy.
 
 ```bash
 mktg release patch --dry-run --json
 ```
 
-Previews the version bump, conventional-commit changelog entries (or existing `## Unreleased` section), and commands without touching git or npm.
-
-2. **Prepare version bump, commit, and tag locally (recommended path):**
+Shows the new version, the changelog and the commands. Changes nothing.
 
 ```bash
 mktg release patch --skip-publish
 ```
 
-Checks clean git tree, runs `bun test`, bumps `package.json` and manifests in `src/core/release-manifests.ts`, converts `## Unreleased` into the version heading in `CHANGELOG.md`, commits, and tags `v<version>`. It never pushes.
+Checks that the tree is clean, runs the checks, raises the version in `package.json` and in every host manifest (`blood/core/files/release.blood`), turns `## Unreleased` in the changelog into the version, commits and tags. It never pushes.
 
-> **Maintainer note:** `src/core/release-manifests.ts` currently bumps 4 manifests (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, `gemini-extension.json`), while `scripts/derive-counts.cjs --check` validates all 11 host manifests (`plugin.json`, `.antigravity-plugin/`, `.cursor-plugin/`, `.omp-plugin/`, `.kimi-plugin/`, `.grok-plugin/`, `.devin-plugin/`, plus those 4). Run `node scripts/derive-counts.cjs` and verify `node scripts/derive-counts.cjs --check` before tagging so CI stays green.
+Before you tag, do what no script does for you:
 
-3. **Push commit and tag to trigger the Release workflow:**
+- The version also stands on this page and in `.github/ISSUE_TEMPLATE/bug-report.yml`. Find it with `git grep -nF "<old version>"`.
+- Run `node scripts/published-files.mjs` and commit the result. It adds the version npm has now to the hashes that `mktg cleanup` compares with. A test fails until it is there.
 
 ```bash
 git push origin main --follow-tags
 ```
 
-Triggers `.github/workflows/release.yml`, which stages the version on npm and creates the GitHub release.
-
-4. **Approve the staged package (2FA required):**
-
-Approve in the npmjs.com UI under **marketing-cli > Staged Packages**, or run:
+The tag starts [`release.yml`](.github/workflows/release.yml). It checks that the tag is the version, runs the tests, builds, and stages the package on npm with GitHub's own identity. No npm token is stored anywhere. Then it makes the GitHub release.
 
 ```bash
 npm stage approve <stage-id>
 ```
 
-The package becomes installable only after approval. One-time trusted publisher setup on npmjs.com (`marketing-cli > Settings > Trusted publishing`): provider `GitHub Actions`, user `MoizIbnYousaf`, repository `marketing-cli`, workflow `release.yml`. (New trusted-publisher entries expire if their first publish does not succeed within 2 days.)
+The package can be installed only after this, or after the same approval on npmjs.com under Staged Packages. Do it at once: the plugin already comes from `main` and asks for this version of `mktg`.
 
-### Direct Local Publish (Alternative)
+To publish from your own computer instead, `mktg release patch --confirm` checks your npm sign-in first and asks for your yes.
 
-```bash
-mktg release patch --confirm      # Checks npm login + ignore-scripts=false before modifying git
-# or manual publish after prepack/build:
-npm publish --access public
-```
+**Going back.** A staged version can be refused on npmjs.com before it is approved. `npm view marketing-cli version` says what is live, `npm pack --dry-run` what would be in the package. When `mktg release` stops after its commit, it exits with `4` and `recovery` names the steps.
 
-`prepack` automatically runs `scripts/derive-counts.cjs` and `scripts/prepack-strip-workspaces.cjs` (stripping `"workspaces": ["studio"]` from the published tarball to prevent Next.js workspace-root inference races), and `postpack` restores `package.json` byte-for-byte via `scripts/postpack-restore.cjs`.
+## When something goes wrong
 
-### Rollback and Inspection
+**The skills are missing, or every skill shows twice.** `mktg doctor` says which app has no plugin or an old one, and whether old copies are left. `mktg update` prints the commands in the right order. Restart the app afterwards.
 
-- Verify what is live on npm: `npm view marketing-cli version`
-- Verify what ships in the tarball: `npm pack --dry-run`
-- If a staged version has a defect, reject it on npmjs.com before approval (do not re-run the workflow while a staged version is still pending approval).
-- If `mktg release` fails after creating the local commit (exit `4`), inspect `failed_stage` and follow the `recovery[]` steps returned in JSON.
+**`Marketing Studio did not open` (exit `3`).** It says why, and the line below names a command that gets past it. When this project's Studio is open already, that is `mktg studio --close`. When another program has the port, it is `STUDIO_PORT=` with a free one. `lsof -i:3001` says which program that is.
 
-## Troubleshooting
+**`mktg studio` cannot find Studio (exit `3`).** The package is not complete. `npm i -g marketing-cli@latest`.
 
-Real failure modes drawn from `CHANGELOG.md`, CI config, Studio, and npm publishing:
+**`NEEDS_YES` (exit `2`).** Something would go out or cost money and there is no yes for exactly that. The answer has what to show and what to run afterwards. [How a yes works](#your-yes).
 
-### `NPM_SCRIPTS_DISABLED` on `mktg release --confirm`
+**`UNKNOWN_FLAG`, `UNKNOWN_FIELD` or `UNSUPPORTED_FLAG` (exit `2`).** The command does not know that flag or part, or the chosen way out does not. `mktg <command> --help` has the right ones.
 
-`npm is configured with ignore-scripts=true, so publishing from this machine would skip the build and the package clean-up steps. Nothing was changed`
+**`mktg publish` exits with `4`.** One item or more failed, also in a dry run. `adapters[].results[]` says which and why. When the record of what Postiz already has cannot be read, publishing stops, because sending again could post everything twice.
 
-```bash
-npm config get ignore-scripts
-npm config list -l | grep ignore-scripts
-npm config delete ignore-scripts   # or set ignore-scripts=false
-```
+**Typefully has more than one set of accounts.** Say which: `export TYPEFULLY_SOCIAL_SET_ID=<id>`.
 
-### `NPM_AUTH_MISSING` on `mktg release --confirm` (exit `3`)
+**`401 UNAUTHORIZED` from Studio's API.** The request has no token. [How an agent sends it](#commands).
 
-`mktg release --confirm` checks npm login before bumping, committing, or tagging. Log in with 2FA or use the trusted-publishing tag workflow:
+**`Studio does not take <KEY> from a project's .env.local, and Bun has read that file already.`** Studio was started with plain `bun run` inside a project. Start it with `mktg studio`.
 
-```bash
-npm login
-# Or skip local publish and let GitHub Actions stage via OIDC:
-mktg release patch --skip-publish && git push origin main --follow-tags
-```
+**`mktg transcribe` does not write over a file (exit `2`).** Look with `--dry-run`, then pass `--confirm`.
 
-### `Bun loaded <KEY> from ./.env.local as shell env, and Studio does not take those from a project's file.`
+**`NPM_SCRIPTS_DISABLED` or `NPM_AUTH_MISSING` from `mktg release --confirm` (exit `3`).** Nothing was changed. For the first, `npm config delete ignore-scripts`, because publishing without scripts would skip the build. For the second, `npm login`.
 
-Happens when launching `bun run bin/mktg-studio.ts` directly inside a project whose `.env.local` contains a blocked key (such as `MKTG_STUDIO_AUTH` or `PATH`). Always start through `mktg studio` or pass `--no-env-file`:
+## Contributing and licence
 
-```bash
-mktg studio
-# Or directly:
-bun --no-env-file run studio/bin/mktg-studio.ts
-```
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how to work on it, [`SECURITY.md`](SECURITY.md) how to report a hole, [`docs/skill-contract.md`](docs/skill-contract.md) what a skill needs. For a fault, open an [issue](https://github.com/MoizIbnYousaf/marketing-cli/issues/new/choose) with the answer of `mktg doctor --json`.
 
-### `server port 3001 is already in use.` or `dashboard port 3000 is already in use.`
+[MIT](LICENSE), Copyright (c) 2026 Moiz Ibn Yousaf. What comes from others, with every licence text, is in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-A previous process is still bound to the port:
-
-```bash
-lsof -ti:3001 | xargs kill -9
-lsof -ti:3000 | xargs kill -9
-# Or override ports:
-STUDIO_PORT=3011 DASHBOARD_PORT=3010 mktg studio --no-open
-```
-
-### Studio API returns `401 UNAUTHORIZED` for agent requests
-
-Every route except `/api/health`, `/api/schema`, `/api/help`, and `/api/auth/bootstrap` requires the bearer token generated at `~/.mktg/.runtime/studio-token` (mode `0600`):
-
-```bash
-curl -H "Authorization: Bearer $(cat ~/.mktg/.runtime/studio-token)" http://127.0.0.1:3001/api/brand/files
-```
-
-### `UNKNOWN_FLAG`, `UNKNOWN_FIELD`, or `UNSUPPORTED_FLAG` (exit `2`)
-
-`mktg` rejects unrecognized flags (with a `Did you mean` hint), invalid `--fields` paths, and flags unsupported by the selected `--adapter` (for example in `mktg publish`). Inspect the live schema:
-
-```bash
-mktg schema <command> --json
-mktg <command> --help
-```
-
-### `mktg studio` cannot find `studio/server/` or `mktg-studio` binary (exit `3`)
-
-Older published tarballs omitted `studio/server/` or left `workspaces` in `package.json`. Reinstall the current version or verify the tarball locally:
-
-```bash
-npm i -g marketing-cli@latest
-node scripts/verify-bundle.mjs
-```
-
-### `mktg publish` exits `4` with `failed > 0` or stops on a corrupt Postiz marker
-
-Since v0.9.0, any failed item (including during `--dry-run`) exits `4` with the full result payload so failures are never silently reported as success. A corrupt Postiz sent-marker halts the run rather than archiving and re-sending duplicates. Inspect `adapters[].results[]` in the JSON output and resolve the marker or credentials before re-running.
-
-### Review an existing social calendar
-
-Use the [campaign review guide](docs/campaign-review.md) for the JSON format, an editable example, and a Typefully update preview.
-
-```sh
-mktg lint campaign marketing/calendar.json --json
-mktg media encode source.mov preview.mp4 --audio-file effects.wav --dry-run --json
-mktg media check preview.mp4 --require-audio --json
-```
-
-The calendar report separates thread parts from entries and compares each connected profile with the intended account. The effects track replaces all source audio. Run the actual encode to a fresh output after inspecting its preview, then check and listen to it.
-
-### Typefully publishing fails (retired v1 API)
-
-Typefully API v1 was retired on 15 June 2026. The adapter uses v2 (`/v2/social-sets/{id}/drafts`, bearer auth). If your account has multiple social sets, export:
-
-```bash
-export TYPEFULLY_SOCIAL_SET_ID=<your-social-set-id>
-```
-
-### `mktg transcribe` refuses to overwrite existing output (exit `2`)
-
-`mktg transcribe` refuses to overwrite existing `<name>.wav`, `<name>.wav.srt`, or `<name>.txt` files and refuses symlink or self-referential targets. Preview with `--dry-run`, then pass `--confirm`:
-
-```bash
-mktg transcribe <source> --dry-run --json
-mktg transcribe <source> --confirm
-```
-
-### `bun x tsc --noEmit` fails on `bun-types` after switching Bun linkers
-
-Bun `>=1.3` defaults to the isolated linker, which breaks triple-slash `/// <reference types="node" />` resolution from `bun-types`. Ensure `bunfig.toml` keeps `linker = "hoisted"` and reinstall:
-
-```bash
-rm -rf node_modules studio/node_modules && bun install --frozen-lockfile
-```
-
-### Skills not installed after `sudo npm i -g marketing-cli`
-
-If `postinstall.cjs` cannot resolve your real home directory under `sudo`, re-sync as your normal user:
-
-```bash
-mktg update --host auto
-```
-
-## Contributing and License
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md), and [`docs/skill-contract.md`](docs/skill-contract.md) for full details.
-
-- **Code standards:** functional style (no classes), named exports only, files under 300 lines, return `CommandResult` with typed exit codes (never throw), `--json` on every command, `--dry-run` on mutating ops, `--confirm` on destructive ops.
-- **Adding a skill:** create `skills/<name>/SKILL.md` (<500 lines, `name`/`description` frontmatter, `On Activation` with fallback, `Anti-Patterns` explaining why, `brand/voice-profile.md` naming), register it in `skills-manifest.json`, and run `node scripts/derive-counts.cjs` and `bun test`.
-- **Adding an agent:** create `agents/research/<name>.md` or `agents/review/<name>.md`, register it in `agents-manifest.json`, and run `node scripts/derive-counts.cjs` and `bun test`.
-- **PR checks:** run `bun test`, `bun x tsc --noEmit`, `bun run build`, `bun run --cwd studio test`, `bun run --cwd studio typecheck`, `bun run --cwd studio lint:em-dash`, and all 6 hygiene scripts before opening a PR.
-- **Reporting issues:** use the [GitHub issue templates](https://github.com/MoizIbnYousaf/marketing-cli/issues/new/choose) and attach `mktg doctor --json` output.
-
-### License
-
-[MIT](LICENSE) (`Copyright (c) 2026 Moiz Ibn Yousaf`). Third-party notices and exact license texts are recorded in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-Acknowledgments:
-
-- [Corey Haines' Marketing Skills](https://github.com/coreyhaines31/marketingskills) (MIT) for adapted skills and the 12 zero-dependency CLIs in `tools/clis/`
-- [Compound Engineering Plugin](https://github.com/everyinc/compound-engineering-plugin) (MIT architectural patterns)
-- [OpenSEO](https://github.com/every-app/open-seo) (MIT MCP, pinned `v0.1.6`)
-- [Postiz](https://github.com/gitroomhq/postiz-app) (AGPL-3.0, firewalled HTTP API, pinned `v2.26.4`)
-- [trx by Crafter Station](https://github.com/crafter-station/trx) (MIT, see [`src/commands/ATTRIBUTION.md`](src/commands/ATTRIBUTION.md))
-- [ConversionKit](https://github.com/ConversionKit/conversion-tracking), [Exa Labs](https://github.com/exa-labs/agent-skills), [Higgsfield AI](https://github.com/higgsfield-ai/skills), [Typefully](https://github.com/typefully/agent-skills), [ElevenLabs](https://github.com/elevenlabs/skills), and [5dive (`lodar/caveman-marketing`)](https://github.com/lodar/caveman-marketing) (all MIT)
+Thanks to [Corey Haines' Marketing Skills](https://github.com/coreyhaines31/marketingskills), [Compound Engineering](https://github.com/everyinc/compound-engineering-plugin), [OpenSEO](https://github.com/every-app/open-seo), [Postiz](https://github.com/gitroomhq/postiz-app), [trx](https://github.com/crafter-station/trx), [ConversionKit](https://github.com/ConversionKit/conversion-tracking), [Higgsfield](https://github.com/higgsfield-ai/skills), [Typefully](https://github.com/typefully/agent-skills), [ElevenLabs](https://github.com/elevenlabs/skills) and [5dive](https://github.com/lodar/caveman-marketing).

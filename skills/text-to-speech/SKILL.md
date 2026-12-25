@@ -1,240 +1,118 @@
 ---
 name: text-to-speech
-description: "Generate voiceovers, narration, and multi-language audio via ElevenLabs TTS. Answers: which voice profile, pacing, and pronunciation fixes sound natural for this script? For assembling audio into a finished video, see video-content or remotion-video. For writing the script first, see creative."
+description: "Give the brand one spoken voice and make voiceovers and narration in it with ElevenLabs. Answers: which voice fits this brand, does the script work for the ear, which names and numbers will be misread, and is no voice better? For cutting audio into a video, see video-content or remotion-video. For writing the script first, see creative."
+reads:
+  - brand/voice-profile.md
+writes:
+  - brand/assets.md
 ---
 
-> Requires internet access and an ElevenLabs API key (`ELEVENLABS_API_KEY`). Adapted from the upstream ElevenLabs skill (MIT).
+# Text to speech
 
-# ElevenLabs Text-to-Speech
+`mktg voice` makes the audio. You decide what a command cannot: whether there should be a voice at all, which one, and how the script reads aloud.
 
-## Brand context (read first)
+Adapted from ElevenLabs' own skill (MIT). Facts about ElevenLabs are from its docs, read on 22 December 2026.
 
-Before generating narration or voiceover for a project, read `brand/voice-profile.md`
-(injected by `mktg run text-to-speech --with-context`). Use its tone, pacing, and
-vocabulary rules to choose the voice, model, and stability/style settings, and to
-rewrite the script so it sounds like the brand. Close the loop with
-`mktg run text-to-speech --complete --writes <audio paths> --result success --json`.
+## 1. Is a voice better than none?
 
-Generate natural speech from text - supports 70+ languages, multiple models for quality vs latency tradeoffs.
+Say so and stop when it is not:
 
-> **Setup:** See [Installation Guide](references/installation.md). For JavaScript, use `@elevenlabs/*` packages only.
+- **Most people will watch it muted.** A feed video has to work with text on screen first. A voice then repeats the screen, or gets in its way.
+- **The person's own voice is the point.** A founder's story, an apology or a customer's words lose their worth when a machine says them. Ask for a phone recording. `mktg transcribe` turns it into captions.
+- **It would pass for a real customer.** Never make a testimonial with a made voice.
 
-## Quick Start
+A voice earns its place when the viewer looks at something else while listening: a product demo, an explainer, a walkthrough, an audio version of an article.
 
-### Python
+## 2. Which way in
 
-```python
-from elevenlabs import ElevenLabs
+Use the agent app's own ElevenLabs connection when it has one that can list voices, make speech and transcribe; use `mktg voice` when it has none, or when the work must run with no app open.
 
-client = ElevenLabs()
-
-audio = client.text_to_speech.convert(
-    text="Hello, welcome to ElevenLabs!",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",  # George
-    model_id="eleven_multilingual_v2"
-)
-
-with open("output.mp3", "wb") as f:
-    for chunk in audio:
-        f.write(chunk)
-```
-
-### JavaScript
-
-```javascript
-import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
-import { createWriteStream } from "fs";
-
-const client = new ElevenLabsClient();
-const audio = await client.textToSpeech.convert("JBFqnCBsd6RMkjVDRZzb", {
-  text: "Hello, welcome to ElevenLabs!",
-  modelId: "eleven_multilingual_v2",
-});
-audio.pipe(createWriteStream("output.mp3"));
-```
-
-### cURL
+Both use up the person's ElevenLabs characters, and both end the same way: the audio file is in the project, in the brand's voice, and the work is logged (step 6).
 
 ```bash
-curl -X POST "https://api.elevenlabs.io/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb" \
-  -H "xi-api-key: $ELEVENLABS_API_KEY" -H "Content-Type: application/json" \
-  -d '{"text": "Hello!", "model_id": "eleven_multilingual_v2"}' --output output.mp3
+mktg voice --json    # connected or not, characters left, and the brand's voice
 ```
 
-## Models
+Not connected and no connection in the app: show the person what the command says about making a key. They put the key in `.env.local` themselves. Never ask for it in chat. ElevenLabs' free plan does not allow commercial use, and marketing is commercial, so say that before they spend time on it.
 
-| Model ID | Languages | Latency | Best For |
-|----------|-----------|---------|----------|
-| `eleven_v3` | 70+ | Standard | Highest quality, emotional range |
-| `eleven_multilingual_v2` | 29 | Standard | High quality, long-form content |
-| `eleven_flash_v2_5` | 32 | ~75ms | Ultra-low latency, real-time |
-| `eleven_flash_v2` | English | ~75ms | English-only, fastest |
-| `eleven_turbo_v2_5` | 32 | ~250-300ms | Balanced quality/speed |
-| `eleven_turbo_v2` | English | ~250-300ms | English-only, balanced |
+## 3. The brand's one voice
 
-## Voice IDs
+The brand keeps one voice in `brand/spoken-voice.json`. If it is there, use it and skip this step. With the app's connection too: take the id, the model and the settings from `mktg voice --json`.
 
-Use pre-made voices or create custom voices in the dashboard.
+If it is not there, the person chooses. You bring two or three that fit:
 
-**Popular voices:**
-- `JBFqnCBsd6RMkjVDRZzb` - George (male, narrative)
-- `EXAVITQu4vr4xnSDxMaL` - Sarah (female, soft)
-- `onwK4e9ZLuTAKqWW03F9` - Daniel (male, authoritative)
-- `XB0fDUnXU5powFXDhCwa` - Charlotte (female, conversational)
+1. Read `brand/voice-profile.md`, if there is one (`brand-voice` writes it). Turn its personality into things you can hear: pace, warmth, age, accent, how sure it sounds. Without that file, ask who is speaking to whom.
+2. Search with those words: `mktg voice list --find "calm british" --json`.
+3. Leave out voices that act. A voice sold for characters or trailers tires people in a two-minute demo.
+4. Give the person the sample links, with one line each on why it fits.
+5. Save the one they pick: `mktg voice use <voice id> --json`. If it came from the app's connection and there is no key, add `--name "<name>"`.
+6. Let them hear it say one line of the brand's own words. If it is wrong, save the next one with `--confirm`.
 
-```python
-voices = client.voices.get_all()
-for voice in voices.voices:
-    print(f"{voice.voice_id}: {voice.name}")
+Start without settings. Change one at a time, and only for something you heard:
+
+| You hear | Change |
+|---|---|
+| Flat, the same on every line | Lower `--stability`, for example 0.4 |
+| Uneven, or a different person in each part | Higher `--stability` |
+| Not like the sample | Higher `--similarity` |
+| Too fast or slow | Rewrite first: shorter sentences slow it down. Eleven v4 has no speed setting; `eleven_multilingual_v2` takes `--speed` from 0.7 to 1.2 |
+
+**Copying a real voice is not part of this.** Only the person's own voice, or one they have the rights to, and they do it themselves in their ElevenLabs account. Then it is in the list like any other.
+
+## 4. Write for the ear
+
+Keep the script in a `.txt` file with nothing in it but the words to speak. No headings, no Markdown.
+
+- One idea a sentence, 8 to 14 words. The listener cannot go back.
+- Use contractions, and put the important word last.
+- About 150 words is one minute. Count before you promise a length.
+- Say what is on screen only when it adds something the picture does not show.
+- Punctuation is the direction. A comma is a breath, a full stop is a rest, `...` is a wait. Capitals stress a word.
+- Eleven v4 follows directions in square brackets: `[whispers]`, `[laughs]`, `[measured]`. One in a script is often right, five sound like a radio play. It does not know `<break>`. Older models know `<break time="1s" />` and not the brackets.
+
+## 5. What gets misread
+
+Read the script once only for these, and write them as they are said:
+
+| Written | Said |
+|---|---|
+| $1.5M | one and a half million dollars |
+| 10:30 | ten thirty |
+| 03/04 | the third of April, or March fourth. Ask which |
+| 416-555-0123 | four one six, five five five, zero one two three |
+| acme.com/start | acme dot com slash start |
+| v2, 3x, Q3, 24/7 | version two, three times, the third quarter, all day, every day |
+| Cmd+K | command K |
+| Chapter IV | chapter four |
+
+Names are what a brand cannot get wrong. Before the whole script, make one line with the brand, product and people's names, and let the person hear it. If one is wrong, spell it the way it sounds. Eleven v4 also reads IPA between slashes. Keep the approved spelling with the script for next time.
+
+The captions hold exactly what was sent, so put the real spelling and the digits back in the `.srt`.
+
+## 6. Make it, listen, log it
+
+**Trigger:** "make a voiceover", "read this script aloud", "a voiceover for a video"
+
+```bash
+mktg voice say script.txt --out audio/launch.mp3 --captions --dry-run --json   # characters it uses, characters left
+mktg voice say script.txt --out audio/launch.mp3 --captions --json
 ```
 
-## Voice Settings
+When the dry run lists something under `needsConfirm`, show it to the person first. A file that would be replaced needs `--confirm`. More than 5,000 characters, or more than are left, needs their yes: the command answers `NEEDS_YES` and says how to pass it on. With the app's connection, count first (`wc -m script.txt`) and ask above 5,000 characters. Save the file into the project.
 
-Fine-tune how the voice sounds:
+Somebody listens to all of it before it is done: for names, numbers, the end of each sentence, and a change of tone where a long text was joined. If you cannot hear audio, say so and ask the person.
 
-- **Stability**: How consistent the voice stays. Lower values = more emotional range and variation, but can sound unstable. Higher = steady, predictable delivery.
-- **Similarity boost**: How closely to match the original voice sample. Higher values sound more like the original but may amplify audio artifacts.
-- **Style**: Exaggerates the voice's unique style characteristics (only works with v2+ models).
-- **Speaker boost**: Post-processing that enhances clarity and voice similarity.
+Then log it:
 
-```python
-from elevenlabs import VoiceSettings
+1. Add a row to `brand/assets.md`: `| <date> | audio | <path> | text-to-speech | <what it is, which voice, seconds> |`
+2. `mktg run text-to-speech --complete --writes <paths> --result success --json`
 
-audio = client.text_to_speech.convert(
-    text="Customize my voice settings.",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    voice_settings=VoiceSettings(
-        stability=0.5,
-        similarity_boost=0.75,
-        style=0.5,
-        speed=1.0,             # 0.25 to 4.0 (default 1.0)
-        use_speaker_boost=True
-    )
-)
-```
+`video-content` or `remotion-video` puts the audio under a video. Hand back to `/cmo` with the path, the length, the characters used and what the person still has to hear.
 
-## Language Enforcement
+## Anti-patterns
 
-Force specific language for pronunciation:
-
-```python
-audio = client.text_to_speech.convert(
-    text="Bonjour, comment allez-vous?",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    model_id="eleven_multilingual_v2",
-    language_code="fr"  # ISO 639-1 code
-)
-```
-
-## Text Normalization
-
-Controls how numbers, dates, and abbreviations are converted to spoken words. For example, "01/15/2026" becomes "January fifteenth, twenty twenty-six":
-
-- `"auto"` (default): Model decides based on context
-- `"on"`: Always normalize (use when you want natural speech)
-- `"off"`: Speak literally (use when you want "zero one slash one five...")
-
-```python
-audio = client.text_to_speech.convert(
-    text="Call 1-800-555-0123 on 01/15/2026",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    apply_text_normalization="on"
-)
-```
-
-## Request Stitching
-
-When generating long audio in multiple requests, the audio can have pops, unnatural pauses, or tone shifts at the boundaries. Request stitching solves this by letting each request know what comes before/after it:
-
-```python
-# First request
-audio1 = client.text_to_speech.convert(
-    text="This is the first part.",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    next_text="And this continues the story."
-)
-
-# Second request using previous context
-audio2 = client.text_to_speech.convert(
-    text="And this continues the story.",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    previous_text="This is the first part."
-)
-```
-
-## Output Formats
-
-| Format | Description |
-|--------|-------------|
-| `mp3_44100_128` | MP3 44.1kHz 128kbps (default) - compressed, good for web/apps |
-| `mp3_44100_192` | MP3 44.1kHz 192kbps (Creator+) - higher quality compressed |
-| `mp3_44100_64` | MP3 44.1kHz 64kbps - lower quality, smaller files |
-| `mp3_22050_32` | MP3 22.05kHz 32kbps - smallest MP3 files |
-| `pcm_16000` | Raw PCM 16kHz - use for real-time processing |
-| `pcm_22050` | Raw PCM 22.05kHz |
-| `pcm_24000` | Raw PCM 24kHz - good balance for streaming |
-| `pcm_44100` | Raw PCM 44.1kHz (Pro+) - CD quality |
-| `pcm_48000` | Raw PCM 48kHz (Pro+) - highest quality |
-| `ulaw_8000` | μ-law 8kHz - standard for phone systems (Twilio, telephony) |
-| `alaw_8000` | A-law 8kHz - telephony (alternative to μ-law) |
-| `opus_48000_64` | Opus 48kHz 64kbps - efficient streaming codec |
-| `wav_44100` | WAV 44.1kHz - uncompressed with headers |
-
-## Streaming
-
-For real-time applications, use the `stream` method (returns audio chunks as they're generated):
-
-```python
-audio_stream = client.text_to_speech.stream(
-    text="This text will be streamed as audio.",
-    voice_id="JBFqnCBsd6RMkjVDRZzb",
-    model_id="eleven_flash_v2_5"  # Ultra-low latency
-)
-
-for chunk in audio_stream:
-    play_audio(chunk)
-```
-
-See [references/streaming.md](references/streaming.md) for WebSocket streaming.
-
-## Error Handling
-
-```python
-try:
-    audio = client.text_to_speech.convert(
-        text="Generate speech",
-        voice_id="invalid-voice-id"
-    )
-except Exception as e:
-    print(f"API error: {e}")
-```
-
-Common errors:
-- **401**: Invalid API key
-- **422**: Invalid parameters (check voice_id, model_id)
-- **429**: Rate limit exceeded
-
-## Tracking Costs
-
-Monitor character usage via response headers (`x-character-count`, `request-id`):
-
-```python
-response = client.text_to_speech.convert.with_raw_response(
-    text="Hello!", voice_id="JBFqnCBsd6RMkjVDRZzb", model_id="eleven_multilingual_v2"
-)
-audio = response.parse()
-print(f"Characters used: {response.headers.get('x-character-count')}")
-```
-
-## Anti-Patterns
-
-- **Generating narration without reading `brand/voice-profile.md`** — the voice, pacing, and vocabulary must match the brand; generic defaults sound off-brand.
-- **Hardcoding one voice ID for every project** — pick the voice per brand tone; list voices first.
-- **Skipping text normalization** — numbers, dates, and abbreviations get mispronounced; normalize before synthesis.
-- **Not closing the loop** — run `mktg run text-to-speech --complete --writes <audio paths> --result success --json` so the audio counts as work in `mktg plan` / `mktg status`.
-
-## References
-
-- [Installation Guide](references/installation.md)
-- [Streaming Audio](references/streaming.md)
-- [Voice Settings](references/voice-settings.md)
+- **Picking the voice yourself.** People hear the voice as the brand, so the owner has to choose it.
+- **A new voice for each video.** Nobody learns to know a brand that sounds different each time.
+- **Making the whole script to test one name.** Every try costs characters. Test with one line.
+- **Fixing the sound with settings when the sentence is the problem.** A long sentence stays hard to follow in any voice.
+- **Writing your own script against the ElevenLabs API.** `mktg voice` already does the limits, the long texts and the captions.

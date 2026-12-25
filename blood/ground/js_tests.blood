@@ -1,0 +1,55 @@
+namespace ground.js
+
+priv fn both(text: str) -> (str, str) {
+    let v = try { parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    (compact(v), pretty(v))
+}
+
+test "numbers come out as JavaScript prints them" {
+    assert compact(parse("[1.0,1e3,-0,1e21,1E-6,1e-7,100.0,123456789012345680000,5e-324,0.1,-1.25e-7,1e400,9007199254740993,123.456,1e20]")?)
+        == "[1,1000,0,1e+21,0.000001,1e-7,100,123456789012345680000,5e-324,0.1,-1.25e-7,null,9007199254740992,123.456,100000000000000000000]"
+}
+
+@derive(std.Json)
+priv struct Row { id: u64, name: str, state: str, score: f64 }
+
+@budget(max_heap_allocs: 20_100, max_buffer_copies: 0)
+priv fn reads(text: str) -> bool { or_null(text) is .List { items } && items.len() == 10_000 }
+@budget(max_heap_allocs: 20, max_buffer_copies: 0)
+priv fn reads_rows(text: str) -> bool { if decoded<Vec<Row>>(text) is .Some(rows) { rows.len() == 10_000 } else { false } }
+@budget(max_heap_allocs: 30_100, max_buffer_copies: 0)
+priv fn writes(v: std.json.Value) -> u64 { compact(v).len() }
+
+test "10,000 rows are read and written without a copy of the whole, and with a few pieces of memory for each row" {
+    let text = std.json.encode([Row { id: i, name: "Roaster $i", state: "new", score: 0.5 } for i in 0..10_000u64])
+    let v = or_null(text)
+    for _ in 0..3 { assert reads(text) && reads_rows(text) && writes(v) == text.len() }
+}
+
+test "whole-number keys go first, a repeated key keeps its first place and its last value" {
+    assert both("{\"b\":1,\"10\":2,\"a\":3,\"2\":4,\"b\":5,\"01\":6}").0 == "{\"2\":4,\"10\":2,\"b\":5,\"a\":3,\"01\":6}"
+}
+
+test "two spaces, and empty lists and objects stay on one line" {
+    assert both("{\"a\":[],\"o\":{},\"l\":[1,{\"x\":\"é\\u2028\\n\"}]}").1
+        == "{\n  \"a\": [],\n  \"o\": {},\n  \"l\": [\n    1,\n    {\n      \"x\": \"é\u{2028}\\n\"\n    }\n  ]\n}"
+}
+
+priv fn next(mut n: u64, most: u64) -> u64 { n = (n * 48_271 + 11) % 281_474_976_710_597; (n >> 7) % most }
+
+test "any keys, however often they come, stand where JavaScript puts them" (seed: u64) {
+    let n = seed
+    for _ in 0..200 {
+        let keys: Vec<str> = []
+        for _ in 0..next(mut n, 20) { keys.push(if next(mut n, 2) == 0 { "${next(mut n, 12)}" } else { "k${next(mut n, 9)}" }) }
+        // The slow way: each key that was not there before, whole numbers first.
+        let once: Vec<str> = []
+        for k in keys { if !once.any({ o => o == k }) { once.push(k.clone()) } }
+        let whole = [k.clone() for k in once if index_key(k) is .Some(_)]
+        whole.sort_by({ a, b => (index_key(a) ?? 0).cmp(index_key(b) ?? 0) })
+        for k in once { if index_key(k) is .None { whole.push(k.clone()) } }
+        let got = [keys[i].clone() for i in key_order(keys)]
+        assert got == whole
+        for i in key_order(keys) { assert !keys.slice(i + 1, keys.len()).any({ k => k == keys[i] }) }
+    }
+}

@@ -1,0 +1,39 @@
+/// The Activity page: what happened in the project, line by line (`/api/activity`).
+namespace server.activity
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let kind = a.text("kind") ?? ""
+    let skill = a.text("skill") ?? ""
+    if server.body.control_chars(.Str { value: kind.clone() }, "kind") is .Some(f) { fail server.body.strange(f) }
+    if server.body.control_chars(.Str { value: skill.clone() }, "skill") is .Some(f) { fail server.body.strange(f) }
+    let limit = std.num.clamp(match number(a.text("limit")) { 0 => 50, n => n }, 1, 500)
+    let lines = core.activity.list(kind, skill, limit, std.num.max(number(a.text("offset")), 0))?
+    a.shown(std.json.encode(lines))?
+}
+
+pub fn log(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let skill = a.maybe("skill")
+    if skill is .Some(s) && (s.contains("%") || s.contains("?") || s.contains("#") || s.contains("..") || s.contains("/")) {
+        fail core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "skill is not a name", fixes: ["Use a name from GET /api/skills"] }
+    }
+    let line = core.activity.Line {
+        kind: a.must("kind"), skill, summary: a.must("summary"), detail: a.maybe("detail")
+        files_changed: match a.body.get_view("filesChanged") { .Some(v) => v.to_owned(), .None => ground.js.list([]) }, meta: core.shape.child(a.body, "meta")
+    }
+    a.changed(200, std.json.encode(core.activity.log(line, a.dry)?))?
+}
+
+@derive(std.Json, Copy)
+struct Removed { id: i64, deleted: bool = true }
+pub fn remove(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let id = a.id()?
+    core.activity.remove(id, a.dry)?
+    a.changed(200, std.json.encode(Removed { id }))?
+}
+
+/// The digits it begins with, as the older versions read it.
+pub fn number(word: Option<str>) -> i64 {
+    let digits = ""
+    for c in (word ?? "").chars() { if c < 48 || c > 57 || digits.len() > 9 { break }; digits.push_char(c) }
+    (ground.text.count(digits) ?? 0).to_i64()
+}

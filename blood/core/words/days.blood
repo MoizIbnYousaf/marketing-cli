@@ -1,0 +1,110 @@
+/// Days as the person's own calendar has them, written `2026-01-31`.
+namespace core.days
+
+const DAY: i64 = 86_400_000_000_000
+
+pub fn today() -> str needs { std.sys.Clock } { local(std.sys.Clock.wall()) }
+
+/// The day of a moment on this computer. A system that does not know its zone gives the day in Greenwich.
+pub fn local(at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    ground.dates.local_date(at) catch { std.sys.IoError { .. } => ground.dates.iso(at)[0..10].clone() }
+}
+
+/// The day of a moment on this computer. A day stays what it is.
+pub fn of(moment: str) -> str needs { std.sys.Clock } {
+    if is_day(moment) { return moment.clone() }
+    if ground.dates.moment(moment) is .Some(at) { local(at) } else { moment.clone() }
+}
+
+/// `Date.parse`, for the moments that programs write.
+pub fn moment(text: str) -> Option<std.time.Timestamp> { ground.dates.moment(if text.len() == 10 { "${text}T00:00:00Z" } else { text.clone() }) }
+
+priv fn date(text: str) -> Option<std.time.Date> { (try std.time.parse_date(text)).ok() }
+
+pub fn is_day(text: str) -> bool { date(text) is .Some(_) }
+
+/// From one day to another; 0 when one of them is no day.
+pub fn between(from: str, to: str) -> i64 {
+    let .Some(a) = date(from) else { return 0 }
+    let .Some(b) = date(to) else { return 0 }
+    std.time.days_from_civil(b) - std.time.days_from_civil(a)
+}
+
+/// Of two days, or of two moments that this program wrote.
+pub fn is_after(a: str, b: str) -> bool { std.text.cmp(a, b) is .Greater }
+
+pub fn add(day: str, days: i64) -> str {
+    let .Some(d) = date(day) else { return day.clone() }
+    std.time.format_date(std.time.civil_from_days(std.time.days_from_civil(d) + days))
+}
+
+/// A zone by its name, such as America/Toronto. `ground.dates` knows only the person's own, so it is asked
+/// as if this one were theirs.
+pub struct Zone { priv zone: time.TimeZone }
+pub fn zone(name: str) -> Option<Zone> needs { std.sys.Fs } {
+    let .Some(env) = (try std.sys.EnvMap.from([("TZ", name.clone())])).ok() else { return .None }
+    provide { std.sys.Env.Fixed(move env) } { if ground.dates.own_zone() is .Some(zone) { .Some(Zone { zone }) } else { .None } }
+}
+pub fn Zone.day(z: Zone, at: std.time.Timestamp) -> str { std.time.format_date(z.zone.date_time_at(at).date) }
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// 3 for "March", "mar" and "Mar". 0 for a word that is no month.
+pub fn month(word: str) -> u64 {
+    let small = std.text.ascii_lower_str(word)
+    for i in 0..MONTHS.len() { if small != "" && std.text.ascii_lower_str(MONTHS[i]).starts_with(small) { return i + 1 } }
+    0
+}
+
+/// "March 31", with the year only when it is not this year.
+pub fn plain(day: str, today: str) -> str {
+    let .Some(d) = date(day) else { return day.clone() }
+    let said = "${MONTHS[d.month.to_u64() - 1]} ${d.day.to_u64()}"
+    if day[0..4] == today[0..4] { said } else { "$said, ${day[0..4]}" }
+}
+/// The day of a moment, as a person says it here.
+pub fn plain_at(at: str) -> str needs { std.sys.Clock } { if moment(at) is .Some(t) { plain(local(t), today()) } else { at.clone() } }
+
+/// "9:30 AM"
+pub fn clock(at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let t = std.time.local(at) catch { std.sys.IoError { .. } => std.time.utc(at) }
+    let hour = t.time.hour.to_u64()
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${std.time.format_civil(t, "%M")} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+/// "Saturday"
+pub fn weekday(day: str) -> str { if date(day) is .Some(d) { std.time.weekday_long(std.time.weekday(d)) } else { day.clone() } }
+
+const BY_DAY: str = r"\s+by\s+(?:(\p{L}{3,})\.?\s+(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)?\.?\s+(\p{L}{3,}))(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\s*$"
+/// "12 loaves by March 31": the words, and the day that they end with. The next one there is, when they name no year.
+pub fn split(text: str, today: str) -> (str, Option<str>) needs { ground.text.Icu } {
+    let whole: (str, Option<str>) = (text.clone(), .None)
+    let .Some(f) = ground.rx.of(BY_DAY, "iu").first(text, 0) else { return whole }
+    let (name, number) = if f.text(text, 1) != "" { (f.text(text, 1), f.text(text, 2)) } else { (f.text(text, 4), f.text(text, 3)) }
+    let month: u64 = 0
+    for i in 0..MONTHS.len() { if month == 0 && ground.text.lower(MONTHS[i]).starts_with(ground.text.lower(name)) { month = i + 1 } }
+    if month == 0 { return whole }
+    let day = "-${two(month)}-${if number.len() == 1 { "0" } else { "" }}$number"
+    let year = std.num.parse_i64(today[0..4]) ?? 0
+    let by = if f.text(text, 5) != "" { "${f.text(text, 5)}$day" } else if is_after(today, "$year$day") { "${year + 1}$day" } else { "$year$day" }
+    if is_day(by) { (text[0..text.len() - f.text(text, 0).len()].clone(), .Some(by)) } else { whole }
+}
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "22 Dec 2026", for pages that stay.
+pub fn short(day: str) -> str {
+    let .Some(d) = date(day) else { return day.clone() }
+    "${d.day.to_u64()} ${MONTHS[d.month.to_u64() - 1][0..3]} ${day[0..4]}"
+}
+
+/// "31 March" for a day, and for a moment in the person's own time zone.
+pub fn said(at: str) -> str needs { std.sys.Clock } {
+    let day = if at.len() == 10 { at.clone() } else if moment(at) is .Some(when) { local(when) } else { return at.clone() }
+    let .Some(d) = date(day) else { return at.clone() }
+    "${d.day.to_u64()} ${MONTHS[d.month.to_u64() - 1]}"
+}
+
+/// Whether it was less than so many seconds ago. Words that are no moment never were.
+pub fn is_fresh(at: str, seconds: i64) -> bool needs { std.sys.Clock } { if moment(at) is .Some(t) { std.sys.Clock.wall().ns - t.ns < seconds * 1_000_000_000 } else { false } }
+
+/// Whole days since a moment; negative for one that comes.
+pub fn since(at: std.time.Timestamp) -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns - at.ns, DAY) }

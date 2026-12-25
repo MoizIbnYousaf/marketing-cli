@@ -1,0 +1,78 @@
+/// What a skill needs before it can do its work: other skills, filled in brand files, keys, programs, services.
+namespace core.ready
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Missing { pub skills: Vec<str> = [], pub brand_files: Vec<str> = [], pub envs: Vec<str> = [], pub tools: Vec<str> = [], pub catalogs: Vec<str> = [] }
+
+/// `remediation`: what to do about each of them.
+@derive(std.Json)
+pub struct Status { pub satisfied: bool = false, pub missing: Missing = .{}, pub remediation: Vec<str> = [] }
+
+/// How to get the programs that skills call.
+pub const PROGRAMS: [(str, str); 11] = [
+    ("bun", "curl -fsSL https://bun.sh/install | bash"), ("gws", "npm i -g @googleworkspace/cli"), ("firecrawl", "npm install -g firecrawl-cli@latest && firecrawl login --browser"), ("playwright-cli", "npm i -g @playwright/cli"), ("ffmpeg", "brew install ffmpeg")
+    ("remotion", "Install official Remotion plugin: https://remotion.dev/plugins"), ("whisper-cpp", "brew install whisper-cpp"), ("yt-dlp", "brew install yt-dlp")
+    ("summarize", "npm i -g @steipete/summarize"), ("gh", "brew install gh"), ("higgsfield", "npm i -g @higgsfield/cli && higgsfield auth login")
+]
+
+pub fn of(name: str, r: core.skills.Registry, apps: core.skills.Finder, services: [core.catalogs.Service], root: str) -> Status
+    needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal }
+{
+    let s = Status {}
+    let entry = r.find(name) ?? .Null
+    for other in core.shape.texts(entry, "depends_on") {
+        if apps.found_in(root, other, r.find(other) ?? .Null).installed { continue }
+        s.missing.skills.push(other.clone())
+        s.remediation.push("Add skill '$other' to your agent app: mktg update")
+    }
+    for file in core.skill_file.bare(.Some(core.shape.texts(entry, "reads"))) {
+        let .Some(known) = core.brand.find(file) else { continue }
+        let state = core.brand.state(root, known)?
+        if state.filled() { continue }
+        s.missing.brand_files.push(file.clone())
+        s.remediation.push(if r.with("writes", file).get_cloned(0) is .Some(writer) {
+            if state.blank { "Run /$writer to populate $file (currently template)" } else { "Run /$writer to create $file" }
+        } else if state.blank { "Populate brand/$file (currently template content)" } else { "Create brand/$file (no skill writes this file \u{2014} create manually)" })
+    }
+
+    let ours: Vec<core.catalogs.Service> = [c.clone() for c in services if core.shape.texts(c.entry, "skills").contains(name)]
+    for key in core.shape.texts(entry, "env_vars") {
+        if ours.view_of().any({ c => c.has_default(key) }) || (std.sys.Env.var(key) ?? "") != "" || s.missing.envs.contains(key) { continue }
+        s.missing.envs.push(key.clone())
+        s.remediation.push("Set $key \u{2014} mktg doctor shows integration status + signup links")
+    }
+    for tool in core.shape.texts(entry, "tools") {
+        if has_program(tool) || s.missing.tools.contains(tool) { continue }
+        s.missing.tools.push(tool.clone())
+        s.remediation.push(for (program, how) in PROGRAMS { if program == tool { break "Install $tool: $how" } } else { "Install $tool (see mktg doctor)" })
+    }
+    for c in ours {
+        let missing = c.missing()
+        if missing.len() > 0 { s.missing.catalogs.push(c.name.clone()) }
+        for key in missing {
+            if s.missing.envs.contains(key) { continue }
+            s.missing.envs.push(key.clone())
+            s.remediation.push("Set $key for catalog '${c.name}' \u{2014} mktg catalog info ${c.name} --json --fields missing_envs")
+        }
+    }
+    let m = s.missing
+    s.satisfied = m.skills.len() + m.brand_files.len() + m.envs.len() + m.tools.len() + m.catalogs.len() == 0
+    s
+}
+
+/// The agreed message of a move carries what it needs, so a blank brand file is no reason to stop.
+pub fn Status.without_brand(s: Status) -> Status {
+    let (from, to) = (s.missing.skills.len(), s.missing.skills.len() + s.missing.brand_files.len())
+    let out = Status { satisfied: s.satisfied || s.remediation.len() == to - from, missing: s.missing.clone(), remediation: [s.remediation[i].clone() for i in 0..s.remediation.len() if i < from || i >= to] }
+    out.missing.brand_files = []
+    out
+}
+
+/// Whether a program of this name can be started.
+pub fn has_program(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { program(name) is .Some(_) }
+/// Where it lies.
+pub fn program(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if name.contains("/") { return if core.disk.is_program(name) { .Some(name.clone()) } else { .None } }
+    core.disk.program_in(std.sys.Env.var("PATH") ?? "", name)
+}

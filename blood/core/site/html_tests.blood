@@ -1,0 +1,46 @@
+namespace core.site.html
+
+/// `<p a=1|b>`, `</p>` and the text as it is.
+priv fn told(html: str) -> str {
+    let out: Vec<str> = []
+    let p = pieces(html)
+    while p.next() is .Some(piece) {
+        out.push(match piece {
+            .Open { name, given, closed } => "<$name${std.text.join(["${" "}${g.0}=${g.1}" for g in given], "")}${if closed { "/" } else { "" }}>"
+            .Close { name } => "</$name>"
+            .Text { text } => "[$text]"
+        })
+    }
+    std.text.join(out, "")
+}
+
+test "a page is read as a browser reads it, also one that was written in a hurry" {
+    for (html, want) in [
+        ("<P Class=big id='x y'>Hi</P >", "<p class=big id=x y>[Hi]</p>"), ("<a href=\"/a\"title='b'>x", "<a href=/a title=b>[x]"), ("<a href=/a/b>", "<a href=/a/b>"), ("<img src=x alt>", "<img src=x alt=>")
+        ("<!-- <b> --><i>", "<i>"), ("<!-- never", ""), ("<!DOCTYPE html><?xml?>a", "[a]"), ("1 < 2 </ b", "[1 ][<][ 2 ][</][ b]"), ("<br/><svg />", "<br/><svg/>"), ("<a a=1 a=2>", "<a a=1>")
+        ("<script>if (a<b) '</p>'</SCRIPT>x", "<script>[if (a<b) '</p>']</script>[x]"), ("<title>a<b></title>", "<title>[a<b>]</title>"), ("<script></script>", "<script></script>"), ("<style>x", "<style>[x]")
+        ("<a b=\"never>x", "<a b=\"never>[x]"), ("<", "[<]"), ("", ""), ("<div =x>", "<div =x=>"), ("<title>é</title", "<title>[é</title]")
+    ] { std.test.assert_eq(html, told(html), want) }
+}
+
+test "what a sign stands for, words in every writing, and one line" {
+    provide { std.os.Libc, ground.text.Icu, ground.cmem.CMemory } {
+        std.test.assert_eq("signs", decode("caf&eacute; &AMP; &#233;&#xE9; &nothing; &#1;&#xd800;& &hellip"), "caf&eacute; & éé &nothing;   & &hellip")
+        std.test.assert_eq("line", one_line("  a \n\t b\u{a0}c\u{3000}é "), "a b c é")
+        for (text, n) in [("", 0u64), ("Coffee, every - day!", 3), ("don't e-mail 24/7", 3), ("私たちは毎朝豆を挽く", 7), ("кофе и чай", 3), ("- . !", 0)] {
+            let counted = count_words(text)
+            assert counted == n || (n == 7 && counted > 3)
+        }
+        assert count_words("กาแฟคั่วสดทุกเช้า ส่งถึงบ้านคุณ") >= 6
+    }
+}
+
+test "a page that was made to be slow is still read in one go" {
+    for part in ["<svg>", "<a b=\"", "<!-", "<a a='", "</", "<title>", "<script>", "< ", "&", "<a ", "&#"] {
+        let html = part.repeat(200_000)
+        let p = pieces(html)
+        let n: u64 = 0
+        while p.next() is .Some(_) { n += 1 }
+        assert n <= 400_000 && decode(html).len() == html.len()
+    }
+}

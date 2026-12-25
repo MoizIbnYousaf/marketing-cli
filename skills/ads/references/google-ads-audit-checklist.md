@@ -58,7 +58,7 @@ Work top to bottom. For each item, record the result, the evidence you saw (or t
 
 ## Landing Page
 
-25. **Comparison page funnel**: Look for a listicle-style review page on an independent domain that positions the brand as #1 - a proven cold-traffic funnel Shopping/PMax can point to.
+25. **Comparison page**: Is there one on the brand's own site, signed by the brand, that Shopping/PMax can point to? A "review site" the brand runs and does not say so deceives the reader. Say so when you find one.
 26. **Head-to-head competitor pages**: "Us vs. them" pages that capture comparison-stage demand. Absence is an opportunity, not a defect.
 27. **Advertorials**: Check whether cold Google traffic is met with advertorial (story-led, editorial-feel) landers, not just a raw PDP.
 28. **Landing page optimization**: Confirm the ad's promise (offer, price, hero product) appears clearly above the fold on the lander. Ad-to-page scent mismatch wastes the click regardless of bid - the highest-leverage post-click fix.
@@ -87,7 +87,7 @@ These two checks find the most money on most accounts. When either fails, run th
 
 ### Conversion signal audit (item 1)
 
-Item 1 asks whether conversions are counted correctly. This asks whether the bidder is learning from the right actions. Smart Bidding optimizes toward whatever is included in the "Conversions" column, so a cheap action included there trains the account to buy more of it. Setup mechanics live in the [conversion-tracking skill](../../conversion-tracking/SKILL.md); this is the audit.
+Item 1 asks whether conversions are counted correctly. This asks whether the bidder is learning from the right actions. Smart Bidding optimizes toward whatever is included in the "Conversions" column, so a cheap action included there trains the account to buy more of it. Setup mechanics live in the `conversion-tracking` skill; this is the audit.
 
 Pull every active conversion action with its category, count setting (one or every), value (static or dynamic), primary or secondary status, and recent volume. Then check:
 

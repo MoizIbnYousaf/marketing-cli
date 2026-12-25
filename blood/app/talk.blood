@@ -1,0 +1,150 @@
+/// Asks the Studio in this same program, see [[server.near]], and never waits for an answer.
+namespace studio
+
+/// What Studio can be asked. What the person decides goes through `Hand`.
+@derive(Eq)
+pub enum Ask {
+    /// What its own page is told before anything else. It comes at once, `Project` takes a while.
+    Front
+    Project
+    Posts
+    Lead
+    Rules
+    /// The newest of what the person and the CMO said, and what came before a line.
+    Lines
+    /// How a sign-in stands.
+    SignIn { id: str }
+    LinesBefore { line: i64 }
+    Requests
+    /// How one post got here.
+    Story { post: u64 }
+    Results
+    Accounts
+    Sources
+    /// Which keys are there, and never what they are.
+    Keys
+    Activity
+    Notebook
+    Plan
+    Teardowns
+    /// One of them, or "together", and one picture of it.
+    Canvas { name: str }
+    Piece { name: str, id: str }
+    Seo
+    Aeo
+    /// What each engine said to one question.
+    Answers { question: str }
+    Leads
+    /// The table: all of it, or what has changed since a moment it gave.
+    LeadRows { since: str }
+    Company { id: str }
+    Brand
+    MadeList
+    MadeOne { id: str }
+    /// What the CMO is not sure of.
+    Doubts
+    /// First-start guided set-up cards on Home.
+    Start
+    /// What the CMO changed in the "brand" or the "plan" since the person last looked.
+    Changes { of: str }
+    /// The words of one file the CMO reads.
+    BrandFile { file: str }
+    /// Nobody asks for this: it is what Studio says by itself when something has changed.
+    Hear
+}
+
+/// An answer, or one thing Studio said by itself. Status 0: nobody answered.
+pub struct Said { ask: Ask, status: u64, body: str }
+
+/// A question on its way. `again`: it was asked once more since, so the answer may be old already.
+priv struct Asked { number: u64, ask: Ask, again: bool = false }
+
+pub struct Talk {
+    /// Where programs and the web screens find this Studio. 0: nowhere yet.
+    port: u16 = 0
+    printing: Option<(u32, bool)> = .None
+    printed: Option<(u32, bool)> = .None
+    plate: Option<core.page_check.Plate> = .None
+    priv asked: Vec<Asked> = []
+    priv last: u64 = 0
+}
+
+/// Where the answer lies, in Studio and in a folder of saved answers.
+pub fn Ask.path(a: Ask) -> str {
+    match a {
+        .Front => server.near.FRONT.clone()
+        .Project => "project/current"
+        .Posts => "posts"
+        .Lead => "cmo"
+        .Rules => "post-rules"
+        .SignIn { id } => "accounts/connect/$id"
+        .Lines => "talk?limit=100"
+        .LinesBefore { line } => "talk?limit=100&before=$line"
+        .MadeList => "made"
+        .MadeOne { id } => "made/$id"
+        .Requests => "agent-requests"
+        .Doubts => "doubts"
+        .Start => "start"
+        .Story { post } => "posts/$post"
+        .Results => "results"
+        .Accounts => "accounts"
+        .Sources => "sources"
+        .Keys => "settings/env/status"
+        .Activity => "activity?limit=300"
+        .Notebook => "notebook"
+        .Plan => "marketing-plan"
+        .Teardowns => "teardowns"
+        .Canvas { name } => "teardowns/${in_address(name)}"
+        .Piece { name, id } => "teardowns/${in_address(name)}/pictures/${in_address(id)}"
+        .Seo => "seo"
+        .Aeo => "aeo"
+        .Answers { question } => "aeo/answers/${in_address(question)}"
+        .Leads => "leads"
+        .LeadRows { .. } => "leads/rows"
+        .Company { id } => "leads/rows/${in_address(id)}"
+        .Brand => "brand"
+        .Changes { of } => "changes?of=$of"
+        .BrandFile { file } => "brand/read?file=${in_address(file)}"
+        .Hear => "events"
+    }
+}
+
+/// What somebody named, as a part of an address.
+pub fn in_address(name: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, name, .Component)
+    out
+}
+
+/// One question at a time of each kind, however often it is asked.
+pub fn Talk.ask(mut t: Talk, ask: Ask) needs { server.near.Near } {
+    if t.asked.find_index({ a => a.ask == ask }) is .Some(at) { t.asked[at].again = true; return }
+    t.last += 1
+    t.asked.push(Asked { number: t.last, ask: ask.clone() })
+    let since = if ask is .LeadRows { since } && !since.is_empty() { "?since=${in_address(since)}" } else { "" }
+    let address = "${ask.path()}$since"
+    server.near.Near.ask(server.near.Call { number: t.last, wish: if ask is .Piece { .. } { .Lay { address } } else { .See { address } } })
+}
+
+/// Takes in what has come since the last look.
+pub fn Studio.listen(mut s: Studio, mut t: Talk) needs { server.near.Near, Disk } {
+    for word in move server.near.Near.heard() {
+        match move word {
+            .Answer { number, status, body } => {
+                let .Some(at) = t.asked.find_index({ a => a.number == number }) else { continue }
+                let .Some(one) = (try t.asked.remove(at)).ok() else { continue }
+                if one.again { s.asks.push(one.ask.clone()) }
+                if status == 200 && one.ask.is_long() { Disk.want(.Read { ask: one.ask, body }) } else { s.take_in(Said { ask: one.ask, status: status.to_u64(), body }) }
+            }
+            .Previewed { number, phone, page } => {
+                t.printed = .Some((number.to_u32(), phone))
+                t.printing = .None
+                t.plate = page
+            }
+            .News { line } => s.take_in(Said { ask: .Hear, status: 200, body: line })
+            .Open { port } => { t.port = port; s.opens() }
+            .Over { why } => { s.news += 1; s.is_down = true; s.why_down = why }
+            .Done { .. } => ()
+        }
+    }
+}

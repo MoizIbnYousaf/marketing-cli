@@ -1,0 +1,61 @@
+namespace core.bluesky
+
+const PASSWORD: str = "abcd-efgh-ijkl-mnop"
+fn harbor() -> core.accounts.Account { core.senders.an_account("bluesky", "@harbor.example", [("server", "https://pds.example"), ("did", "did:plc:harbor"), ("handle", "harbor.example")], [("password", PASSWORD)]) }
+const LOGIN: str = "{\"did\":\"did:plc:harbor\",\"handle\":\"harbor.example\",\"accessJwt\":\"a-short-lived-key\"}"
+fn a_job(text: str) -> core.platforms.Job { core.senders.a_job(harbor(), core.senders.a_draft(text, "{}")) }
+
+test "a post goes out under one name, so a second try cannot make a second post" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        for _ in 0..2 {
+            core.calls.Desk.says(core.senders.json(200, LOGIN))
+            core.calls.Desk.says(core.senders.json(200, "{\"uri\":\"at://did:plc:harbor/app.bsky.feed.post/3n5as6sxm22h4\"}"))
+            let told = send(a_job("New teas #teas"))
+            assert told.answer == .Out { id: "at://did:plc:harbor/app.bsky.feed.post/3n5as6sxm22h4", url: .Some("https://bsky.app/profile/harbor.example/post/3n5as6sxm22h4") } && told.renewed is .None
+        }
+        let asked = core.calls.Desk.asked()
+        assert asked.len() == 4 && asked[1].contains("\"rkey\":\"3n5as6sxm22h4\"") && asked[3].contains("\"rkey\":\"3n5as6sxm22h4\"")
+        assert asked[1].contains("\"facets\":[{\"index\":{\"byteStart\":9,\"byteEnd\":14},\"features\":[{\"$$type\":\"app.bsky.richtext.facet#tag\",\"tag\":\"teas\"}]}]")
+    } } }
+}
+
+test "an answer that got lost is looked up by that name, and never guessed" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        core.calls.Desk.says(core.senders.json(200, LOGIN))
+        core.calls.Desk.says(core.senders.json(502, "{}"))
+        assert send(a_job("New teas")).answer is .MayBeOut { .. }
+        core.calls.Desk.says(core.senders.json(200, "{\"uri\":\"at://did:plc:harbor/app.bsky.feed.post/3n5as6sxm22h4\"}"))
+        assert look_up(a_job("New teas")) == .There { id: "at://did:plc:harbor/app.bsky.feed.post/3n5as6sxm22h4", url: .Some("https://bsky.app/profile/harbor.example/post/3n5as6sxm22h4") }
+        core.calls.Desk.says(core.senders.json(400, "{\"error\":\"RecordNotFound\"}"))
+        assert look_up(a_job("New teas")) == .NotThere
+        for (status, body) in [(400u16, "{\"error\":\"InvalidRequest\"}"), (500, "{}"), (200, "{}"), (404, "")] {
+            core.calls.Desk.says(core.senders.json(status, body))
+            assert look_up(a_job("New teas")) is .NobodyKnows { .. }
+        }
+    } } }
+}
+
+test "a password that is over, and one the server repeats, are told without it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.senders.Quiet, core.Place.At("/harbor", "/nowhere") } { provide { core.calls.Line.Made } {
+        core.calls.Desk.says(core.senders.json(401, "{\"message\":\"Invalid identifier or password $PASSWORD\"}"))
+        assert send(a_job("New teas")).answer == core.platforms.signed_out("Bluesky no longer accepts this sign-in: Invalid identifier or password [hidden]")
+        core.calls.Desk.says(core.senders.json(401, "{}"))
+        assert check(harbor()).answer is .Over { .. }
+        core.calls.Desk.says(core.senders.json(503, "{}"))
+        assert check(harbor()).answer is .NobodyKnows { .. }
+        assert (try connect(core.senders.facts([("handle", "harbor.example"), ("password", "my normal password")]))).err() is .Some(no) && no.why == "That is not an app password. It looks like abcd-efgh-ijkl-mnop. Never give your normal password."
+        assert core.calls.Desk.asked().len() == 3
+    } } }
+}
+
+test "300 letters as a person counts them, and 3000 bytes" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+        assert size("e\u{301}$family").letters == 2
+        assert problem(core.senders.a_draft("a".repeat(300), "{}")) is .None && problem(core.senders.a_draft("a".repeat(301), "{}")) == .Some("Bluesky takes 300 letters, and this has 301.")
+        assert problem(core.senders.a_draft(family.repeat(167), "{}")) == .Some("Bluesky takes 3000 bytes, and this has 3006. A plain letter is one byte, an emoji four or more.")
+        for (options, ok) in [("{\"languages\":[\"en\",\"pt-BR\"]}", true), ("{\"languages\":\"en\"}", false), ("{\"languages\":[\"en\",1]}", false), ("{\"languages\":[\"a\",\"en\"]}", false), ("{\"languages\":[\"en\",\"de\",\"fr\",\"it\"]}", false)] {
+            assert problem(core.senders.a_draft("New teas", options)) is .None == ok
+        }
+    }
+}

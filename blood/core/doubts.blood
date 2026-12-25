@@ -1,0 +1,142 @@
+/// What the CMO is least sure of: exact words of a post, of a file it made or of a move of the plan, and why. The
+/// person presses right or wrong, or says a word, and nothing has to be answered: the thing goes on without it.
+namespace core.doubts
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Answer { Right, Wrong, Said }
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Doubt {
+    pub id: i64, pub agent: str
+    /// One of the three: a post, a file of the project, or a move of the plan.
+    @std.Json(omit_empty) pub post: Option<i64>, @std.Json(omit_empty) pub file: Option<str>, @std.Json(omit_empty) pub plan: Option<str>
+    pub words: str, pub why: str
+    @std.Json(omit_empty) pub answer: Option<Answer>, @std.Json(omit_empty) pub said: Option<str>
+    pub created_at: str, @std.Json(omit_empty) pub answered_at: Option<str>
+}
+
+pub struct New { pub post: Option<i64> = .None, pub file: Option<str> = .None, pub plan: Option<str> = .None, pub words: str, pub why: str }
+
+/// More would be a list to work through, and nobody reads that.
+const MOST: u64 = 5
+const MOST_WORDS: u64 = 300
+
+pub fn find(id: i64) -> Option<Doubt> needs { ground.db.Db } fails { core.Refusal } { read("WHERE id = ?", [.Int(id)])?.get_cloned(0) }
+
+/// The ones nobody answered, whose words still stand there. One whose words were changed since has nothing left to ask.
+pub fn open() -> Vec<Doubt> needs { core.World } fails { core.Refusal } {
+    let out: Vec<Doubt> = []
+    for d in read("WHERE answer IS NULL ORDER BY id", [])? { if stands(d)? { out.push(d.clone()) } }
+    out
+}
+
+pub fn mark(agent: str, new: New, dry: bool) -> Doubt needs { core.World } fails { core.Refusal } {
+    core.change<Doubt, core.Refusal>(dry) { mut told => {
+        core.agents.may_sign(agent)?
+        core.agents.for_the_cmo(agent)?
+        let d = checked(agent, new)?
+        // The same call once more, because its answer was lost on the way.
+        for o in read("WHERE answer IS NULL", [])? { if o.is_of(d) && o.words == d.words { return o.clone() } }
+        let others: u64 = 0
+        for o in open()? { if o.is_of(d) { others += 1 } }
+        if others >= MOST { fail core.conflict("$MOST doubts are open here already", "Keep the ones you are least sure of: take one back with mktg cmo sure <id>") }
+        let r = core.sql.rows("INSERT INTO doubts (agent, post_id, file, plan, words, why, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            [.Text(agent.clone()), core.sql.maybe_int(d.post), core.sql.maybe(d.file), core.sql.maybe(d.plan), .Text(d.words.clone()), .Text(d.why.clone()), .Text(d.created_at.clone())])?
+        core.agents.works(agent, "Marked what it is not sure of", d.post, mut told)?
+        told.tell(.DoubtsChanged)
+        Doubt { id: r.int(0, "id"), ..d }
+    } }?
+}
+
+/// The CMO is sure by now.
+pub fn take_back(id: i64, agent: str, dry: bool) needs { core.World } fails { core.Refusal } {
+    core.change<(), core.Refusal>(dry) { mut told =>
+        core.agents.may_sign(agent)?
+        core.agents.for_the_cmo(agent)?
+        let _gone = core.sql.run("DELETE FROM doubts WHERE id = ? AND answer IS NULL", [.Int(id)])?
+        told.tell(.DoubtsChanged)
+    }?
+}
+
+/// One press of the person. An agent cannot say it for them: it asked because it does not know.
+pub fn answer(id: i64, answer: Answer, said: Option<str>, ask: core.Ask) -> Doubt needs { core.World } fails { core.Refusal } {
+    if ask.who != .Person { fail core.only_the_person("say whether this is right", "Wait for their press. It comes with mktg cmo listen --follow") }
+    let words = ground.text.trim(said ?? "")
+    if answer == .Said && words == "" { fail core.invalid("There are no words in this answer", ["Send right, wrong, or your own words"]) }
+    core.change<Doubt, core.Refusal>(ask.dry) { mut told => {
+        let .Some(d) = find(id)? else { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "This doubt is not there any more", fixes: ["Your CMO took it back"] } }
+        if d.answer == .Some(answer) && (d.said ?? "") == words { return d }
+        if d.answer is .Some(_) { fail core.conflict("You answered this already", "Write it to your CMO in the talk") }
+        let word = match answer { .Right => "right", .Wrong => "wrong", .Said => "said" }
+        let _one = core.sql.run("UPDATE doubts SET answer = ?, said = ?, answered_at = ? WHERE id = ?", [.Text(word), if words == "" { .Null } else { .Text(words.clone()) }, .Text(core.now()), .Int(id)])?
+        told.tell(.DoubtsChanged)
+        find(id)? ?? d
+    } }?
+}
+
+priv fn Doubt.is_of(a: Doubt, b: Doubt) -> bool { a.post == b.post && a.file == b.file && a.plan == b.plan }
+
+priv fn read(which: str, values: Vec<ground.db.Value>) -> Vec<Doubt> needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT * FROM doubts $which", values)?
+    let out: Vec<Doubt> = []
+    for i in 0..r.rows.len() {
+        out.push(Doubt {
+            id: r.int(i, "id"), agent: r.text(i, "agent"), post: r.maybe_int(i, "post_id"), file: r.maybe(i, "file"), plan: r.maybe(i, "plan"), words: r.text(i, "words"), why: r.text(i, "why")
+            answer: core.posts.word<Answer>(r.maybe(i, "answer") ?? ""), said: r.maybe(i, "said"), created_at: r.text(i, "created_at"), answered_at: r.maybe(i, "answered_at")
+        })
+    }
+    out
+}
+
+/// Every fault at once.
+priv fn checked(agent: str, new: New) -> Doubt needs { core.World } fails { core.Refusal } {
+    let d = Doubt {
+        id: 0, agent: agent.clone(), post: new.post, file: new.file.clone(), plan: new.plan.clone(), words: ground.text.trim(new.words), why: ground.text.trim(new.why)
+        answer: .None, said: .None, created_at: core.now(), answered_at: .None
+    }
+    let wrong: Vec<str> = []
+    let named: u64 = (if d.post is .Some(_) { 1 } else { 0 }) + (if d.file is .Some(_) { 1 } else { 0 }) + (if d.plan is .Some(_) { 1 } else { 0 })
+    if named != 1 { wrong.push("Say where it is with one of these: --post <id>, --file <path>, --move <id of a move of the plan>") }
+    if d.words == "" { wrong.push("Give the exact words you are not sure of") }
+    if d.words.len() > MOST_WORDS { wrong.push("Mark a few words, not a whole text: $MOST_WORDS bytes are the most") }
+    if d.why == "" { wrong.push("Say in one short sentence why you are not sure, with --why") }
+    if named == 1 && d.words != "" {
+        match texts(d)? {
+            .None => wrong.push(if d.post is .Some(id) { "Post $id does not exist" } else if d.file is .Some(f) { "$f is no text or page in this project" } else { "The plan has no move ${d.plan ?? ""}" })
+            .Some(all) => if !all.any({ t => is_in(t, d.words) }) { wrong.push("\"${d.words}\" does not stand there. Take the words exactly as they are") }
+        }
+    }
+    if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, ". "), ["mktg cmo doubt \"<exact words>\" --post <id> --why \"<why>\" --as ${core.say.shell_word(agent)}"]) }
+    d
+}
+
+priv fn stands(d: Doubt) -> bool needs { core.World } fails { core.Refusal } { texts(d)? is .Some(all) && all.any({ t => is_in(t, d.words) }) }
+
+/// A page and a text break their lines where they like.
+priv fn is_in(text: str, words: str) -> bool { flat(text).contains(flat(words)) }
+priv fn flat(text: str) -> str { std.text.join([w.clone() for w in ground.rx.of("\\s+", "").split(text) if w != ""], " ") }
+
+/// Every text of the thing. `.None`: there is no such thing.
+priv fn texts(d: Doubt) -> Option<Vec<str>> needs { core.World } fails { core.Refusal } {
+    if d.post is .Some(id) {
+        let .Some(p) = core.posts.there(id)? else { return .None }
+        let out: Vec<str> = [p.title.clone()]
+        for v in p.versions { out.push(v.text.clone()) }
+        return .Some(out)
+    }
+    if d.plan is .Some(id) {
+        let .Some(m) = core.growth.load(core.Place.root())?.in_plan(id) else { return .None }
+        return .Some([m.title.clone(), m.ours.clone(), m.needs.clone(), m.sign.clone(), m.stop.clone()])
+    }
+    let .Some(file) = d.file.clone() else { return .None }
+    let at = core.inside.find(core.Place.root(), file) catch { core.inside.No { .. } => return .None }
+    if (core.disk.size(at.real) ?? std.u64.MAX) > 4_000_000 { return .None }
+    let .Some(text) = core.disk.text_or_none(at.real) else { return .None }
+    if core.made.kind_of(at.rel) is .Some(kind) {
+        if kind != .Page { return .None }
+        return .Some([text.clone(), core.page_text.plain(ground.rx.of("<[^>]*>", "g").replace_all(text, { _ => "" }))])
+    }
+    .Some([text])
+}

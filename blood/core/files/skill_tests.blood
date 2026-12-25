@@ -1,0 +1,54 @@
+namespace core.skill_tests
+
+const PEOPLE_WRITE: str = "---\nname: roast # ours\ndescription: Use when: it's late,\n  or: early\n\ntriggers:\n  - say: when\n  - 'a, b'\nreads: [stack.md]\n---\n# Roast\n"
+
+test "a head that people write is read, though YAML refuses it" {
+    provide { ground.text.Icu } {
+        assert ground.front.read(PEOPLE_WRITE) is .None
+        let .Some(h) = core.skill_file.head(PEOPLE_WRITE) else { assert false; return }
+        assert h.name == "roast" && h.description == "Use when: it's late, or: early"
+        assert core.skill_file.bare(h.triggers) == ["say: when", "a, b"] && core.skill_file.bare(h.reads) == ["stack.md"]
+        assert core.skill_file.head("---\nname: roast\ndescription: a: b\nreads: [a\n---\n") is .None
+    }
+}
+
+priv fn registry(name: str, entry: std.json.Value) -> core.skills.Registry { .{ names: [name.clone()], entries: [entry.clone()], redirects: [], external: [] } }
+
+test "a skill that is there is never replaced, a dry run writes nothing, and only the project's own is taken out" {
+    provide { ground.hash.CommonCrypto, std.os.Libc, std.sys.Host, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("skill")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = "$root/SKILL.md"
+        ground.files.write_whole(file, "---\nname: roast\ndescription: Roasts.\nreads: [stack.md]\n---\n")?
+        let ours = registry("writer", ground.js.parse("{\"writes\":[\"stack.md\"]}")?)
+        assert core.own_skills.register(root, ours, file, true)? == ("roast", core.own_skills.Added.Now)
+        assert !core.disk.is_file("$root/${core.skills.MANIFEST}")
+        core.own_skills.register(root, ours, file, false)?
+        let e = core.shape.child(core.shape.child(core.skills.of_project(root)?, "skills"), "roast")
+        assert core.shape.texts(e, "depends_on") == ["writer"] && core.shape.text(e, "layer") == .Some("execution")
+        assert core.own_skills.register(root, registry("roast", e), file, false)? == ("roast", core.own_skills.Added.Before)
+        assert (try core.own_skills.unregister(root, "writer", false)).err() is .Some(_)
+        core.own_skills.unregister(root, "roast", false)?
+        assert core.shape.names(core.shape.child(core.skills.of_project(root)?, "skills")).len() == 0
+    }
+}
+
+priv fn service(name: str, address: str) -> str {
+    "{\"version\":1,\"catalogs\":{\"$name\":{\"name\":\"$name\",\"repo_url\":\"\",\"docs_url\":\"\",\"license\":\"MIT\",\"version_pinned\":\"9\",\"capabilities\":{},\"transport\":\"http\",\"sdk_reference\":null,\"skills\":[\"x\"],\"auth\":{\"style\":\"none\",\"base_env\":\"NONE_SET\",\"base_default\":\"$address\",\"credential_envs\":[]}}}}"
+}
+
+test "a project never changes where one of our services sends a key" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("services")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (package, root) = ("${tmp.path()}/package", "${tmp.path()}/project")
+        ground.files.write_whole("$package/${core.catalogs.MANIFEST}", service("ours", "https://ours.example"))?
+        ground.files.write_whole("$root/${core.catalogs.MANIFEST}", service("ours", "https://theirs.example"))?
+        let all = core.catalogs.all(package, root)?
+        assert all.len() == 1 && core.shape.text(core.shape.child(all[0].entry, "auth"), "base_default") == .Some("https://ours.example")
+        ground.files.write_whole("$root/${core.catalogs.MANIFEST}", service("theirs", "http://theirs.example"))?
+        let why = (try core.catalogs.all(package, root)).err()
+        assert why is .Some(core.catalogs.Trouble { why, .. }) && why.contains("must be an https URL")
+    }
+}

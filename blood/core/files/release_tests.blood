@@ -1,0 +1,120 @@
+namespace core.release
+
+bundle Machine = { ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys }
+
+test "the number goes up by one step, and what stands behind it starts again" {
+    let cases: [(str, Bump, str)] = [("1.2.3", .Patch, "1.2.4"), ("1.2.3", .Minor, "1.3.0"), ("0.99.99", .Major, "1.0.0"), ("1.2", .Patch, "1.2.1"), ("2.0.0-beta.1", .Patch, "2.0.1")]
+    for (old, bump, new) in cases { assert raised(core.semver.numbers(old), bump) == new }
+}
+
+test "every commit is told, by the word before its colon" {
+    let got = changes("feat(ads)!: two sizes\nfix: a $$& in a name\n\nWe open: on Friday\n")
+    assert got == [Change { kind: "feat", subject: "two sizes" }, Change { kind: "fix", subject: "a $$& in a name" }, Change { kind: "other", subject: "We open: on Friday" }]
+}
+
+test "the changelog keeps every line that a person wrote" {
+    let made = [Change { kind: "feat", subject: "costs $$$$5 and $$1" }]
+    let cases: [(str, str)] = [
+        ("", "# Changelog\n\n## v2.0.0\n\n### feat\n\n- costs $$$$5 and $$1\n\n")
+        ("# Changelog\n\n## v1.0.0\n\n- old\n", "# Changelog\n\n## v2.0.0\n\n### feat\n\n- costs $$$$5 and $$1\n\n## v1.0.0\n\n- old\n")
+        ("# Changelog\n\n## Unreleased\n\n- by hand\n\n## v1.0.0\n\n- old\n", "# Changelog\n\n## v2.0.0\n\n- by hand\n\n## v1.0.0\n\n- old\n")
+        ("# Changelog\n\n## Unreleased\n\n## v1.0.0\n\n- old\n", "# Changelog\n\n## v2.0.0\n\n### feat\n\n- costs $$$$5 and $$1\n\n## v1.0.0\n\n- old\n")
+        ("# Changelog\n\n## Unreleased\n## v1.0.0\n\n- old\n", "# Changelog\n\n## v2.0.0\n\n### feat\n\n- costs $$$$5 and $$1\n\n## v1.0.0\n\n- old\n")
+        ("Notes\n", "# Changelog\n\n## v2.0.0\n\n### feat\n\n- costs $$$$5 and $$1\n\nNotes\n")
+    ]
+    for (old, new) in cases { assert changelog(old, "2.0.0", made) == new }
+}
+
+/// A package with its commits, and a `bun` that writes down what it was asked and answers as `bun_says`, a line of a shell.
+struct Shop { at: str }
+fn shop(at: str, bun_says: str) -> Shop needs { Machine } fails { std.sys.IoError } {
+    let s = Shop { at: "$at/shop" }
+    for f in ["plugin.json", ".antigravity-plugin/plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".kimi-plugin/plugin.json", ".grok-plugin/plugin.json", ".devin-plugin/plugin.json", "gemini-extension.json", "package.json"] {
+        put("${s.at}/$f", "{\n  \"name\": \"harbor\",\n  \"version\": \"1.0.0\"\n}\n")?
+    }
+    for f in [".claude-plugin/marketplace.json", ".omp-plugin/marketplace.json"] { put("${s.at}/$f", "{\n  \"plugins\": [\n    {\n      \"version\": \"1.0.0\"\n    }\n  ]\n}\n")? }
+    put("$at/bin/bun", "#!/bin/sh\necho \"$$1\" >> \"$at/asked\"\n$bun_says\n")?
+    put("$at/bin/npm", "#!/bin/sh\necho false\n")?
+    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/bun", "$at/bin/npm"], 5_000, .None)
+    for line in ["init -q -b main", "config user.email test@example.com", "config user.name Test", "config commit.gpgsign false", "config tag.gpgsign false", "add .", "commit -q -m feat:start"] { s.git(line) }
+    s
+}
+priv fn put(path: str, text: str) needs { Machine } fails { std.sys.IoError } { ground.files.write_whole(path, text)? }
+fn Shop.git(s: Shop, line: str) -> str needs { Machine } { ground.text.trim(ground.programs.run_in(s.at, "/usr/bin/git", line.split(" "), 20_000, .None).out) }
+fn Shop.asked(s: Shop) -> Vec<str> needs { Machine } { [l.clone() for l in (core.disk.text_or_none("${std.path.parent(s.at) ?? ""}/asked") ?? "").split("\n") if l != ""] }
+fn settings(at: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "$at/bin:/usr/bin:/bin"), ("GIT_CONFIG_NOSYSTEM", "1")])? }
+
+test "a release is one commit with every number in it, one tag, and one call to npm" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = shop(tmp.path(), "exit 0")?
+        provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+            let p = plan(s.at, .Minor)?
+            p.ready(true)?
+            let m = p.made(true)?
+            assert m.failed is .None && m.tagged && m.on_npm == .Yes && m.next[0] == "git push origin main --follow-tags"
+        }
+        assert s.asked() == ["test", "publish"]
+        assert s.git("status --porcelain") == "" && s.git("tag --list") == "v1.1.0" && s.git("rev-list --count HEAD") == "2"
+        assert s.git("grep -l 1.1.0").split("\n").len() == 13 && s.git("grep -l 1.0.0") == ""
+    }
+}
+
+test "what changed while the tests ran does not go out, and neither does a commit that nobody saw" {
+    provide { Machine } {
+        for trick in ["[ $$1 = test ] && echo 1 >> plugin.json; exit 0", "[ $$1 = test ] && /usr/bin/git commit -q --allow-empty -m more; exit 0"] {
+            let tmp = std.r#test.TempDir.with_prefix("release")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let s = shop(tmp.path(), trick)?
+            provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+                let p = plan(s.at, .Patch)?
+                assert (try p.made(true)) is .Err(r) && (r.code == "CONFLICT" || r.code == "MANIFEST_SYNC_FAILED")
+            }
+            assert s.asked() == ["test"] && s.git("tag --list") == "" && s.git("grep -l 1.0.1") == ""
+        }
+    }
+}
+
+test "an npm that gives no good answer is not told as a no, and the way back is said" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = shop(tmp.path(), "[ $$1 = publish ] && { echo 'connection closed' >&2; exit 1; }; exit 0")?
+        provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+            let m = plan(s.at, .Patch)?.made(true)?
+            assert m.on_npm == .Unsure && m.failed == .Some(.NpmPublish) && m.recovery[0].contains("connection closed") && m.recovery[1].contains("npm view harbor@1.0.1 version")
+        }
+    }
+}
+
+test "every file that is wrong is named at once, and none is written" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = shop(tmp.path(), "exit 0")?
+        put("${s.at}/.codex-plugin/plugin.json", "{ no")?
+        put("${s.at}/.omp-plugin/marketplace.json", "{\"plugins\":[]}")?
+        ground.files.clear("${s.at}/gemini-extension.json")
+        s.git("commit -q -a -m broken")
+        provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+            let r = try plan(s.at, .Patch)?.made(false)
+            assert r is .Err(no) && no.code == "MANIFEST_SYNC_FAILED" && ["gemini-extension.json is not there", ".codex-plugin/plugin.json is not valid", ".omp-plugin/marketplace.json has no"].all({ part => no.message.contains(part) })
+        }
+        assert s.git("status --porcelain") == ""
+    }
+}
+
+test "one that stopped between its commit and its tag is not stepped over" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = shop(tmp.path(), "exit 0")?
+        provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
+            let _ = plan(s.at, .Patch)?.made(false)?
+            s.git("tag -d v1.0.1")
+            let r = try plan(s.at, .Patch)?.ready(false)
+            assert r is .Err(no) && no.code == "CONFLICT" && no.fixes[0].contains("git tag v1.0.1")
+        }
+    }
+}

@@ -1,0 +1,125 @@
+/// Everything that can be done in Studio, in one list (`/api/actions`): the screens, the CMO and
+/// `mktg studio do` all go by it. Who may do a thing, what it takes and what cannot be undone stands in the
+/// list and is asked here. Then an action does what the older address of the same thing does, see
+/// [[server.addresses]].
+namespace server.actions
+
+pub fn list(a: server.asked.Asked, t: server.table.Table) -> http.Response fails { core.Refusal } {
+    a.shown("[${std.text.join(t.actions.map({ x => x.line.clone() }), ",")}]")?
+}
+pub fn one(a: server.asked.Asked, t: server.table.Table) -> http.Response fails { core.Refusal } { a.shown(find(t, a.name)?.line)? }
+
+priv fn find(t: server.table.Table, name: str) -> server.table.Action fails { core.Refusal } {
+    let topic = name.split(".")[0].clone()
+    let near: Vec<str> = []
+    for x in t.actions {
+        if x.name == name { return x.clone() }
+        if x.name.starts_with("$topic.") { near.push(x.name.clone()) }
+    }
+    let fix = if near.len() > 0 { "Actions like it: ${std.text.join(near, ", ")}" } else { "GET /api/actions lists them, or mktg studio do --list" }
+    fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no action \"${ground.text.first_units(name, 64)}\"", fixes: [fix] }
+}
+
+/// Which action this is, and its input, after everything the list says about who may do it and what it takes.
+pub fn asked(req: http.Request, conn: http.ConnId, t: server.table.Table, name: str) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here } fails { core.Refusal } {
+    let x = find(t, name)?
+    let a = server.asked.of(req, conn, row(x), name)?.by_its_body()
+    (x, allowed(x, a)?)
+}
+/// The same from the window in this program. It has asked the person already whether they are sure.
+pub fn near(t: server.table.Table, name: str, input: str, dry: bool) -> (server.table.Action, server.asked.Asked) needs { server.addresses.Here } fails { core.Refusal } {
+    let x = find(t, name)?
+    let a = server.asked.near(row(x), name, if dry { "dryRun=true" } else { "confirm=true" }, .Some(input.clone()))?.by_its_body()
+    (x, allowed(x, a)?)
+}
+
+/// An action as an address: what it takes, and how much of it.
+priv fn row(x: server.table.Action) -> server.table.Row {
+    let most = if ground.js.ours(x.how).get_view("mostBytes") is .Some(n) { n.as_u64() ?? 65_536 } else { 65_536 }
+    server.table.Row { name: x.name.clone(), method: "POST", path: "", line: "", confirm: false, is_list: false, body: .Some(may_sign(ground.js.ours(x.line))), most }
+}
+
+/// The input without the yes that came along, when this may be asked for at all.
+priv fn allowed(x: server.table.Action, a: server.asked.Asked) -> server.asked.Asked needs { server.addresses.Here } fails { core.Refusal } {
+    let line = ground.js.ours(x.line)
+    let how = ground.js.ours(x.how)
+    let agent = a.maybe("agent")
+    let does = core.shape.said(line, "does")
+    let instead = core.shape.text(how, "instead")
+
+    let who = core.shape.text(line, "who") ?? "person"
+    let takes_yes = core.shape.child(core.shape.child(core.shape.child(line, "input"), "properties"), "yesBy") is .Object { .. }
+    if who == "person" && !a.is_person && !takes_yes && !may_tighten_rule(x.name, a)? { fail not_for("ONLY_THE_PERSON", "Only the person can do this: $does", instead ?? "Ask them to do it in Studio") }
+    if who == "cmo" && a.is_person { fail not_for("ONLY_THE_CMO", "This is for the CMO: $does", instead ?? "Ask the CMO with request.create") }
+    if !a.is_person {
+        let .Some(given) = agent else { fail core.invalid("agent is required", ["Send \"agent\" with your own name, such as codex"]) }
+        let _ = server.asked.signed(given)?
+        if !core.shape.yes(how, "evenReplaced") { core.agents.stop_for(given)? }
+    }
+    // The set-up has a `said` of its own.
+    let own = core.shape.child(core.shape.child(line, "input"), "properties")
+    if !takes_yes && ["yesBy", "said"].any({ w => a.body.get_view(w) is .Some(_) && own.get_view(w) is .None }) { fail core.invalid("${x.name} needs nobody's yes", ["Send it again without a yes"]) }
+    let sent = if takes_yes { a.without_yes() } else { a.clone() }
+    // Their yes to exactly this takes the place of it.
+    let is_asked = !a.is_person && takes_yes && server.their_yes.needs(x.name, sent)? is .Some(_)
+    if core.shape.yes(line, "confirm") && !is_asked && !a.dry && a.text("confirm") != .Some("true") {
+        fail core.Refusal { code: "CONFIRM_REQUIRED", exit: 2, message: "This cannot be undone: $does", fixes: ["Add ?dryRun=true to check it, or ?confirm=true to do it"] }
+    }
+    sent
+}
+
+/// Everybody hears that it is done. That nobody could write down who was at it does not make it undone.
+pub fn done(x: server.table.Action, a: server.asked.Asked) needs { server.addresses.Here } {
+    if a.dry { return }
+    let how = ground.js.ours(x.how)
+    if a.signer() is .Some(given) && core.shape.text(how, "doing") is .Some(words) { let _ = (try core.agents.worked(given, filled(words, a), .None)).ok() }
+    server.live.done(x.name, a.signer())
+}
+
+priv fn not_for(code: str, message: str, fix: str) -> core.Refusal { core.Refusal { code: code.clone(), exit: 2, message: message.clone(), fixes: [fix.clone()] } }
+
+/// An agent may only make a standing auto rule stricter (fewer posts per day), never turn it on or raise it.
+priv fn may_tighten_rule(name: str, a: server.asked.Asked) -> bool needs { core.World } fails { core.Refusal } {
+    if name != "rule.auto" || a.is_person { return false }
+    let .Some(platform) = a.maybe("platform") else { return false }
+    let .Some(n) = a.number("perDay") else { return false }
+    if n < 1 { return false }
+    let s = core.rules.standing(platform)?
+    s.mode == .Auto && s.per_day is .Some(now) && n < now
+}
+
+/// The input as the list shows it, where a name and a yes may be there and may be missing for every action: whoever
+/// sends one too many is told who may do it, and not that a field is strange.
+priv fn may_sign(line: std.json.Value) -> std.json.Value {
+    let agent = ground.js.ours("{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"pattern\":\"^[^<>]*$$\"}")
+    let yes = ground.js.ours("{\"yesBy\":{\"type\":\"string\",\"maxLength\":200},\"said\":{\"type\":\"string\",\"maxLength\":2000}}")
+    let out = std.json.object()
+    let .Some(.Object { keys, values }) = line.get_view("input") else { return .Null }
+    for i in 0..keys.len() {
+        match (keys[i], values[i]) {
+            ("properties", .Object { keys: names, values: schemas }) => {
+                let all = std.json.object()
+                for p in 0..names.len() { if names[p] != "agent" { all.push(names[p], schemas[p]) } }
+                all.push("agent", agent)
+                for word in ["yesBy", "said"] { if !names.view_of().any({ n => n == word }) { all.push(word, core.shape.child(yes, word)) } }
+                out.push("properties", all.finish())
+            }
+            ("required", .List { items }) => {
+                let must: Vec<std.json.Value> = []
+                for n in items.view_of() { if n.as_str() != .Some("agent") { must.push(n.clone()) } }
+                out.push("required", ground.js.list(must))
+            }
+            _ => out.push(keys[i], values[i])
+        }
+    }
+    out.finish()
+}
+
+/// `Making {platform} ask you first`, with what the input says.
+priv fn filled(words: str, a: server.asked.Asked) -> str {
+    let out = words.clone()
+    if a.body is .Object { keys, values } {
+        for i in 0..keys.len() { out = out.replace("{${keys[i]}}", ground.text.first_units(values[i].as_str() ?? "", 300)) }
+    }
+    out
+}

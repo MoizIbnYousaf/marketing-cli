@@ -1,0 +1,258 @@
+/// Somebody asked to be left alone. Everything about them goes, and a fingerprint stays, so that no list brings them
+/// back. As `src/core/leads/forget.ts` and `traces.ts`.
+namespace core.leads
+
+pub fn Row.named(r: Row) -> core.left_alone.Named { .{ site: r.site.clone(), name: r.name.clone(), person: if r.contact is .Some(c) { c.name.clone() } else { .None }, address: if r.contact is .Some(c) { c.address.clone() } else { .None } } }
+pub fn Found.named(f: Found) -> core.left_alone.Named { .{ site: f.site.clone(), name: f.name.clone(), person: if f.contact is .Some(c) { c.name.clone() } else { .None }, address: if f.contact is .Some(c) { c.address.clone() } else { .None } } }
+
+/// Their fingerprints stay, and a search that is not saved yet loses them.
+priv fn Leads.leave_alone(mut l: Leads, marks: Vec<str>) needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    if l.search.clone() is .Some(search) {
+        let before = search.found.len()
+        search.found = [x.clone() for x in search.found if !x.named().is_in(marks)]
+        search.hidden += before - search.found.len()
+        l.search = .Some(search)
+    }
+    l.forgotten.remember(marks)
+}
+
+/// They said no. The company stays in the table as a no, and the person behind it goes. The fingerprint holds when the
+/// row is deleted one day.
+pub fn Leads.said_no(mut l: Leads, input: std.json.Value, now: str) -> Row needs { ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let (id, note) = (f.text("id", "the company's id"), f.optional_text("note"))
+    finish(f)?
+    l.no_from(l.must(id)?, note, now)
+}
+fn Leads.no_from(mut l: Leads, at: u64, note: Option<str>, now: str) -> Row needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let row = l.rows[at].clone()
+    let marks = row.named().kept()
+    for c in l.columns { if c.is_person() { let _ = row.cells.shift_remove(c.id) } }
+    row.state = .No
+    row.note = note.clone()
+    row.until = .None
+    row.contact = .None
+    row.draft = .None
+    row.touched = now.clone()
+    l.rows[at] = row.clone()
+    l.leave_alone(marks)
+    row
+}
+
+/// Who this is about: an address, a site, or a name, which can be a company's or a person's.
+priv fn said_by(who: str) -> core.left_alone.Named needs { ground.text.Icu } fails { core.Refusal } {
+    if !who.contains("@") { return .{ site: site_of(core.left_alone.plain(who)), name: who.clone(), person: .Some(who.clone()) } }
+    let .Some(address) = address_of(who) else { fail core.invalid("who must be one email address, a web address or a name", []) }
+    .{ address: .Some(address) }
+}
+
+struct Leaving { priv named: Vec<core.left_alone.Named>, priv marks: Vec<str>, priv speaks: core.left_alone.Speaks }
+priv fn Leads.leaving(l: Leads, said: core.left_alone.Named) -> Leaving needs { ground.text.Icu } {
+    let marks = said.marks()
+    let asked = marks.clone()
+    // Their company goes too. To write to somebody else there would not be leaving them alone.
+    let named: Vec<core.left_alone.Named> = [said.clone()]
+    for r in l.rows { let n = r.named(); if n.is_in(asked) { named.push(n) } }
+    if l.search is .Some(search) { for x in search.found { let n = x.named(); if n.is_in(asked) { named.push(n) } } }
+    for i in 1..named.len() { for m in named[i].kept() { if !marks.contains(m) { marks.push(m.clone()) } } }
+    let people: Vec<str> = [(n.person ?? "").clone() for n in named if is_full_name(n.person ?? "")]
+    Leaving { speaks: core.left_alone.speaking_of(named, people), named, marks }
+}
+
+/// Those of them who were forgotten, and are not in the table any more as a no would be.
+pub fn Leads.gone_from(l: Leads, named: [core.left_alone.Named]) -> Vec<core.left_alone.Named> needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    [n.clone() for n in named if l.forgotten.knows(n) && l.place(id_of(n.site, n.name)) is .None]
+}
+
+@derive(std.Json)
+pub struct Gone {
+    pub rows: u64
+    /// Texts about other companies that spoke of them, and are empty now.
+    pub texts: u64
+    pub files: Vec<str>
+    /// What was left as it is and may speak of them. The person looks at it.
+    pub look: Vec<str>
+}
+/// They asked to be forgotten: rows, messages, texts, lists and saved answers. It cannot be undone.
+pub fn forget(root: str, input: std.json.Value, dry: bool) -> Gone needs { ground.files.Turns, ground.hash.CommonCrypto, ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let who = f.text("who", "an email address, a web address or a name")
+    finish(f)?
+    let said = said_by(who)?
+    // The files first: once the table has lost the row, nothing says which names to look for.
+    let now = load(root)?
+    let leaving = now.leaving(said)
+    let (files, look) = clear_lists(root, now.brought ?? [], leaving, dry)?
+    let answers = clear_answers(root, leaving.named, dry)?
+    let (rows, texts): (u64, u64) = (0, 0)
+    let says: Vec<str> = []
+    change(root, dry, { mut l =>
+        let who = l.leaving(said)
+        let before = l.rows.len()
+        l.rows = [r.clone() for r in l.rows if !r.named().is_in(who.marks)]
+        rows = before - l.rows.len()
+        l.leave_alone(who.marks)
+        if l.run.clone() is .Some(run) { let ids = l.ids(); run.left = [id.clone() for id in run.left if ids.place(id) is .Some(_)]; l.run = .Some(run) }
+        let (n, left) = l.clear(who.speaks)
+        texts = n
+        says = left
+    })?
+    // While it waited for the table, one more answer may have been saved.
+    if !dry { let _ = clear_answers(root, leaving.named, false)? }
+    for a in answers { files.push(a.clone()) }
+    for file in look { says.push(file.clone()) }
+    Gone { rows, texts, files, look: says }
+}
+
+// --- Every place that can speak of somebody
+
+priv fn texts_of(v: std.json.Value, mut out: Vec<str>) {
+    match v {
+        .Str { value } => out.push(value.clone())
+        .List { items } => for one in items.view_of() { texts_of(one, mut out) }
+        .Object { values, .. } => for one in values.view_of() { texts_of(one, mut out) }
+        _ => ()
+    }
+}
+priv fn about<T: std.Json>(speaks: core.left_alone.Speaks, value: T) -> bool needs { ground.text.Icu } { count_about(speaks, ground.js.of(value), mut []) > 0 }
+/// How many texts in it speak of them. Each is put into `said`.
+priv fn count_about(speaks: core.left_alone.Speaks, v: std.json.Value, mut said: Vec<str>) -> u64 needs { ground.text.Icu } {
+    let all: Vec<str> = []
+    texts_of(v, mut all)
+    let n: u64 = 0
+    for text in all { if speaks.in_text(text) { n += 1; if !said.contains(text) { said.push(text.clone()) } } }
+    n
+}
+/// An id says again what the name beside it says.
+priv fn without_id<T: std.Json>(value: T) -> std.json.Value { core.shape.with(ground.js.of(value), "id", .Null) }
+/// JSON writes the end of a line as \n, and that n is no letter of a name.
+priv fn as_said(json: str) -> str { ground.rx.of(r"\\[bfnrt]", "g").replace_all(json, { _ => " " }) }
+
+/// The row of another company, without what it says about them.
+priv fn Row.clear(mut r: Row, s: core.left_alone.Speaks) needs { ground.text.Icu } {
+    if about(s, r.found.url) { r.found.url = .None }
+    for (column, cell) in r.cells.clone().entries() {
+        if !about(s, cell) { continue }
+        let (from, at) = match cell { .Found { from, at, .. } | .Nothing { from, at, .. } | .Failed { from, at, .. } | .Open { from, at, .. } => (from.clone(), at.clone()) }
+        r.cells.insert(column.clone(), .Nothing { from, at, cost: cell.cost() })
+    }
+    r.signals = [x.clone() for x in r.signals if !about(s, x)]
+    if r.contact.clone() is .Some(c) && (about(s, c.name) || about(s, c.address)) { r.contact = .None }
+    if about(s, r.note) { r.note = .None }
+    if about(s, r.draft) { r.draft = .None }
+    for i in 0..r.sent.len() {
+        if about(s, r.sent[i].subject) { r.sent[i].subject = "" }
+        if about(s, r.sent[i].why) { r.sent[i].why = "" }
+    }
+}
+priv fn Search.clear(mut x: Search, s: core.left_alone.Speaks) needs { ground.text.Icu } {
+    if about(s, x.ask) { x.ask = if x.way is .List { "A list" } else { "A search" } }
+    if about(s, x.filters.words) { x.filters.words = "" }
+    if about(s, x.filters.place) { x.filters.place = "" }
+    if about(s, x.filters.industry) { x.filters.industry = "" }
+    if about(s, x.filters.role) { x.filters.role = "" }
+    x.filters.like = [l.clone() for l in x.filters.like if !about(s, l)]
+    x.trouble = [t.clone() for t in x.trouble if !about(s, t)]
+    for f in mut x.found { clear_found(mut f, s) }
+}
+priv fn clear_found(mut f: Found, s: core.left_alone.Speaks) needs { ground.text.Icu } {
+    if about(s, f.what) { f.what = .None }
+    if about(s, f.industry) { f.industry = .None }
+    if about(s, f.people) { f.people = .None }
+    if about(s, f.place) { f.place = .None }
+    if about(s, f.url) { f.url = .None }
+    if f.contact.clone() is .Some(c) && (about(s, c.name) || about(s, c.address)) { f.contact = .None }
+}
+
+/// Everything the table still says about them. The names of others, and what the person says about their own business,
+/// stay and are named. Says how many texts are gone, and what may still speak of them.
+priv fn Leads.clear(mut l: Leads, s: core.left_alone.Speaks) -> (u64, Vec<str>) needs { ground.text.Icu } {
+    let (before, after): (u64, u64) = (0, 0)
+    let left: Vec<str> = []
+    let rows = std.mem.take(mut l.rows)
+    let columns = std.mem.take(mut l.columns)
+    before += count_about(s, ground.js.of(l), mut [])
+    for i in 0..l.lists.len() { if about(s, l.lists[i].name) { l.lists[i].name = "A list" } }
+    if l.search.clone() is .Some(search) { search.clear(s); l.search = .Some(search) }
+    after += count_about(s, ground.js.of(l), mut left)
+    for c in columns { let n = count_about(s, without_id(c), mut left); before += n; after += n }
+    for i in 0..rows.len() {
+        // Read as one text first: nearly all of ten thousand rows say nothing of them.
+        if !s.in_text(as_said(std.json.encode(rows[i]))) { continue }
+        before += count_about(s, without_id(rows[i]), mut [])
+        rows[i].clear(s)
+        after += count_about(s, without_id(rows[i]), mut left)
+    }
+    l.rows = move rows
+    l.columns = move columns
+    (before - after, ["the table says: ${ground.text.first_units(ground.rx.of(r"\s+", "g").replace_all(text, { _ => " " }), 120)}" for text in left])
+}
+
+/// Every file below a folder, and every link: nobody here can tell where one leads, so the person hears of it. A folder
+/// that cannot be opened may speak of them, so it stops the whole.
+priv fn every(root: str, folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<str> = []
+    let folders: Vec<str> = [folder.clone()]
+    while folders.len() > 0 {
+        let at = folders.pop() ?? break
+        for e in std.sys.Fs.list("$root/$at") catch { std.sys.IoError { kind: .NotFound, .. } => [], std.sys.IoError { kind, .. } => fail core.io(at, "$at cannot be opened (${core.disk.why(kind)})") } {
+            if e.kind == .Dir { folders.push("$at/${e.name}") } else { out.push("$at/${e.name}") }
+        }
+    }
+    out
+}
+
+/// The files that lie in the folder of the leads, and the lists that the person brought from another place.
+priv fn files_of(root: str, brought: [str]) -> Vec<str> needs { std.sys.Fs } fails { core.Refusal } {
+    // Beside what mktg itself keeps there.
+    let out: Vec<str> = [f.clone() for f in every(root, FOLDER)? if !ground.rx.of(r"/(?:leads\.json|\.)[^/]*$", "").test(f)]
+    for f in brought { if !out.contains(f) && core.disk.is_file("$root/$f") { out.push(f.clone()) } }
+    out.sort()
+    out
+}
+
+/// Takes them out of the lists on disk. The line of another company stays, without the cells that speak of them. Says
+/// which files changed, and which may still speak of them.
+priv fn clear_lists(root: str, brought: Vec<str>, who: Leaving, dry: bool) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, ground.text.Icu } fails { core.Refusal } {
+    let (files, look): (Vec<str>, Vec<str>) = ([], [])
+    for file in files_of(root, brought)? {
+        let bytes: Option<Vec<u8>> = if (try core.project.inside(root, file)) is .Ok(path) { core.disk.bytes_or_none(path) } else { .None }
+        // A workbook, or a link to somewhere else: nobody here can tell what is in it.
+        let read: Option<(str, Letters)> = if bytes is .Some(b) { read_list(b) } else { .None }
+        let .Some((text, letters)) = read else { look.push(file.clone()); continue }
+        if !ground.rx.of(r"\.(?:csv|tsv)[^/]*$", "i").test(file) && !brought.contains(file) { if who.speaks.in_text("$file $text") { look.push(file.clone()) }; continue }
+        let list = lines_of(text)
+        let (all, kept): (Vec<Vec<str>>, Vec<Vec<str>>) = ([], [])
+        if list.head is .Some(head) { all.push(head.clone()); kept.push([if who.speaks.in_text(c) { "" } else { c.clone() } for c in head]) }
+        for line in list.lines {
+            all.push(line.cells.clone())
+            if !line.named().is_in(who.marks) { kept.push([if c != line.name && who.speaks.in_text(c) { "" } else { c.clone() } for c in line.cells]) }
+        }
+        // A name can be spread over two cells, and the name of another company can hold theirs.
+        if who.speaks.in_text(file) || kept.any({ cells => who.speaks.in_text(std.text.join(cells, " ")) }) { look.push(file.clone()) }
+        let left = to_csv(kept, list.between)
+        if left == to_csv(all, list.between) { continue }
+        files.push(file.clone())
+        let begins = if text.starts_with("\u{feff}") { "\u{feff}" } else { "" }
+        if !dry { core.project.write_bytes(root, file, save_list("$begins$left", letters))? }
+    }
+    (files, look)
+}
+
+/// Takes away the saved answers that speak of them. One can be asked for again, so it goes also when only the name is
+/// the same.
+pub fn clear_answers(root: str, named: [core.left_alone.Named], dry: bool) -> Vec<str> needs { std.sys.Fs, ground.text.Icu } fails { core.Refusal } {
+    let out: Vec<str> = []
+    if named.len() == 0 { return out }
+    let names: Vec<str> = []
+    for n in named { names.push(n.name.clone()); if n.person is .Some(p) { names.push(p.clone()) } }
+    let speaks = core.left_alone.speaking_of(named, names)
+    for file in every(root, core.answers.FOLDER)? {
+        if !file.ends_with(".json") { continue }
+        let text = ground.files.read("$root/$file") catch { std.sys.IoError { kind, .. } => fail core.io(file, "$file cannot be read (${core.disk.why(kind)})") }
+        if !speaks.in_text(as_said(text ?? "")) { continue }
+        out.push(file.clone())
+        if !dry { match (try std.sys.Fs.remove("$root/$file")) { .Ok(()) | .Err(std.sys.IoError { kind: .NotFound, .. }) => (), .Err(std.sys.IoError { kind, .. }) => fail core.io(file, core.disk.why(kind)) } }
+    }
+    out
+}

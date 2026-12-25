@@ -1,0 +1,76 @@
+/// Every step that changes something without asking anybody, the same from the terminal and from Studio. A dry run goes
+/// as far as it can without saving.
+namespace core.aeo
+
+const PROGRAM_TURN: core.project.Turn = .{ lock: ".aeo/program.lock", busy: "Somebody else is changing this. Try again in a moment" }
+
+/// `said` is for a person. `now` is how things stand after it.
+pub struct Moved { pub said: str, pub now: Now }
+
+/// Read again in the turn, so a yes in Studio and a step in a terminal never undo each other.
+priv fn changed(root: str, dry: bool, change: |Loaded| -> Program from { change } fails E, say: |Program| -> str) -> Moved needs { Reads } fails { core.Refusal, E } {
+    let p = PROGRAM_TURN.run(root, dry, { =>
+        let p = change(load(root)?)?
+        if !dry { save(root, p)? }
+        p
+    })?
+    let then = now(root)?
+    if dry { then.program = p.clone() }
+    .{ said: say(p), now: then }
+}
+
+/// A set for the person to check.
+pub fn propose(root: str, input: std.json.Value, dry: bool) -> Moved needs { Reads, std.sys.Env } fails { core.Refusal } {
+    let home = core.seo.read(root)?.country
+    changed(root, dry, { l => proposed(l, input, home)? }, { p => "${if p.proposed is .Some(s) { s.questions.len() } else { 0 }} questions wait for the person's yes" })?
+}
+
+pub fn agree(root: str, input: std.json.Value, dry: bool) -> Moved needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    let today = core.days.today()
+    changed(root, dry, { l => agreed(l.program, input, today)? }, { p => "The questions are agreed by ${if p.agreed is .Some(s) { s.by.clone() ?? "" } else { "" }}, version ${p.version}" })?
+}
+
+/// One more to follow. Its name is looked for in the answers that are there.
+pub fn track(root: str, input: std.json.Value, dry: bool) -> Moved needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    let m = changed(root, dry, { l => following(l.program, input)? }, { p => "${newest(p)} is followed from now on" })?
+    if dry { return m }
+    let .Some(s) = m.now.program.agreed.clone() else { return m }
+    look_again(root, m.now.runs, s)?
+    .{ said: m.said, now: now(root)? }
+}
+priv fn newest(p: Program) -> str { if p.agreed is .Some(s) && !s.competitors.is_empty() { s.competitors[s.competitors.len() - 1].name.clone() } else { "" } }
+
+@derive(Copy)
+pub enum Weekly { On, Off }
+/// Asked again every week. Whoever calls it with a yes has shown the person the price first.
+pub fn set_weekly(root: str, to: Weekly, dry: bool) -> Moved needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    changed(root, dry, { l => if l.program.agreed is .None { fail not_agreed() } ; Program { weekly: to is .On, ..l.program.clone() } }
+        { _ => if to is .On { "The questions are asked again every week" } else { "The weekly check is off" } })?
+}
+
+pub fn save_by_hand(root: str, input: std.json.Value, dry: bool) -> Moved needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    let n = now(root)?
+    let .Some(s) = n.program.agreed.clone() else { fail not_agreed() }
+    let (run, count) = save_answers(root, n.program, s, n.runs, input, n.today, dry)?
+    .{ said: "${core.say.count(count, "answer", "answers")} saved in the check of ${run.id}", now: if dry { n } else { now(root)? } }
+}
+
+/// What a reader found goes to the answers. All of it is right, or nothing is saved.
+pub fn read(root: str, input: std.json.Value, dry: bool) -> Moved needs { Reads } fails { core.Refusal, core.growth.NotNow } {
+    let n = now(root)?
+    let (.Some(run), .Some(s)) = (n.last.clone(), n.program.agreed.clone()) else { fail no_answers() }
+    let all = judged(root, run, s, input, n.today)?
+    if !dry {
+        let _ = change_run(root, run, false, { mut r => for (key, j) in all { let _ = r.answers.modify(key, { mut a => a.judged = .Some(j.clone()) }) } })?
+    }
+    .{ said: "${core.say.count(all.len(), "answer", "answers")} read", now: if dry { n } else { now(root)? } }
+}
+priv fn no_answers() -> core.growth.NotNow { .{ why: "There are no answers yet" } }
+
+/// The site and the pages behind the answers are looked at, for free.
+pub fn look(root: str) -> Moved needs { Reads, core.site.visit.Web, std.tasks.Tasks } fails { core.Refusal, core.growth.NotNow } {
+    let n = now(root)?
+    let (.Some(run), .Some(s), .Some(score)) = (n.last.clone(), n.program.agreed.clone(), n.score.clone()) else { fail no_answers() }
+    let _ = look_around(root, run, score, s)?
+    .{ said: "", now: now(root)? }
+}

@@ -1,0 +1,257 @@
+/// What Studio says about the leads, as `src/core/leads/shapes.ts` has it, and the words for it.
+namespace studio
+
+@derive(std.Json)
+priv struct LeadsAnswer { data: Overview }
+@derive(std.Json)
+pub struct RowsAnswer { data: LeadRows }
+@derive(std.Json)
+priv struct WholeAnswer { data: WholeLead }
+
+@derive(std.Json)
+pub struct Overview {
+    fit: Option<Fit> = .None
+    sender: Option<Sender> = .None
+    columns: Vec<Column> = []
+    search: Option<Search> = .None
+    filled: Option<LastFill> = .None
+    run: Option<Filling> = .None
+    rows: u64
+    states: Map<str, u64>
+    /// Who to write to today, and how many could be written to in all.
+    today: Vec<LeadPick> = []
+    waiting: u64 = 0
+    /// Nobody touched them for a year.
+    old: u64 = 0
+    learned: Option<Learned> = .None
+    next: Vec<LeadStep> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Fit { who: str, not: Option<str> = .None, checks: Vec<Check> = [], agreed: Option<Yes> = .None }
+/// `worth` is 1 to 5, or "must".
+@derive(Eq, std.Json)
+pub struct Check { say: str, when: Test, worth: std.json.Value }
+@derive(Eq, std.Json)
+pub struct Test { column: str, is: str, than: std.json.Value = .Null }
+@derive(Eq, std.Json)
+pub struct Yes { by: str, on: str }
+@derive(Eq, std.Json)
+pub struct Sender { name: str, business: str, address: str, reason: str }
+
+@derive(std.Json)
+pub struct Column { id: str, ask: str, kind: str, how: AnsweredBy }
+@derive(std.Json)
+pub struct AnsweredBy { by: str }
+/// A column that is worked out from others. Nobody is asked for it.
+pub fn Column.is_worked_out(c: Column) -> bool { c.how.by == "words" || c.how.by == "test" }
+
+@derive(Copy, std.Json)
+pub struct Cost { usd: Option<f64> = .None, credits: Option<f64> = .None }
+
+@derive(std.Json)
+pub struct Search {
+    id: str
+    ask: str
+    way: str
+    filters: Filters
+    price: Vec<Price> = []
+    /// "searching" or "found".
+    state: str
+    cost: Cost = Cost {}
+    found: Vec<LeadFound> = []
+    hidden: u64 = 0
+    trouble: Vec<str> = []
+}
+@derive(std.Json)
+pub struct Filters { words: str = "", place: str = "", industry: str = "", role: str = "", like: Vec<str> = [], limit: u64 = 0 }
+@derive(std.Json)
+pub struct LeadFound {
+    site: Option<str> = .None
+    name: str
+    what: Option<str> = .None
+    industry: Option<str> = .None
+    people: Option<str> = .None
+    place: Option<str> = .None
+    from: Vec<str> = []
+    url: Option<str> = .None
+    have: bool = false
+}
+
+@derive(std.Json)
+pub struct LastFill {
+    @std.Json(rename_all: "camelCase") rows: u64
+    more: u64 = 0
+    cost: Cost = Cost {}
+    not_asked: Vec<str> = []
+    open: u64 = 0
+    stopped: bool = false
+}
+/// The table being filled. `now` are the companies that are asked about at this moment.
+@derive(std.Json)
+pub struct Filling { done: u64, all: u64, now: Vec<str> = [], columns: Vec<str> = [] }
+@derive(std.Json)
+pub struct Learned { written: u64, answered: u64, customers: u64, best: Option<str> = .None }
+@derive(std.Json)
+pub struct LeadStep { do: str, ask: str, why: str }
+
+@derive(std.Json)
+pub struct Checked { is: str, say: str = "" }
+/// Somebody to write to today. `kind` is "first", "again" or "back".
+@derive(std.Json)
+pub struct LeadPick {
+    @std.Json(rename_all: "camelCase") id: str
+    name: str
+    site: Option<str> = .None
+    reason: str = ""
+    checked: Checked
+    signal: Option<Signs> = .None
+    kind: str
+    why: str = ""
+    message: Option<Letter> = .None
+    in_the_way: Option<str> = .None
+}
+@derive(std.Json)
+pub struct Signs { say: str, url: str, on: Option<str> = .None }
+@derive(std.Json)
+pub struct Letter { to: Option<str> = .None, subject: str, text: str }
+
+/// The table. Another `shape` than last time: any row may be another, so all are asked again.
+@derive(std.Json)
+pub struct LeadRows { rows: Vec<LeadRow>, shape: str, at: str }
+@derive(std.Json)
+pub struct LeadRow {
+    id: str
+    name: str
+    site: Option<str> = .None
+    state: str
+    score: Option<f64> = .None
+    /// The check it fails and must pass.
+    out: Option<str> = .None
+    checked: str = ""
+    contact: Option<str> = .None
+    signal: Option<str> = .None
+    cells: Map<str, LeadCell>
+}
+/// `mark` says what is special about it: "guess", "differs", "yours", "nothing", "failed" or "open".
+@derive(std.Json)
+pub struct LeadCell { value: std.json.Value = .Null, mark: Option<str> = .None }
+
+/// One company with everything.
+@derive(std.Json)
+pub struct WholeLead {
+    id: str
+    name: str
+    site: Option<str> = .None
+    state: str
+    note: Option<str> = .None
+    until: Option<str> = .None
+    reason: str = ""
+    checked: Checked
+    signals: Vec<Signs> = []
+    columns: Vec<Known> = []
+    contact: Option<Contact> = .None
+    draft: Option<LeadDraft> = .None
+    /// The draft as it would go out, with who writes and how to say no.
+    message: Option<str> = .None
+    sent: Vec<LeadSent> = []
+}
+@derive(std.Json)
+pub struct Contact { name: Option<str> = .None, role: Option<str> = .None, address: Option<str> = .None, found: str = "" }
+@derive(std.Json)
+pub struct LeadDraft { subject: str, text: str, why: str = "" }
+@derive(std.Json)
+pub struct LeadSent { on: str, subject: str, why: str = "" }
+@derive(std.Json)
+pub struct Known { id: str, ask: str, value: std.json.Value = .Null, cell: Option<CellAnswer> = .None }
+/// `is`: "found", "nothing", "failed" or "open".
+@derive(std.Json)
+pub struct CellAnswer {
+    is: str
+    value: std.json.Value = .Null
+    from: str = ""
+    at: str = ""
+    url: Option<str> = .None
+    quote: Option<str> = .None
+    cost: Cost = Cost {}
+    guess: bool = false
+    others: Vec<LeadSaid> = []
+    say: str = ""
+}
+@derive(std.Json)
+pub struct LeadSaid { value: std.json.Value = .Null, from: str = "", at: str = "", url: Option<str> = .None, quote: Option<str> = .None }
+
+/// Every state a company can be in, in the order they are sorted by.
+pub const LEAD_STATES: [(str, str); 7] = [("new", "New"), ("written", "Written to"), ("answered", "Answered"), ("customer", "Customer"), ("not now", "Not now"), ("no", "Said no"), ("out", "Left out")]
+pub fn state_name(state: str) -> str {
+    for (id, name) in LEAD_STATES { if id == state { return name.clone() } }
+    capital(state)
+}
+
+/// An answer as it stands in the table and in a sentence.
+pub fn said_value(value: std.json.Value) -> str {
+    match value {
+        .Null => ""
+        .Bool { value: is } => if is { "Yes" } else { "No" }
+        .Str { value: text } => text.clone()
+        .Number { value: n } => {
+            let .Some(x) = (try std.num.parse_f64(n.text)).ok() else { return n.text.clone() }
+            let said = number(std.f64.round(x * 100.0) / 100.0)
+            // Only a long number gets commas, so a year stays a year.
+            if x >= 10_000.0 { said } else { said.replace(",", "") }
+        }
+        _ => std.json.encode(value)
+    }
+}
+
+/// "$0.06 and 4 credits", or "Free".
+pub fn Cost.said(c: Cost) -> str {
+    let out: Vec<str> = []
+    for (much, unit) in [(c.usd, "usd"), (c.credits, "credits")] { if much is .Some(n) { if n > 0.0 { out.push(amount(n, unit)) } } }
+    if out.len() == 0 { "Free" } else { std.text.join(out, " and ") }
+}
+pub fn Cost.paid(c: Cost) -> str { let said = c.said(); if said == "Free" { "Free." } else { "Cost: $said." } }
+
+pub fn companies(n: u64) -> str { several(n, "company", "companies") }
+/// For a word whose plural is no "s" at its end.
+pub fn several(n: u64, one: str, more: str) -> str { "${count(n)} ${if n == 1 { one } else { more }}" }
+
+/// Sentences without their full stops, as one line. Those that say nothing stay out.
+pub fn sentences(of: Vec<str>) -> str {
+    let said = [one.clone() for one in of if !one.is_empty()]
+    if said.len() == 0 { "" } else { "${std.text.join(said, ". ")}." }
+}
+
+/// Where a company opens.
+pub fn place_of_lead(id: str) -> str { "/leads/all/${in_address(id)}" }
+
+/// The company that the address names.
+pub fn lead_in(at: str) -> Option<str> {
+    if !at.starts_with("all/") { return .None }
+    let said = at[4..at.len()].clone()
+    let out = ""
+    let is_whole = try { std.enc.push_percent_decode(mut out, said)?; true } catch { std.Malformed { .. } => false }
+    if !is_whole { .Some(said) } else if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The small letters from "à" to "ÿ" without what stands over them. "÷" and "þ" stay as they are.
+const BASES: str = "aaaaaaaceeeeiiiidnooooo-ouuuuy-y"
+
+/// Words in the order a person expects: "Éclair" stands beside "eclair".
+pub fn to_order(name: str) -> str {
+    let low = std.text.lower(name)
+    if std.text.is_ascii(low) { return low }
+    let out = std.bytes.Bytes.new()
+    let from: [u8] = low
+    let i: u64 = 0
+    while i < from.len {
+        // Two bytes, 0xC3 and one from 0xA0, are such a letter.
+        if from[i] == 0xC3 && i + 1 < from.len && from[i + 1] >= 0xA0 {
+            let base = BASES.byte((from[i + 1] - 0xA0).to_u64())
+            if base != 45 { out.push_byte(base); i += 2; continue }
+        }
+        out.push_byte(from[i])
+        i += 1
+    }
+    out.into_str_lossy()
+}

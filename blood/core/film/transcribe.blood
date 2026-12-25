@@ -1,0 +1,262 @@
+/// Speech to text on this computer: `yt-dlp` fetches, FFmpeg cleans, Whisper hears. Nothing leaves it.
+namespace core.transcribe
+
+pub const MODELS: [str; 10] = ["tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en", "large", "large-v3-turbo"]
+const SOUNDS: [str; 6] = [".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus"]
+const FILMS: [str; 5] = [".mp4", ".mov", ".mkv", ".webm", ".avi"]
+const YOUTUBE: [str; 5] = ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"]
+
+// --- What is heard
+
+pub enum From { File { path: str }, Web { url: str } }
+/// `kind`: "audio-file", "video-file", "youtube", "tiktok", "podcast" or "audio-url".
+pub struct Source { pub kind: str, pub from: From }
+
+/// The whole path or the whole address.
+pub fn Source.name(s: Source) -> str { match s.from { .File { path } => path.clone(), .Web { url } => url.clone() } }
+
+/// A file of the project, or a public address on the web.
+pub fn source(root: str, given: str) -> Source needs { std.sys.Fs } fails { core.Refusal } {
+    core.say.refuse_control(given, "source")?
+    if core.address.is_web(given) {
+        let url = core.public.url(given) catch { core.public.Closed { why } => fail wrong(why) }
+        return Source { kind: kind_of(url), from: .Web { url: url.text.clone() } }
+    }
+    let path = core.project.inside(root, given) catch { r => fail wrong(r.message) }
+    let end = std.text.ascii_lower_str(ending(path))
+    let kind = if SOUNDS.any({ e => e == end }) { "audio-file" } else if FILMS.any({ e => e == end }) { "video-file" } else {
+        fail wrong("Unsupported file extension '${ending(path)}'. Supported: ${std.text.join([e.clone() for e in SOUNDS], ", ")}, ${std.text.join([e.clone() for e in FILMS], ", ")}")
+    }
+    if !core.disk.is_file(path) { fail wrong("File not found: $given") }
+    Source { kind, from: .File { path } }
+}
+priv fn wrong(why: str) -> core.Refusal {
+    core.invalid("Invalid source: $why", ["For URLs: pass a public https:// URL (YouTube, TikTok, podcast, or direct audio)", "For files: pass a relative path to a supported audio/video file"])
+}
+priv fn kind_of(url: std.url.Url) -> str {
+    if YOUTUBE.any({ h => h == url.host }) { return "youtube" }
+    if url.host == "tiktok.com" || url.host.ends_with(".tiktok.com") { return "tiktok" }
+    let end = std.text.ascii_lower_str(ending(url.path))
+    if SOUNDS.any({ e => e == end }) { "podcast" } else { "audio-url" }
+}
+
+/// ".mp3" of "talk.mp3", and nothing of ".mp3".
+pub fn ending(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    let at = name.rfind(".") ?? 0
+    if at == 0 { "" } else { name[at..name.len()].clone() }
+}
+/// "talk" of "a/talk.mp3".
+pub fn stem(path: str) -> str { ground.text.without_end(std.path.file_name(path) ?? "", ending(path)) }
+
+// --- What it makes
+
+/// `wav`: the cleaned recording, kept only when that was asked for.
+@derive(std.Json)
+pub struct Files { pub wav: Option<str>, pub srt: str, pub txt: str }
+
+/// The names of what comes of a file, which are known before anything is done.
+pub fn outputs(path: str, folder: str) -> Files needs { std.sys.Fs } {
+    let name = std.path.join(folder, stem(path))
+    // The same file, however it is spelled: on a Mac "Tone.WAV" and "Tone.wav" are one.
+    let base = if core.disk.is_same("$name.wav", path) { "${name}_clean" } else { name }
+    Files { wav: .Some("$base.wav"), srt: "$base.wav.srt", txt: "$base.txt" }
+}
+
+/// The same when ElevenLabs hears it. No cleaned recording is made, so the names are its own.
+pub fn bought_outputs(name: str, folder: str) -> Files { Files { wav: .None, srt: std.path.join(folder, "$name.srt"), txt: std.path.join(folder, "$name.txt") } }
+
+/// Of the files that would be written: those that are there, and those that nobody may write, whatever they say: a
+/// link, the recording itself, or a place that cannot be looked at.
+pub fn Files.there(f: Files, path: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let (replaced, never): (Vec<str>, Vec<str>) = ([], [])
+    for file in [f.wav.clone(), .Some(f.srt.clone()), .Some(f.txt.clone())] {
+        let .Some(at) = file else { continue }
+        let there = std.sys.Fs.lstat(at) catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { .. } => { never.push(at.clone()); continue }
+        }
+        if there.kind is .Symlink || core.disk.is_same(at, path) { never.push(at.clone()) } else { replaced.push(at.clone()) }
+    }
+    (replaced, never)
+}
+
+pub fn model_file(home: str, model: str) -> str { "$home/.mktg/transcribe/models/ggml-$model.bin" }
+
+pub struct Order { pub source: Source, pub folder: str, pub model: str, pub language: str, pub threads: u64, pub words: bool, pub keep: bool }
+
+@derive(std.Json)
+pub struct Heard { pub transcript: str, pub segments: Vec<core.captions.Segment>, pub seconds: f64, pub language: str, pub files: Files, pub warnings: Vec<str> }
+
+/// A long recording takes Whisper hours.
+const HOURS: u64 = 12 * 3_600_000
+
+/// What is missing on this computer, all of it at once.
+pub fn Order.ready(o: Order, home: str) needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let lacks: Vec<(str, str)> = []
+    for (tool, fix, needed) in [
+        ("whisper-cli", "brew install whisper-cpp (or build from github.com/ggml-org/whisper.cpp)", true), ("ffmpeg", "brew install ffmpeg", true)
+        ("yt-dlp", "brew install yt-dlp", o.source.from is .Web { .. })
+    ] { if needed && std.sys.which(tool, .BinaryOnly) is .None { lacks.push((tool.clone(), fix.clone())) } }
+    if lacks.len() > 0 {
+        let fixes: Vec<str> = [lacks[0].1.clone(), "Run `mktg doctor` to see all missing dependencies"]
+        for i in 1..lacks.len() { fixes.push("${lacks[i].0}: ${lacks[i].1}") }
+        fail core.missing(lacks[0].0, fixes)
+    }
+    let file = model_file(home, o.model)
+    if !core.disk.is_file(file) {
+        fail core.missing("whisper model '${o.model}'", ["Expected at $file"
+            "Download: mkdir -p ~/.mktg/transcribe/models && curl -L -o $file https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${o.model}.bin"])
+    }
+}
+
+/// Everything is made in a folder of its own and gets its place at the end, so a run that fails leaves no half
+/// transcript and spoils no old one.
+pub fn Order.heard(o: Order, home: str) -> Heard needs { core.media.Tools } fails { core.Refusal } {
+    o.ready(home)?
+    try {
+        ground.files.make_folder(o.folder, 0o777)?
+        ground.files.folder_for(o.folder, ".mktg-transcribe-", { work => o.in_folder(work, model_file(home, o.model))? })?
+    } catch { std.sys.IoError { kind, path } => fail core.io(path, core.disk.why(kind)), _ => ? }
+}
+
+priv fn Order.in_folder(o: Order, work: str, model: str) -> Heard needs { core.media.Tools } fails { core.Refusal, std.sys.IoError } {
+    let recording = match o.source.from { .File { path } => path.clone(), .Web { url } => fetched(url, o.folder)? }
+    let files = outputs(recording, o.folder)
+    let (whole, speech) = (std.path.join(work, "whole.wav"), std.path.join(work, "speech.wav"))
+    let pauses = core.pauses.report()
+    let filter = "${core.pauses.REPORT},dynaudnorm,afftdn=nf=-25"
+    told("ffmpeg", ["-nostdin", "-hide_banner", "-i", recording, "-af", filter, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-y", whole.clone()], { l => pauses.line(l) })?
+    let (kept, seconds) = pauses.cut(whole, speech)?
+    let sentences: Vec<Vec<core.captions.Segment>> = []
+    if kept.len() > 0 {
+        told("whisper-cli", [
+            "-m", model.clone(), "-f", speech.clone(), "-t", "${o.threads}", "--language", o.language.clone(), "--output-json-full", "--output-file", speech.clone()
+            "--suppress-nst", "--no-fallback", "--max-context", "0", "--entropy-thold", "2.8", "--logprob-thold", "-1.0"
+        ], { _ => () })?
+        let said = std.sys.Fs.read("$speech.json") catch { std.sys.IoError { .. } => fail broken("whisper-cli completed but wrote no $speech.json") }
+        for s in words_of(said) ?? fail broken("whisper-cli wrote an answer that cannot be read. Its version may be too old") { sentences.push(core.pauses.count_back(s, kept)) }
+    }
+    let (lines, words): (Vec<core.captions.Segment>, Vec<core.captions.Segment>) = ([], [])
+    for s in sentences {
+        if s.is_empty() { continue }
+        lines.push(.{ start: s[0].start, end: s[s.len() - 1].end, text: std.text.join([w.text.clone() for w in s], " ") })
+        for w in s { words.push(w.clone()) }
+    }
+    let transcript = std.text.join([l.text.clone() for l in lines], "\n")
+    let segments = if o.words { words } else { lines }
+    let made: Vec<(str, str)> = [(std.path.join(work, "srt"), files.srt.clone()), (std.path.join(work, "txt"), files.txt.clone())]
+    ground.files.write_whole(made[0].0, core.captions.srt(segments))?
+    ground.files.write_whole(made[1].0, transcript)?
+    if o.keep && files.wav is .Some(wav) { made.push((whole, wav.clone())) }
+    ground.files.move_in(made)?
+    let warnings: Vec<str> = if segments.is_empty() { ["No speech was heard. Speech quieter than -40 dB counts as silence: make the recording louder and try again."] } else { [] }
+    Heard { transcript, segments, seconds, language: o.language.clone(), files: Files { wav: if o.keep { files.wav.clone() } else { .None }, srt: files.srt.clone(), txt: files.txt.clone() }, warnings }
+}
+
+priv fn broken(why: str) -> core.Refusal { core.invalid("Transcription failed: $why", ["Check source accessibility", "Run `mktg doctor`"]) }
+
+priv fn told(program: str, args: [str], line: |str| -> () from { line }) needs { std.sys.Clock, std.sys.Process } fails { core.Refusal } {
+    let ran = ground.programs.heard(program, args, HOURS, line)
+    if ran.code == .Some(0) { return }
+    let how = if ran.code is .Some(c) { "exit $c" } else if ran.timed_out { "stopped after 12 hours" } else { "stopped" }
+    fail broken("$program failed ($how): ${ground.programs.last_of(ground.text.trim(ran.err), 1_000)}")
+}
+
+/// `yt-dlp` says last where the file is. It may give it another ending afterwards, so the folder is asked too.
+priv fn fetched(url: str, folder: str) -> str needs { core.media.Tools } fails { core.Refusal } {
+    let base = "mktg-${std.sys.Clock.wall().ns / 1_000_000}"
+    let last = ""
+    let ran = ground.programs.heard("yt-dlp", ["--no-playlist", "-o", "$folder/$base.%(ext)s", "--print", "after_move:filepath", "--", url.clone()], HOURS, { l => if ground.text.trim(l) != "" { last = ground.text.trim(l) } })
+    if ran.code != .Some(0) { fail core.network("yt-dlp failed: ${ground.programs.last_of(ground.text.trim(ran.err), 1_000)}") }
+    if core.disk.is_file(last) { return last }
+    for name in core.disk.names_or_none(folder) { if name.starts_with("$base.") { return std.path.join(folder, name) } }
+    fail core.network("yt-dlp completed but no file found. It said: ${ground.programs.last_of(ground.text.trim(ran.err), 1_000)}")
+}
+
+// --- By ElevenLabs
+
+/// What the person said yes to, before it goes out: the file as it was then.
+pub struct Seen { pub words: str, priv there: Option<std.sys.Stat> }
+pub fn Source.seen(s: Source) -> Seen needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let .File { path } = s.from else { return Seen { words: s.name(), there: .None } }
+    try {
+        let o = ground.files.open(path)? ?? fail core.not_found(path, [])
+        defer o.close()
+        Seen { words: "$path, ${o.there.len} bytes (${o.sum()?[0..12]})", there: .Some(o.there) }
+    } catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)), _ => ? }
+}
+priv fn Seen.is_still(s: Seen, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(was) = s.there else { return true }
+    let now = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    now.file_id() == was.file_id() && now.len == was.len && now.modified == was.modified
+}
+
+/// It is paid for by its length, so all that can go wrong here is found out before.
+pub fn Order.bought(o: Order, seen: Seen) -> Heard needs { core.elevenlabs.Reach, core.media.Tools } fails { core.Refusal } {
+    ground.files.make_folder(o.folder, 0o777) catch { std.sys.IoError { kind, path } => fail core.io(path, core.disk.why(kind)) }
+    let name = match o.source.from {
+        .File { path } => { if !seen.is_still(path) { fail core.conflict("The recording changed after the person was asked.", "Run it again, and show them what leaves now") }; stem(path) }
+        .Web { .. } => "mktg-${std.sys.Clock.wall().ns / 1_000_000}"
+    }
+    let files = bought_outputs(name, o.folder)
+    let heard = core.elevenlabs.hear(o.source.from, o.language)?
+    let segments = if o.words { [w.clone() for w in heard.words if ground.text.trim(w.text) != ""] } else { core.captions.of(heard.words) }
+    let warnings: Vec<str> = []
+    // What is paid for is handed over, also when it cannot be written down.
+    ground.files.write_all_whole([.{ path: files.srt.clone(), content: core.captions.srt(segments) }, .{ path: files.txt.clone(), content: heard.text.clone() }], false) catch {
+        std.sys.IoError { kind, path } => warnings.push("No file was written: $path, ${core.disk.why(kind)}. ElevenLabs has charged for this, so save the transcript from this answer and do not run it again.")
+    }
+    let end = if segments.len() > 0 { segments[segments.len() - 1].end } else { 0.0 }
+    Heard { transcript: heard.text, segments, seconds: heard.seconds ?? end, language: heard.language, files, warnings }
+}
+
+// --- What Whisper wrote
+
+@derive(std.Json)
+struct Answer { transcription: Vec<Sentence> }
+@derive(std.Json)
+struct Sentence { tokens: Vec<Token> }
+@derive(std.Json)
+struct Token { text: str, offsets: Offsets }
+@derive(std.Copy, std.Json)
+struct Offsets { from: f64, to: f64 }
+
+/// Its sentences, each with its timed words. Whisper cuts words, and letters like "\u{e9}", into pieces: a piece that
+/// starts with a space starts a word. So the file holds halves of letters, and is read byte by byte.
+pub fn words_of(json: [u8]) -> Option<Vec<Vec<core.captions.Segment>>> {
+    let a = ground.js.decoded<Answer>(one_letter_each(json)) ?? return .None
+    let out: Vec<Vec<core.captions.Segment>> = []
+    for s in a.transcription {
+        let words: Vec<core.captions.Segment> = []
+        for t in s.tokens {
+            if t.text.starts_with("[_") { continue }
+            let last = std.u64.saturating_sub(words.len(), 1)
+            if words.len() > 0 && !t.text.starts_with(" ") {
+                words[last] = .{ start: words[last].start, end: t.offsets.to / 1000.0, text: "${words[last].text}${t.text}" }
+            } else { words.push(.{ start: t.offsets.from / 1000.0, end: t.offsets.to / 1000.0, text: t.text.clone() }) }
+        }
+        let whole: Vec<core.captions.Segment> = []
+        for w in words {
+            let text = ground.text.trim(whole_letters(w.text))
+            if text != "" { whole.push(.{ start: w.start, end: w.end, text }) }
+        }
+        out.push(whole)
+    }
+    .Some(out)
+}
+/// Every byte as the letter with its number, and back.
+priv fn one_letter_each(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + bytes.len() / 8)
+    for b in bytes { if b < 128 { out.push_byte(b) } else { out.push_byte(0xC0 | (b >> 6)); out.push_byte(0x80 | (b & 0x3F)) } }
+    std.text.from_utf8_lossy(out.view_of())
+}
+priv fn whole_letters(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] >= 0xC0 && i + 1 < bytes.len() { out.push_byte(((bytes[i] & 3) << 6) | (bytes[i + 1] & 0x3F)); i += 2 } else { out.push_byte(bytes[i]); i += 1 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

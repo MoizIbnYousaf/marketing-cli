@@ -1,0 +1,75 @@
+/// The address of a source, so that the same one is known again and none that ends is kept.
+namespace core.address
+
+/// Without what only tells where a visitor came from, and with the rest in one order. Anything that is no
+/// web address stays as it is.
+pub fn canonical(source: str) -> str {
+    let plain = ground.text.trim(source)
+    if !is_web(source) { return ground.text.without_start(plain, "./") }
+    let .Some(url) = (try std.url.parse(source)).ok() else { return plain }
+    let fields: Vec<std.url.Param> = []
+    for (key, value) in fields_in(url.query ?? "") {
+        if !std.text.ascii_lower_str(key).starts_with("utm_") && key != "fbclid" && key != "gclid" && key != "ref" { fields.push(std.url.Param { key: key.clone(), value: value.clone() }) }
+    }
+    fields.sort_by({ a, b => std.text.cmp(a.key, b.key) })
+    let query = ""
+    for f in fields { query.push(if query == "" { "?" } else { "&" }); std.url.push_query(mut query, f.key, f.value) }
+    // The address up to its query, which has none of these two letters in it.
+    let end = std.num.min(url.text.find("?") ?? url.text.len(), url.text.find("#") ?? url.text.len())
+    let whole = "${url.text[0..end]}$query${if url.fragment is .Some(f) { "#$f" } else { "" }}"
+    if url.path != "/" { ground.text.without_end(whole, "/") } else { whole }
+}
+
+/// The names and values behind the ? of an address, in their order.
+pub fn fields_in(query: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? part.len()
+        let (key, value) = ("", "")
+        std.enc.push_percent_decode_form_lossy(mut key, part[0..eq])
+        if eq < part.len() { std.enc.push_percent_decode_form_lossy(mut value, part[eq + 1..part.len()]) }
+        out.push((key, value))
+    }
+    out
+}
+
+pub fn is_web(source: str) -> bool { ground.rx.of(r"^https?:\/\/", "i").test(source) }
+
+/// An address with a signature or a key in it. It ends soon, and it must not be written down.
+pub fn is_passing(url: str) -> bool {
+    is_web(url) && ground.rx.of(r"(?:^|[?&])(x-amz-signature|x-amz-credential|x-amz-security-token|signature|sig|token|sv|api_key|access_token|awsaccesskeyid|googleaccessid|expires)=", "i").test(url)
+}
+
+/// The address as a browser writes it, with no sign in it that has to be guessed. "" when it is none.
+pub fn href(url: str) -> str { if (try std.url.parse(url)).ok() is .Some(u) { u.text.clone() } else { "" } }
+
+/// "https://harbor.example:8443" of a longer address. "" when it is none.
+pub fn origin(url: str) -> str {
+    let .Some(u) = (try std.url.parse(url)).ok() else { return "" }
+    "${u.scheme}://${u.host}${if u.port is .Some(p) { ":$p" } else { "" }}"
+}
+
+/// An address on the open web, with no sign-in in it: not this computer, not another one in this house, and not the
+/// inside of a data centre. For an address that came from somebody else's record, or that somebody else has to open.
+pub fn is_public(url: str) -> bool {
+    // A backslash is a slash here and part of a name for curl, which would then ask another host than the one looked at.
+    if url.len() > 2048 || ground.rx.of(r"[\\\s\x00-\x1f\x7f]", "").test(url) { return false }
+    let .Some(u) = (try std.url.parse(url)).ok() else { return false }
+    let host = ground.text.without_end(u.host, ".")
+    if u.scheme != "https" || u.userinfo != "" || !host.contains(".") { return false }
+    let parts = host.split(".")
+    if parts.len() == 4 && parts.all({ p => ground.text.is_digits(p) }) { return is_public_v4(parts) }
+    !ground.rx.of(r"\.(local|localhost|localdomain|internal|lan|home|test|invalid|onion)$|^metadata\.goog$|[\[\]]", "").test(host)
+}
+/// RFC 6890: what is left without this computer, private nets, the nets of a line's owner, and what is no address.
+priv fn is_public_v4(parts: [str]) -> bool {
+    let (a, b) = (ground.text.count(parts[0]) ?? 0, ground.text.count(parts[1]) ?? 0)
+    !(a == 0 || a == 10 || a == 127 || a >= 224 || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168))
+}
+
+/// "example.com" of a web address, without its www. Anything else stays as it is.
+pub fn site(url: str) -> str {
+    let .Some(u) = (try std.url.parse(url)).ok() else { return url.clone() }
+    ground.text.without_start(u.host, "www.")
+}

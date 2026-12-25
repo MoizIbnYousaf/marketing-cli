@@ -1,0 +1,100 @@
+/// `mktg studio do`: runs one entry of Studio's action list, or shows the list.
+namespace mktg.do
+
+@derive(std.Json)
+pub struct Row { name: str, who: str, does: str, takes: str, undo: Option<str>, confirm: bool, command: Option<str> }
+@derive(std.Json)
+struct Rows { actions: Vec<Row> }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near, server.table.Inside } fails { core.Refusal } {
+    for name in c.flags.keys_view() {
+        if !["--list", "--as", "--confirm", "--json", "--yes-by", "--said"].any({ k => k == name }) { fail core.invalid("mktg studio do does not know $name", ["mktg studio do --help"]) }
+    }
+    // `--json` in front of the input is the one that every command has, and left the input as a word.
+    let words = c.rest()
+    for given in c.each("--json") { words.push(given.clone()) }
+    if words.len() > 2 || (words.len() == 2 && c.shared.input is .Some(_)) {
+        fail core.invalid("One action and one input at a time", ["mktg studio do <name> --as <you> --json '{...}'"])
+    }
+    let name = words.get_cloned(0)
+    if c.has("--list") { return list(name, c)? }
+    let .Some(action) = name else { fail core.invalid("Say which action", ["mktg studio do --list --json"]) }
+
+    let typed = words.get_cloned(1) ?? c.shared.input.clone() ?? "{}"
+    let .Object { keys, values } = ground.js.or_null(typed) else {
+        fail core.invalid("The input is not a JSON object", ["mktg studio do $action --as <you> --json '{\"id\":7}'", "Text with quotes: put it in a file and use --input - < file.json"])
+    }
+    let body = std.json.object()
+    if c.text("--as") is .Some(you) { body.push("agent", .Str { value: you }) }
+    for i in 0..keys.len() { body.push(keys[i], values[i]) }
+    if c.yes().passed is .Some(p) { body.push("yesBy", .Str { value: p.by.clone() }); body.push("said", .Str { value: p.said.clone() }) }
+    let said = mktg.local.call(mktg.local.Ask { method: "POST", path: at(action), body: .Some(body.finish()), dry: c.shared.dry, confirm: c.has("--confirm") }, c.shared.cwd)?
+    .{ json: ground.js.compact(said) }
+}
+
+priv fn at(name: str) -> str {
+    let path = "/api/actions/"
+    std.enc.push_percent(mut path, name, .Component)
+    path
+}
+
+/// What can be done in Studio, for the list and for `mktg schema studio do`. It is in this program, so it is there when no
+/// Studio is open.
+pub fn rows() -> Vec<Row> needs { ground.cmem.CMemory, server.table.Inside } {
+    let out: Vec<Row> = []
+    for x in server.table.read().actions {
+        let a = ground.js.ours(x.line)
+        out.push(Row {
+            name: text(a, "name"), who: text(a, "who"), does: text(a, "does"), takes: takes(a), undo: core.shape.text(a, "undo")
+            confirm: core.shape.yes(a, "confirm"), command: core.shape.text(a, "command")
+        })
+    }
+    out
+}
+
+/// `asked`: the first word of some, such as `post`, or one by its whole name.
+priv fn list(asked: Option<str>, c: mktg.call.Call) -> mktg.output.Done needs { ground.cmem.CMemory, server.table.Inside } fails { core.Refusal } {
+    let word = asked ?? ""
+    let shown = ground.text.first_units(word, 64)
+    if word.contains(".") {
+        let near: Vec<str> = []
+        for x in server.table.read().actions {
+            if x.name == word { return .{ json: x.line.clone() } }
+            if x.name.split(".").get_cloned(0) == word.split(".").get_cloned(0) { near.push(x.name.clone()) }
+        }
+        fail core.not_found("Action '$shown'", [if near.len() > 0 { "Actions like it: ${std.text.join(near, ", ")}" } else { "mktg studio do --list --json" }])
+    }
+    let all = rows()
+    let some = [r.clone() for r in all if asked is .None || r.name.starts_with("$word.")]
+    if some.is_empty() {
+        let first: Vec<str> = []
+        for r in all { let f = r.name.split(".").get_cloned(0) ?? ""; if !first.view_of().any({ n => n == f }) { first.push(f) } }
+        fail core.not_found("Actions of '$shown'", ["First words: ${std.text.join(first, ", ")}"])
+    }
+    let lines: Vec<str> = []
+    for r in some {
+        let who = match r.who { "person" => if r.command is .Some(_) { "you, or the CMO with your yes" } else { "only you" }, "cmo" => "the CMO", _ => "you and the CMO" }
+        lines.push("  ${c.shared.bold(mktg.help.padded(r.name, 18))} ${r.does} ${c.shared.dim("($who)")}")
+    }
+    .{ json: std.json.encode(Rows { actions: some }), display: .Some(std.text.join(lines, "\n")), help: ["mktg studio do --list <name> --json shows every field of one"] }
+}
+
+/// The fields: `id` first, then what is needed, then what may be left out, with a `?`.
+priv fn takes(a: std.json.Value) -> str {
+    let ids: Vec<str> = []
+    let needed: Vec<str> = []
+    let free: Vec<str> = []
+    let input = if a.get_view("input") is .Some(i) { i.to_owned() } else { std.json.Value.Null }
+    let must = core.shape.list(input, "required")
+    if input.get_view("properties") is .Some(.Object { keys, .. }) {
+        for k in keys.view_of() {
+            if ["agent", "yesBy", "said"].any({ own => own == k }) { continue }
+            if !must.any({ m => m.as_str() == .Some(k.clone()) }) { free.push("$k?") } else if k == "id" { ids.push(k.clone()) } else { needed.push(k.clone()) }
+        }
+    }
+    for k in needed { ids.push(k.clone()) }
+    for k in free { ids.push(k.clone()) }
+    std.text.join(ids, ", ")
+}
+
+priv fn text(v: std.json.Value, key: str) -> str { core.shape.said(v, key) }

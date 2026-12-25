@@ -1,0 +1,247 @@
+/// Asks the engines, treg first and Firecrawl when treg cannot. The price comes first, the person's monthly limits hold,
+/// and what no source can answer is named for somebody to paste.
+namespace core.aeo
+
+const ASK_LOCK: str = ".aeo/asking.lock"
+const LOCK_MINUTES: u64 = 180
+const SIDE_BY_SIDE: u64 = 4
+/// An engine that fails this often in a row is left alone until the next try.
+const FAILS: u64 = 3
+
+/// The most that all of the questions cost at one source.
+@derive(std.Json)
+pub struct From { pub source: str, pub name: str, pub most: f64 }
+@derive(std.Json)
+pub struct Price {
+    pub engine: core.sources.Engine
+    pub name: str
+    pub questions: u64
+    /// Who can be asked now. The second only gets what the first cannot answer.
+    pub from: Vec<From>
+    /// The price or what is in the way, in one sentence.
+    pub say: str
+    pub fix: Option<str>
+}
+@derive(std.Json)
+pub struct Total { pub source: str, pub unit: core.money.Unit, pub most: f64, pub limit: Option<f64>, pub left: Option<f64>, pub say: str }
+@derive(std.Json)
+pub struct ByHand { pub engine: core.sources.Engine, pub question: str, pub text: str, pub how: str }
+
+/// What asking costs before anybody is asked.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PriceList {
+    /// The day of the check.
+    pub check: str
+    /// False when a check that was begun is finished.
+    pub begins: bool
+    pub left: u64
+    pub prices: Vec<Price>
+    pub totals: Vec<Total>
+    /// What somebody has to ask, because no source here can.
+    pub by_hand: Vec<ByHand>
+    pub say: str
+}
+/// The price, and what goes out for it.
+pub struct Plan { pub run: Run, pub todo: Vec<str>, pub list: PriceList }
+pub fn Plan.can_ask(p: Plan) -> bool { p.list.prices.any({ one => !one.from.is_empty() }) }
+
+priv fn question_to(engine: core.sources.Engine, words: str, country: str) -> core.sources.Question { .Ai { engine, words: words.clone(), country: country.clone() } }
+
+/// `only`: this one engine.
+pub fn plan_ask(p: Program, s: Setup, runs: [Run], today: str, only: Option<core.sources.Engine>) -> Plan needs { core.sources.Asks } fails { core.Refusal } {
+    let open = open_run(runs, p.version, today)
+    let begins = open is .None
+    let run = open ?? new_run(s, p.version, runs, today)
+    let todo: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    for k in keys_in(run.unanswered()) {
+        if only is .Some(e) && k.engine != e { continue }
+        todo.push(k.text())
+        counts.insert(id_of(k.engine), (counts.lookup(id_of(k.engine)) ?? 0) + 1)
+    }
+    let words = ""
+    for id in run.questions.keys_view() { if words == "" { words = run.questions.lookup(id) ?? "" } }
+    let prices: Vec<Price> = []
+    for engine in ENGINES {
+        let .Some(n) = counts.lookup(id_of(engine)) else { continue }
+        let offers = core.sources.offers(question_to(engine, words, run.country), ASK_FROM)?
+        let (from, say, stands): (Vec<From>, Vec<str>, Option<core.sources.Offer>) = ([], [], .None)
+        for o in offers {
+            if o.can { let most = (o.most ?? 0.0) * n.to_f64(); from.push(.{ source: o.source.clone(), name: o.name.clone(), most }); say.push("${o.name}, up to ${core.money.amount(most, o.unit)}") }
+        }
+        for o in offers { if o.ready && stands is .None { stands = .Some(o.clone()) } }
+        if stands is .None { stands = offers.get_cloned(0) }
+        let is_free_to_go = !from.is_empty()
+        prices.push(.{
+            engine, name: name_of(engine), questions: n, from
+            say: if is_free_to_go { std.text.join(say, ", or ") } else if stands is .Some(o) { o.say.clone() } else { by_hand(engine) }
+            fix: if !is_free_to_go && stands is .Some(o) { o.fix.clone() } else { .None }
+        })
+    }
+    let totals = totals_of(prices)?
+    let able: Vec<core.sources.Engine> = [one.engine for one in prices if !one.from.is_empty()]
+    let hands: Vec<ByHand> = []
+    for k in keys_in(run.unanswered()) { if k.sample == 1 && !able.contains(k.engine) { hands.push(.{ engine: k.engine, question: k.question.clone(), text: run.questions.lookup(k.question) ?? "", how: by_hand(k.engine) }) } }
+    let blocked: Vec<str> = []
+    if totals.is_empty() {
+        for one in prices { if one.from.is_empty() && one.fix is .Some(_) && !blocked.contains(one.say) { blocked.push(one.say.clone()) } }
+    }
+    let say = if !totals.is_empty() { std.text.join([t.say.clone() for t in totals], ". ") } else if !blocked.is_empty() { std.text.join(blocked, ". ") } else { "Nothing here costs anything" }
+    .{ list: .{ check: run.id.clone(), begins, left: todo.len(), prices, totals, by_hand: hands, say }, run, todo }
+}
+priv fn totals_of(prices: [Price]) -> Vec<Total> needs { core.sources.Asks } fails { core.Refusal } {
+    let out: Vec<Total> = []
+    for s in ASK_FROM {
+        let (first, later): (f64, f64) = (0.0, 0.0)
+        for p in prices { for i in 0..p.from.len() { if p.from[i].source == s.id() { if i == 0 { first += p.from[i].most } else { later += p.from[i].most } } } }
+        if first + later == 0.0 { continue }
+        let budget = core.spending.budget(s.id())?
+        let left: Option<f64> = if budget.limit is .Some(limit) { .Some(std.f64.max(0.0, limit - budget.used)) } else { .None }
+        let parts: Vec<str> = []
+        if first > 0.0 { parts.push("up to ${core.money.amount(first, s.unit())}") }
+        if later > 0.0 { parts.push("up to ${core.money.amount(later, s.unit())} for what the first source cannot answer") }
+        let rest = if left is .Some(l) && budget.limit is .Some(limit) { "${core.money.left_of(l, limit, s.unit())}${if first > l { ", so it will stop before the end" } else { "" }}" } else { "No monthly limit is set" }
+        out.push(.{ source: s.id(), unit: s.unit(), most: first + later, limit: budget.limit, left, say: "${s.name()}: ${std.text.join(parts, ", and ")}. $rest" })
+    }
+    out
+}
+
+/// Why something was not asked.
+@derive(std.Json)
+pub struct Stop { pub engines: Vec<core.sources.Engine>, pub say: str, pub fix: Option<str>, pub link: Option<str> }
+/// Reasons with the same `kind` are said once.
+struct Reason { kind: str, say: str, fix: Option<str>, link: Option<str> }
+
+pub struct Done { pub run: Run, pub answered: u64, pub failed: u64, pub cost: Map<str, f64>, pub stopped: Vec<Stop> }
+
+/// Whether somebody is asking right now, from here or from a terminal.
+pub fn is_asking(root: str) -> bool needs { ground.files.Turns } {
+    let path = "$root/$ASK_LOCK"
+    core.disk.is_file(path) && !ground.lock.is_left(path, LOCK_MINUTES)
+}
+
+/// Whoever watches hears after each answer how many of how many are there.
+pub shareable service Watched { fn done(n: u64, of: u64) }
+
+/// What the ones that ask side by side share.
+struct Going {
+    waiting: Vec<str>
+    next: u64 = 0
+    answered: u64 = 0
+    failed: u64 = 0
+    cost: Map<str, f64>
+    why: Map<str, Reason>
+    fails: Map<str, u64>
+    broken: Option<core.Refusal> = .None
+}
+priv fn Going.take(mut g: Going) -> Option<str> {
+    if g.broken is .Some(_) { return .None }
+    while g.waiting.get_cloned(g.next) is .Some(key) {
+        g.next += 1
+        if key_of(key) is .Some(k) && !g.why.contains(id_of(k.engine)) { return .Some(key) }
+    }
+    .None
+}
+priv fn Going.stop(mut g: Going, engine: core.sources.Engine, why: Reason) { if !g.why.contains(id_of(engine)) { g.why.insert(id_of(engine), why.clone()) } }
+
+/// Asks everything a source can answer, a few at a time. Each answer is kept before the next one goes out.
+pub fn ask_all(root: str, plan: Plan, s: Setup) -> Done needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal, core.growth.NotNow } {
+    ground.files.Turn { lock: "$root/$ASK_LOCK", minutes: LOCK_MINUTES, ms: 0 }.run({ => ask_now(root, plan, s)? }) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail core.growth.NotNow { why: "Another agent is asking already" }
+        std.sys.IoError { kind, .. } => fail core.io(ASK_LOCK, "$ASK_LOCK cannot be written (${ground.files.code(kind)}). Nothing was changed")
+        _ => ?
+    }
+}
+priv fn ask_now(root: str, plan: Plan, s: Setup) -> Done needs { core.sources.Asks, std.tasks.Tasks, Watched } fails { core.Refusal } {
+    let from: Map<str, Vec<core.sources.Id>> = Map.new()
+    for p in plan.list.prices { if !p.from.is_empty() { from.insert(id_of(p.engine), [id for id in ASK_FROM if p.from.any({ f => f.source == id.id() })]) } }
+    let keys = [k.clone() for k in keys_in(plan.todo) if from.contains(id_of(k.engine))]
+    let shared: std.sync.Mutex<Going> = std.sync.Mutex.new<Going>(.{ waiting: [], cost: Map.new(), why: Map.new(), fails: Map.new() })
+    let of = keys.len()
+    // The same question is never out twice at once: it would come back as one paid answer.
+    let last: u64 = 0
+    for k in keys { last = std.num.max(last, k.sample) }
+    for sample in 1..=last {
+        let now: Vec<str> = [k.text() for k in keys if k.sample == sample]
+        if now.is_empty() { continue }
+        std.sync.Mutex.with(shared, { mut g => g.waiting = now.clone(); g.next = 0 })
+        scope {
+            let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..std.num.min(SIDE_BY_SIDE, now.len()) { all.push(fork { ask_some(root, plan.run, s, from, of, shared) }) }
+            for t in move all { t.join_ok() }
+        }
+    }
+    let g = std.sync.Mutex.into_inner(move shared)
+    if g.broken is .Some(r) { fail r.clone() }
+    let stopped: Vec<Stop> = []
+    let kinds: Vec<str> = []
+    for name in g.why.keys_view() {
+        let .Some(why) = g.why.lookup(name) else { continue }
+        if kinds.contains(why.kind) { continue }
+        kinds.push(why.kind.clone())
+        let engines: Vec<core.sources.Engine> = []
+        for e in ENGINES { if g.why.lookup(id_of(e)) is .Some(w) && w.kind == why.kind { engines.push(e) } }
+        stopped.push(.{ engines, say: why.say.clone(), fix: why.fix.clone(), link: why.link.clone() })
+    }
+    .{ run: run_in(root, plan.run.id)? ?? plan.run.clone(), answered: g.answered, failed: g.failed, cost: g.cost.clone(), stopped }
+}
+
+priv fn ask_some(root: str, run: Run, s: Setup, from: Map<str, Vec<core.sources.Id>>, of: u64, shared: std.sync.Mutex<Going>) needs { core.sources.Asks, Watched } {
+    while std.sync.Mutex.with(shared, { mut g => g.take() }) is .Some(text) {
+        let .Some(key) = key_of(text) else { continue }
+        ask_one(root, run, s, key, from.lookup(id_of(key.engine)) ?? [], shared) catch { r => std.sync.Mutex.with(shared, { mut g => g.broken = .Some(r.clone()) }) }
+        Watched.done(std.sync.Mutex.with(shared, { mut g => g.answered + g.failed }), of)
+    }
+}
+
+priv fn ask_one(root: str, run: Run, s: Setup, key: Key, from: Vec<core.sources.Id>, shared: std.sync.Mutex<Going>) needs { core.sources.Asks } fails { core.Refusal } {
+    let engine = key.engine
+    // Somebody may have pasted it since.
+    if run_in(root, run.id)? is .Some(now) && !now.waits(key.text()) { return }
+    let asked: core.sources.Asked<core.ai_answers.Answer> = core.sources.ask(question_to(engine, run.questions.lookup(key.question) ?? "", run.country), from, 0, { data => core.ai_answers.read(engine, data) })?
+    std.sync.Mutex.with(shared, { mut g => for t in asked.tried { if t.cost > 0.0 { g.cost.insert(t.source.id(), (g.cost.lookup(t.source.id()) ?? 0.0) + t.cost) } } })
+    let reached: Option<core.sources.Try> = .None
+    let first: Option<core.sources.Try> = .None
+    for t in asked.tried {
+        if reached is .None && t.state is .Failed | .Empty { reached = .Some(t.clone()) }
+        if first is .None && t.state != .NotConnected { first = .Some(t.clone()) }
+    }
+    let answer: NewAnswer = if asked.got is .Some(got) {
+        let is_silent = got.value.text == ""
+        .{
+            at: got.at.clone(), way: got.source.id(), state: if is_silent { .None } else { .Answered }, say: if is_silent { .Some("${name_of(engine)} showed no answer") } else { .None }
+            searched: got.value.searched, sources: got.value.sources.clone(), text: got.value.text.clone()
+        }
+    } else if reached is .Some(t) { .{ at: core.now(), way: t.source.id(), state: .Failed, say: .Some(t.say.clone()), searched: .None, sources: [], text: "" } } else {
+        let t = first ?? asked.tried.get_cloned(0) ?? return
+        std.sync.Mutex.with(shared, { mut g => g.stop(engine, .{ kind: "${t.source.id()}/${t.state.words()}", say: t.say.clone(), fix: t.fix.clone(), link: t.link.clone() }) })
+        return
+    }
+    let _ = keep(root, run, s, false, { now => beside_pasted(now, key, answer) })?
+    std.sync.Mutex.with(shared, { mut g =>
+        if answer.state != .Failed { g.answered += 1; g.fails.insert(id_of(engine), 0); return }
+        g.failed += 1
+        let n = (g.fails.lookup(id_of(engine)) ?? 0) + 1
+        g.fails.insert(id_of(engine), n)
+        if n >= FAILS { g.stop(engine, .{ kind: id_of(engine), say: "${name_of(engine)} gave no answer $FAILS times in a row: ${answer.say ?? ""}", fix: .Some("Try again later with mktg aeo ask --confirm"), link: .None }) }
+    })
+}
+
+/// Somebody may have pasted an answer in this place while the engine was asked. Both are kept, and a failure takes
+/// nothing away.
+priv fn beside_pasted(now: Run, key: Key, answer: NewAnswer) -> Vec<Placed> {
+    if now.waits(key.text()) { return [.{ key: key.text(), answer: answer.clone() }] }
+    if answer.state == .Failed { return [] }
+    let last: u64 = 0
+    for k in keys_in(now.asks) { if k.engine == key.engine && k.question == key.question { last = std.num.max(last, k.sample) } }
+    let free = now.free_key(key.engine, key.question) ?? Key { engine: key.engine, question: key.question.clone(), sample: last + 1 }.text()
+    [.{ key: free, answer: answer.clone() }]
+}
+
+/// The place in a check that a pasted answer takes. `.None` when every sample of it is there.
+fn Run.free_key(r: Run, engine: core.sources.Engine, id: str) -> Option<str> {
+    for k in keys_in(r.unanswered()) { if k.engine == engine && k.question == id { return .Some(k.text()) } }
+    let first = Key { engine, question: id.clone(), sample: 1 }.text()
+    if r.answers.contains(first) { .None } else { .Some(first) }
+}

@@ -1,0 +1,357 @@
+/// AI answers: whether the engines recommend the person, whom they pick instead, and the next best
+/// thing to do about it.
+namespace studio
+
+const START: str = "Find out whether AI recommends us. Write the questions our buyers ask it, and show them to me in Marketing Studio."
+const READ_THEM: str = "Read the new AI answers and say whom they recommend: mktg aeo read"
+
+pub fn aeo_page(s: Studio, mut v: ui.View<Msg>, at: str, room: f32, has_side: bool) {
+    let is_part = AEO_PARTS.any({ p => p.0 == at })
+    let has_sections = s.has_sections()
+    v.col("aeo", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if has_sections {
+            bar(s, mut v, has_side) { mut v =>
+                let here = if is_part { at.clone() } else { "questions" }
+                let wrong = if s.aeo is .Some(now) { now.fixes.count({ f => f.is_wrong() }) } else { 0 }
+                sections(mut v, s.look, [Section { name: name.clone(), to: if to.is_empty() { "/aeo" } else { "/aeo/$to" }, is_here: here == to, count: if to == "fixes" && wrong > 0 { "$wrong" } else { "" }, is_wrong: true } for (to, name) in AEO_PARTS])
+                v.space()
+            }
+        }
+        v.stack("under-bar", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            page(mut v, "answers-$at", room, has_sections) { mut v, column =>
+                unread(s, mut v)
+                if s.aeo is .Some(now) {
+                    if now.program.agreed is .Some(agreed) { aeo_part(s, mut v, now, agreed, at, column) }
+                        else if now.program.proposed is .Some(proposed) { questions_to_check(s, mut v, now, proposed, column) }
+                        else { aeo_welcome(s, mut v, now.older, column) }
+                }
+            }
+            if s.is_yes_below { yes_over_the_page(s, mut v, room) }
+        }
+    }
+}
+
+priv fn aeo_part(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, at: str, room: f32) {
+    match at {
+        "" => who_they_pick(s, mut v, now, agreed, room)
+        "questions" => if now.program.proposed is .Some(proposed) { questions_to_check(s, mut v, now, proposed, room) } else { questions_part(s, mut v, now, agreed, room) }
+        "fixes" => fixes_part(s, mut v, now, agreed, room)
+        "pages" => pages_part(s, mut v, now, agreed, room)
+        "setup" => aeo_setup(s, mut v, now, agreed, room)
+        _ => one_question(s, mut v, now, agreed, at, room)
+    }
+}
+
+/// The lists that can have thousands of rows, and the long answers that are read whole.
+pub fn Studio.aeo_lists(s: Studio, at: str) -> Vec<Tall> {
+    let way = ["aeo", "under-bar", "answers-$at", "middle", "column"]
+    if s.aeo is .Some(now) {
+        // The questions that wait for a yes stand here too, and before the first yes on every page.
+        if now.program.proposed is .Some(_) && (at == "questions" || now.program.agreed is .None) { return [tall(way, [id.clone()], "check-$id", TWO_LINES) for (id, _) in STAGES] }
+    }
+    match at {
+        "" => [tall(way, ["strangers"], "aeo-strangers", TWO_LINES)]
+        "pages" => [tall(way, ["readers"], "aeo-readers", TWO_LINES), tall(way, ["cited"], "aeo-cited", TWO_LINES)]
+        "setup" => [tall(way, ["rivals"], "aeo-rivals", TWO_LINES)]
+        "questions" => [tall(way, [id.clone()], "aeo-$id", TWO_LINES) for (id, _) in STAGES]
+        "fixes" => []
+        _ => if s.answers is .Some(all) { [tall(way, [answer_key(a)], said_key(a), OPEN_LINE) for a in all.answers if s.opened.contains(said_key(a))] } else { [] }
+    }
+}
+
+/// Before the first check: what this is.
+priv fn aeo_welcome(s: Studio, mut v: ui.View<Msg>, older: f64, room: f32) {
+    let look = s.look
+    in_column(mut v, "welcome", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 67.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        title(mut v, "name", "Does AI recommend you?", look.ink)
+        paragraph(mut v, "says", "People ask ChatGPT, Gemini and Google what to buy. Studio asks them your buyers' questions, and shows whom they pick, what they get wrong about you, and what to do about it.", look.ink_3)
+        paragraph(mut v, "who", if older > 0.0 { "An earlier check is here with ${of_many(older, "question", "questions")}. Your CMO can go on with it." } else { "Your CMO writes the questions from what it knows about your business. You check them once." }, look.ink_3)
+        ask_cmo(s, mut v, "Ask your CMO for the questions", ToAsk { text: START }, true)
+        in_column(mut v, "or", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => ask_with(s, mut v, "Or say this to any agent.", look.ink_3, START, room) }
+    }
+}
+
+/// What goes on, or went wrong, whichever section is open.
+pub fn aeo_goes_on(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
+    let look = s.look
+    if now.busy is .Some(what) {
+        let is_asking = what == "asking"
+        standing_out(mut v, look, "next") { mut v =>
+            strong(mut v, "name", if is_asking { "Asking the engines" } else { "Reading the pages behind the answers" }, look.ink)
+            let far: Option<LastCheck> = if is_asking { now.check.clone() } else { .None }
+            let far_says = if far is .Some(c) { "${much(c.asks - c.left)} of ${much(c.asks)} answers are in. " } else { "" }
+            paragraph(mut v, "note", "${far_says}You can go on with something else.", look.ink_3)
+            if far is .Some(c) { progress(mut v, look, "Answers in", c.asks - c.left, c.asks, room - 38.0) }
+        }
+        return
+    }
+    if now.trouble is .Some(why) { notice(mut v, "trouble", [Bit { text: ended(why), ink: look.bad }], room) }
+    for i in 0..now.stopped.len() {
+        let stop = now.stopped[i]
+        let says: Vec<Bit> = [Bit { text: "${engine_names(stop.engines)}: ${ended(stop.say)}${if stop.fix is .Some(fix) { " ${ended(fix)}" } else { "" }}", ink: look.ink_3 }]
+        if stop.link is .Some(to) && opening(to) is .Some(msg) { says[0].text.push(" "); says.push(Bit { text: "Open it", ink: look.ink, msg: .Some(msg) }) }
+        notice(mut v, "stopped-$i", says, room)
+    }
+}
+
+priv fn who_they_pick(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    let note: Vec<Bit> = []
+    if now.check is .Some(check) {
+        note.push(quiet(look, if now.comparison is .Some(then) { "Compared with ${of_many(then.days, "day", "days")} before." } else { "The first check, on ${s.clock.said_day(check.on)}." }))
+        if check.left > 0.0 && now.busy is .None { note[0].text.push(" "); note.push(link_to(look, "${of_many(check.left, "answer", "answers")} missing", "/aeo/questions")) }
+    }
+    top_with(mut v, look, [quiet(look, agreed.about())], now.headline(), note, .Nothing, room)
+    aeo_goes_on(s, mut v, now, room)
+    if now.busy is .None { standing_out(mut v, look, "next") { mut v => aeo_next(s, mut v, now, agreed, room - 38.0) } }
+    the_others(s, mut v, now, room)
+}
+
+/// The one next step.
+priv fn aeo_next(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, room: f32) {
+    let look = s.look
+    match now.next.step {
+        "ask" => ask_engines(s, mut v, if now.check is .Some(_) { unended(now.next.say) } else { "Ask AI your ${many(agreed.questions.len(), "question")}" }, true, room)
+        "check" => {
+            strong(mut v, "name", "Your CMO has new questions for you", look.ink)
+            paragraph(mut v, "note", "The old ones stay in use until you say yes.", look.ink_3)
+            below(mut v) { mut v => button(mut v, look, Act { key: "look", name: "Look at them", msg: .Go { to: "/aeo/questions" }, is_go: true }) }
+        }
+        "read" => {
+            strong(mut v, "name", "${of_many(now.unread, "answer", "answers")} to read", look.ink)
+            paragraph(mut v, "note", "Your CMO reads each one, and says whom it tells people to pick and what it gets wrong about you.", look.ink_3)
+            below(mut v) { mut v => ask_cmo(s, mut v, "Ask your CMO to read them", ToAsk { text: READ_THEM }, true) }
+        }
+        "look" => {
+            let pages = if now.score is .Some(score) { score.pages.len() } else { 0 }
+            strong(mut v, "name", "See why they pick the others", look.ink)
+            paragraph(mut v, "note", "Studio checks ${if agreed.brand.domain.is_empty() { "" } else { "if AI can open your site, and " }}who is named on the ${many(pages, "page")} the answers cite. It is free.", look.ink_3)
+            below(mut v) { mut v => button(mut v, look, s.look_now("Look now", true)) }
+        }
+        _ => {
+            let first: Option<u64> = if now.next.step == "fix" { now.fixes.find_index({ f => f.in_plan is .None }) } else { .None }
+            if first is .Some(i) {
+                let fix = now.fixes[i]
+                strong(mut v, "name", fix.name, look.ink)
+                paragraph(mut v, "note", fix.why, look.ink_3)
+                below(mut v) { mut v => ask_cmo(s, mut v, "Ask your CMO to plan it", plan_text(fix.name, "aeo"), true) }
+                return
+            }
+            strong(mut v, "name", unended(now.next.say), look.ink)
+            paragraph(mut v, "note", ended(now.next.does), look.ink_3)
+            if now.planned is .Some(planned) { below(mut v) { mut v => open_plan(mut v, look, planned) } }
+        }
+    }
+}
+
+priv fn unended(said: str) -> str { if said.ends_with(".") { said[0..said.len() - 1].clone() } else { said.clone() } }
+
+/// Reads the site and the pages behind the answers.
+pub fn Studio.look_now(s: Studio, name: str, is_go: bool) -> Act { Act { key: "look", name: while_busy(s.is_aeo(.Look), name), msg: .Aeo { what: .Look }, is_go } }
+
+/// What it costs to ask, and the press that does it. `is_next`: it is the one next step. Else it stands
+/// over the list of questions.
+priv fn ask_engines(s: Studio, mut v: ui.View<Msg>, say: str, is_next: bool, room: f32) {
+    let look = s.look
+    strong(mut v, "name", say, look.ink)
+    let list = match s.asking {
+        .Not => { paragraph(mut v, "note", "Looking up the price.", look.ink_3); return }
+        .OnPage => {
+            paragraph(mut v, "note", "The price and the button to ask stand on its page.", look.ink_3)
+            below(mut v) { mut v => button(mut v, look, Act { key: "page", name: "Open its page", msg: .Web { to: "/aeo" }, is_go: is_next }) }
+            return
+        }
+        .No { why } => {
+            paragraph(mut v, "note", ended(why), look.ink_3)
+            below(mut v) { mut v => button(mut v, look, Act { key: "again", name: while_busy(s.is_aeo(.Price), "Try again"), msg: .Aeo { what: .Price } }) }
+            return
+        }
+        .Known { list } => list.clone()
+    }
+    let can = list.engines.any({ e => e.can })
+    let has_shut = list.engines.any({ e => !e.can })
+    in_column(mut v, "prices", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        for is_able in [true, false] {
+            for i in 0..list.engines.len() {
+                let one = list.engines[i]
+                if one.can == is_able { price_line(mut v, look, "engine-$i", one.name, if one.can { of_many(one.answers, "answer", "answers") } else { one.say }, room) }
+            }
+        }
+    }
+    if can { paragraph(mut v, "note", ended(list.say), look.ink_3) }
+    below(mut v) { mut v =>
+        if can {
+            let ask: AeoDo = .Ask { price: list.say.clone() }
+            button(mut v, look, Act { key: "ask", name: while_busy(s.is_aeo(ask), "Ask now"), msg: .Aeo { what: ask.clone() }, is_go: is_next })
+        } else { button(mut v, look, Act { key: "source", name: "Set up a source", msg: .Go { to: "/sources" }, is_go: is_next }) }
+    }
+    if has_shut {
+        let first = quiet(look, if can { "The others need a source, " } else { "Or ask yourself: " })
+        flow(mut v, "by-hand", [first, if is_next { link_to(look, "open a question", "/aeo/questions") } else { quiet(look, "open a question") }, quiet(look, " and paste what it says.")], room, 14.0, LINE)
+    }
+}
+
+/// A name and what is so, at the other end of the line or under it.
+priv fn price_line(mut v: ui.View<Msg>, look: Look, key: str, name: str, says: str, room: f32) {
+    let fits = v.measure_text(name, ui.Font.sized(14.0, TEXT)) + 16.0 + v.measure_text(says, ui.Font.sized(13.0, TEXT)) <= room
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if fits {
+            in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
+                words(mut v, "name", name, TEXT, 14.0, look.ink)
+                v.space()
+                words(mut v, "says", says, TEXT, 13.0, look.ink_3)
+            }
+        } else {
+            in_column(mut v, "in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+                paragraph(mut v, "name", name, look.ink)
+                flow(mut v, "says", [quiet(look, says)], room, 13.0, LINE)
+            }
+        }
+        line(mut v, "under", look)
+    }
+}
+
+/// How often the person is recommended, named and cited, and the same for the others.
+priv fn the_others(s: Studio, mut v: ui.View<Msg>, now: Aeo, room: f32) {
+    let look = s.look
+    let is_counted = if now.score is .Some(score) { score.counted > 0.0 } else { false }
+    if !is_counted { part(mut v, look, "others", "Whom AI picks", [quiet(look, "You see this after the first check.")], .Nothing, room) { _ => } }
+    let Option.Some(score) = now.score else { return }
+    if !is_counted { return }
+    let then = now.comparison
+    let has_site = if now.program.agreed is .Some(a) { !a.brand.domain.is_empty() } else { true }
+    in_column(mut v, "three", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        part_of(mut v, look, "recommended", ShareOf { name: "Recommended", note: "It tells the buyer to pick you", of: score.you.recommended, is_mine: true, change: if then is .Some(c) { .Some(c.recommended.clone()) } else { .None } }, room)
+        part_of(mut v, look, "named", ShareOf { name: "Named", note: "Your name is in the answer", of: score.you.named, is_mine: true, change: if then is .Some(c) { .Some(c.named.clone()) } else { .None } }, room)
+        // Nobody can link to a site that is not there.
+        if has_site { part_of(mut v, look, "cited", ShareOf { name: "Links to you", note: "Your site is among its sources", of: score.you.cited, is_mine: true, change: if then is .Some(c) { .Some(c.cited.clone()) } else { .None } }, room) }
+    }
+    if score.you.named.low is .Some(_) {
+        in_column(mut v, "pale", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => flow(mut v, "is", [quiet(look, "The pale part is where the true number can be. More answers make it smaller.")], room, 13.0, LINE) }
+    }
+    // Until somebody has read the answers, only names can be counted.
+    let is_read = score.read > 0.0
+    part(mut v, look, "others", if is_read { "Whom AI recommends" } else { "Whom AI names" }, [quiet(look, if is_read { "In answers to questions that name nobody." } else { "Whom it tells people to pick is known when your CMO has read the answers." })], .Nothing, room) { mut v =>
+        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            // The person first where two are named as often.
+            let order: Vec<(f64, u64)> = [(score.you.by(is_read).n, 0)]
+            for i in 0..score.competitors.len() { order.push((score.competitors[i].by(is_read).n, i + 1)) }
+            order.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } }
+            for (_, i) in order[0..std.num.min(order.len(), MANY)] {
+                let one = if i == 0 { score.you } else { score.competitors[i - 1] }
+                let note = if one.place is .Some(p) { mostly_named(p) } else { "" }
+                part_of(mut v, look, "of-$i", ShareOf { name: if i == 0 { "${one.name}, you" } else { one.name.clone() }, note, of: one.by(is_read), is_mine: i == 0 }, room)
+            }
+            if order.len() > MANY { paragraph(mut v, "more", "And ${count(order.len() - MANY)} more.", look.ink_3) }
+        }
+    }
+    if score.untracked.len() > 0 {
+        part(mut v, look, "strangers", "Recommended, and not followed yet", [quiet(look, "Follow one to see it beside you, in these answers too.")], .Nothing, room) { mut v =>
+            many_rows(s, mut v, "aeo-strangers", score.untracked.len(), FIRST, TWO_LINES) { mut v, i => a_stranger(s, mut v, score.untracked[i], room) }
+        }
+    }
+    let mixed: Vec<Bit> = if score.repeated.of > 0.0 { [quiet(look, "The same question can get another answer. ${much(score.repeated.mixed)} of ${of_many(score.repeated.of, "question", "questions")} asked again named you only some of the time.")] } else { [] }
+    part(mut v, look, "engines", "By engine", mixed, .Nothing, room) { mut v =>
+        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            for i in 0..std.num.min(score.engines.len(), MANY) {
+                let one = score.engines[i]
+                let change: Option<Change> = if !is_read && then is .Some(c) { c.of_engine(one.engine) } else { .None }
+                part_of(mut v, look, "engine-$i", ShareOf { name: engine_name(one.engine), of: if is_read { one.recommended } else { one.named }, is_mine: true, change }, room)
+            }
+        }
+    }
+}
+const PLACE_NAMES: [str; 5] = ["first", "second", "third", "fourth", "fifth"]
+/// Where a name stands among the names in an answer.
+pub fn mostly_named(place: f64) -> str {
+    let n = std.f64.floor(place + 0.5)
+    "Mostly named ${if n >= 1.0 && n <= 5.0 { PLACE_NAMES[n.to_u64() - 1].clone() } else { "as number ${much(n)}" }}"
+}
+/// How much an engine names the person now and before.
+priv fn Comparison.of_engine(c: Comparison, engine: str) -> Option<Change> { if c.engines.find_index({ e => e.engine == engine }) is .Some(at) { .Some(c.engines[at].named.clone()) } else { .None } }
+priv fn Standing.by(one: Standing, is_read: bool) -> Count { if is_read { one.recommended } else { one.named } }
+
+/// As wide as a browser makes a field that nothing stretches.
+const SHORT_FIELD: f32 = 181.0
+
+/// It names a brand that nobody follows. To see who is cited, its site has to be known too.
+priv fn a_stranger(s: Studio, mut v: ui.View<Msg>, one: Stranger, room: f32) {
+    let field = stranger_field(one.name)
+    row(mut v, s.look, one.name) { mut v =>
+        let follow = Act { key: "follow", name: "Follow", msg: .Toggle { what: field.clone() } }
+        if s.opened.contains(field) {
+            in_row(mut v, "short", ui.Box { w: .Fixed(std.f32.min(SHORT_FIELD + 8.0 + button_width(mut v, follow), room)), h: .Hug }) { mut v => line_to_send(s, mut v, Typing { what: field.clone(), hint: "The site of ${one.name}, such as other.com" }, "Follow", false) }
+            return
+        }
+        named(mut v, s.look, one.name, "${of_many(one.answers, "answer", "answers")}, ${of_many(one.questions, "question", "questions")}", room - row_gap(v) - button_width(mut v, follow))
+        button(mut v, s.look, follow)
+    }
+}
+
+/// One of the bars.
+priv struct ShareOf { name: str, note: str = "", of: Count, is_mine: bool, change: Option<Change> = .None }
+
+priv fn Change.says(c: Change) -> str {
+    let how = match c.is { "up" => "Up", "down" => "Down", "too few" => "Too few to say", _ => "No real change" }
+    "$how, was ${c.before.part()}"
+}
+
+/// A share of the answers. The pale part is where the true share can be.
+priv fn part_of(mut v: ui.View<Msg>, look: Look, key: str, one: ShareOf, room: f32) {
+    let is_small = v.vp().w <= SMALL
+    let number = if one.of.of == 0.0 { "Not known" } else { one.of.part() }
+    let changed = if one.change is .Some(c) { c.says() } else { "" }
+    let ink = if one.change is .Some(c) { match c.is { "up" => look.up, "down" => look.bad, _ => look.ink_3 } } else { look.ink_3 }
+    let numbers = std.f32.max(v.measure_text(number, ui.Font.sized(14.0, STRONG)), v.measure_text(changed, ui.Font.sized(13.0, TEXT))) + 1.0
+    let number_wide: f32 = if is_small { std.f32.min(numbers, room * 0.6) } else { 150.0 }
+    let name_wide: f32 = if is_small { room - 16.0 - number_wide } else { 200.0 }
+    let across = if is_small { room } else { room - 200.0 - 150.0 - 32.0 }
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        in_row(mut v, "line", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            in_column(mut v, "name", ui.Box { w: .Fixed(name_wide), h: .Hug }) { mut v =>
+                strong(mut v, "is", one.name, look.ink)
+                if !one.note.is_empty() { flow(mut v, "note", [quiet(look, one.note)], name_wide, 13.0, LINE) }
+            }
+            if !is_small { track_between(mut v, look, one.of, across, one.is_mine) }
+            in_column(mut v, "number", ui.Box { w: .Fixed(number_wide), h: .Hug, align: .End }) { mut v =>
+                words(mut v, "is", number, STRONG, 14.0, look.ink)
+                if !changed.is_empty() { right_words(mut v, "changed", changed, number_wide, ink) }
+            }
+        }
+        if is_small { track_between(mut v, look, one.of, across, one.is_mine) }
+    }
+}
+
+/// Small words that end at the right, over as many lines as they need.
+priv fn right_words(mut v: ui.View<Msg>, key: str, text: str, room: f32, ink: ui.Color) {
+    let lines: Vec<str> = [""]
+    for word in text.split(" ") {
+        let n = lines.len() - 1
+        let longer = if lines[n].is_empty() { word.clone() } else { "${lines[n]} $word" }
+        if !lines[n].is_empty() && v.measure_text(longer, ui.Font.sized(13.0, TEXT)) > room { lines.push(word.clone()) } else { lines[n] = longer }
+    }
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..lines.len() { in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => words(mut v, "is", lines[i], TEXT, 13.0, ink) } }
+    }
+}
+
+priv fn track_between(mut v: ui.View<Msg>, look: Look, of: Count, across: f32, is_mine: bool) {
+    let share = part_under(if of.of > 0.0 { of.n / of.of } else { 0.0 })
+    in_column(mut v, "bar", ui.Box { w: .Fixed(across), h: .Fixed(8.0) }) { mut v =>
+        v.decorative()
+        in_stack(mut v, "track", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), radius: 4.0, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+            if of.low is .Some(low) && of.high is .Some(high) {
+                let (from, to) = (part_under(low), part_under(high))
+                in_row(mut v, "can-be", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.spacer("before", .Fixed(across * from), .Fill)
+                    v.rect("range", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(across * std.f32.max(to - from, 0.0)), h: .Fill })
+                }
+            }
+            in_row(mut v, "so-far", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(if is_mine { look.ink } else { look.off_ink }), radii: .Some(ui.CornerRadii.new(0.0, 4.0, 4.0, 0.0)) }), w: .Fixed(across * share), h: .Fill })
+            }
+        }
+    }
+}
+/// A share between nothing and all.
+priv fn part_under(x: f64) -> f32 { std.f64.clamp(if std.f64.is_finite(x) { x } else { 0.0 }, 0.0, 1.0).to_f32() }

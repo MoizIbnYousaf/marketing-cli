@@ -10,7 +10,7 @@ For API query patterns, run `mktg tool google-ads` or consult Google Ads API GAQ
 
 ### Search terms are a sample, not the total
 
-Google withholds any query searched by too few people. On low-volume accounts, **50–65% of clicks routinely have no disclosed search term.** The visible terms are a non-random sample skewed toward common searches.
+Google withholds any query searched by too few people. On a small account **a large part of the clicks, often more than half, has no search term in the report.** Count it with the sum below. The visible terms are a non-random sample skewed toward common searches.
 
 - Any claim about "what this campaign is buying" carries the ratio: *of the 13 clicks Google discloses, out of 33 total.*
 - Pull the report **unfiltered first**. Filtering by `clicks > 0` also drops every impression-only term, and combined with a low `LIMIT` it hides most of the picture.
@@ -110,7 +110,7 @@ When a client challenges a finding and they're right, concede the substance plai
 | Sounds like | Usually |
 |---|---|
 | "This campaign has zero conversions" | True on the day the doc was written |
-| "The search terms are junk" | You're seeing ~40% of the clicks |
+| "The search terms are junk" | You're seeing 13 of 33 clicks |
 | "That ad group is wrong-intent" | It's *named* that; the keywords say otherwise |
 | "$X wasted on those terms" | Below any readable sample size |
 | "It converted, so the term works" | One conversion on one click is noise |

@@ -1,0 +1,179 @@
+/// The files of the project on the screens: a picture, a video or a sound as it is, whole or the part that a
+/// player asks for; the Library with what somebody noted about each file; and the words of one of them.
+namespace server.files
+
+const IN_THE_LIBRARY: str = "Use a path from GET /api/cmo/content/manifest"
+
+/// The most of a file that one answer holds. A player that asks for all of a film gets this much and asks for the next part.
+const MOST_AT_ONCE: u64 = 4_194_304
+/// A whole file up to this goes out in one answer that says how long it is. A larger one goes out piece by piece.
+const MOST_WHOLE: u64 = 12_582_912
+
+/// `GET /api/assets/file` and `GET /api/cmo/content/media`.
+pub fn hand_out(a: server.asked.Asked) -> http.Response needs { core.Place, server.films.Films, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let given = path(a, "Add ?path= with a file of the project")?
+    let at = core.content.shown(core.Place.root(), given) catch {
+        core.inside.No { why, .. } => fail if why.contains("does not exist") { not_there(why) } else { refused("PATH_TRAVERSAL", why, "Use a path inside the project") }
+    }
+    try {
+        let .Some(file) = core.inside.open(core.Place.root(), at)? else { fail not_there("${at.rel} does not exist") }
+        if !(file.there.kind is .File) { file.close(); fail refused("PATH_TRAVERSAL", "${at.rel} is not a file", "Use a path inside the project") }
+        // Anybody may have written the file. Opened by itself, an SVG may not run a script with the cookie of Studio.
+        send(move file, [("Content-Type", core.content.mime(at.full)), ("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")], a.range, a.conn)?
+    } catch {
+        core.inside.No { why, .. } => fail refused("PATH_TRAVERSAL", why, "Use a path inside the project")
+        std.sys.IoError { .. } => fail not_there("${at.rel} cannot be read")
+        _ => ?
+    }
+}
+
+/// An open file as an answer: whole, or some of the part that a player asks for. A large one is left for the thread that
+/// answers, see [[server.films]]. `headers`: what the answer says about it, its type among them.
+pub fn send(move file: ground.files.Open, headers: Vec<(str, str)>, range_asked: Option<str>, conn: http.ConnId) -> http.Response needs { server.films.Films, std.sys.Fs } fails { std.sys.IoError } {
+    let len = file.there.len
+    let facts = headers.clone()
+    facts.push(("Accept-Ranges", "bytes"))
+    facts.push(("ETag", "W/\"$len-${file.there.modified.ns / 1_000_000}\""))
+    if range_asked is .None && len > MOST_WHOLE {
+        server.films.Films.leave(conn, server.films.Film { file: file.keep(), len, facts })
+        return http.Response.status(200)
+    }
+    defer file.close()
+    let .Some(asked) = range_asked else { return with(http.Response.bytes(200, file.part(0, len)?), facts) }
+    let .Some((from, last)) = range(asked, len) else { return with(http.Response.status(416), facts).with_header("Content-Range", "bytes */$len") }
+    let to = std.num.min(last, from + MOST_AT_ONCE - 1)
+    with(http.Response.bytes(206, file.part(from, to - from + 1)?), facts).with_header("Content-Range", "bytes $from-$to/$len")
+}
+
+/// `bytes=0-99`, `bytes=100-` and `bytes=-100`: the first and the last byte that are asked for.
+priv fn range(asked: str, len: u64) -> Option<(u64, u64)> {
+    let .Some(f) = ground.rx.of("^bytes=(\\d*)-(\\d*)$$", "").first(asked, 0) else { return .None }
+    let from = ground.text.count(f.text(asked, 1))
+    let to = ground.text.count(f.text(asked, 2))
+    let out: (u64, u64) = match (from, to) {
+        (.Some(a), .Some(b)) => (a, std.num.min(b, len.saturating_sub(1)))
+        (.Some(a), .None) => (a, len.saturating_sub(1))
+        (.None, .Some(last)) => if last == 0 { return .None } else { (len.saturating_sub(last), len.saturating_sub(1)) }
+        _ => return .None
+    }
+    if out.0 > out.1 || out.0 >= len { .None } else { .Some(out) }
+}
+
+pub fn with(move r: http.Response, headers: Vec<(str, str)>) -> http.Response {
+    for (name, value) in headers { r = if name == "Content-Type" { r.with_content_type(value) } else { r.with_header(name, value) } }
+    r
+}
+
+pub fn library(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(core.content.all(core.Place.root())))? }
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let given = path(a, "Add ?path= with a path from GET /api/cmo/content/manifest")?
+    a.shown(std.json.encode(core.content.read(core.Place.root(), given) catch {
+        core.inside.No { why, way } => fail if why.contains("does not exist") { not_there(why) } else { problem(why, way) }
+    }))?
+}
+
+pub fn save(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows, std.sys.Process } fails { core.Refusal } {
+    let given = a.must("path")
+    if server.body.control_chars(.Str { value: given.clone() }, "path") is .Some(f) { fail server.body.strange(f) }
+    let root = core.Place.root()
+    if a.dry {
+        let _ = core.content.editable(root, given) catch { core.inside.No { why, way } => fail problem(why, way) }
+        return a.older_dry(With { data: Given { path: given } })
+    }
+    let w = core.content.write(root, given, a.must("content"), a.maybe("expectedMtime")) catch {
+        core.inside.No { why, way } => fail problem(why, way)
+        core.content.Changed { now } => fail core.conflict("File modified elsewhere at $now", "Reload (GET /api/cmo/content/file?path=${core.content.encoded(given)}) and merge")
+        _ => ?
+    }
+    let kind = core.content.kind_of(w.path) ?? "file"
+    server.live.show("content-file-changed", Saved { path: w.path.clone(), kind, mtime: w.mtime.clone(), bytes: w.bytes })
+    if w.path.starts_with("brand/") && w.path.ends_with(".md") {
+        let file = w.path[6..w.path.len()].clone()
+        server.live.show("brand-file-changed", OfBrand { file: file.clone(), brand_file: file, path: "$root/${w.path}" })
+    }
+    wrote(w.path, a.signer(), "content-workspace", w.bytes, w.delta_chars)
+    server.answer.done(std.json.encode(w))
+}
+/// `data`, for the dry runs that have it.
+@derive(std.Json, Copy)
+struct With<T: std.Json> { data: T }
+@derive(std.Json)
+struct Given { path: str }
+@derive(std.Json)
+struct Saved { path: str, kind: str, mtime: str, bytes: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct OfBrand { file: str, brand_file: str, path: str, event_type: str = "change" }
+
+/// Whoever writes over a file has to know what is in it.
+pub fn save_over(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows, std.sys.Process } fails { core.Refusal } {
+    let given = a.must("path")
+    must_say_which(a, core.disk.exists(std.path.join(core.Place.root(), given)), given, "/api/cmo/content/file?path=${core.content.encoded(given)}")?
+    save(a)?
+}
+pub fn must_say_which(a: server.asked.Asked, is_there: bool, file: str, read: str) fails { core.Refusal } {
+    if is_there && a.maybe("expectedMtime") is .None { fail core.invalid("$file is there already", ["Read it with GET $read, then send its mtime as expectedMtime"]) }
+}
+
+/// A typeface of their own site, as `brand.fonts` of the set-up names it (`/api/start/fonts/:name`).
+pub fn font(a: server.asked.Asked) -> http.Response needs { core.Place, std.os.Libc, std.sys.Fs } fails { core.Refusal } {
+    let .Some(f) = ground.rx.of("^[a-z0-9-]+\\.(woff2?|ttf|otf)$$", "").first(a.name, 0) else { fail no_font(a.name) }
+    let .Some(file) = ground.inside.open(core.Place.root(), ".mktg/start/fonts/${a.name}") catch { _ => fail no_font(a.name) } else { fail no_font(a.name) }
+    defer file.close()
+    let bytes = file.part(0, file.there.len) catch { std.sys.IoError { .. } => fail no_font(a.name) }
+    http.Response.bytes(200, bytes).with_content_type("font/${f.text(a.name, 1)}")
+        .with_header("Cache-Control", "private, max-age=31536000, immutable").with_header("X-Content-Type-Options", "nosniff")
+}
+priv fn no_font(name: str) -> core.Refusal { core.Refusal { code: "NOT_FOUND", exit: 1, message: "No typeface $name is kept", fixes: ["Read brand.fonts in GET /api/start"] } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Wrote { source: str, bytes: u64, delta_chars: i64, @std.Json(omit_empty) agent: Option<str> }
+
+/// The line on the Activity page.
+pub fn wrote(file: str, agent: Option<str>, source: str, bytes: u64, delta: i64) needs { core.World } {
+    let who = if agent is .Some(name) { "$name wrote" } else { "Wrote" }
+    core.activity.note(.{
+        kind: "brand-write", summary: "$who $file (${if delta >= 0 { "+" } else { "" }}$delta chars)"
+        files_changed: core.shape.of([file.clone()]), meta: ground.js.of(Wrote { source: source.clone(), bytes, delta_chars: delta, agent: agent.clone() })
+    })
+}
+
+/// The title, label, order and notes of a file or a group. Nothing is sent by any of it.
+pub fn mark(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows, std.sys.Process } fails { core.Refusal } {
+    let (asset, group) = (a.maybe("assetId"), a.maybe("groupId"))
+    if (asset is .Some(_)) == (group is .Some(_)) { fail core.invalid("Send assetId or groupId, one of them", ["Their ids are in GET /api/cmo/content/manifest"]) }
+    let id = asset ?? group ?? ""
+    if server.body.control_chars(.Str { value: id.clone() }, "assetId") is .Some(f) { fail server.body.strange(f) }
+    let patch = core.shape.child(a.body, "patch")
+    let saved = ground.js.compact(core.content.note(core.Place.root(), asset, group, patch, a.dry)?)
+    if a.dry { return a.older_dry(With { data: Marks { id: id.clone(), patch } }) }
+    server.live.show("content-meta-changed", Marked { asset_id: asset, group_id: group })
+    server.answer.done(saved)
+}
+@derive(std.Json)
+struct Marks { id: str, patch: std.json.Value }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Marked { asset_id: Option<str>, group_id: Option<str> }
+
+pub fn again(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows } {
+    let all = core.content.all(core.Place.root())
+    if a.dry { return a.older_dry(With { data: all }) }
+    server.live.show("content-reindexed", Looked { total: all.stats.total, generated_at: all.generated_at.clone() })
+    server.answer.done(std.json.encode(all))
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Looked { total: u64, generated_at: str }
+
+priv fn path(a: server.asked.Asked, fix: str) -> str fails { core.Refusal } {
+    let given = a.text("path") ?? ""
+    if given == "" { fail core.invalid("path query parameter is required", [fix.clone()]) }
+    if server.body.control_chars(.Str { value: given.clone() }, "path") is .Some(f) { fail server.body.strange(f) }
+    given
+}
+priv fn refused(code: str, why: str, fix: str) -> core.Refusal { core.Refusal { code: code.clone(), exit: 2, message: why.clone(), fixes: [fix.clone()] } }
+priv fn not_there(why: str) -> core.Refusal { core.Refusal { code: "NOT_FOUND", exit: 1, message: why.clone(), fixes: [IN_THE_LIBRARY] } }
+priv fn problem(why: str, way: bool) -> core.Refusal { refused(if way { "PATH_TRAVERSAL" } else { "INVALID_ARGS" }, why, IN_THE_LIBRARY) }

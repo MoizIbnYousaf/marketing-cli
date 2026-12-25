@@ -1,0 +1,27 @@
+/// What the project knows about itself: the files in `brand/`.
+namespace core.areas
+
+pub fn brand(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+    let p = core.assess.project(root)?
+    let ticked = core.tasks.ticked(root) catch { core.Refusal { .. } => [] }
+    let next: Vec<AreaStep> = []
+    for t in core.tasks.all(root, p, core.start.step(root, home), false)? {
+        if !t.blocked && !ticked.contains(t.id) && ground.rx.of("^(?:init|create|populate|refresh)-", "").test(t.id) { next.push(for_cmo(t.command, "${t.action}?", t.reason)) }
+    }
+    let (stale, blank, missing, first): (Vec<str>, Vec<str>, Vec<str>, str) = ([], [], [], "")
+    let filled: u64 = 0
+    for f in p.files {
+        let name = ground.text.without_end(f.file.name, ".md").replace("-", " ")
+        if f.freshness() == .Stale { stale.push(name.clone()) }
+        if f.blank { blank.push(name.clone()) }
+        if !f.exists { missing.push(name) }
+        if f.filled() { filled += 1 }
+        if first == "" && f.freshness() != .Current { first = f.file.name.clone() }
+    }
+    let now = "$filled of ${p.files.len()} files are filled in."
+    if stale.len() > 0 { now.push(" Not checked for a long time: ${std.text.join(stale, ", ")}.") }
+    if blank.len() > 0 && filled > 0 { now.push(" Still blank: ${std.text.join(blank, ", ")}.") }
+    if missing.len() > 0 && filled > 0 { now.push(" Missing: ${std.text.join(missing, ", ")}.") }
+    let state: State = if missing.len() == p.files.len() { .Empty } else if stale.len() > 0 { .Old } else if next.len() > 0 { .Work } else { .Good }
+    .{ area: "brand", state, now, next: first_three(next), more: "mktg status --json --fields brand", skill: core.assess.skill_for(if first == "" { "voice-profile.md" } else { first }) }
+}

@@ -1,0 +1,79 @@
+/// `mktg notebook`: the CMO's own page. Where the marketing loses people, what each sentence rests on, and at most three
+/// things to do about it. The rules are [[core.notebook]].
+namespace mktg.notebook
+
+const STEPS: [(str, str, str); 4] = [
+    ("look", "mktg notebook look --json", "Read what can be read, and learn what is left for you")
+    ("write", core.notebook.WRITE, "Send {\"rev\", \"headline\", \"parts\", \"offers\", \"blocks\", \"proof\"}, each only when it changes")
+    ("answer", "mktg notebook answer <part> --input - --json", "Send {\"choice\": \"yes | later | not-for-us | take-back\", \"said\": \"<their words>\"}, and \"until\" with a day for a later")
+    ("done", "mktg notebook done <part> --input - --json", "Send {\"what\": \"<what is there now, in one sentence>\"}")
+]
+const CUSTOMERS: str = "Send {\"said\": \"<where their last customers came from, in their words>\"}"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, ground.names.Names, mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    let (root, home, dry) = (c.shared.cwd.clone(), mktg.place.home(), c.shared.dry)
+    let .Some(step) = c.words.get_cloned(0) else { return stands(c, root, home) }
+    let steps: Vec<str> = [name.clone() for (name, _, _) in STEPS]
+    let i = for i in 0..4 { if steps[i] == step { break i } } else { fail core.invalid("Unknown step '$step'", ["Steps: ${std.text.join(steps, ", ")}", "mktg notebook --json"]) }
+    let fixes: Vec<str> = [STEPS[i].1.clone(), STEPS[i].2.clone()]
+    c.no_more_than(if step is "answer" | "done" { 2 } else { 1 })?
+    if step == "look" { return look(c, root, home) catch { r => fail with_fixes(r, [fixes[0].clone()]) } }
+
+    let via = ground.text.trim(c.text("--as") ?? "")
+    if via == "" { via = "an agent" }
+    if ground.text.units(via) > 40 { fail core.invalid("--as takes a short name, such as codex", [fixes[0].clone()]) }
+    core.say.refuse_control(via, "--as") catch { core.Refusal { .. } => fail core.invalid("--as takes a short name, such as codex", [fixes[0].clone()]) }
+    let input = c.any_input("", [fixes[0].clone()])? ?? fail core.invalid("mktg notebook $step needs --input", fixes)
+
+    if step == "write" {
+        let page = core.notebook.write(root, home, input, via, dry) catch { r => fail with_fixes(r, [core.notebook.WRITE]) }
+        return .{ json: std.json.encode(Written { saved: if dry { "Nothing was saved (dry run). It would be saved like this" } else { "The Notebook is saved" }, rev: page.rev, dry_run: dry }) }
+    }
+    let part = c.words.get_cloned(1) ?? ""
+    let who = core.notebook.Speaker { by: .None, via: .Some(via) }
+    try {
+        if step == "answer" && part == "customers" {
+            fixes[1] = CUSTOMERS.clone()
+            return after(core.notebook.note_customers(root, home, input, who, dry)?)
+        }
+        if core.notebook.part_of(part) is .None {
+            fail core.invalid("${if part == "" { "Name the part" } else { "There is no part '$part'" }}. Parts: ${std.text.join(core.notebook.part_names(), ", ")}", [fixes[0].clone()])
+        }
+        if step == "done" { return after(core.notebook.finish_part(root, home, part, input, dry)?) }
+        let done = core.notebook.answer_gap(root, home, part, input, who, dry)?.said
+        of(std.json.encode(done), done.next.command.clone() ?? "mktg notebook --json")
+    } catch {
+        core.growth.NotNow { why } => fail core.invalid(why, fixes)
+        core.Refusal { code, exit, message, fixes: own } => fail with_fixes(.{ code, exit, message, fixes: own }, fixes)
+    }
+}
+
+/// What a look would read, or did.
+priv fn look(c: mktg.call.Call, root: str, home: str) -> mktg.output.Done needs { core.calls.Line, ground.names.Names, mktg.shell.Here, std.sys.Dns, std.tasks.Tasks } fails { core.Refusal } {
+    if c.shared.dry { return .{ json: std.json.encode(Would { would: core.notebook.would_look(root)?, dry_run: true }) } }
+    let settings = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    let done = provide { core.sources.Settings.Of(settings) } { core.notebook.look_around(root, home, c.has("--again"), { => })? }
+    of(std.json.encode(done), done.next.command.clone() ?? "mktg notebook --json")
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Would { would: str, dry_run: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Written { saved: str, rev: f64, dry_run: bool }
+
+/// A refusal that names no way out gets the call to fill in, and one about a file says only what is wrong with it.
+priv fn with_fixes(move r: core.Refusal, fixes: Vec<str>) -> core.Refusal {
+    r.message = core.project.reason(r)
+    if r.fixes.len() == 0 { r.fixes = fixes.clone() }
+    r
+}
+priv fn of(json: str, next: str) -> mktg.output.Done { .{ json: json.clone(), help: [next.clone()] } }
+priv fn after(done: core.notebook.Noted) -> mktg.output.Done { of(std.json.encode(done), done.next.command.clone() ?? "mktg notebook --json") }
+
+priv fn stands(c: mktg.call.Call, root: str, home: str) -> mktg.output.Done needs { mktg.shell.Here } {
+    let now = core.notebook.read_now(root, home, !c.shared.dry)
+    let display: Option<str> = if c.shared.json { .None } else if now.notebook is .Some(v) { .Some(v.drawn(.Terminal, now.looking)) } else { now.say.clone() }
+    .{ json: std.json.encode(now), display }
+}

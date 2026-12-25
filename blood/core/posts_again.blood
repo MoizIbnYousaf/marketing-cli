@@ -1,0 +1,476 @@
+/// What the outbox of this computer or a service has a part in: leave a post out, send a version again,
+/// or say that it is there.
+///
+/// They are asked first, outside the change, and the post changes after their answer. So nothing is
+/// called stopped while it can still go out, and between the post and the outbox there is never more
+/// than one that can.
+///
+/// What needs nobody else has a function of its own, which only needs [[core.World]]: whoever takes a post
+/// back must not wait until a slow service has answered somebody else.
+namespace core.posts
+
+// --- Leaving out
+
+/// A version that somebody else has, and that can be taken back there.
+priv struct Held {
+    platform: str, adapter: str, reference: str
+    /// It did not go out, or the person says so: the outbox only lets go of it.
+    over: bool
+    not_out: Option<str>
+}
+priv struct Answered { held: Held, cancelled: bool, detail: str, now: Option<core.Waiting> = .None }
+
+/// Leaves a post out where nobody else has a part in it. `.None`: somebody has, and [[skip]] asks them.
+/// What still waited here does not leave any more, also while they are asked.
+pub fn skip_here(id: i64, not_out: Vec<NotOut>, ask: core.Ask) -> Option<Post> needs { core.World } fails { core.Refusal } {
+    let (by, held) = who_has(id, not_out, ask)?
+    if held.len() == 0 { return .Some(core.change<Post, core.Refusal>(ask.dry) { mut told => leave_out_here(id, by, mut told)? }?) }
+    if !ask.dry { core.change<(), core.Refusal>(false) { mut told => hold_the_rest(id, by, LEFT_OUT, mut told)? }? }
+    .None
+}
+
+/// Who leaves it out, and what others have of it. Nothing can be asked while one of its versions is leaving.
+priv fn who_has(id: i64, not_out: Vec<NotOut>, ask: core.Ask) -> (str, Vec<Held>) needs { core.World } fails { core.Refusal } {
+    if ask.who is .Agent { name: .None } { fail core.only_the_person("leave a post out", NOT_AN_AGENTS) }
+    let agent = signer(ask)?
+    if ask.who is .Agent { .. } && not_out.len() > 0 { fail core.only_the_person("say that a post is not out", core.pass_on("post.skip")) }
+    let p = load(id)?
+    p.not_perhaps_out(p.versions, not_out)?
+    (by_name(agent), if p.versions.any({ v => v.is_leaving() }) { [] } else { p.held(not_out, core.now()) })
+}
+
+/// Out of the plan, and kept as an idea. What the outbox or a service has is taken back there first.
+/// `not_out`: the person looked at one that may be out, and it is not there.
+pub fn skip(id: i64, not_out: Vec<NotOut>, ask: core.Ask) -> Post needs { core.Asks } fails { core.Refusal } {
+    if skip_here(id, not_out, ask)? is .Some(post) { return post }
+    let (by, held) = who_has(id, not_out, ask)?
+    let before = load(id)?
+    let answers: Vec<Answered> = []
+    for h in held { answers.push(take_back_there(h, "$by $LEFT_OUT the post", ask.dry)) }
+    let post = core.change<Post, core.Refusal>(ask.dry) { mut told => write_down(before, answers, by, mut told)? }?
+
+    if still_there(id, answers) is .Some(no) { fail no }
+    post
+}
+
+/// In the history: who did what to a version, and to the post.
+const LEFT_OUT: str = "left out"
+const HELD_BACK: str = "held back"
+
+/// `.None` when all of it could be stopped.
+priv fn still_there(id: i64, answers: Vec<Answered>) -> Option<core.Refusal> {
+    let which: Vec<str> = []
+    let why: Vec<str> = []
+    let services: Vec<str> = []
+    for a in answers {
+        if a.cancelled { continue }
+        which.push(called(a.held.platform))
+        why.push(a.detail.clone())
+        let service = called(a.held.adapter)
+        if a.held.adapter != "direct" && !services.any({ s => s == service }) { services.push(service) }
+    }
+    if which.len() == 0 { return .None }
+    .Some(core.conflict("The ${std.text.join(which, " and ")} version could not be stopped. ${std.text.join(why, " ")}"
+        if services.len() > 0 { "Open ${std.text.join(services, " and ")} and look at the post there" } else { "Load GET /api/posts/$id to see where it is now" }))
+}
+
+priv fn Saved.held(p: Saved, not_out: Vec<NotOut>, now: str) -> Vec<Held> {
+    let out: Vec<Held> = []
+    for v in p.versions {
+        let .Some(reference) = v.delivery.reference else { continue }
+        let over = v.delivery.needs == .Some(.Retry) || v.delivery.needs == .Some(.Look)
+        if !over && !v.can_cancel(p.due_at, now) { continue }
+        let looked: Option<str> = .None
+        for n in not_out { if n.platform == v.platform { looked = .Some(n.at.clone()) } }
+        out.push(Held { platform: v.platform.clone(), adapter: if over { "direct" } else { (v.delivery.adapter ?? "").clone() }, reference: reference.clone(), over, not_out: looked })
+    }
+    out
+}
+
+/// Only what goes out from there. One that did not may stay in the outbox.
+priv fn Saved.held_there(p: Saved, now: str) -> Vec<Held> { [h.clone() for h in p.held([], now) if p.at(h.platform) is .Some(i) && p.versions[i].has_left()] }
+
+/// What the outbox says to a cancel. It is only done when the post is cancelled now: one that is not
+/// tried any more may have gone out in an earlier try.
+priv fn cancel_there(reference: str, not_out: Option<str>, dry: bool) -> core.OutboxSays needs { core.Sender } {
+    if !is_outbox_id(reference) { return .Gone { detail: "The outbox has no such post." } }
+    match core.Sender.tell(.Cancel, reference, not_out, .None, if dry { .Look } else { .Theirs }) {
+        .Done(w) => if w.state == .Cancelled { .Done(w.clone()) } else { .Refused { detail: (w.detail ?? "It may be out.").clone(), now: .Some(w.clone()) } }
+        .Refused { detail, now: .Some(w) } => if w.state == .Cancelled { .Done(w.clone()) } else { .Refused { detail: detail.clone(), now: .Some(w.clone()) } }
+        .Refused { detail, now: .None } => .Unknown { detail: detail.clone() }
+        .Gone { detail } => .Gone { detail: detail.clone() }
+        .Unknown { detail } => .Unknown { detail: detail.clone() }
+    }
+}
+
+/// `yes`: who decided it, for the record of the service.
+priv fn take_back_there(h: Held, yes: str, dry: bool) -> Answered needs { core.Sender } {
+    if h.adapter == "direct" {
+        return match cancel_there(h.reference, h.not_out, dry) {
+            .Done(_) => Answered { held: h.clone(), cancelled: true, detail: "" }
+            .Gone { .. } => Answered { held: h.clone(), cancelled: h.over, detail: "The outbox does not have it any more, so it may be out." }
+            .Unknown { detail } => Answered { held: h.clone(), cancelled: false, detail: "$detail The outbox could not be read, so it may still go out." }
+            .Refused { detail, now } => Answered {
+                held: h.clone(), cancelled: false, now: now.clone(), detail: if now is .Some(w) && w.state == .Sent { "It is out already." } else { detail.clone() }
+            }
+        }
+    }
+    let service = called(h.adapter)
+    match core.Sender.cancel(h.adapter, h.reference, yes, dry) {
+        .Ok(_) => Answered { held: h.clone(), cancelled: true, detail: "" }
+        .Err(why) => Answered { held: h.clone(), cancelled: false, detail: if why.contains("heck $service") { why.clone() } else { "$why Check $service, it may still go out." } }
+    }
+}
+
+/// What still waits here must not leave while the others are asked. `did`: [[LEFT_OUT]] or [[HELD_BACK]].
+priv fn hold_the_rest(id: i64, by: str, did: str, mut told: core.Told) needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let p = load(id)?
+    let stopped = p.hold_waiting()
+    if stopped.len() == 0 { return }
+    p.undo = .None
+    p.keep(mut told)?
+    let _ = tell(id, by, "skipped", "$did the ${called_all(stopped)} version", .None, core.now(), mut told)?
+}
+
+fn called_all(platforms: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for p in platforms { all.push(called(p)) }
+    std.text.join(all, " and ")
+}
+
+priv fn write_down(before: Saved, answers: Vec<Answered>, by: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(before.id)?
+    for a in answers { p.write_one(a, mut told)? }
+    if !p.any_left() {
+        // For the undo: what was on its way waits here again after it.
+        p.wait_again(before)
+        p.settle()
+        return p.leave_out(by, mut told)?
+    }
+    let _ = p.stop_waiting()
+    let all = answers.all({ a => a.cancelled })
+    if all { let _ = p.drop_failed() }
+    p.undo = .None
+    p.settle()
+    if all { let _ = tell(p.id, by, "skipped", "left it out${p.rest_text()}", .None, core.now(), mut told)? }
+    p.kept(mut told)?
+}
+
+/// What became of one version. Nothing when it is not the one that was asked about: an agent reported
+/// something newer.
+priv fn Saved.write_one(mut p: Saved, a: Answered, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let .Some(i) = p.at(a.held.platform) else { return }
+    if p.versions[i].delivery.reference != .Some(a.held.reference.clone()) { return }
+    let name = called(a.held.platform)
+    if a.cancelled && a.held.over {
+        // The failure stays on show until the next yes, as any other. Only the outbox forgets it.
+        p.versions[i].delivery.needs = .Some(.Retry)
+        p.versions[i].delivery.reference = .None
+    } else if a.cancelled {
+        p.versions[i].delivery = NOT_SENT.clone()
+        let what = if a.held.adapter == "direct" { "took the $name version out of the outbox" } else { "stopped the $name version at ${called(a.held.adapter)}" }
+        let _ = tell(p.id, STUDIO, "skipped", what, .None, core.now(), mut told)?
+    } else {
+        if a.now is .Some(w) && p.bring_in_line(i, w, mut told)? { return }
+        let _ = tell(p.id, STUDIO, "error", "could not stop the $name version. ${a.detail}", .None, core.now(), mut told)?
+    }
+}
+
+priv fn Saved.leave_out(mut p: Saved, by: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let undo = remember(p, "leaving it out", if by == YOU { .None } else { .Some(by.clone()) })
+    p.clear_approval()
+    if p.due_at is .Some(_) { p.rev = next(p.rev)? }
+    p.status = .Idea
+    p.due_at = .None
+    p.question = .None
+    p.choices = []
+    p.doing = .None
+    p.set_undo(undo)
+    let _ = tell(p.id, by, "skipped", "left it out and kept it as an idea", .None, core.now(), mut told)?
+    p.kept(mut told)?
+}
+
+/// Nobody has to be asked. What a service has and does not give back is said, with its name. Anything
+/// still waiting here is stopped all the same.
+priv fn leave_out_here(id: i64, by: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let refusal = (try p.still_here(.Whole, .None, core.now())).err()
+    if refusal is .Some(no) {
+        if p.versions.any({ v => v.is_leaving() }) { fail no.clone() }
+        let stopped = p.stop_waiting()
+        for platform in p.drop_failed() { stopped.push(platform.clone()) }
+        if stopped.len() == 0 { fail no.clone() }
+        p.undo = .None
+        let _ = tell(id, by, "skipped", "left out the ${called_all(stopped)} version${p.rest_text()}", .None, core.now(), mut told)?
+        return p.kept(mut told)?
+    }
+    if p.status == .Idea && p.due_at is .None { return p.shown(core.now())? }
+    p.leave_out(by, mut told)?
+}
+
+// --- Taken back first
+
+/// What is done to a post once nothing of the post goes out any more.
+pub enum Ending {
+    /// Feedback, or an answer to what the agent asked. Of a post that cannot come back it still reaches the agent.
+    Message { text: str }
+    /// The CMO takes the post back to work, and says why.
+    BackToWork { why: str }
+    /// Another time. For the person it comes back first, and goes out at the new one. An agent takes it back to work before that, with a reason.
+    Moved { to: str }
+    /// They pointed at the post in the talk, and do not want it out before it is changed. Refused when it cannot come back.
+    Pointed { words: core.requests.Words }
+}
+
+/// `line`: of what they said in the talk.
+pub struct Ended { pub post: Post, pub line: Option<i64> = .None }
+
+/// Where nobody else has a part of the post, all of it. `.None`: somebody has and can give it back, and [[end]] asks
+/// them. What waited here is held back from now on.
+pub fn end_here(id: i64, how: Ending, ask: core.Ask) -> Option<Ended> needs { core.World } fails { core.Refusal } {
+    // Any program may leave a message, also one that does not say who it is.
+    let by = if how is .Message { .. } && ask.who is .Agent { name: .None } { messenger(ask) } else { by_name(signer(ask)?) }
+    let p = load(id)?
+    let now = core.now()
+    let asks_others = match how {
+        .Message { .. } => p.can_hold(now) && p.any_left()
+        .Moved { .. } => ask.who is .Person && p.can_hold(now) && p.any_left()
+        .BackToWork { .. } => {
+            if !p.can_come_back(now) { fail p.left_for_agent(now) }
+            p.any_left()
+        }
+        .Pointed { .. } => {
+            p.may_be_held(now)?
+            p.any_left()
+        }
+    }
+    if !asks_others { return .Some(core.change<Ended, core.Refusal>(ask.dry) { mut told => finish(id, how, ask, mut told)? }?) }
+    // Tried before anybody is asked, as if all of it came back.
+    let back = [Answered { held: h.clone(), cancelled: true, detail: "" } for h in p.held_there(now)]
+    let _ = core.change<Ended, core.Refusal>(true) { mut told =>
+        let _ = bring_back(id, p, back, mut told)?
+        finish(id, how, core.Ask { dry: true, ..ask.clone() }, mut told)?
+    }?
+    if !ask.dry { core.change<(), core.Refusal>(false) { mut told => hold_the_rest(id, by, HELD_BACK, mut told)? }? }
+    .None
+}
+
+/// Nothing of the post goes out while this is done to it. What is in the outbox or at a service comes back first, and waits here
+/// again under that yes. So an undo brings it back as it was, and when it cannot come back after all, it goes out as
+/// planned.
+pub fn end(id: i64, how: Ending, ask: core.Ask) -> Ended needs { core.Asks } fails { core.Refusal } {
+    if end_here(id, how, ask)? is .Some(ended) { return ended }
+    let before = load(id)?
+    let by = messenger(ask)
+    let answers: Vec<Answered> = []
+    for h in before.held_there(core.now()) { answers.push(take_back_there(h, "$by $HELD_BACK the post", ask.dry)) }
+    let ended = try core.change<Option<Ended>, core.Refusal>(ask.dry) { mut told =>
+        if bring_back(id, before, answers, mut told)? { .Some(finish(id, how, ask, mut told)?) } else { .None }
+    }
+    match ended {
+        .Ok(.Some(now)) => now
+        .Ok(.None) => fail still_there(id, answers) ?? core.conflict("This post changed while it was taken back", "Load GET /api/posts/$id to see where it is now")
+        // Refused in the meantime, so the post goes out as planned.
+        .Err(no) => {
+            core.change<(), core.Refusal>(ask.dry) { mut told => { let _ = bring_back(id, before, answers, mut told)? } }?
+            fail no.clone()
+        }
+    }
+}
+
+priv fn finish(id: i64, how: Ending, ask: core.Ask, mut told: core.Told) -> Ended needs { core.World } fails { core.Refusal } {
+    match how {
+        .Message { text } => Ended { post: send_message(id, text, ask, mut told)? }
+        .Moved { to } => Ended { post: move_to(id, to, ask, mut told)? }
+        .BackToWork { why } => Ended { post: back_to_work(id, signer(ask)? ?? "", why, mut told)? }
+        .Pointed { words } => {
+            let line = core.requests.spoken(words, ask.dry, mut told)?
+            Ended { post: work_on(id, line, words.text, ask, mut told)?, line: .Some(line) }
+        }
+    }
+}
+
+/// What the others said, written down. `false`: a part of it could not be stopped.
+priv fn bring_back(id: i64, before: Saved, answers: Vec<Answered>, mut told: core.Told) -> bool needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    for a in answers { p.write_one(a, mut told)? }
+    p.wait_again(before)
+    p.undo = .None
+    p.settle()
+    p.keep(mut told)?
+    !p.any_left()
+}
+
+/// An agent may always do this, and only a new yes or the undo of the person lets the post go.
+priv fn back_to_work(id: i64, agent: str, why: str, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    if p.approved_at is .None { return p.shown(core.now())? }
+    let undo = remember(p, "the hold", .Some(agent.clone()))
+    p.back_to_person()
+    p.status = .Working
+    p.set_undo(undo)
+    let _ = tell(id, agent, "action", "took it back to work, so it does not go out: $why", .None, core.now(), mut told)?
+    core.agents.works(agent, "Took \"${p.title}\" back to work", .Some(id), mut told)?
+    p.kept(mut told)?
+}
+
+// --- Again
+
+/// The version as it was when the person or the outbox was asked. Something newer is not touched.
+priv fn Saved.unchanged(p: Saved, was: SavedVersion) -> Option<u64> {
+    let .Some(i) = p.at(was.platform) else { return .None }
+    let d = p.versions[i].delivery
+    if d.state == was.delivery.state && d.reference == was.delivery.reference { .Some(i) } else { .None }
+}
+
+/// Sends one version once more, now. `not_out`: the person looked, and it is not there. It is the `at` of
+/// the delivery they saw. `as_it_is`: without the change they asked for, as with a yes.
+pub fn again(id: i64, platform: str, not_out: Option<str>, ask: core.Ask, as_it_is: bool = false) -> Post needs { core.Asks } fails { core.Refusal } {
+    if ask.who is .Agent { .. } { fail core.only_the_person("send a post again", core.pass_on("post.retry")) }
+    let _ = signer(ask)?
+    let p = load(id)?
+    let .Some(i) = p.at(platform) else { fail p.no_version(platform) }
+    let was = p.versions[i].clone()
+    if was.delivery.state != .Failed || was.delivery.needs is .None {
+        fail core.conflict("There is nothing to try again for ${called(platform)}"
+            "Only a version that this computer could not send is tried again. For a service, approve the post again")
+    }
+    let looked: Vec<NotOut> = []
+    if not_out is .Some(at) { looked.push(NotOut { platform: platform.clone(), at: at.clone() }) }
+    p.not_perhaps_out([was.clone()], looked)?
+    if core.requests.change_open(id)? { may_leave_it_open(id, ask, as_it_is)? }
+    let .Some(reference) = was.delivery.reference else { return queue_again(id, was, ask)? }
+    if ask.dry { return p.shown(core.now())? }
+
+    let all = core.Sender.outbox() catch {
+        core.Refusal { message, .. } => fail core.conflict("The outbox could not be read: $message", "Try again in a minute")
+    }
+    let old: Option<core.Waiting> = .None
+    for w in all { if w.id == reference { old = .Some(w.clone()) } }
+    // The outbox keeps what was approved then. After a change it needs a new post, and so does one that is gone.
+    let same = old is .Some(w) && w.state != .Cancelled && w.campaign == p.campaign()
+    if !same { return queue_new(id, was, reference, not_out, ask)? }
+    match core.Sender.tell(.Retry, reference, not_out, .None, if ask.who is .PassedOn { .. } { .PassedOn } else { .Theirs }) {
+        .Done(w) => core.change<Post, core.Refusal>(false) { mut told => took(id, was, w, ask, mut told)? }?
+        .Gone { .. } => queue_new(id, was, reference, not_out, ask)?
+        .Refused { detail, now } => write_truth(id, was, detail, now)?
+        .Unknown { detail } => write_truth(id, was, detail, .None)?
+    }
+}
+
+/// The answer of the platform to this very try, also when it is the same no as before.
+priv fn took(id: i64, was: SavedVersion, w: core.Waiting, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.unchanged(was) else { return p.shown(core.now())? }
+    p.tried_again(was.platform, ask, mut told)?
+    p.versions[i].delivery.needs = .None
+    let _ = p.bring_in_line(i, w, mut told)?
+    p.undo = .None
+    p.kept(mut told)?
+}
+
+/// Without the change they asked for, when that is still open: they were asked.
+priv fn Saved.tried_again(p: Saved, platform: str, ask: core.Ask, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let settled = core.requests.settle(p.id, mut told)?
+    let what = "sent the ${called(platform)} version again"
+    let _ = tell(p.id, messenger(ask), "action", if ask.in_their_words() is .Some(words) { "$words, and $what" } else if settled.len() > 0 { "$what, as it was" } else { what }, .None, core.now(), mut told)?
+}
+
+/// Back in the queue under the yes it has. It leaves at once, and lets go of the old one first.
+priv fn queue_again(id: i64, was: SavedVersion, ask: core.Ask) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(ask.dry) { mut told => put_in_queue(id, was, ask, mut told)? }?
+}
+
+priv fn put_in_queue(id: i64, was: SavedVersion, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.unchanged(was) else { return p.shown(core.now())? }
+    if !p.holds() { fail core.conflict("This post changed after your yes, so it needs a new one", "Approve it with POST /api/posts/$id/approve") }
+    if !p.any_waiting() { p.leaves_at = .None }
+    p.versions[i].delivery.state = .Waiting
+    p.versions[i].delivery.needs = .Some(.Retry)
+    p.versions[i].delivery.detail = .None
+    p.versions[i].delivery.at = .None
+    p.settle()
+    p.tried_again(was.platform, ask, mut told)?
+    p.undo = .None
+    p.kept(mut told)?
+}
+
+/// A new post in the outbox. One that may be out is let go of here, because only now a person says it is not.
+priv fn queue_new(id: i64, was: SavedVersion, reference: str, not_out: Option<str>, ask: core.Ask) -> Post needs { core.Asks } fails { core.Refusal } {
+    if !was.is_unsure() { return queue_again(id, was, ask)? }
+    match cancel_there(reference, not_out, false) {
+        .Refused { detail, now } => return write_truth(id, was, detail, now)?
+        .Unknown { detail } => return write_truth(id, was, detail, .None)?
+        _ => {}
+    }
+    // That it is not out is known now, also when the post turns out to need a new yes.
+    let known = SavedVersion { delivery: SavedDelivery { needs: .Some(.Retry), reference: .None, ..was.delivery.clone() }, ..was.clone() }
+    core.change<(), core.Refusal>(false) { mut told => let_go_here(id, was, known, mut told)? }?
+    queue_again(id, known, ask)?
+}
+
+priv fn let_go_here(id: i64, was: SavedVersion, known: SavedVersion, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.unchanged(was) else { return }
+    p.versions[i].delivery = known.delivery.clone()
+    p.undo = .None
+    p.keep(mut told)?
+}
+
+/// What the outbox has now, written down. When that is no different, its words are the answer.
+priv fn write_truth(id: i64, was: SavedVersion, detail: str, now: Option<core.Waiting>) -> Post needs { core.World } fails { core.Refusal } {
+    let .Some(w) = now else { fail core.conflict("$detail The outbox could not be read.", "Try again in a minute") }
+    let (post, moved) = core.change<(Post, bool), core.Refusal>(false) { mut told => write_what_is(id, was, w, mut told)? }?
+    if !moved { fail core.conflict(detail, "Load GET /api/posts/$id to see where it is now") }
+    post
+}
+
+priv fn write_what_is(id: i64, was: SavedVersion, w: core.Waiting, mut told: core.Told) -> (Post, bool) needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.unchanged(was) else { return (p.shown(core.now())?, false) }
+    let moved = p.bring_in_line(i, w, mut told)?
+    p.undo = .None
+    (p.kept(mut told)?, moved)
+}
+
+// --- It is there
+
+/// It is out, because the person posted it or found it.
+pub fn found(id: i64, platform: str, url: Option<str>, ask: core.Ask) -> Post needs { core.Asks } fails { core.Refusal } {
+    if ask.who is .Agent { .. } { fail core.only_the_person("say that a post is out", core.pass_on("post.found")) }
+    let _ = signer(ask)?
+    let p = load(id)?
+    let .Some(i) = p.at(platform) else { fail p.no_version(platform) }
+    let was = p.versions[i].clone()
+    if !was.is_unsure() && was.delivery.needs != .Some(.Post) {
+        fail core.conflict("Studio knows where the ${called(platform)} version is", "This is for one that the person sends, or that may be out: delivery[].needs is post or look")
+    }
+    if ask.dry { return p.shown(core.now())? }
+    let there = url.clone()
+    if was.delivery.reference is .Some(reference) {
+        match core.Sender.tell(.MarkSent, reference, .None, url, if ask.who is .PassedOn { .. } { .PassedOn } else { .Theirs }) {
+            .Done(w) => there = w.url.clone()
+            .Gone { .. } => there = .None
+            .Refused { detail, now } => return write_truth(id, was, detail, now)?
+            .Unknown { detail } => return write_truth(id, was, detail, .None)?
+        }
+    }
+    core.change<Post, core.Refusal>(false) { mut told => it_is_there(id, was, there, ask, mut told)? }?
+}
+
+priv fn it_is_there(id: i64, was: SavedVersion, url: Option<str>, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.unchanged(was) else { return p.shown(core.now())? }
+    let by_hand = was.delivery.needs == .Some(.Post)
+    let name = called(was.platform)
+    p.versions[i].delivery = SavedDelivery {
+        state: .Sent, needs: .None, detail: .Some(if by_hand { "You posted it yourself." } else { "You found it there." }), url: url.clone(), at: .Some(core.now()), readings: 0
+        ..p.versions[i].delivery.clone()
+    }
+    p.settle()
+    let what = if by_hand { "posted the $name version" } else { "found the $name version there, so it is out" }
+    let _ = tell(id, messenger(ask), "delivered", if ask.in_their_words() is .Some(words) { "$words. They $what" } else { what }, .None, core.now(), mut told)?
+    p.undo = .None
+    p.kept(mut told)?
+}

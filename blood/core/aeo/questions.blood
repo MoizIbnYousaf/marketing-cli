@@ -1,0 +1,174 @@
+/// The questions. The agent writes them, the person checks them once, and after that their words never change: other
+/// words are another question.
+namespace core.aeo
+
+/// With fewer, one lucky answer moves the number too far.
+const LEAST: u64 = 20
+const MOST: u64 = 100
+/// Fewer counted questions than this say nothing about how often AI recommends the business.
+const LEAST_COUNTED: u64 = 12
+const MOST_TOP: u64 = 10
+const TOP_WHEN_NOBODY_SAYS: u64 = 5
+
+pub const QUESTIONS_INPUT: str = r#"{"brand":{"name":"<Acme>","domain":"<acme.com, or leave out without a site>","aliases":["<another way it is written, or leave out>"],"notConfusedWith":["<words that show the name means something else, or leave out>"]},"competitors":[{"name":"<Rival>","domain":"<rival.com, or leave out>"}],"country":"<two letters, or leave out for the one that is known>","engines":["chatgpt","google-ai-overview","claude","perplexity"],"questions":[{"text":"<What is the best invoicing tool for a one-person studio?>","stage":"<learn|find|compare|check>","buyer":"<who asks it>","top":<true for the few that matter most>}]}"#
+pub const AGREE_INPUT: str = r#"{"by":"<the person who checked them>","without":["<id of a question to leave out, or leave out>"]}"#
+pub const TRACK_INPUT: str = r#"{"name":"<Rival>","domain":"<rival.com, or leave out>","aliases":["<another way it is written, or leave out>"]}"#
+
+priv fn same_words(text: str) -> str needs { ground.text.Icu } { ground.text.trim(ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(ground.text.lower(text), { _ => " " })) }
+
+priv fn read_brand(mut f: core.fields.Fields) -> Brand needs { ground.text.Icu } {
+    let domain = site_of(f.optional_text("domain") ?? "")
+    if domain != "" && !core.seo.is_host(host_of(domain)) { f.wrong("domain", "must be a site such as acme.com") }
+    if is_shared(domain) { f.wrong("domain", "is $domain, which many people share. Name the part of it, such as $domain/acme") }
+    .{ name: f.text("name", "the name as buyers write it"), domain, aliases: f.optional_list("aliases"), not_confused_with: f.optional_list("notConfusedWith") }
+}
+
+/// Why a question is kept and never counted: its answer is partly in the question.
+@derive(std.Json, Copy, Eq)
+pub enum Aside { @std.Json(rename: "names you") You, @std.Json(rename: "names a competitor") Competitor }
+/// Says it for any number of questions.
+pub struct Asides { priv find: Finder, priv us: str }
+pub fn asides(s: Setup) -> Asides needs { ground.text.Icu } { .{ find: finder(s.everyone()), us: s.brand.name.clone() } }
+pub fn Asides.of(a: Asides, text: str) -> Option<Aside> needs { ground.text.Icu } {
+    let named = a.find.within(text)
+    if named.any({ n => n.name == a.us }) { .Some(.You) } else if named.is_empty() { .None } else { .Some(.Competitor) }
+}
+fn Setup.counted(s: Setup) -> u64 needs { ground.text.Icu } {
+    let (aside, n): (Asides, u64) = (asides(s), 0)
+    for q in s.questions { if aside.of(q.text) is .None { n += 1 } }
+    n
+}
+
+priv fn Setup.problems(s: Setup) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    let (us, seen): (Finder, Vec<str>) = (finder([s.brand.clone()]), [])
+    let name = s.brand.name.clone()
+    for q in s.questions {
+        let (key, letters) = (same_words(q.text), ground.text.units(q.text))
+        if seen.contains(key) { out.push("\"${q.text}\" is there twice") } else { seen.push(key) }
+        if letters < 12 || letters > 300 { out.push("\"${ground.text.first_units(q.text, 60)}\" must be a whole question of 12 to 300 letters") }
+        let names_us = !us.within(q.text).is_empty()
+        if names_us && q.stage != .Check { out.push("\"${q.text}\" names $name, so its stage must be check. A buyer who already says your name cannot show whether AI recommends you") }
+        if !names_us && q.stage == .Check { out.push("\"${q.text}\" is a check, so it must name $name") }
+    }
+    let stands: Vec<(str, str)> = []
+    for b in s.everyone() { for one in b.spellings() { stands.push((ground.text.lower(one), b.name.clone())) } }
+    for i in 0..stands.len() {
+        for later in i + 1..stands.len() { if stands[later].0 == stands[i].0 && stands[later].1 != stands[i].1 { out.push("\"${stands[i].0}\" stands for two brands"); break } }
+    }
+    let n = s.questions.len()
+    let counted = s.counted()
+    if n < LEAST || n > MOST { out.push("there are $n questions; write $LEAST to $MOST") } else if counted < LEAST_COUNTED {
+        out.push("only $counted questions name neither you nor a competitor; $LEAST_COUNTED are needed, because only those show whether AI recommends you")
+    }
+    let top: u64 = 0
+    for q in s.questions { if q.top { top += 1 } }
+    if top > MOST_TOP { out.push("$top questions are marked top; choose at most $MOST_TOP") }
+    out
+}
+
+/// When nobody says which matter most, it is the first ones close to a purchase.
+priv fn Setup.with_top(mut s: Setup) needs { ground.text.Icu } {
+    if s.questions.any({ q => q.top }) { return }
+    let (aside, n): (Asides, u64) = (asides(s), 0)
+    for i in 0..s.questions.len() {
+        if n < TOP_WHEN_NOBODY_SAYS && s.questions[i].stage is .Find | .Compare && aside.of(s.questions[i].text) is .None { s.questions[i].top = true; n += 1 }
+    }
+}
+
+/// How many objects stand under `key`. Left out it is none.
+priv fn rows(mut f: core.fields.Fields, key: str) -> u64 {
+    if !f.has(key) { return 0 }
+    if !(f.take(key) is .List { .. }) { f.wrong(key, "must be a list") }
+    core.shape.items(f.take(key)).len()
+}
+
+/// Saves a set for the person to check. What is left out stays as it was, and the same words keep their id. `home`: the
+/// country when nobody names one.
+priv fn proposed(loaded: Loaded, input: std.json.Value, home: str) -> Program needs { ground.text.Icu } fails { core.Refusal } {
+    let p = loaded.program.clone()
+    let now: Option<Setup> = if p.proposed is .Some(s) { .Some(s.clone()) } else { p.agreed.clone() }
+    let older = loaded.older
+    let f = core.fields.of(input)
+
+    let had: Option<Brand> = if now is .Some(s) { .Some(s.brand.clone()) } else if older is .Some(o) { o.brand.clone() } else { .None }
+    let brand = if !f.has("brand") && had is .Some(b) { b.clone() } else {
+        f.within("brand", "who you are: the name, and the site if there is one")
+        let b = read_brand(mut f)
+        f.leave()
+        b
+    }
+    let competitors: Vec<Brand> = []
+    if !f.has("competitors") && now is .Some(s) { competitors = s.competitors.clone() } else {
+        if !f.has("competitors") { f.wrong("competitors", "is missing: the brands buyers weigh you against, or an empty list while you know none") }
+        for i in 0..rows(mut f, "competitors") { f.item("competitors", i); competitors.push(read_brand(mut f)); f.leave() }
+    }
+    let country = if f.has("country") { ground.text.upper(f.text("country", "two letters, such as US")) } else if now is .Some(s) { s.country.clone() } else if older is .Some(o) { o.country.clone() ?? home.clone() } else { home.clone() }
+    if !ground.rx.of("^[A-Z]{2}$$", "").test(country) { f.wrong("country", "must be two letters, such as US") }
+    let engines: Vec<core.sources.Engine> = []
+    if now is .Some(s) { engines = s.engines.clone() } else if older is .Some(o) { engines = o.engines.clone() }
+    if f.has("engines") || engines.is_empty() {
+        engines = []
+        for name in f.list("engines", "where buyers ask: ${engine_names()}") {
+            if engine_called(name) is .Some(e) { if !engines.contains(e) { engines.push(e) } } else { f.found.push("\"$name\" is not an engine this knows: ${engine_names()}") }
+        }
+    }
+
+    let ids: Map<str, str> = Map.new()
+    let before: Vec<Question> = if older is .Some(o) { o.questions.clone() } else { [] }
+    let questions: Vec<Question> = if now is .Some(s) { s.questions.clone() } else { before.clone() }
+    if p.agreed is .Some(s) { for q in s.questions { before.push(q.clone()) } }
+    if p.proposed is .Some(s) { for q in s.questions { before.push(q.clone()) } }
+    for q in before { ids.insert(same_words(q.text), q.id.clone()) }
+    if f.has("questions") || (now is .None && older is .None) {
+        questions = []
+        for i in 0..rows(mut f, "questions") {
+            f.item("questions", i)
+            let text = f.text("text", "the question, in the buyer's words")
+            let id = ids.lookup(same_words(text)) ?? { p.last_id += 1; "q${p.last_id}" }
+            questions.push(.{ id, text, stage: stage(f.choice("stage", STAGES)), buyer: f.text("buyer", "who asks it"), top: f.take("top").as_bool() == .Some(true) })
+            f.leave()
+        }
+    }
+
+    f.finish([])?
+    let setup = Setup { brand, competitors, country, engines, questions }
+    setup.with_top()
+    let wrong = setup.problems()
+    if !wrong.is_empty() { fail core.invalid(std.text.join(wrong, "; "), []) }
+    p.proposed = .Some(setup)
+    p
+}
+
+/// The person's yes. It is given once, for who they are, whom they are compared with, and the questions.
+priv fn agreed(p: Program, input: std.json.Value, today: str) -> Program needs { ground.text.Icu } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(setup) = p.proposed.clone() else { fail core.growth.NotNow { why: if p.agreed is .Some(_) { "The questions are agreed already" } else { "There are no questions to check yet" } } }
+    let f = core.fields.of(input)
+    let by = f.person("by", "the person who checked them")
+    let without = f.optional_list("without")
+    for id in without { if !setup.questions.any({ q => q.id == id }) { f.found.push("there is no question $id") } }
+    f.finish([])?
+    setup.questions = [q.clone() for q in setup.questions if !without.contains(q.id)]
+    setup.with_top()
+    let wrong = setup.problems()
+    if !wrong.is_empty() { fail core.invalid(std.text.join(wrong, "; "), []) }
+    setup.by = .Some(by)
+    setup.on = .Some(today.clone())
+    .{ version: p.version + 1, agreed: .Some(setup), proposed: .None, last_id: p.last_id, weekly: p.weekly }
+}
+
+/// One more competitor. The questions stay as they are, so this needs no yes.
+priv fn following(p: Program, input: std.json.Value) -> Program needs { ground.text.Icu } fails { core.Refusal, core.growth.NotNow } {
+    let .Some(setup) = p.agreed.clone() else { fail not_agreed() }
+    let f = core.fields.of(input)
+    let rival = read_brand(mut f)
+    let name = ground.text.lower(rival.name)
+    for b in setup.everyone() { if ground.text.lower(b.name) == name || (b.domain != "" && b.domain == rival.domain) { f.found.push("${b.name} is followed already"); break } }
+    f.finish([])?
+    let out = p.clone()
+    setup.competitors.push(rival.clone())
+    out.agreed = .Some(setup)
+    if out.proposed is .Some(s) { let next = s.clone(); next.competitors.push(rival.clone()); out.proposed = .Some(next) }
+    out
+}
+priv fn not_agreed() -> core.growth.NotNow { .{ why: "Agree the questions first" } }

@@ -1,0 +1,104 @@
+/// A version on its way out, and what became of it.
+///
+/// The answer to a hand-over, and later what the outbox of this computer says, end up here: the
+/// version's state, the post's status and a line in the history.
+namespace core.posts
+
+const LOOK_FIRST: str = "It may be out already. Look there before anything is sent again."
+const CANCELLED_ELSEWHERE: str = "It was cancelled outside Studio. Try again if it should still go out."
+
+/// One platform's version as [[core.Sender]] takes it.
+fn Saved.job(p: Saved, v: SavedVersion, adapter: str, due_at: str, account: core.Account) -> core.Job needs { ground.db.Db } fails { core.Refusal } {
+    core.Job {
+        campaign: p.campaign(), platform: v.platform.clone(), adapter: adapter.clone(), title: if v.platform == "youtube" { .Some(p.title.clone()) } else { .None }
+        text: v.text.clone(), due_at: due_at.clone(), media: std.json.encode(p.media), options: ground.js.compact(v.options)
+        account: account.clone(), replaces: v.delivery.reference.clone(), yes: yes_to(p.id)?
+    }
+}
+
+/// The newest yes to a post, as its history tells it: "post 3: you approved it for ...".
+priv fn yes_to(id: i64) -> str needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT who, text FROM post_events WHERE post_id = ? AND (kind = 'approved' OR (kind = 'action' AND text LIKE 'scheduled it for % without asking,%')) ORDER BY id DESC LIMIT 1", [.Int(id)])?
+    if r.rows.len() == 0 { "post $id" } else { "post $id: ${r.text(0, "who")} ${r.text(0, "text")}" }
+}
+
+/// Where a version is after an answer.
+struct Became { state: State, detail: str, reference: Option<str> = .None, url: Option<str> = .None, needs: Option<Needs> = .None }
+
+/// `direct`: this computer sent it, so it can be asked again and knows if one may be out.
+fn became(answer: core.Answer, direct: bool, before: Option<str>) -> Became {
+    match answer {
+        .Kept { reference, detail, url, needs } => Became { state: .HandedOver, detail: detail.clone(), reference: if reference.is_empty() { .None } else { .Some(reference.clone()) }, url: url.clone(), needs }
+        .Out { reference, detail, url } => Became { state: .Sent, detail: detail.clone(), reference: reference.clone(), url: url.clone() }
+        // One in the outbox that this was to replace may still be there. It stays known, so the next
+        // hand-over lets go of it first and there are never two.
+        .NotSent { detail, reference } => {
+            let there: Option<str> = if reference is .Some(_) { reference.clone() } else { before.clone() }
+            Became { state: .Failed, detail: detail.clone(), reference: there.clone(), needs: if direct || there is .Some(_) { .Some(.Retry) } else { .None } }
+        }
+        .Unsure { reference, detail } => Became { state: .Failed, detail: detail.clone(), reference: reference.clone(), needs: if direct { .Some(.Look) } else { .None } }
+        .NoAccount { detail } => Became { state: .NoAccount, detail: detail.clone() }
+    }
+}
+
+priv fn without_stop(s: str) -> str { if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s.clone() } }
+
+/// Changes the version and the post. The caller saves.
+fn Saved.record(mut p: Saved, i: u64, b: Became, adapter: Option<str>, at: str, mut told: core.Told) needs { ground.db.Db } fails { core.Refusal } {
+    let by_hand = p.versions[i].delivery.needs == .Some(.Post) && b.state == .Sent
+    let name = called(p.versions[i].platform)
+    p.versions[i].delivery = SavedDelivery {
+        state: b.state, adapter: adapter.clone(), detail: .Some(b.detail.clone()), at: .Some(at.clone()), reference: b.reference.clone(), url: b.url.clone(), needs: b.needs, readings: 0
+    }
+    if !p.any_waiting() { p.leaves_at = .None }
+    p.settle()
+    let direct = adapter == .Some("direct")
+    let service = if adapter is .Some(a) { called(a) } else { "the service" }
+    let text = if by_hand { "heard that the $name version is out" } else {
+        match b.needs {
+            .Some(.Look) => "does not know if the $name version is out. ${b.detail}"
+            .Some(.Post) => "has the $name version ready. You send it there yourself"
+            .Some(.Connect) => "has the $name version ready. ${without_stop(b.detail)}"
+            _ => match b.state {
+                .HandedOver => if direct { "put the $name version in the outbox. It goes out from this computer" } else { "handed the $name version to $service, which has it scheduled" }
+                .Sent => if direct { "posted the $name version" } else { "handed the $name version to $service, which posted it" }
+                .NoAccount => "could not send the $name version. ${b.detail}"
+                _ => if direct { "could not post the $name version. ${b.detail}" } else { "tried to hand the $name version to $service. ${b.detail}" }
+            }
+        }
+    }
+    // A step on the way stands on the post's own page only.
+    if b.state == .HandedOver { let _ = tell_here(p.id, STUDIO, "delivered", text, .None, at, mut told)? }
+    else { let _ = tell(p.id, STUDIO, if b.state == .Failed { "error" } else { "delivered" }, text, .None, at, mut told)? }
+}
+
+/// Brings a version in line with its post in the outbox, which somebody may have sent, cancelled or tried
+/// again outside Studio. `true` when something changed. The caller saves.
+fn Saved.bring_in_line(mut p: Saved, i: u64, found: core.Waiting, mut told: core.Told) -> bool needs { ground.db.Db } fails { core.Refusal } {
+    let d = p.versions[i].delivery.clone()
+    let .Some(answer) = found.stands() else {
+        // Nothing waits any more, and it did not go out. Only the person says if it still should.
+        p.versions[i].delivery = SavedDelivery {
+            state: .Failed, needs: .Some(.Retry), reference: .None, detail: .Some(CANCELLED_ELSEWHERE), at: .Some(found.changed_at.clone()), ..d
+        }
+        p.settle()
+        let _ = tell(p.id, STUDIO, "skipped", "saw that the ${called(p.versions[i].platform)} version was cancelled outside Studio", .None, found.changed_at, mut told)?
+        return true
+    }
+    let b = became(answer, true, .None)
+    if d.state != b.state || d.needs != b.needs {
+        p.record(i, b, .Some("direct"), found.changed_at, mut told)?
+        return true
+    }
+    // The same as before, perhaps with news: it is on its way, or a try did not work and is made again.
+    let news: Option<str> = if found.state == .Sending { .Some(b.detail.clone()) } else { found.detail.clone() }
+    // Another try that nobody can be sure of. Who looked before it has not seen it.
+    if d.needs == .Some(.Look) && found.changed_at > (d.at ?? "") {
+        p.versions[i].delivery.at = .Some(found.changed_at.clone())
+        if news is .Some(_) { p.versions[i].delivery.detail = news }
+        return true
+    }
+    if news is .None || news == d.detail { return false }
+    p.versions[i].delivery.detail = news
+    true
+}

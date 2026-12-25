@@ -1,6 +1,6 @@
 # Proven Prompt Patterns
 
-> Reference for /image-gen. Load when crafting prompts to select the right structural pattern for the use case.
+> Choose the pattern that fits, then write your own sentences into it.
 
 ## Pattern 1: Photorealistic Scene
 
@@ -37,18 +37,18 @@ The design is [style], with [color scheme]. Text positioned [placement].
 ```
 
 **When to use:** Social announcements, quote cards, feature callouts.
-**Key lever:** Nano Banana Pro excels at text rendering. Be explicit about font style, size, and placement.
+**Key lever:** Be explicit about font style, size, and placement, and read every letter of the result. A price, a date or a longer text is set with code instead.
 
 ## Pattern 4: Product/Commercial
 
-For e-commerce, app screenshots, and polished commercial imagery.
+For a product as an idea. The product people will buy, and every app screen, has to be the real one.
 
 ```
 A studio-lit product shot of [product] on [surface]. [Lighting setup] to highlight [feature].
 Camera angle [angle] to showcase [detail]. Sharp focus on [element]. [Aspect ratio].
 ```
 
-**When to use:** Landing pages, App Store assets, ad creative.
+**When to use:** Mood pictures around a real product photo, early ad ideas.
 **Key lever:** Material descriptions. "Frosted glass with fine matte texture" vs "glass."
 
 ## Pattern 5: Minimalist/Negative Space
@@ -78,7 +78,7 @@ Colors are [palette]. The composition [arrangement]. Lighting creates [effect]. 
 
 ## Pattern 7: Hyper-Detailed Portrait
 
-For personal brands, team photos, and character-driven visuals.
+For a character nobody will take for a real person of the company.
 
 ```
 age: [range]
@@ -88,7 +88,7 @@ expression: [micro-expression details]
 clothing: [specific items with textures]
 ```
 
-**When to use:** Founder photos, team pages, personal brand imagery.
+**When to use:** Illustrations, story scenes. Never for a founder, a team page or a customer: those need a real photo.
 **Key lever:** The "vibe" line. "Cape Town art dealer at 4 AM after closing a million-dollar sale" gives the model more to work with than "confident professional."
 
 ## Pattern 8: Era-Specific

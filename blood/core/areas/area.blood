@@ -1,0 +1,124 @@
+/// What the CMO is told about each part of the marketing. Every part answers the same few questions from its own files,
+/// each time it is asked. Nothing here is stored, so it cannot go stale or disagree with the part. A reader reads files
+/// only: an agent waits for all of them each time it starts.
+namespace core.areas
+
+pub bundle Reads = {
+    ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
+}
+
+@derive(std.Json)
+pub struct AreaNumber {
+    /// Never changes, so that the Notebook can point at it: "plan.goal".
+    pub id: str
+    pub name: str
+    /// A number, or text such as "2 of 5".
+    pub value: std.json.Value
+    /// The same number one measurement earlier. `.Null` when this is the first.
+    pub before: std.json.Value
+    /// When it was measured, and never when it was read.
+    pub at: str
+    /// Every measurement that is kept, the oldest first. `.None` where only the last ones are.
+    @std.Json(omit_empty) pub line: Option<Vec<core.growth.Point>> = .None
+}
+
+@derive(std.Json)
+pub struct AreaStep {
+    /// An action of Studio such as "post.approve", or a whole mktg command.
+    @std.Json(rename: "do") pub how: str
+    /// What the person is asked, so that yes or no is an answer: "Send the Friday post again?"
+    pub ask: str
+    pub why: str
+    /// "cmo" or "person".
+    pub who: str
+    /// What it costs, in the words of whoever charges. `.None` when it is free.
+    pub cost: Option<str> = .None
+    /// Something of theirs is about to go wrong without it. The first step of a broken area needs no such mark.
+    @std.Json(omit_empty) pub mends: Option<bool> = .None
+    /// They said yes to it, or it was put to them. The set-up asks for much itself, and never hides this.
+    @std.Json(omit_empty) pub begun: Option<bool> = .None
+}
+pub fn for_cmo(how: str, ask: str, why: str) -> AreaStep { .{ how: how.clone(), ask: ask.clone(), why: why.clone(), who: "cmo" } }
+pub fn for_person(how: str, ask: str, why: str) -> AreaStep { .{ how: how.clone(), ask: ask.clone(), why: why.clone(), who: "person" } }
+
+/// `Broken`: something is wrong in public, or a file cannot be read. The first step repairs it, before everything else.
+/// `Old`: what is known may no longer be true. `Empty`: nobody has begun here, so it may be a gap. Begun and still blank
+/// is `Work`, with the step that fills it.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum State { Empty, Good, Work, NeedsPerson, Old, Broken }
+
+/// `why`: their words, or "" when they pressed a button. `since`: the day they said it.
+@derive(std.Json)
+pub struct NotForUs { pub why: str, pub since: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Area {
+    pub area: str
+    pub state: State
+    /// Where it stands, in one plain sentence.
+    pub now: str
+    pub numbers: Vec<AreaNumber> = []
+    /// The most useful first. At most three.
+    pub next: Vec<AreaStep>
+    /// The command that shows everything behind this.
+    pub more: str
+    /// The skill that knows how to work on it.
+    pub skill: str
+    /// The person said that this part is not for them. No reader fills this in.
+    @std.Json(omit_empty) pub not_for_us: Option<NotForUs> = .None
+}
+
+/// "December 22" of a moment, on this computer.
+pub fn on_day(moment: str) -> str needs { std.sys.Clock } { core.days.plain(core.days.of(moment), core.days.today()) }
+
+/// "December 22, 9:30 AM"
+pub fn at_time(moment: str) -> str needs { std.sys.Clock } { if core.days.moment(moment) is .Some(at) { "${on_day(moment)}, ${core.days.clock(at)}" } else { moment.clone() } }
+
+priv fn first_three(all: Vec<AreaStep>) -> Vec<AreaStep> { [all[i].clone() for i in 0..std.num.min(all.len(), 3)] }
+
+/// The parts that the person said no to: {"seo": {"why": "We only sell at the market", "since": "2026-12-22"}}. The
+/// Notebook writes it.
+pub const NOT_FOR_US: str = "marketing/not-for-us.json"
+
+/// While the file is damaged nobody has said no: asking twice is better than leaving a part out.
+priv fn refused(root: str, area: str) -> Option<NotForUs> needs { std.sys.Fs } {
+    let said = core.shape.child(core.disk.json_or_null("$root/$NOT_FOR_US"), area)
+    let (.Some(why), .Some(since)) = (core.shape.text(said, "why"), core.shape.text(said, "since")) else { return .None }
+    if core.days.is_day(since) { .Some(.{ why: core.say.one_line(why, 160), since }) } else { .None }
+}
+
+/// A part the person said no to still says where it stands, and suggests nothing new. A no is to new work, never to
+/// hearing that something of theirs went wrong.
+fn Area.as_answered(a: Area, root: str) -> Area needs { std.sys.Fs } {
+    let .Some(no) = refused(root, a.area) else { return a.clone() }
+    let next: Vec<AreaStep> = []
+    for i in 0..a.next.len() { if a.next[i].mends == .Some(true) || (a.state == .Broken && i == 0) { next.push(a.next[i].clone()) } }
+    Area { next, not_for_us: .Some(no), ..a.clone() }
+}
+
+/// One that fails says so itself, and hides none of the others.
+priv fn broken(area: str, r: core.Refusal) -> Area {
+    let said = core.say.one_line(core.project.reason(r), 200)
+    .{
+        area: area.clone(), state: .Broken, now: "This part could not be read: $said", next: [for_cmo("mktg doctor --json", "Find out why the $area part cannot be read?", said)]
+        more: "mktg doctor --json", skill: "cmo"
+    }
+}
+
+/// Every part but the Notebook, in the order of the brief.
+pub fn measured(root: str, home: str) -> Vec<Area> needs { Reads } {
+    let all: Vec<Area> = [
+        brand(root, home) catch { r => broken("brand", r) }
+        plan(root, home) catch { r => broken("plan", r) }
+        posts(root, home) catch { r => broken("posts", r) }
+        core.seo.area(root) catch { r => broken("seo", r) }
+        core.aeo.area(root) catch { r => broken("aeo", r) }
+        core.leads.area(root)
+        competitors(root) catch { r => broken("competitors", r) }
+        results(root, home) catch { r => broken("results", r) }
+        accounts(root, home) catch { r => broken("accounts", r) }
+    ]
+    [a.as_answered(root) for a in all]
+}

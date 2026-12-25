@@ -1,0 +1,99 @@
+/// Search data is asked of treg first, then of a key of the person's own. Without either the answer is a sentence that
+/// says so, never a number.
+namespace core.seo
+
+const FROM: [core.sources.Id; 2] = [.Treg, .DataForSeo]
+pub const NO_SOURCE: str = "To look now, connect a source for search numbers"
+
+/// `Connect`: no source is there. `Nothing`: they were asked, and have nothing on it.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Why { Connect, Limit, Nothing, Failed }
+/// Why nobody answered: the first thing that was in the way.
+pub struct No { pub why: Why, pub say: str, pub fix: Option<str> }
+pub enum Bought<T> { Got(T), No(No) }
+
+/// What came of [[core.sources.ask]].
+priv fn bought<T>(move a: core.sources.Asked<T>) -> Bought<core.sources.Got<T>> {
+    if a.got is .Some(got) { return .Got(got) }
+    let first: Option<core.sources.Try> = .None
+    for t in a.tried {
+        if t.state is .Empty { return .No(.{ why: .Nothing, say: t.say.clone(), fix: .None }) }
+        if !(t.state is .NotConnected) && first is .None { first = .Some(t.clone()) }
+    }
+    let .Some(t) = first else { return .No(.{ why: .Connect, say: NO_SOURCE.clone(), fix: if a.tried.len() == 0 { .None } else { a.tried[0].fix.clone() } }) }
+    .No(.{ why: if t.state is .Limit | .NoPrice { .Limit } else { .Failed }, say: t.say.clone(), fix: t.fix.clone() })
+}
+
+// --- What each part asks, so that its price can be said first
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Part { Found, Ideas, Places, Links, Others, Competitors, Metrics }
+
+const MOST_ROWS: u64 = 100
+const MOST_IDEAS: u64 = 50
+const MOST_LINKS: u64 = 50
+const MOST_COMPETITORS: u64 = 15
+
+priv fn found_for(host: str, country: str) -> core.sources.Question { .FoundFor { site: host.clone(), country: country.clone(), limit: MOST_ROWS } }
+priv fn ideas_for(words: str, country: str) -> core.sources.Question { .Ideas { words: words.clone(), country: country.clone(), limit: MOST_IDEAS } }
+priv fn metrics_for(words: [str], country: str) -> core.sources.Question { .KeywordMetrics { words: words.to_vec(), country: country.clone() } }
+priv fn competitors_for(words: [str], country: str) -> core.sources.Question { .SerpCompetitors { words: words.to_vec(), country: country.clone(), limit: MOST_COMPETITORS } }
+priv fn results_for(words: str, country: str) -> core.sources.Question { .Results { words: words.clone(), country: country.clone() } }
+priv fn count_of(host: str) -> core.sources.Question { .LinkCount { site: host.clone() } }
+priv fn links_to(host: str) -> core.sources.Question { .Links { site: host.clone(), limit: MOST_LINKS } }
+
+/// Before a search is followed, the price of one.
+priv fn asks(part: Part, s: Settings) -> Vec<core.sources.Question> {
+    let host = if s.site is .Some(site) { core.site.address.site_of(site) } else { "example.com" }
+    match part {
+        .Found => [found_for(host, s.country)]
+        .Ideas => [ideas_for("words", s.country)]
+        .Metrics => [metrics_for(if s.searches.len() == 0 { ["words"].to_vec() } else { s.searches.clone() }, s.country)]
+        .Competitors => [competitors_for(if s.searches.len() == 0 { ["words"].to_vec() } else { s.searches.clone() }, s.country)]
+        .Places => { if s.searches.len() == 0 { return [results_for("words", s.country)] }; [results_for(w, s.country) for w in s.searches] }
+        .Links => [count_of(host), links_to(host)]
+        .Others => {
+            let out: Vec<core.sources.Question> = [found_for(host, s.country), count_of(host)]
+            for other in s.others { out.push(found_for(other, s.country)); out.push(count_of(other)) }
+            out
+        }
+    }
+}
+
+/// `can`: whether it can be asked now. `say`: the most it costs, or what is in the way.
+@derive(std.Json)
+pub struct Price { pub can: bool, pub say: str, pub fix: Option<str> }
+
+pub fn price_of(part: Part, s: Settings) -> Price needs { Buying } fails { core.Refusal } {
+    let all: Vec<core.sources.Offer> = []
+    let first: Option<core.sources.Offer> = .None
+    let fix: Option<str> = .None
+    for q in asks(part, s) {
+        for o in core.sources.offers(q, FROM)? {
+            if all.len() == 0 { fix = o.fix.clone() }
+            if first is .None && o.ready { first = .Some(o.clone()) }
+            all.push(o.clone())
+        }
+    }
+    let .Some(from) = first else { return .{ can: false, say: NO_SOURCE.clone(), fix } }
+    let most = 0.0
+    for o in all {
+        if o.source != from.source { continue }
+        let .Some(n) = o.most else { return .{ can: false, say: o.say.clone(), fix: o.fix.clone() } }
+        most += n
+    }
+    let who = core.spending.Who { id: from.source.clone(), name: from.name.clone(), unit: from.unit }
+    if core.spending.over(who, most, core.spending.budget(from.source)?) is .Some(no) { return .{ can: false, say: no, fix: .Some(core.spending.SET_A_LIMIT.clone()) } }
+    .{ can: true, say: "Up to ${core.money.amount(most, from.unit)} at ${from.name}", fix: .None }
+}
+
+/// The settings, when everything is there to ask for this part.
+priv fn settings_for(root: str, part: Part) -> Settings needs { Knows } fails { core.Refusal } {
+    if part is .Ideas { return read(root)? }
+    let _ = mine(root)?
+    let s = read(root)?
+    if part is .Places && s.searches.len() == 0 { fail core.invalid("No search is followed yet. Follow one with: mktg seo set --follow \"the words\"", []) }
+    if part is .Others && s.others.len() == 0 { fail core.invalid("Name the others first: mktg seo set --beside them.com", []) }
+    s
+}
+pub fn price_now(root: str, part: Part) -> Price needs { Buying } fails { core.Refusal } { price_of(part, settings_for(root, part)?)? }

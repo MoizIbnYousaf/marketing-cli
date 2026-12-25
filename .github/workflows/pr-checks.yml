@@ -7,57 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  check:
-    name: Test & Type Check
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-
-      - name: Install dependencies
-        run: bun install
-
-      - name: Build CLI + install mktg shim
-        # Build dist before tests so bundle-integrity tests can verify dist/cli.js,
-        # and shim `mktg` on PATH for Studio server tests (studio/lib/mktg.ts).
-        run: |
-          bun run build
-          mkdir -p "$HOME/.local/bin"
-          printf '#!/bin/sh\nexec "%s/.bun/bin/bun" "%s/src/cli.ts" "$@"\n' "$HOME" "$GITHUB_WORKSPACE" > "$HOME/.local/bin/mktg"
-          chmod +x "$HOME/.local/bin/mktg"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Run tests
-        run: |
-          bun test
-          node --test tests/assets/creative-review-images.test.node.cjs
-
-      - name: Type check
-        run: bun x tsc --noEmit
-
-      - name: Skill & manifest hygiene checks
-        run: |
-          node scripts/check-versions.mjs
-          node scripts/check-em-dash.mjs
-          node scripts/check-json-duplicates.mjs
-          node scripts/check-hidden-content.mjs
-          node scripts/derive-counts.cjs --check
-          node scripts/verify-bundle.mjs
-
-      - name: Studio tests
-        run: bun run --cwd studio test
-
-      - name: Studio type check
-        run: bun run --cwd studio typecheck
-
-      - name: Studio em-dash lint
-        working-directory: studio
-        run: bun run lint:em-dash
-
-  installed-studio:
-    name: Studio from the npm package
+  hygiene-and-guards:
+    name: Hygiene, Guards & Rex SHM
     runs-on: ubuntu-latest
 
     steps:
@@ -69,12 +20,79 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install dependencies
-        run: bun install
-
-      # The other job runs in the checkout, where Studio's packages are already
-      # there. This one installs marketing-cli the way a user does.
-      - name: Install the package and start Studio
+      - name: Install C test dependencies
         run: |
-          bun run build
-          node scripts/check-installed-studio.mjs
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+
+      - name: Skill, manifest & bundle hygiene checks
+        run: |
+          node scripts/check-versions.mjs
+          node scripts/check-em-dash.mjs
+          node scripts/check-json-duplicates.mjs
+          node scripts/check-hidden-content.mjs
+          node scripts/derive-counts.cjs --check
+          node scripts/verify-bundle.mjs --source-only
+          bun scripts/check-brand-io.ts
+
+      - name: Blood asset stamps & script syntax checks
+        run: |
+          sh blood/pack-stamps.sh
+          sh -n scripts/install-linux.sh
+          node --check rex/mktg-radar-open
+
+      - name: Compile and run Rex SHM C tests (ASan/UBSan)
+        run: |
+          clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm
+          /tmp/test-rex-shm
+          rm -f /tmp/test-rex-shm
+
+      # Blood v0.0.19 public release archives are pending publication on anomalyco/blood.
+      # Never attempt an unverified 404 download on public runners; run automatically when
+      # blood is already available on PATH (or provisioned via BLOOD_ARCHIVE_URL).
+      - name: Blood typecheck and lint (optional)
+        if: env.BLOOD_ARCHIVE_URL != '' || hashFiles('blood/.blood/pkgs/**') != ''
+        run: |
+          if command -v blood >/dev/null 2>&1; then
+            (cd blood && blood check && ./lint.sh)
+          else
+            echo "blood binary not on PATH; skipping optional Blood check."
+          fi
+
+  plugin-installs:
+    name: Plugin installs cleanly
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Pinned, so that a new release of an agent app cannot break this check.
+      # The icon and privacy checks need Claude Code 2.1.281 or newer.
+      CLAUDE_CODE_VERSION: "2.1.355"
+      CODEX_VERSION: "0.179.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install the agent apps
+        run: |
+          npm install -g --prefix "$HOME/.agent-apps" --no-audit --no-fund \
+            "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" "@openai/codex@$CODEX_VERSION"
+          echo "$HOME/.agent-apps/bin" >> "$GITHUB_PATH"
+
+      # Reads the marketplace file and the plugin, by the plugin directory's rules.
+      - name: Validate the plugin
+        run: claude plugin validate . --strict --profile directory
+
+      # Installs, updates and uninstalls in a temporary home. No sign-in and no
+      # model calls. Antigravity and Cursor have no installer that runs here.
+      - name: Install the plugin in Claude
+        run: bun scripts/verify-installs.ts --host claude --plugin-only
+
+      - name: Install the plugin in Codex
+        if: success() || failure()
+        run: bun scripts/verify-installs.ts --host codex --plugin-only

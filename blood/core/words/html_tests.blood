@@ -1,0 +1,63 @@
+namespace core.html
+
+test "a row of a table is one line, and a line stands once" {
+    let page = "<h1>Bread</h1><table><tr><th>Monday</th><td>Closed</td></tr><tr><th>Easter</th><td>10 to 12</td></tr></table><script>let x</script><p>Bread &amp; tea</p>"
+    let seen = std.BTreeMap.new<str, bool>()
+    let words = words_after(page, 4_000, mut seen)
+    assert words == "Bread\nMonday Closed\nEaster 10 to 12\nBread & tea"
+    assert words_after("<nav>Bread</nav><p>Our story</p>", 4_000, mut seen) == "Our story"
+}
+
+test "a page with signs that stand for nothing keeps them" {
+    assert decode("a &amp; b &#38; c &#x26; d &nope; &#xD800; e") == "a & b & c & d &nope;   e"
+    assert plain("One  <b>two</b> , three\u{200b}", 300) == "One two, three"
+}
+
+test "what a page says never holds a tag, and never more than was asked for" {
+    let signs = ["<", ">", "/", "td", "script", "!--", "-->", "\"", "é", "人", " ", "&lt;", "p"]
+    provide { std.sys.Host } {
+        verify.property(seed: 7, trials: 200) { mut t =>
+            let html = std.text.join([signs[t.pick(signs.len())].clone() for _ in 0..t.pick(40)], "")
+            let most = 1 + t.pick(60)
+            let said = words(html, most)
+            ground.text.units(said) <= most && !said.split("\n").view_of().any({ line => ground.text.trim(line) != line })
+        }
+    }
+}
+
+test "signs written out as names or numbers are read, and what is none stays as it stands" {
+    let wrong: Vec<str> = []
+    for (text, says) in [
+        ("Tea &amp; coffee", "Tea & coffee"), ("&#39;Fresh&#39; &#x2014; &QUOT;daily&quot;", "'Fresh' \u{2014} \"daily\""), ("&nbsp;a", " a"), ("&amp;lt;b&amp;gt;", "&lt;b&gt;"), ("a & b &nosuch; &#; &#x;", "a & b &nosuch; &#; &#x;")
+        ("a&#1114112;b&#xD800;c&#7;d", "a b c d"), ("&#99999999999999999999;", "&#99999999999999999999;"), ("&amp", "&amp")
+    ] { if decode(text) != says { wrong.push("$text: ${decode(text)}") } }
+    assert wrong == []
+}
+
+test "a tag is found with what is in it, whatever its letters, its quotes or its line ends" {
+    let html = "<TITLE>Harbor\n Coffee</TITLE><meta name='description' content=\"It's fresh > daily\"><h1 class=a data-x=\"</h1>\">Two <b>new</b> teas</h1><h2/>"
+    assert title(html) == "Harbor Coffee"
+    let meta = tags(html, ["meta"])
+    assert meta.len() == 1 && meta[0].said("content") == "It's fresh > daily" && meta[0].get("none") is .None
+    let heads = tags(html, ["h1", "h2"])
+    assert plain(heads[0].inside(html), 100) == "Two new teas" && heads[0].said("data-x") == "</h1>"
+}
+
+test "a reader sees no code, no comment and no style" {
+    let html = "<body><script>if (a < b) { \"<p>no</p>\" }</script><style>p{color:red}</style><!-- <p>old</p> --><p>We roast</p><noscript>no</noscript><p>every Monday</p></body>"
+    let seen = words(html, 1_000)
+    assert seen.contains("We roast") && seen.contains("every Monday")
+    assert ["no</p>", "color", "old", "a < b"].any({ w => seen.contains(w) }) == false
+}
+
+test "no page, however broken, reads past its end" {
+    let pieces = ["<", ">", "</", "/>", "\"", "'", "=", " ", "<!--", "-->", "script", "<title", "h1", "é", "\u{1f600}", "&", "&#", ";", "meta", "content", "\n", "a"]
+    verify.property(seed: 11, trials: 600) { mut t =>
+        let html = ""
+        for _ in 0..t.pick(24) { html.push(pieces[t.pick(pieces.len())]) }
+        let found = tags(html, ["title", "h1", "meta", "script"])
+        let fits = found.view_of().all({ f => f.at < f.end && f.end <= f.close && f.close <= html.len() && f.inside(html).len() == f.close - f.end })
+        let _ = title(html)
+        fits && plain(html, 10).len() <= 40 && words(html, 1_000).len() <= html.len() * 4 + 16 && without_code(html).len() <= html.len() + 64
+    }
+}

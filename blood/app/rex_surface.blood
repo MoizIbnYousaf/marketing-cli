@@ -1,0 +1,361 @@
+/// The boundary between the window and a program hosting it. Nothing above
+/// this service handles terminal escapes, image ids, shared memory or ACKs.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum RexReady { Waiting, Pixels, Text, Closed }
+
+pub struct RexInput {
+    events: Vec<ui.Input> = []
+    resized: bool = false
+    redraw: bool = false
+    quit: bool = false
+}
+
+pub service RexSurface {
+    fn start(text_only: bool) -> bool
+    fn read_input(wait_ms: i32) -> RexInput
+    fn sources() -> Vec<i32>
+    fn ready() -> RexReady
+    fn wait_ns(limit: u64) -> u64
+    fn write_frame(width: u64, height: u64, bgra: [u8]) -> bool
+    fn write_text(body: str) -> bool
+    fn size() -> RexSize
+    fn theme() -> RexPalette
+    fn set_status(state: str, pending: u64, activity: str) -> bool
+    fn set_resume(argv: Vec<str>) -> bool
+    fn finish() -> bool
+}
+
+/// The C side knows how to hold and copy bytes. It does not decide what to
+/// send, how a window looks or what an input means.
+pub extern service RexWire {
+    fn open(terminal: i32) -> u64 = "studio_rex_open"
+    fn close(handle: u64) -> i32 = "studio_rex_close"
+    fn wake(handle: u64) -> i32 = "studio_rex_wake"
+    fn read(handle: u64, ms: i32, mut out: [u8]) -> i32 = "studio_rex_read"
+    fn write(handle: u64, bytes: [u8]) -> i32 = "studio_rex_write"
+    fn size(handle: u64, mut out: [u32]) -> i32 = "studio_rex_size"
+    fn band(handle: u64, pixels: [u8], mode: i32, mut name: [u8]) -> u64 = "studio_rex_band"
+    fn release(handle: u64, n: u32) = "studio_rex_release"
+    fn abort(handle: u64, n: u32) = "studio_rex_abort"
+    fn acked(handle: u64) = "studio_rex_acked"
+    fn draft(handle: u64, width: u32, height: u32, bgra: [u8], mut from: [i32]) -> i32 = "studio_rex_draft"
+    fn commit(handle: u64) -> i32 = "studio_rex_commit"
+    fn rows(handle: u64, width: u32, height: u32, bgra: [u8], mut from: [i32]) -> i32 = "studio_rex_rows"
+}
+
+pub fn rex_write(handle: u64, text: str) -> bool needs { RexWire } {
+    text.is_empty() || RexWire.write(handle, std.bytes.of_str(text).view_of()) == 1
+}
+
+pub fn rex_b64(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard) }
+
+/// Include the count in the human-readable reason. Each count change is a
+/// new record, so an event-driven block can update without a polling loop.
+pub fn rex_status(state: str, pending: u64, activity: str = "") -> str {
+    if state == "clear" { return "\u{1b}]7501;state=clear\u{1b}\\" }
+    let msg = match state {
+        "blocked" => if pending == 1 { "1 post needs you" } else { "$pending posts need you" }
+        "working" => "Your CMO is working"
+        "idle" => "Marketing Studio"
+        _ => return ""
+    }
+    // A change in CMO activity matters even if the approval count is
+    // unchanged. Only fixed labels travel to the terminal.
+    if state != "working" {
+        if activity == "listening" { msg = "$msg · CMO listening" }
+        if activity == "working" { msg = "$msg · CMO working" }
+    }
+    let kind = if state == "blocked" { ":kind=permission" } else { "" }
+    "\u{1b}]7501;state=$state${kind}:app=mktg:msg=${rex_b64(msg)}\u{1b}\\"
+}
+
+pub fn Studio.rex_status(s: Studio) -> (str, u64) {
+    let pending = count_in(s.home.posts, .NeedsYou, s.clock.now)
+    if pending > 0 { return ("blocked", pending) }
+    if s.home.cmo() is .Some(cmo) && cmo.state == "working" { return ("working", 0) }
+    ("idle", 0)
+}
+
+/// Rex signs exactly the report, a colon and its per-pane token. The token
+/// stays in this function. Only a canonical command is eligible for restore.
+pub fn rex_resume(pid: u64, seconds: u64, argv: Vec<str>, token: str) -> str needs { ground.hash.CommonCrypto } {
+    if pid == 0 || token.len() < 22 || token.len() > 64 { return "" }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && c != '_' && c != '-' { return "" }
+    }
+    let intent = if argv.is_empty() { "clear=1" } else { "argv=${std.text.join([rex_b64(word) for word in argv], ",")}" }
+    let body = "pid=$pid:time=$seconds:$intent"
+    if body.len() > 3900 { return "" }
+    let mac = ground.hash.sha256(std.bytes.of_str("$body:$token").view_of())
+    "\u{1b}]7577;$body:mac=$mac\u{1b}\\"
+}
+
+const REX_ENTER: str = "\u{1b}[?1049h\u{1b}[?25l\u{1b}[?7l\u{1b}[>3u\u{1b}[?1004h\u{1b}[?2004h\u{1b}[?1003h\u{1b}[?1006h\u{1b}[?1016h\u{1b}[?2031h"
+const REX_LEAVE: str = "\u{1b}[?2026l\u{1b}[0m\u{1b}[?2031l\u{1b}[?1016l\u{1b}[?1006l\u{1b}[?1003l\u{1b}[?2004l\u{1b}[?1004l\u{1b}[<u\u{1b}[?7h\u{1b}[?25h\u{1b}[?1049l"
+
+/// Uploads keep their ring slots until Rex acknowledges that frame. A
+/// later reply may arrive first, but release always follows wire order.
+@derive(Copy)
+struct RexFlight {
+    image: u64
+    placement: u64
+    sent_at: u64
+    uploads: u64
+    reply: Option<bool> = .None
+}
+
+struct RexQueue {
+    flying: Vec<RexFlight> = []
+    used: u64 = 0
+    retry: bool = false
+    moving: bool = false
+}
+
+fn RexQueue.room(q: RexQueue) -> u64 {
+    if q.retry || q.flying.len() >= 2 || q.used >= REX_SLOTS { return 0 }
+    if !q.moving && !q.flying.is_empty() { return 0 }
+    // Leave room for a second wheel or resize, even in a highly fragmented frame.
+    if q.moving { std.num.min(REX_SLOTS / 2, REX_SLOTS - q.used) } else { REX_SLOTS - q.used }
+}
+
+fn RexQueue.sent(mut q: RexQueue, mut pane: RexPane, uploads: u64) {
+    q.flying.push(RexFlight { image: pane.waiting, placement: pane.placement, sent_at: pane.sent_at, uploads })
+    q.used += uploads
+    pane.waiting = 0
+    pane.placement = 0
+    pane.sent_at = 0
+    q.moving = false
+}
+
+fn RexQueue.reply(mut q: RexQueue, image: u64, place: u64, ok: bool) -> u64 {
+    for i in 0..q.flying.len() {
+        if q.flying[i].image != image || (place != 0 && q.flying[i].placement != place) { continue }
+        if q.flying[i].reply is .None { q.flying[i].reply = .Some(ok) }
+        break
+    }
+    let released: u64 = 0
+    while !q.flying.is_empty() {
+        let .Some(written) = q.flying[0].reply else { break }
+        if !written { q.retry = true }
+        released += q.flying[0].uploads
+        if q.flying.len() == 2 { q.flying = [q.flying[1]] } else { q.flying.clear() }
+    }
+    q.used -= released
+    released
+}
+
+/// A newer gesture can replace this command list up to the instant we
+/// write it. Its image names have never appeared on the terminal.
+struct RexDraft { next: RexPane, packet: RexPacket }
+
+pub struct RexTerminal {
+    draft: Option<RexDraft> = .None
+    flush_at: u64 = 0
+    queue: RexQueue = RexQueue {}
+    finished: bool = false
+    pane: RexPane = RexPane {}
+    decoder: RexDecoder = RexDecoder {}
+    display: RexReady = .Pixels
+    scale: u64 = 1
+    ask_after: u64 = 0
+}
+
+priv fn measure_rex(handle: u64, scale: u64) -> RexSize needs { RexWire } {
+    let dims: [u32; 4] = [0u32; 4]
+    if RexWire.size(handle, mut dims) == 0 || dims[0] == 0 || dims[1] == 0 { return rex_size(80, 24, 0, 0, scale) }
+    rex_size(dims[0].to_u64(), dims[1].to_u64(), dims[2].to_u64(), dims[3].to_u64(), scale)
+}
+
+/// Clears all placed Kitty images and switches the terminal state to text fallback.
+pub fn RexTerminal.fallback_code(mut t: RexTerminal) -> str {
+    let clear = t.pane.retire([])
+    t.pane = RexPane {}
+    t.queue = RexQueue {}
+    t.draft = .None
+    t.flush_at = 0
+    t.display = .Text
+    "$clear\u{1b}[?1016l\u{1b}[H\u{1b}[2J"
+}
+
+/// Retries with temporary files once if shared memory failed; otherwise falls back to text.
+pub fn RexTerminal.retry_or_fallback(mut t: RexTerminal, handle: u64, now: u64) -> str needs { RexWire } {
+    if !t.pane.temporary {
+        t.pane.temporary = true
+        t.pane.full = true
+        if t.pane.probe(handle, now) is .Some(code) { return code }
+    }
+    t.fallback_code()
+}
+
+/// Falls back to text if the capability probe (> 225 ms) or an uploaded frame (> 3 s) went unanswered.
+pub fn RexTerminal.check_timeout(mut t: RexTerminal, now: u64) -> Option<str> {
+    if t.display == .Pixels && ((t.pane.waiting != 0 && now > t.pane.sent_at + 225_000_000) ||
+        (!t.queue.flying.is_empty() && now > t.queue.flying[0].sent_at + 3_000_000_000)) {
+        return .Some(t.fallback_code())
+    }
+    .None
+}
+
+priv fn RexTerminal.fallback(mut t: RexTerminal, handle: u64) needs { RexWire } {
+    let code = t.fallback_code()
+    if !rex_write(handle, code) { t.display = .Closed }
+}
+
+priv fn RexTerminal.try_files(mut t: RexTerminal, handle: u64, now: u64) needs { RexWire } {
+    let code = t.retry_or_fallback(handle, now)
+    if !rex_write(handle, code) { t.display = .Closed }
+}
+
+priv fn RexTerminal.start(mut t: RexTerminal, handle: u64, text_only: bool) -> bool needs { RexWire, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if !rex_write(handle, "$REX_ENTER$REX_COLORS\u{1b}[?996n") { return false }
+    t.ask_after = now + 2_000_000_000
+    if text_only { t.display = .Text; return rex_write(handle, "\u{1b}[?1016l") }
+    if t.pane.probe(handle, now) is .Some(code) { return rex_write(handle, code) }
+    t.try_files(handle, now)
+    t.display != .Closed
+}
+
+priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput needs { RexWire, std.sys.Clock } {
+    let bytes: [u8; 8192] = [0u8; 8192]
+    // Drain a burst, but give the Studio server a turn even during a long drag.
+    for i in 0..8 {
+        let n = RexWire.read(handle, if i == 0 { ms } else { 0 }, mut bytes)
+        if n == -2 { t.decoder.input.resized = true; continue }
+        if n < 0 { t.decoder.input.quit = true; break }
+        if n == 0 { break }
+        t.decoder.feed(bytes[0..n.to_u64()], if t.display == .Text { 1u64 } else { t.scale }, std.sys.Clock.now())
+    }
+    let now = std.sys.Clock.now()
+    t.decoder.idle(now)
+    for (image, place, ok) in t.decoder.replies {
+        if t.display != .Pixels { break }
+        if t.pane.accept(image, place) {
+            // Only a capability probe can be outside the frame queue.
+            RexWire.acked(handle)
+            if !ok { t.try_files(handle, now) }
+        } else {
+            let done = t.queue.reply(image, place, ok)
+            if done > 0 { RexWire.release(handle, done.to_u32()) }
+        }
+    }
+    t.decoder.replies.clear()
+    let wheel = t.decoder.input.events.any({ e => e is .Wheel { .. } })
+    let moved = wheel || t.decoder.input.resized
+    if t.draft is .Some(_) && (moved || t.queue.retry || t.queue.flying.is_empty() || now >= t.flush_at) {
+        if std.mem.replace(mut t.draft, .None) is .Some(staged) {
+            if moved || t.queue.retry {
+                RexWire.abort(handle, staged.packet.uploads.to_u32())
+            } else {
+                t.pane = move staged.next
+                t.pane.tentative = false
+                t.pane.sent_at = now
+                if !t.transmit(handle, staged.packet) || RexWire.commit(handle) == 0 { t.display = .Closed }
+            }
+        }
+    }
+    if t.queue.retry && t.queue.flying.is_empty() {
+        // A failed image left a hole. Repaint from scratch only after the
+        // receiver has finished with every old upload.
+        t.queue.retry = false
+        t.decoder.input.redraw = true
+        t.try_files(handle, now)
+    }
+    if t.check_timeout(now) is .Some(code) {
+        // Never reuse unacknowledged storage. Close releases it on exit.
+        if !rex_write(handle, code) { t.display = .Closed }
+    }
+    if moved {
+        t.queue.moving = true
+        // Keep the last credit available for the end of a continuous
+        // gesture. A local ACK flushes the prepared frame immediately.
+        t.flush_at = if wheel && !t.decoder.input.resized { now + 16_950_000 } else { 0 }
+    }
+    if t.decoder.colors || now >= t.ask_after {
+        t.decoder.colors = false
+        t.ask_after = now + 2_000_000_000
+        if !rex_write(handle, REX_COLORS) { t.display = .Closed }
+    }
+    if t.decoder.input.redraw { t.pane.full = true }
+    t.decoder.take()
+}
+
+priv fn RexTerminal.transmit(mut t: RexTerminal, handle: u64, packet: RexPacket) -> bool needs { RexWire } {
+    t.flush_at = 0
+    if packet.body.is_empty() { t.queue.moving = false; return true }
+    if !rex_write(handle, packet.body) { return false }
+    t.queue.sent(mut t.pane, packet.uploads)
+    true
+}
+
+priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width: u64, height: u64, bgra: [u8]) -> bool needs { RexWire, std.sys.Clock } {
+    t.pane.slots = t.queue.room()
+    if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return false }
+    let now = std.sys.Clock.now()
+    if !t.queue.flying.is_empty() && t.flush_at > now && !t.pane.full {
+        let next = t.pane.clone()
+        next.tentative = true
+        if next.frame(handle, sz, width, height, bgra, now) is .Some(packet) {
+            if !packet.body.is_empty() { t.draft = .Some(RexDraft { next, packet }) }
+            else { t.queue.moving = false; t.flush_at = 0 }
+            return true
+        }
+        // A resized frame or a missing scratch buffer can still be sent now.
+    }
+    if t.pane.frame(handle, sz, width, height, bgra, now) is .Some(packet) { return t.transmit(handle, packet) }
+    // No bytes left the program on allocation failure. Retry with temporary
+    // files instead of requiring a large /dev/shm in a container.
+    if !t.pane.temporary {
+        t.pane.temporary = true
+        t.pane.full = true
+        if t.pane.frame(handle, sz, width, height, bgra, std.sys.Clock.now()) is .Some(packet) { return t.transmit(handle, packet) }
+    }
+    t.fallback(handle)
+    t.display == .Text
+}
+
+priv fn rex_report(argv: Vec<str>) -> str needs { ground.hash.CommonCrypto, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let .Some(token) = std.sys.Env.var_non_empty("OSC7577_TOKEN") else { return "" }
+    rex_resume(std.sys.Process.pid().to_u64(), std.time.wall_ns().to_u64() / 1_000_000_000, argv, token)
+}
+
+pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, ground.hash.CommonCrypto, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let terminal: std.sync.Mutex<RexTerminal> = std.sync.Mutex.new<RexTerminal>(RexTerminal {})
+    fn sources() -> Vec<i32> { [0, RexWire.wake(handle)] }
+    fn start(text_only: bool) -> bool { std.sync.Mutex.with(terminal, { mut t => t.start(handle, text_only) }) }
+    fn read_input(wait_ms: i32) -> RexInput { std.sync.Mutex.with(terminal, { mut t => t.hear(handle, wait_ms) }) }
+    fn ready() -> RexReady { std.sync.Mutex.with(terminal, { t => if t.display == .Pixels && (t.pane.waiting != 0 || t.draft is .Some(_) || t.queue.room() == 0) { .Waiting } else { t.display } }) }
+    fn wait_ns(limit: u64) -> u64 {
+        let until = std.sync.Mutex.with(terminal, { t => if t.draft is .Some(_) { t.flush_at } else { 0u64 } })
+        if until == 0 { return limit }
+        let now = std.sys.Clock.now()
+        if now >= until { 0 } else { std.num.min(limit, until - now) }
+    }
+    fn write_frame(width: u64, height: u64, bgra: [u8]) -> bool {
+        let sz = measure_rex(handle, override_scale)
+        std.sync.Mutex.with(terminal, { mut t => t.present(handle, sz, width, height, bgra) })
+    }
+    fn write_text(body: str) -> bool { rex_write(handle, body) }
+    fn size() -> RexSize {
+        let sz = measure_rex(handle, override_scale)
+        std.sync.Mutex.with(terminal, { mut t => t.scale = sz.scale })
+        sz
+    }
+    fn theme() -> RexPalette { std.sync.Mutex.with(terminal, { t => t.decoder.palette }) }
+    fn set_status(state: str, pending: u64, activity: str) -> bool { rex_write(handle, rex_status(state, pending, activity)) }
+    fn set_resume(argv: Vec<str>) -> bool { rex_write(handle, rex_report(argv)) }
+    fn finish() -> bool {
+        std.sync.Mutex.with(terminal, { mut t =>
+            if t.finished { return true }
+            t.finished = true
+            let clear = t.pane.retire([])
+            let status = rex_status("clear", 0)
+            let resume = rex_report([])
+            let ok = rex_write(handle, "$clear$status$resume$REX_LEAVE")
+            RexWire.close(handle) == 1 && ok
+        })
+    }
+}

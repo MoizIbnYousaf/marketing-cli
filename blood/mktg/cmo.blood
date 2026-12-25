@@ -1,0 +1,152 @@
+/// `mktg cmo`: where everything stands (`brief`), which agent is the CMO in the open Studio (`take`, `who`, `leave`), the
+/// talk with the person there (`listen`), and one prompt for an agent program on this computer.
+///
+/// A word stands alone: `mktg cmo take the lead` is a prompt. One that is only the word: `mktg cmo "/cmo take"`.
+namespace mktg.cmo
+
+/// What a person pastes into any agent: it takes the role, and hears what they write in Studio.
+pub const BE_MY_CMO: str = "Be my CMO. Run mktg cmo take --as <the name of your app, such as claude>, then mktg cmo listen --as <the same name>, and answer what I write."
+
+const FOR_A_PROGRAM: [str; 4] = ["--runner", "--model", "--timeout", "--allowed-tools"]
+const OF_THE_ROLE: [str; 14] = ["--as", "--app", "--because", "--reply", "--choices", "--to", "--for", "--follow", "--since", "--rex", "--post", "--file", "--move", "--why"]
+
+pub bundle Computer = { mktg.local.Near, ground.db.Sqlite, ground.programs.Family, core.Stock, core.tables.Steps, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix, std.tasks.Tasks }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Computer } fails { core.Refusal } {
+    // An empty word stands there when a flag was given an empty value, which is said where the flag is read.
+    let is_one_word = c.words.len() > 0 && !c.words[1..c.words.len()].any({ w => w != "" })
+    if is_one_word && !FOR_A_PROGRAM.any({ f => c.has(f) }) {
+        match c.words[0] { "brief" => return brief(c), "who" => return who(c)?, "take" => return take(c)?, "leave" => return leave(c)?, "listen" => return if c.has("--follow") || c.has("--since") || c.has("--rex") { follow(c)? } else { listen(c)? }, _ => {} }
+    }
+    if c.words.len() > 1 && !FOR_A_PROGRAM.any({ f => c.has(f) }) {
+        // Two words that name a thing. A prompt that begins with one of them has none of these flags.
+        if c.words[0] == "doubt" && ["--post", "--file", "--move", "--why"].any({ f => c.has(f) }) { return doubt(c)? }
+        if c.words[0] == "sure" && c.has("--as") { return sure(c)? }
+    }
+    for flag in OF_THE_ROLE { if c.has(flag) { fail core.invalid("$flag goes with the words take, listen, leave, doubt and sure", ["mktg cmo take --as <name>"]) } }
+    prompt(c)?
+}
+
+@derive(std.Json)
+struct Agent { agent: str, app: Option<str>, since: str, doing: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Now { cmo: Option<Agent>, agents: Vec<Agent>, listener_connected: Option<bool> = .None }
+
+priv fn Agent.name(a: Agent) -> str { if a.app is .Some(app) { "${a.agent} ($app)" } else { a.agent.clone() } }
+
+/// Who is the CMO, as Studio answered it, and the same to look into.
+priv fn now(c: mktg.call.Call) -> (std.json.Value, Now) needs { mktg.local.Near } fails { core.Refusal } {
+    let answer = mktg.local.call(.{ path: "/api/cmo" }, c.shared.cwd)?
+    let read = read(answer)?
+    (answer, read)
+}
+priv fn read(answer: std.json.Value) -> Now fails { core.Refusal } { ground.js.decoded<Now>(ground.js.compact(answer)) ?? fail mktg.local.silent("it does not say who the CMO is") }
+
+fn Now.shown(n: Now, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = [if n.cmo is .Some(a) { "  ${s.bold(a.name())} is the CMO since ${a.since}. ${s.dim(a.doing)}" } else { "  Nobody is the CMO now. Paste this into any agent:\n  $BE_MY_CMO" }]
+    // Older Studios report presence alone. Only describe a connection the server has checked.
+    if n.cmo is .Some(_) && n.listener_connected is .Some(connected) {
+        lines.push(if connected { "  A feedback listener is connected." } else { "  No feedback listener is connected right now." })
+    }
+    for a in n.agents { if !(n.cmo is .Some(cmo) && cmo.agent == a.agent) { lines.push("  ${a.name()} ${s.dim(a.doing)}") } }
+    std.text.join(lines, "\n")
+}
+
+priv fn who(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
+    let (answer, now) = now(c)?
+    .{ json: ground.js.compact(answer), display: .Some(now.shown(c.shared)) }
+}
+
+fn nobody(agent: str) -> core.Refusal { core.Refusal { code: "NO_CMO", exit: 1, message: "Nobody is the CMO now", fixes: ["mktg cmo take --as $agent"] } }
+
+/// Who calls. Whoever leaves the name out may have been replaced, so it does not act for somebody else and hears who has the role.
+fn caller(c: mktg.call.Call, word: str, does: str) -> str needs { mktg.local.Near } fails { core.Refusal } {
+    if c.text("--as") is .Some(agent) { return agent }
+    let (_, now) = now(c)?
+    let .Some(holder) = now.cmo else { fail nobody("<name>") }
+    fail core.invalid("${holder.name()} is the CMO. Say who $does", ["mktg cmo $word --as ${core.say.shell_word(holder.agent)}"])
+}
+
+priv fn asked(c: mktg.call.Call, agent: str, word: str, more: Vec<str>) -> std.json.Value needs { mktg.local.Near } fails { core.Refusal } {
+    let body = std.json.object()
+    body.push("agent", ground.js.of(agent))
+    for name in more { if c.text("--$name") is .Some(value) { body.push(name, ground.js.of(value)) } }
+    mktg.local.call(.{ method: "POST", path: "/api/cmo/$word", body: .Some(body.finish()), dry: c.shared.dry }, c.shared.cwd)?
+}
+
+priv fn leave(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
+    let answer = asked(c, caller(c, "leave", "leaves")?, "leave", [])?
+    if c.shared.dry { return .{ json: ground.js.compact(answer) } }
+    let words = read(answer)?.shown(c.shared)
+    // The role is given up all the same when the outbox cannot be read, and `mktg outbox` says why it cannot.
+    if (core.sending.stays_behind(mktg.place.home(), c.shared.cwd) catch { core.Refusal { .. } => .None }) is .Some(waits) {
+        let notes: Vec<str> = [waits.clone()]
+        return .{ json: ground.js.compact(core.shape.with(answer, "notes", ground.js.of(notes))), display: .Some("$words\n  $waits") }
+    }
+    .{ json: ground.js.compact(answer), display: .Some(words) }
+}
+
+@derive(std.Json)
+struct Before { agent: str, until: str, ended: str }
+
+priv fn take(c: mktg.call.Call) -> mktg.output.Done needs { mktg.local.Near } fails { core.Refusal } {
+    let agent = c.text("--as") ?? fail core.invalid("Say who you are", ["mktg cmo take --as <name>, for example --as codex"])
+    let answer = asked(c, agent, "take", ["app", "because"])?
+    if c.shared.dry { return .{ json: ground.js.compact(answer) } }
+    // Somebody else can take the role between the two calls.
+    let brief = mktg.local.call(.{ path: "/api/cmo/brief?agent=${core.calls.escaped(agent)}" }, c.shared.cwd)?
+    let whole = core.shape.with(core.shape.with(answer, "brief", brief), "next", ground.js.of(listen_again(agent, .None, "")))
+    let words = read(answer)?.shown(c.shared)
+    if ground.js.decoded<Before>(ground.js.compact(core.shape.child(brief, "before"))) is .Some(b) {
+        words.push("\n  ${b.agent} had the role until ${b.until} and ${if b.ended == "left" { "left it" } else { "was replaced" }}.")
+    }
+    if ground.js.decoded<core.areas.Brief>(ground.js.compact(brief)) is .Some(b) { words.push("\n\n${in_words(b, c.shared)}") }
+    .{ json: ground.js.compact(whole), display: .Some(words) }
+}
+
+fn listen_again(agent: str, seconds: Option<str>, more: str) -> str {
+    "mktg cmo listen --as ${core.say.shell_word(agent)}${if seconds is .Some(s) { " --for $s" } else { "" }}$more --json"
+}
+
+// --- The brief
+
+/// It reads files and asks nobody, so it says the same with Studio closed.
+priv fn brief(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } {
+    let b = core.areas.brief(c.shared.cwd, mktg.place.home())
+    .{ json: std.json.encode(b), display: .Some(in_words(b, c.shared)) }
+}
+
+priv fn in_words(b: core.areas.Brief, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = [s.bold("  Today")]
+    if b.today.len() == 0 { lines.push("  Nothing needs doing.") }
+    for i in 0..b.today.len() {
+        let step = b.today[i].clone()
+        lines.push("  ${i + 1}. ${step.ask} ${s.dim(if step.who == "person" { "you" } else { "the CMO" })}")
+        lines.push("     ${step.why}${if step.cost is .Some(cost) { ". $cost" } else { "" }}")
+    }
+    for (title, passed_on) in [("You asked for", false), ("Agents passed this on for you", true)] {
+        let some: Vec<core.areas.Asked> = [a.clone() for a in b.asked if (a.passed_on_by is .Some(_)) == passed_on]
+        if some.len() > 0 { lines.append_move(["", s.bold("  $title")]) }
+        for a in some {
+            let about = if a.about is .Some(p) { pointed(p.label, p.made, s) } else { "" }
+            let says = if a.passed_on_by is .Some(who) { s.dim(" $who says so") } else { "" }
+            lines.push("  ${a.text}$about${beside(a.on_its_way is .Some(_), a.pictures, s)}$says${if a.begun_by is .Some(who) { s.dim(" $who began") } else { "" }}")
+        }
+    }
+    lines.append_move(["", s.bold("  Everything")])
+    for a in b.areas {
+        let no = if a.not_for_us is .Some(no) { s.dim(" You said no${if no.why == "" { "" } else { ": ${no.why}" }}") } else { "" }
+        lines.push("  ${a.area}${" ".repeat(12 - std.num.min(12, a.area.len()))} ${a.now}$no")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// What they pointed at, after their words.
+fn pointed(label: str, made: Option<core.requests.Made>, s: mktg.call.Shared) -> str { s.dim(" about \"$label\"${if made is .Some(m) { " in ${m.file}" } else { "" }}") }
+/// What else goes with it.
+fn beside(on_its_way: bool, pictures: [str], s: mktg.call.Shared) -> str {
+    let way = if on_its_way { s.dim(", which is approved and not out yet") } else { "" }
+    if pictures.len() == 0 { return way }
+    "$way${s.dim(" with ${if pictures.len() == 1 { "a picture" } else { "${pictures.len()} pictures" }}: ${std.text.join(pictures.to_vec(), " ")}")}"
+}

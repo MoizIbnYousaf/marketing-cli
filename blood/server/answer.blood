@@ -1,0 +1,82 @@
+/// What every address answers in the same way: `{ok: true, data}` or `{ok: false, error: {code, message, fix}}`.
+namespace server.answer
+
+pub fn json(status: u16, text: str) -> http.Response {
+    http.Response.text(status, text.clone()).with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// A value as it is, for an address that kept a shape of its own.
+pub fn of<T: std.Json>(status: u16, value: T) -> http.Response { json(status, std.json.encode(value)) }
+/// The shape of every other one.
+@derive(std.Json, Copy)
+pub struct Good<T: std.Json> { ok: bool = true, pub data: T }
+
+/// `data`: JSON text.
+pub fn done(data: str) -> http.Response { of(200, Whole { data: data.clone() }) }
+@derive(std.Json)
+pub struct Whole { ok: bool = true, @std.Json(raw: true) pub data: str, @std.Json(raw: true, omit_empty) pub meta: str = "" }
+
+/// Checked in full and taken back.
+pub fn dry() -> http.Response { of(200, Dry {}) }
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct Dry { ok: bool = true, dry_run: bool = true }
+
+pub fn problem(status: u16, code: str, message: str, fix: str, yes: Option<core.gate.Needed> = .None) -> http.Response { of(status, Bad { error: Why { code: code.clone(), message: message.clone(), fix: fix.clone(), yes: yes.clone() } }) }
+@derive(std.Json)
+struct Bad { ok: bool = false, error: Why }
+@derive(std.Json)
+/// `yes`: what an agent shows the person, and the call that passes their yes on.
+struct Why { code: str, message: str, fix: str, @std.Json(omit_empty) yes: Option<core.gate.Needed> }
+
+/// The one table from a [[core.Refusal]] to a status and to the code that callers of the API know. The
+/// codes of `mktg` are in it too: a mistake of the caller must not look like a failure of the command.
+pub fn refused(r: core.Refusal) -> http.Response {
+    let (status, code): (u16, str) = match r.code {
+        "INVALID_ARGS" => (400, "BAD_INPUT")
+        "MISSING_INPUT" => (400, "BAD_INPUT")
+        "UNKNOWN_FIELD" => (400, "BAD_INPUT")
+        "UNKNOWN_FLAG" => (400, "BAD_INPUT")
+        // A command that Studio ran wants one. What an agent may pass on is the line after it.
+        "NEEDS_YES" => (400, "BAD_INPUT")
+        c if c == server.their_yes.NOT_YET => (403, "NEEDS_YES")
+        "CONTROL_CHARS" => (400, "CONTROL_CHARS_REJECTED")
+        "UNSAFE_JSON_KEYS" => (400, "UNSAFE_JSON_KEYS")
+        "INVALID_RESOURCE_ID" => (400, "INVALID_RESOURCE_ID")
+        "PATH_TRAVERSAL" => (400, "PATH_TRAVERSAL")
+        "NO_PICTURE" => (415, "BAD_INPUT")
+        "CONFIRM_REQUIRED" => (400, "CONFIRM_REQUIRED")
+        "AUTH_INVALID" => (401, "UNAUTHORIZED")
+        "AUTH_MISSING" => (401, "UNAUTHORIZED")
+        "ONLY_THE_PERSON" => (403, "UNAUTHORIZED")
+        "ONLY_THE_CMO" => (403, "UNAUTHORIZED")
+        "NOT_FOUND" => (404, "NOT_FOUND")
+        "CONFLICT" => (409, "CONFLICT")
+        "REPLACED" => (409, "REPLACED")
+        "CHANGE_OPEN" => (409, "CHANGE_OPEN")
+        "NO_CMO" => (409, "NO_CMO")
+        "PAYLOAD_TOO_LARGE" => (413, "PAYLOAD_TOO_LARGE")
+        "RATE_LIMITED" => (429, "RATE_LIMITED")
+        "DATABASE" => (500, "INTERNAL_ERROR")
+        "DATABASE_FILE" => (500, "INTERNAL")
+        "INTERNAL_ERROR" => (500, "INTERNAL_ERROR")
+        "NOT_IMPLEMENTED" => (501, "NOT_IMPLEMENTED")
+        _ => (502, "UPSTREAM_FAILED")
+    }
+    let is_theirs = r.code == server.their_yes.NOT_YET
+    problem(status, code, r.message, r.fixes.get_cloned(0) ?? if is_theirs { "Try it again in a moment" } else { "Check the request against GET /api/schema" }, if is_theirs { r.yes.clone() } else { .None })
+}
+
+/// A file of the project that cannot be read or written is no fault of whoever asks.
+pub fn broken(r: core.Refusal, fix: str) -> core.Refusal { .{ code: "INTERNAL_ERROR", exit: 1, message: core.project.reason(r), fixes: [fix.clone()] } }
+
+/// A refusal of the rules, which name commands of a terminal. `read`: the address that says how things stand.
+pub fn of_core(r: core.Refusal, read: str) -> core.Refusal {
+    if r.code == "IO_ERROR" { broken(r, read) } else { .{ fixes: [read.clone()], ..r.clone() } }
+}
+
+/// What they pressed is saved, and only the message about it is not.
+pub fn not_told(r: core.Refusal) -> core.Refusal {
+    .{ code: "INTERNAL_ERROR", exit: 1, message: "Your answer is saved, and your CMO was not told of it: ${r.message}", fixes: ["Say it to your CMO in the talk"] }
+}

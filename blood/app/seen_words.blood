@@ -1,0 +1,139 @@
+/// The words of a post in its preview, and the place where the Mac's own text view changes them.
+namespace studio
+
+/// How the words stand there. They are larger in a small window, and a video without a title takes them as one.
+/// An email, or a place whose look nobody drew, has the letters of the window: `is_own`.
+@derive(Copy)
+pub struct Type { pt: f32, high: f32, is_title: bool, is_own: bool = false }
+
+/// A line of the window's own letters on a card.
+const OWN_LINE: f32 = 19.25
+
+fn Studio.type_of(s: Studio, w: Version, wide: f32) -> Type {
+    let how = place_of(w.platform).how
+    let (is_title, is_own) = (how == .Watch && w.options.title is .None, how == .Plain)
+    let pt: f32 = if is_title || wide <= SMALL { 16.0 } else { 14.0 }
+    Type { pt, high: if is_own && s.here() == .Home { OWN_LINE } else { s.tall(pt) }, is_title, is_own }
+}
+
+/// The ink of the words, and of links, tags and names among them.
+pub fn Studio.inks_of(s: Studio, kind: Type) -> (u32, u32) {
+    let (ink, tag, quiet) = (s.look.inks[0], s.look.inks[1], s.look.inks[2])
+    if !kind.is_own { return (ink, tag) }
+    if s.here() == .Home { (quiet, quiet) } else { (ink, ink) }
+}
+
+/// How the words stand that are being changed.
+pub fn Studio.type_there(s: Studio, draft: Draft) -> Type {
+    if s.post(draft.post) is .Some(post) { for w in post.versions { if w.platform == draft.platform { return s.type_of(w, s.wide) } } }
+    Type { pt: 14.0, high: s.tall(14.0), is_title: false }
+}
+
+priv fn Type.face(t: Type, voice: Voice) -> u8 { if t.is_own { TEXT } else if t.is_title || voice == .Loud { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+
+/// The name that stands in front of the words there, or nothing.
+pub fn Studio.name_before(s: Studio, platform: str) -> str { if place_of(platform).how == .Photo { s.home.project.name.clone() } else { "" } }
+
+/// Between that name and the words.
+const AFTER_NAME: f32 = 5.0
+
+/// The words. A press on them changes them, and then the Mac's own text view lies here.
+pub fn text(s: Studio, mut v: ui.View<Msg>, post: Post, w: Version, room: f32, fold: Option<Fold>) {
+    let name = s.name_before(w.platform)
+    let draft = s.draft_of(post)
+    let kind = s.type_of(w, v.vp().w)
+    let high = kind.high
+    let by = AFTER_NAME - v.measure_text(" ", ui.Font.sized(kind.pt, ui.FACE_REGULAR))
+    let stock = if draft is .None && post.can_change() { places_in(w.text, w.stock) } else { [] }
+    let all = wrap(if name.is_empty() { .None } else { .Some(name.clone()) }, if draft is .Some(d) { d.text.clone() } else { w.text.clone() }, room, stock) { t, voice =>
+        v.measure_text(t, ui.Font.sized(kind.pt, kind.face(voice))) + (if voice == .Loud { by } else { 0.0 })
+    }
+    if draft is .None {
+        v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            if post.can_change() { v.on_click(.Edit { post: post.id, by_hand: true }) }
+            prose(mut v, s, all, kind, by, fold)
+        }
+        return
+    }
+    v.stack("text", ui.Box { w: .Fill, h: .Fixed(if s.words_high > 0.0 { s.words_high } else { all.len().to_f32() * high }) }) { mut v =>
+        if !name.is_empty() { v.row("name", ui.Box { w: .Fill, h: .Fixed(high), align: .Center }) { mut v => words(mut v, "is", name, ui.FACE_SEMIBOLD, kind.pt, s.look.ink) } }
+        v.surface(if kind.is_title { "title" } else { "words" }, WORDS, .Fill, .Fill)
+    }
+}
+
+@derive(Copy)
+pub struct Fold { line: u64, ground: ui.Color }
+
+priv fn text_line(mut v: ui.View<Msg>, s: Studio, i: u64, line: Line, kind: Type, by: f32, ink: u32, tag: u32) {
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(kind.high), align: .Center }) { mut v =>
+        let runs = line.runs
+        for at in 0..runs.len() {
+            if runs[at].voice == .Stock { waved(mut v, s.look, "run-$at", runs[at].text, kind, hex(ink)); continue }
+            words(mut v, "run-$at", runs[at].text, kind.face(runs[at].voice), kind.pt, hex(if runs[at].voice == .Tag { tag } else { ink }))
+            if runs[at].voice == .Loud { v.spacer("by", .Fixed(by), .Fill) }
+        }
+    }
+}
+
+priv fn prose(mut v: ui.View<Msg>, s: Studio, lines: Vec<Line>, kind: Type, by: f32, fold: Option<Fold>) {
+    let (ink, tag) = s.inks_of(kind)
+    let cut: Option<Fold> = if fold is .Some(f) && f.line > 0 && lines.len() > f.line { .Some(f) } else { .None }
+    let .Some(f) = cut else {
+        v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in 0..lines.len() { text_line(mut v, s, i, lines[i], kind, by, ink, tag) }
+        }
+        return
+    }
+    v.col("prose", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.stack("above", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.col("lines", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..f.line { text_line(mut v, s, i, lines[i], kind, by, ink, tag) }
+            }
+            stop(mut v, s.look, f, kind)
+        }
+        v.col("fold", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.line) }), w: .Fill, h: .Fixed(1.0) })
+            v.decorative()
+        }
+        v.col("below", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in f.line..lines.len() { text_line(mut v, s, i, lines[i], kind, by, ink, tag) }
+        }
+    }
+}
+
+/// A wave under a phrase, so many points long and high.
+const WAVE: f32 = 6.0
+const CREST: f32 = 1.5
+
+priv fn waved(mut v: ui.View<Msg>, look: Look, key: str, text: str, kind: Type, ink: ui.Color) {
+    let wide = v.measure_text(text, ui.Font.sized(kind.pt, kind.face(.Stock)))
+    let size = ui.Size { w: wide, h: kind.pt + 5.0 }
+    let color = hex(if look.light == .Day { 0xE8710A } else { 0xFF9F43 })
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        words(mut v, "is", text, kind.face(.Stock), kind.pt, ink)
+        v.canvas_static("wave", size) { mut c =>
+            let y = size.h - 2.0 * CREST
+            let half = WAVE / 2.0
+            for i in 0..(wide / half).to_u64() {
+                let (from, up) = (i.to_f32() * half, i % 2 == 0)
+                c.line(ui.canvas.Pt { x: from, y: if up { y + CREST } else { y } }, ui.canvas.Pt { x: from + half, y: if up { y } else { y + CREST } }, ui.canvas.StrokeStyle { width: 1.0, ink: color })
+            }
+        }
+    }
+}
+
+/// Where people have to press "more".
+priv fn stop(mut v: ui.View<Msg>, look: Look, f: Fold, kind: Type) {
+    let high = kind.high
+    let more_w = std.f32.max(52.0, v.measure_text("...more", ui.Font.sized(kind.pt, ui.FACE_REGULAR)) + 4.0)
+    v.col("stop", ui.Box { w: .Fill, h: .Fixed(high * f.line.to_f32()), justify: .End }) { mut v =>
+        v.row("more", ui.Box { w: .Fill, h: .Fixed(high), justify: .End }) { mut v =>
+            let fade = ui.Gradient { from: f.ground.with_alpha(0.0), to: f.ground }
+            v.rect("fade", ui.Box { style: v.style(ui.Style { gradient: .Some(fade) }), w: .Fixed(68.0), h: .Fill })
+            v.row("solid", ui.Box { style: v.style(ui.Style { bg: .Some(f.ground) }), w: .Fixed(more_w), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                words(mut v, "word", "...more", ui.FACE_REGULAR, kind.pt, look.ink_3)
+            }
+        }
+        v.decorative()
+    }
+}

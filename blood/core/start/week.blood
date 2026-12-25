@@ -1,0 +1,310 @@
+/// The other posts of the first week. The agent writes them, and this refuses what a careful reader would: words the brand
+/// rules out, numbers nobody gave, one text for two platforms, two days that say the same, a picture nobody can read.
+namespace core.start
+
+/// What is offered, and the most that is taken: one a day for two weeks.
+const OFFERED: u64 = 6
+const MOST: u64 = 14
+
+@derive(std.Json)
+struct VersionShape { platform: str, text: str }
+@derive(std.Json)
+struct PictureShape { layout: str = "statement", text: str = "<few words, one *part* may stand out>", kicker: str = "<two words>" }
+@derive(std.Json)
+struct DayShape {
+    day: str = "<YYYY-MM-DD>", time: str = "09:30", title: str = "<what this post is about, for the person>", why: str = "<why this post, on this day, for these people>"
+    versions: Vec<VersionShape>, picture: PictureShape = PictureShape {}
+}
+@derive(std.Json)
+struct WeekShape { agent: str = "<your name, the same every time>", posts: Vec<DayShape> }
+pub fn week_example(at: Option<At>) -> std.json.Value {
+    let (id, name) = if at is .Some(p) { (p.id.clone(), p.name.clone()) } else { ("x", "X") }
+    ground.js.of(WeekShape { posts: [DayShape { versions: [.{ platform: id, text: "<the post, written for $name>" }] }] })
+}
+
+/// `first`: the post that went out.
+fn week_rules(at: Option<At>, first: Option<str>) -> Vec<str> needs { std.sys.Env } {
+    let place = "the place where the first one went. Nobody has said which, so ask once"
+    if at is .Some(to) && core.places.of(to.id) is .Some(p) { place = "${p.name}. A post there takes ${p.takes_on(to.road)}" }
+    let out: Vec<str> = [
+        "Write $OFFERED more posts, one a day from tomorrow, for $place. One reader and one thought in each"
+        "They want fewer or more? Any number from 1 to $MOST, never two on one day"
+        "They want none, or not now? Pass it on instead: mktg start answer week --input - --json with {\"choice\":\"none\",\"said\":\"$SAID\"}, or \"later\""
+    ]
+    if first is .Some(text) { out.push("Write in the language of the post that went out: ${std.json.encode(ground.text.first_units(ground.text.trim(text).split("\n")[0], 120))}") }
+    out.push("Six reasons: a problem they know, how one thing works, a choice you made and why, a fact anybody can check, a question, a small how-to")
+    out.push("Only what they say themselves or what stands in brand/. No made-up customer, number, quote or result")
+    out.push("A picture where it helps. Layouts: statement, steps, compare, fact, or picture with a screenshot from this project")
+    out
+}
+
+// --- What came back
+
+/// Upright where a feed is upright, wide where it is wide.
+priv fn shape_for(platforms: Vec<str>) -> str { if platforms.any({ p => p is "instagram" | "threads" }) { "tall" } else if platforms.contains("linkedin") { "square" } else { "wide" } }
+
+/// Which words two texts share, as a part of all their words.
+priv fn words_of(s: str) -> Set<str> needs { ground.text.Icu } {
+    let bare = ground.rx.of(r"https?:\/\/\S+|[^\p{L}\p{N}\s]", "gu").replace_all(ground.text.lower(s), { _ => " " })
+    let out: Set<str> = Set.new<str>()
+    for w in ground.rx.of(r"\s+", "").split(bare) { if ground.text.units(w) > 2 { let _ = out.insert(w.clone()) } }
+    out
+}
+priv fn alike(a: str, b: str) -> f64 needs { ground.text.Icu } {
+    let (x, y) = (words_of(a), words_of(b))
+    if x.is_empty() || y.is_empty() { return 0.0 }
+    let both = [w.clone() for w in x.items_view() if y.contains(w)].len()
+    both.to_f64() / (x.len() + y.len() - both).to_f64()
+}
+
+/// A file that is already in the project: a screenshot, a video.
+@derive(std.Json)
+struct Shown { path: str, alt: str }
+/// `at`: when it is due, to put them in order.
+struct Planned { title: str, why: str, at: i64, versions: Vec<Version>, picture: Option<core.picture.Order>, media: Vec<Shown>, key: str }
+struct Plan { agent: str, posts: Vec<Planned>, notes: Vec<str> }
+
+const FIELDS_OF_A_DAY: [str; 7] = ["day", "time", "title", "why", "versions", "picture", "media"]
+
+const SOON: i64 = 1_800_000_000_000
+
+struct Checking { reader: Reader, faults: Vec<str>, about: Vec<str>, days: Map<str, str>, today: str, now: i64 }
+priv fn Checking.wrong(mut c: Checking, why: str) { if !c.faults.contains(why) { c.faults.push(why.clone()) } }
+priv fn Checking.judge(mut c: Checking, at: str, text: str) needs { core.Stock, ground.text.Icu } {
+    let judged = c.reader.look(at, text)
+    for p in judged.problems { c.wrong(p) }
+    for n in judged.notes { if !c.about.contains(n) { c.about.push(n.clone()) } }
+}
+priv fn Checking.text(mut c: Checking, post: std.json.Value, name: str, key: str, most: u64, hint: str) -> str {
+    let v = ground.text.trim(core.shape.said(post, key))
+    if v == "" || has_slot(v) { c.wrong("$name.$key is missing: $hint") } else if ground.text.units(v) > most { c.wrong("$name.$key is longer than $most characters") }
+    v
+}
+
+/// The moment a day and a time of the person's own clock stand for, in nanoseconds.
+priv fn moment_of(day: str, time: str) -> Option<i64> needs { std.sys.Env, std.sys.Fs } {
+    if !core.days.is_day(day) || !ground.rx.of(r"^([01]\d|2[0-3]):([0-5]\d)$", "").test(time) { return .None }
+    if ground.dates.own_zone() is .Some(zone) && (try ground.dates.from_local("${day}T$time", zone)) is .Ok(at) { return .Some(at.ns) }
+    if core.days.moment("${day}T$time:00Z") is .Some(at) { .Some(at.ns) } else { .None }
+}
+
+priv fn Checking.versions(mut c: Checking, post: std.json.Value, name: str) -> Vec<Version> needs { core.Stock, ground.text.Icu } {
+    let out: Vec<Version> = []
+    let given = core.shape.list(post, "versions")
+    for i in 0..given.len() {
+        let (v, at) = (given[i].clone(), "$name.versions[$i]")
+        if core.shape.names(v).any({ key => !(key is "platform" | "text" | "options") }) { c.wrong("$at: use only platform, text and options") }
+        let platform = core.shape.said(v, "platform")
+        if core.places.of(platform) is .None { c.wrong("$at.platform must be one of ${std.text.join([p.id.clone() for p in core.places.PLACES], ", ")}"); continue }
+        let words = ground.text.trim(core.shape.said(v, "text"))
+        if words == "" { c.wrong("$at.text is missing"); continue }
+        c.judge("$name on $platform", words)
+        let options = core.shape.child(v, "options")
+        out.push(Version { platform, text: words, options: if core.shape.is_object(options) { options } else { std.json.object().finish() } })
+    }
+    if out.is_empty() { c.wrong("$name needs at least one version") }
+    for i in 0..out.len() { for k in i + 1..out.len() { if out[i].platform == out[k].platform { c.wrong("$name has two versions for one platform") } } }
+    for i in 0..out.len() { for k in i + 1..out.len() {
+        if out[i].text == out[k].text || alike(out[i].text, out[k].text) > 0.9 { c.wrong("$name says the same words on ${out[i].platform} and ${out[k].platform}. Write each for its own readers") }
+    } }
+    out
+}
+
+@derive(std.Json)
+struct Sum { day: str, time: str, versions: Vec<Version>, picture: Option<core.picture.Order>, media: Vec<Shown> }
+
+priv fn Checking.post(mut c: Checking, given: std.json.Value, i: u64) -> Planned needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    let name = "posts[$i]"
+    for key in core.shape.names(given) { if !FIELDS_OF_A_DAY.any({ f => f == key }) { c.wrong("$name.$key is not a field here; use: ${std.text.join(FIELDS_OF_A_DAY.to_vec(), ", ")}") } }
+    let title = c.text(given, name, "title", 200, "what the post is about")
+    let why = c.text(given, name, "why", 1_000, "the reason for this post, which the person reads beside it")
+    let (day, time) = (core.shape.said(given, "day"), core.shape.said(given, "time"))
+    if !core.days.is_day(day) { c.wrong("$name.day must be a date such as ${core.days.add(c.today, 1)}") } else if c.days.lookup(day) is .Some(other) { c.wrong("$name.day $day is already taken by $other") }
+    if !ground.rx.of(r"^([01]\d|2[0-3]):([0-5]\d)$", "").test(time) { c.wrong("$name.time must be a time such as 09:30, in the person's own time") }
+    if core.days.is_day(day) { c.days.insert(day.clone(), name.clone()) }
+    let at = moment_of(day, time) ?? 0
+    if at != 0 && at < c.now + SOON { c.wrong("$name is due $day $time, which is already over. The person needs time to read it") }
+    if at != 0 && core.days.is_after(day, core.days.add(c.today, 14)) { c.wrong("$name.day is more than two weeks away") }
+    let versions = c.versions(given, name)
+    let picture: Option<core.picture.Order> = .None
+    let asked = core.shape.child(given, "picture")
+    if !(asked is .Null) {
+        let usual = core.picture.Usual { name: "day-${i + 1}-$title", shape: shape_for([v.platform.clone() for v in versions]), ground: core.picture.GROUNDS[i % 3].clone() }
+        let read = try core.picture.order(asked, "$name.picture", usual)
+        match read {
+            .Err(f) => for one in f.all { c.wrong(one) }
+            .Ok(o) => if o.shapes.len() != 1 { c.wrong("$name.picture: a post shows one shape") } else { c.judge("$name.picture", o.words()); picture = .Some(o.clone()) }
+        }
+    }
+    let media: Vec<Shown> = []
+    let files = core.shape.list(given, "media")
+    for k in 0..files.len() {
+        let (path, alt) = (core.shape.said(files[k], "path"), ground.text.trim(core.shape.said(files[k], "alt")))
+        if path == "" { c.wrong("$name.media[$k].path is missing") } else if ground.text.units(alt) < 5 { c.wrong("$name.media[$k].alt is missing: what somebody who cannot see it should know") } else { media.push(Shown { path, alt }) }
+    }
+    let sum = ground.hash.sha256(std.bytes.of_str(std.json.encode(Sum { day, time, versions: versions.clone(), picture: picture.clone(), media: media.clone() })))
+    Planned { title, why, at, versions, picture, media, key: sum[0..16].clone() }
+}
+
+/// Every fault at once, or the posts, the first one first.
+priv fn check_week(raw: std.json.Value, move reader: Reader) -> Plan needs { core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.picture.Faults } {
+    if !core.shape.is_list(core.shape.child(raw, "posts")) { fail core.picture.Faults { all: ["the input must be an object with agent and posts"] } }
+    let c = Checking { reader: move reader, faults: [], about: [], days: Map.new(), today: core.days.today(), now: std.sys.Clock.wall().ns }
+    let agent = ground.text.trim(core.shape.said(raw, "agent"))
+    if agent == "" || std.text.ascii_lower_str(agent) is "you" | "studio" || agent.contains("<") { c.wrong("agent is missing: your own name, for example claude") }
+    let given = core.shape.list(raw, "posts")
+    if given.is_empty() { c.wrong("there is no post in it") }
+    if given.len() > MOST { c.wrong("there are ${given.len()} posts. One a day for two weeks is the most: $MOST") }
+    let posts: Vec<Planned> = []
+    for i in 0..std.num.min(given.len(), MOST) { posts.push(c.post(given[i], i)) }
+    for i in 0..posts.len() { for k in i + 1..posts.len() { for v in posts[i].versions { for w in posts[k].versions {
+        if v.platform == w.platform && alike(v.text, w.text) > 0.55 { c.wrong("posts[$i] and posts[$k] say nearly the same on ${v.platform}") }
+    } } } }
+    if !c.faults.is_empty() { fail core.picture.Faults { all: c.faults.clone() } }
+    let notes: Vec<str> = []
+    let layouts: Vec<str> = [o.layout() for p in posts if p.picture is .Some(o)]
+    if layouts.len() >= 3 && layouts.view_of().all({ l => l == layouts[0] }) { notes.push("Every picture has the same layout. steps, compare and fact are there too") }
+    let links = [p.key.clone() for p in posts if p.versions.any({ v => v.text.contains("http://") || v.text.contains("https://") })].len()
+    if links > 4 { notes.push("$links of ${posts.len()} posts carry a link. A feed shows posts with a link to fewer people") }
+    for i in 0..std.num.min(c.about.len(), 20) { notes.push(c.about[i].clone()) }
+    posts.sort_by({ a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } })
+    Plan { agent, posts, notes }
+}
+
+/// With the pictures at hand: what each place would refuse, whoever sends it there. `drawn`: by the key of their post.
+priv fn fit_places(plan: Plan, drawn: Map<str, core.picture.Drawn>) -> Vec<ReadyPost> needs { Walks } fails { core.picture.Faults } {
+    let root = core.Place.root()
+    let accounts = core.accounts.all(core.Place.home()) catch { core.Refusal { .. } => [] }
+    let faults: Vec<str> = []
+    let ready: Vec<ReadyPost> = []
+    for post in plan.posts {
+        let media: Vec<core.sending.Media> = []
+        if drawn.lookup(post.key) is .Some(d) { media.push(.{ path: d.file.clone(), mime: "image/png", bytes: d.png.len(), sha256: "", alt: d.alt.clone() }) }
+        for m in post.media {
+            let got = core.attached.ready(root, m.path, m.alt) catch { no => { faults.push("\"${post.title}\": ${no.why}"); continue } }
+            media.push(core.sending.Media { path: m.path.clone(), ..got.clone() })
+        }
+        for v in post.versions {
+            let at = core.places.of(v.platform) ?? continue
+            let asked = if core.senders.about(at.id) is .Some(_) { core.shape.child(v.options, "account") } else { std.json.Value.Null }
+            let road = if core.channels.way_out(at, core.channels.used(root, at.id), accounts, asked) is .Theirs { road } { road } else { core.places.Road.Direct }
+            let keep: Vec<str> = [key.clone() for key in core.shape.names(v.options) if !(key is "account" | "title")]
+            let draft = core.sending.Draft { text: v.text.clone(), title: core.shape.text(v.options, "title"), media: media.clone(), options: core.shape.picked(v.options, keep) }
+            if core.connecting.problem_at(at, road, draft) is .Some(why) { let one = "\"${post.title}\" on ${at.name}: $why"; if !faults.contains(one) { faults.push(one) } }
+        }
+        ready.push(ReadyPost {
+            title: post.title.clone(), why: post.why.clone(), due_at: ground.dates.iso(.{ ns: post.at }), versions: post.versions.clone(), picture: post.picture.clone(), key: post.key.clone()
+            files: [Attached { path: m.path.clone(), kind: if m.mime.starts_with("video/") { "video" } else { "image" }, alt: m.alt.clone() } for m in media]
+        })
+    }
+    if !faults.is_empty() { fail core.picture.Faults { all: faults } }
+    ready
+}
+
+priv fn not_ready(all: Vec<str>) -> core.Refusal { core.invalid("The week is not ready: ${to_put_right(all.len())}", all) }
+const FEWER: str = "Fewer words in that picture, or another layout"
+pub bundle Painting = { Walks, core.page_check.Scripts, std.sys.Process }
+
+priv fn State.look(s: Option<State>, t: Texts) -> core.picture.Look needs { Walks } {
+    let facts = if s is .Some(now) && now.read is .Some(r) { r.facts.clone() } else { core.about.Facts {} }
+    core.picture.look(core.Place.root(), t.kit, facts, card(core.Place.root(), t, s).name)
+}
+
+/// The posts of the week, with their pictures. `{"agent":"claude","post":4,"picture":{…}}` draws one again instead.
+pub fn save_week(raw: std.json.Value, dry: bool) -> Done needs { Painting } fails { core.Refusal } {
+    if core.shape.is_object(raw) && core.shape.names(raw).contains("post") { return draw_again(raw, dry)? }
+    step_with(dry, { loaded => take_week(raw, dry, loaded.state())? })?
+}
+priv fn take_week(raw: std.json.Value, dry: bool, state: Option<State>) -> Done needs { Painting } fails { core.Refusal } {
+    let root = core.Place.root()
+    let words = texts(root)
+    if !words.is_described() { fail stop("The posts of the week need the brand first: who it is for, and how it sounds") }
+    if state is .Some(s) && s.week is .Some(w) && w.posts.any({ p => p.post_id is .Some(_) }) {
+        fail core.invalid("This week's posts are in Marketing Studio already", ["Change a post there with post.update", "Draw its picture again with this command and {\"agent\":\"<you>\",\"post\":<its number>,\"picture\":{\"layout\":\"statement\",\"text\":\"<few words>\"}}"])
+    }
+    let plan = check_week(raw, context(root, state, words, "").reader_for([])) catch { core.picture.Faults { all } => fail not_ready(all) }
+    let (orders, keys): (Vec<core.picture.Order>, Vec<str>) = ([], [])
+    for p in plan.posts {
+        let o = p.picture.clone() ?? continue
+        while orders.any({ other => other.name == o.name }) { o.name = "${o.name}-2" }
+        orders.push(o)
+        keys.push(p.key.clone())
+    }
+    let notes = plan.notes.clone()
+    let drawn = if orders.is_empty() { core.picture.DrawnSet {} } else {
+        core.picture.draw_all(root, State.look(state, words), orders) catch { no => {
+            if no.words { fail core.invalid(no.why, [FEWER.clone()]) }
+            notes.push("${no.why}. The posts are kept without pictures")
+            core.picture.DrawnSet {}
+        } }
+    }
+    notes.append_cloned(drawn.notes)
+    let by_key: Map<str, core.picture.Drawn> = Map.new()
+    for i in 0..drawn.files.len() { by_key.insert(keys[i].clone(), drawn.files[i].clone()) }
+    let ready = fit_places(plan, by_key) catch { core.picture.Faults { all } => fail not_ready(all) }
+    if dry {
+        let said: Vec<str> = ["The week fits every place and the brand. Nothing was written"]
+        said.append_cloned(notes)
+        return look_only(said, Talk {})
+    }
+    for d in drawn.files { core.project.write_bytes(root, d.file, d.png)? }
+    core.project.write_json(root, WEEK_FILE, std.json.encode(ReadyWeek { agent: plan.agent.clone(), posts: ready.clone() }))?
+    let next = state.clone() ?? new_state()
+    next.week = .Some(Week { at: core.now(), posts: [WeekPost { title: p.title.clone(), due_at: p.due_at.clone(), platforms: [v.platform.clone() for v in p.versions], key: p.key.clone() } for p in ready] })
+    let done = finish(.Some(next), Talk { mid: true }, notes)?
+    let waiting: u64 = 0
+    if done.known.state is .Some(s) && s.week is .Some(w) { for p in w.posts { if p.post_id is .None { waiting += 1 } } }
+    if waiting > 0 { done.notes.push("$waiting posts wait in $WEEK_FILE until Marketing Studio is open") }
+    done
+}
+
+@derive(std.Json)
+struct NewPicture { agent: str, id: i64, rev: i64, media: Vec<std.json.Value> }
+
+/// The picture of a post in Marketing Studio, drawn again after a change. It takes the place of the one that was drawn
+/// before, in a file of its own, so nothing changes under a yes.
+priv fn draw_again(raw: std.json.Value, dry: bool) -> Done needs { Painting } fails { core.Refusal } {
+    step_with(dry, { loaded =>
+        let (root, state) = (core.Place.root(), loaded.state())
+        let agent = core.shape.said(raw, "agent")
+        let id = core.shape.child(raw, "post").as_i64()
+        if ground.text.trim(agent) == "" || id is .None { fail stop("To draw a picture again it needs agent, your own name, and post, its number in Marketing Studio") }
+        let number = id ?? 0
+        let post = Beside.ask("GET", "/api/posts/$number", .None) catch { r => fail core.invalid("The post is not at hand", [r.in_a_line()]) }
+        let title = core.shape.said(post, "title")
+        let versions = core.shape.list(post, "versions")
+        let usual = core.picture.Usual { name: title.clone(), shape: shape_for([core.shape.said(v, "platform") for v in versions]), ground: "paper" }
+        let order = core.picture.order(core.shape.child(raw, "picture"), "picture", usual) catch { f => fail core.invalid("The picture is not ready", f.all) }
+        if order.shapes.len() != 1 { fail stop("A post shows one shape") }
+        let words = texts(root)
+        let judged = context(root, state.clone(), words, std.text.join([core.shape.said(v, "text") for v in versions], "\n")).reader_for([]).look("picture", order.words())
+        if !judged.problems.is_empty() { fail core.invalid("The picture is not ready", judged.problems) }
+        let (first, n): (str, u64) = (order.name.clone(), 2)
+        while core.disk.exists("$root/${core.picture.FOLDER}/${order.name}-${order.shapes[0]}.png") { order.name = "$first-$n"; n += 1 }
+        let drawn = core.picture.draw_all(root, State.look(state, words), [order]) catch { no => fail core.invalid(no.why, if no.words { [FEWER.clone()] } else { [] }) }
+        let made = drawn.files[0].clone()
+        let notes = judged.notes.clone()
+        notes.append_cloned(drawn.notes)
+        if dry {
+            let said: Vec<str> = ["It fits. Nothing was drawn"]
+            said.append_cloned(notes)
+            return look_only(said, Talk {})
+        }
+        core.project.write_bytes(root, made.file, made.png)?
+        let media: Vec<std.json.Value> = [ground.js.of(Attached { path: made.file.clone(), kind: "image", alt: made.alt.clone() })]
+        for m in core.shape.list(post, "media") { if !core.shape.said(m, "path").starts_with("${core.picture.FOLDER}/") { media.push(m.clone()) } }
+        let _ = Beside.ask("POST", "/api/actions/post.update", .Some(ground.js.of(NewPicture { agent: agent.clone(), id: number, rev: core.shape.child(post, "rev").as_i64() ?? 0, media }))) catch { r => {
+            // It was made a moment ago for this post alone.
+            std.sys.Fs.remove("$root/${made.file}") ?? ()
+            fail core.invalid("The post keeps the picture it has", [r.in_a_line()])
+        } }
+        let said: Vec<str> = ["\"$title\" has a new picture: ${made.file}"]
+        said.append_cloned(notes)
+        let done = look_only(said, Talk {})
+        done.setup.next = core.next.Step {
+            id: "picture", who: "agent", say: .None, do: ["Look at the picture first", "Add \"message\" with what you changed"]
+            command: .Some("mktg studio do post.ready --as ${core.say.shell_word(agent)} --json '{\"id\":$number}'")
+        }
+        done
+    })?
+}

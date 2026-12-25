@@ -1,0 +1,88 @@
+/// Where every statement in `brand/` comes from: the tags `[Documented]`, `[Observed]` and `[Inferred]`, and their sources.
+namespace core.evidence
+
+@derive(std.Json)
+pub struct Unsourced { pub line: u64, pub tag: str, pub snippet: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Page {
+    pub file: str, pub exists: bool = false
+    pub documented: u64 = 0, pub observed: u64 = 0, pub inferred: u64 = 0, pub total: u64 = 0
+    pub em_dashes: u64 = 0, pub unattributed_tags: Vec<Unsourced> = []
+    /// Somebody wrote it, and nothing in it says where it comes from.
+    pub untagged_populated: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Summary {
+    pub present_files: u64 = 0, pub tagged_files: u64 = 0, pub documented: u64 = 0, pub observed: u64 = 0, pub inferred: u64 = 0
+    pub em_dashes: u64 = 0, pub unattributed_count: u64 = 0, pub unattributed_documented: u64 = 0, pub untagged_populated_files: u64 = 0
+}
+
+/// `named`: only these brand files, or all of them. `with`: "references" and "research" when their pages count too.
+pub fn pages(root: str, named: Option<Vec<str>>, with: Vec<str>) -> Vec<Page>
+    needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let out: Vec<Page> = []
+    for f in core.brand.files() {
+        if named is .Some(only) && !only.contains(f.name) { continue }
+        let s = core.brand.state(root, f)?
+        out.push(if s.exists { page(f.name, s.text, s.blank || f.grows()) } else { Page { file: f.name.clone() } })
+    }
+    let more: Vec<str> = []
+    if with.contains("references") { for name in core.disk.names("$root/brand/references")? { if name.ends_with(".md") { more.push("references/$name") } } }
+    if with.contains("research") {
+        for name in core.disk.names("$root/brand/research")? {
+            let file = "research/$name/evidence-pack.md"
+            if core.disk.is_file("$root/brand/$file") { more.push(file) }
+        }
+    }
+    for file in more { out.push(page(file, core.disk.text("$root/brand/$file")? ?? "", false)) }
+    out
+}
+
+priv fn page(file: str, text: str, may_be_bare: bool) -> Page {
+    let tag = ground.rx.of(r"\[(Documented|Observed|Inferred)\]", "gi")
+    let source = ground.rx.of(r"https?:\/\/|(?<!\S)\S+\.(?:md|json|csv|pdf|txt)\b|\bE-\d{3,}\b|\[TO FILL OUT\]|\(source:", "i")
+    let p = Page { file: file.clone(), exists: true }
+    for f in tag.all(text) {
+        match std.text.ascii_lower_str(f.text(text, 1)) { "documented" => p.documented += 1, "observed" => p.observed += 1, _ => p.inferred += 1 }
+    }
+    p.total = p.documented + p.observed + p.inferred
+    // The hints in a blank brand file are comments. Nobody reads those as copy.
+    p.em_dashes = ground.rx.of("<!--[\\s\\S]*?-->", "g").replace_all(text, { _ => "" }).split("\u{2014}").len() - 1
+    let n: u64 = 0
+    for line in text.split("\n") {
+        n += 1
+        if tag.first(line, 0) is .Some(f) && !source.test(line) {
+            p.unattributed_tags.push(.{ line: n, tag: f.text(line, 1), snippet: ground.text.first_units(ground.text.trim(line), 120) })
+        }
+    }
+    p.untagged_populated = !may_be_bare && p.total == 0 && ground.text.trim(text) != ""
+    p
+}
+
+pub fn summary(pages: [Page]) -> Summary {
+    let s = Summary {}
+    for p in pages {
+        if p.exists { s.present_files += 1 }
+        if p.total > 0 { s.tagged_files += 1 }
+        if p.untagged_populated { s.untagged_populated_files += 1 }
+        s.documented += p.documented; s.observed += p.observed; s.inferred += p.inferred; s.em_dashes += p.em_dashes
+        s.unattributed_count += p.unattributed_tags.len()
+        for t in p.unattributed_tags { if std.text.ascii_lower_str(t.tag) == "documented" { s.unattributed_documented += 1 } }
+    }
+    s
+}
+
+/// What a strict check does not let pass.
+pub fn Summary.wrong(s: Summary) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.present_files == 0 { out.push("There is no brand file to check") }
+    if s.em_dashes > 0 { out.push("Found ${s.em_dashes} em dash(es)") }
+    if s.untagged_populated_files > 0 { out.push("${s.untagged_populated_files} populated file(s) have 0 epistemic tags") }
+    if s.unattributed_documented > 0 { out.push("${s.unattributed_documented} [Documented] claim(s) lack source attribution") }
+    out
+}

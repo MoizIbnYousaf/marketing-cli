@@ -1,0 +1,240 @@
+/// The plan: its weeks and its moves, and what was kept of a yes, a change and a skip.
+namespace studio
+
+const PLANNED: str = """
+{"ok":true,"data":{"goal":"100 cafes that pay","forWhom":"Owners of small cafes","say":"See where the money went.","state":"change",
+"moves":[{"id":"one-ad","title":"One plain ad","source":"teardown","from":{"brand":"Breadbox","proof":[{"text":"It ran for 400 days","url":"https://ads.example/1","at":"2026-12-01","seen":true,"brand":null}]},"ours":"Show the invoice.","takes":"One hour.","sign":"20 visits","stop":"None","week":1,"state":"shown","answer":null},
+{"id":"seo-pages","title":"Say what each page is","source":"seo","from":{"brand":null,"proof":[]},"ours":"One line each.","takes":"One hour.","sign":"More clicks","stop":"None","week":2,"state":"feedback","answer":{"said":"feedback","by":"Mette","on":"2026-12-01","words":"Only five"}}],
+"weeks":[{"week":1,"from":"2026-12-28","to":"2027-01-03","moves":["one-ad"]},{"week":2,"from":"2027-01-04","to":"2027-01-10","moves":["seo-pages"]}]}}
+"""
+
+priv fn a_move(id: str, state: str) -> Move {
+    Move { id: id.clone(), title: "Move $id", source: "seo", from: Origin { brand: .None, proof: [] }, ours: "Do it", takes: "One hour.", sign: "More", stop: "Less", state: state.clone(), answer: .None }
+}
+priv fn a_plan(moves: Vec<Move>) -> PlanAnswer {
+    PlanAnswer { data: .Some(MarketingPlan { goal: "100 cafes that pay", for_whom: .None, say: .None, state: "ready", moves: moves.clone(), weeks: [PlanWeek { from: "2026-12-07", to: "2026-12-13", moves: [m.id.clone() for m in moves] }] }) }
+}
+priv fn on_plan(at: str, moves: Vec<Move>) -> Studio {
+    let s = studio()
+    s.path = if at.is_empty() { "/plan" } else { "/plan/$at" }
+    s.wide = 1280.0
+    s.home.has_posts = true
+    s.arrive()
+    s.moves.plan = .Some(a_plan(moves))
+    s
+}
+priv fn states(of: Vec<Move>) -> str { std.text.join([m.state.clone() for m in of], " ") }
+
+test "a plan is read as Studio says it, and half of it changes nothing" {
+    let s = studio()
+    s.path = "/plan"
+    s.arrive()
+    assert s.asks.contains(.Plan) && s.asks.contains(.Teardowns)
+    for at in 0..PLANNED.trim().len() / 40 {
+        s.take_in(Said { ask: .Plan, status: 200, body: PLANNED[0..at * 40 + 1] })
+        assert s.moves.plan is .None
+    }
+    s.take_in(Said { ask: .Plan, status: 200, body: PLANNED })
+    let .Some(known) = s.moves.plan else { assert false; return }
+    let .Some(plan) = known.data else { assert false; return }
+    assert plan.moves.len() == 2 && plan.standing() == "One move waits for you" && plan.for_whom == .Some("Owners of small cafes")
+    assert s.clock.week_named(plan.weeks[0].from, plan.weeks[0].to) == "December 28 to January 3" && s.clock.week_named(plan.weeks[1].from, plan.weeks[1].to) == "January 4 to 10"
+    for wide in [320.0f32, 540.0, 1280.0, 2400.0] { assert drawn(s, wide) == 1 }
+    s.take_in(Said { ask: .Plan, status: 200, body: "{\"data\":null}" })
+    s.take_in(Said { ask: .Teardowns, status: 200, body: "{\"data\":[{\"brand\":\"Breadbox\",\"domain\":\"breadbox.example\",\"why\":\"Bakeries\",\"in\":null}]}" })
+    assert s.misread.len() == 0 && s.moves.brands.len() == 1 && drawn(s, 1280.0) == 1
+}
+
+test "a plan that cannot be read says so, and never that there is none" {
+    let s = read_of("/plan", .Plan, 500, "{\"error\":{\"message\":\"marketing/growth.json is not valid JSON.\"}}")
+    assert s.misread.lookup("marketing-plan") == .Some("marketing/growth.json is not valid JSON.") && s.missing() == .Some(.Plan)
+}
+
+test "where the plan stands is said in one line" {
+    for (all, state, said) in [
+        ("shown shown", "ready", "2 moves wait for you"), ("yes", "change", "Your CMO is working in what you said"), ("yes running", "ready", "Being made now: Move 1")
+        ("skip yes", "ready", "Agreed. First comes: Move 1"), ("done skip", "ready", "Every move is done"), ("skip dropped", "ready", "You left out every move. Your CMO looks for others")
+    ] {
+        let of = all.split(" ")
+        let .Some(plan) = a_plan([a_move("$i", of[i]) for i in 0..of.len()]).data else { assert false; return }
+        plan.state = state.clone()
+        assert plan.standing() == said
+    }
+}
+
+/// A stand-in that keeps the moves, and answers as Studio does.
+priv service Growth {
+    fn put(moves: Vec<Move>)
+    fn moves() -> Vec<Move>
+    fn said() -> Vec<str>
+}
+priv struct GrownNow { moves: Vec<Move> = [], said: Vec<str> = [] }
+
+priv layer InGrowth: Growth, Hand {
+    let kept: std.sync.Shared<std.sync.Mutex<GrownNow>> = std.sync.Shared.new_mutex<GrownNow>(GrownNow {})
+    fn put(moves: Vec<Move>) { std.sync.Shared.with_mutex<GrownNow, ()>(kept, |mut k: GrownNow| { k.moves = moves.clone() }) }
+    fn moves() -> Vec<Move> { std.sync.Shared.with_mutex<GrownNow, Vec<Move>>(kept, |mut k: GrownNow| -> Vec<Move> { k.moves.clone() }) }
+    fn said() -> Vec<str> { std.sync.Shared.with_mutex<GrownNow, Vec<str>>(kept, |mut k: GrownNow| -> Vec<str> { k.said.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        let .AnswerMove { id, answer, words } = what else { return .Some(.No { why: "Not here." }) }
+        std.sync.Shared.with_mutex<GrownNow, Option<Word>>(kept, |mut k: GrownNow| -> Option<Word> {
+            let .Some(at) = k.moves.find_index({ m => m.id == id }) else { return .Some(.No { why: "It is gone." }) }
+            if k.moves[at].state == "running" { return .Some(.No { why: "It is being made." }) }
+            k.moves[at].state = answer.id()
+            if !words.is_empty() { k.said.push(words.clone()) }
+            .Some(.Kept { problem: .None })
+        })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+priv fn over_to_growth(mut s: Studio) needs { Growth, Hand } {
+    s.hand_over()
+    s.arrive()
+    if s.asks.contains(.Plan) { s.moves.plan = .Some(a_plan(Growth.moves())) }
+    s.asks = []
+}
+priv fn goes(mut s: Studio, move msg: Msg) { s.desk.is_settling = false; on(mut s, move msg, mut ui.Cmds.new<Msg>()) }
+
+test "yes, a change and no, each on its own move, and a yes can be taken back" {
+    provide { InGrowth } {
+        let all: Vec<Move> = [a_move("a", "shown"), a_move("b", "shown"), a_move("c", "feedback")]
+        let s = on_plan("", all)
+        Growth.put(all)
+        goes(mut s, .AnswerMove { id: "a", answer: .Yes })
+        // Nothing changes on the page before Studio has kept it.
+        assert states(Growth.moves()) == "shown shown feedback" && (if s.move_of("a") is .Some(m) { m.state == "shown" } else { false })
+        over_to_growth(mut s)
+        assert states(Growth.moves()) == "yes shown feedback" && (if s.move_of("a") is .Some(m) { m.state == "yes" } else { false })
+        goes(mut s, .WriteMove { id: "b" })
+        goes(mut s, .AnswerMove { id: "b", answer: .Feedback })
+        assert s.decided.len() == 0
+        goes(mut s, .Typed { what: change_of("b"), text: " Write to them first " })
+        assert drawn(s, 1280.0) == 1
+        goes(mut s, .AnswerMove { id: "b", answer: .Feedback })
+        over_to_growth(mut s)
+        assert states(Growth.moves()) == "yes feedback feedback" && Growth.said() == ["Write to them first"] && !s.typed.contains(change_of("b"))
+        // A yes is not asked for twice, and can be taken back while no work was done.
+        goes(mut s, .AnswerMove { id: "a", answer: .Yes })
+        assert s.decided.len() == 0
+        goes(mut s, .AnswerMove { id: "a", answer: .Skip })
+        over_to_growth(mut s)
+        assert states(Growth.moves()) == "skip feedback feedback"
+    }
+}
+
+test "what was not kept says why, and the words for the CMO are in their field again" {
+    provide { InGrowth } {
+        let s = on_plan("", [a_move("a", "shown")])
+        Growth.put([a_move("a", "running")])
+        goes(mut s, .WriteMove { id: "a" })
+        goes(mut s, .Typed { what: change_of("a"), text: "Shorter" })
+        goes(mut s, .AnswerMove { id: "a", answer: .Feedback })
+        // Something else is written there by now, and that stays.
+        goes(mut s, .WriteMove { id: "a" })
+        goes(mut s, .Typed { what: change_of("a"), text: "Longer" })
+        over_to_growth(mut s)
+        assert s.typed.lookup(change_of("a")) == .Some("Longer") && Growth.said().len() == 0
+        assert (if s.told is .Some(told) { told.is_bad && told.text == "It is being made." } else { false })
+        s.moves.plan = .Some(a_plan([a_move("a", "shown")]))
+        goes(mut s, .Typed { what: change_of("a"), text: "Shorter" })
+        goes(mut s, .AnswerMove { id: "a", answer: .Feedback })
+        over_to_growth(mut s)
+        assert s.typed.lookup(change_of("a")) == .Some("Shorter") && states(Growth.moves()) == "running"
+        // No work is stopped by a press.
+        goes(mut s, .AnswerMove { id: "a", answer: .Skip })
+        assert s.decided.len() == 0
+    }
+}
+
+test "beside the Studio of today an answer changes no move, and says where it is taken" {
+    provide { OnItsPage } {
+        let s = on_plan("a", [a_move("a", "shown")])
+        for answer in [MoveAnswer.Yes, .Skip] {
+            goes(mut s, .AnswerMove { id: "a", answer })
+            s.hand_over()
+            assert (if s.told is .Some(told) && told.press is .Some(press) && press.msg is .Web { to } { told.text == PAGE_ONLY && to == "/plan/a" } else { false })
+            assert (if s.move_of("a") is .Some(m) { m.state == "shown" } else { false })
+        }
+    }
+}
+
+/// The keyboard goes where the page wants it, as the window does between two pictures.
+priv fn seats(mut t: ui.Scene<Msg>, mut s: Studio) {
+    s.arrive()
+    shows(mut t, s)
+    for _ in 0..2 { s.give_keys(mut t); shows(mut t, s) }
+    s.look_at_moves(t)
+}
+
+test "the move of an address takes the keyboard once, and J, K and the letters are about the one that has it" {
+    let s = on_plan("c", [a_move("a", "shown"), a_move("b", "done"), a_move("c", "yes"), a_move("d", "shown")])
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    seats(mut t, mut s)
+    assert t.focused() == head_of_move("c") && s.moves.has_keys == .Some("c") && s.takes is .None
+    // The person went on, and an answer that comes in does not pull the keyboard back.
+    hand_to(mut t, mut s, .Focus { id: ui.Id.none() })
+    seats(mut t, mut s)
+    assert s.moves.has_keys is .None && t.focused() != head_of_move("c")
+    for (step, at) in [(1i64, "a"), (1, "c"), (1, "d"), (1, "d"), (-1, "c")] {
+        s.step_move(step)
+        seats(mut t, mut s)
+        assert s.moves.has_keys == .Some(at.clone())
+    }
+    // Agreed already, so a yes is no new one. A letter writes to the CMO about this one.
+    goes(mut s, .Press { key: .Approve })
+    assert s.decided.len() == 0
+    goes(mut s, .Press { key: .Feedback })
+    assert s.typed.contains(change_of("c")) && !s.typed.contains(change_of("d"))
+    s.step_move(1)
+    seats(mut t, mut s)
+    goes(mut s, .Press { key: .Approve })
+    assert [d.what.clone() for d in s.decided] == [.AnswerMove { id: "d", answer: .Yes, words: "" }]
+}
+
+test "a press answers the move it stands on, and a closed one opens at its own address" {
+    let s = on_plan("", [a_move("a", "shown"), a_move("b", "done")])
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 3_000.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let (x, y) = middle(t, under(move_id("a"), ["in", "do", "approve"]))?
+    for ev in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { hand_to(mut t, mut s, ev) }
+    assert [d.what.clone() for d in s.decided] == [.AnswerMove { id: "a", answer: .Yes, words: "" }]
+    let (x2, y2) = middle(t, head_of_move("b"))?
+    for ev in [ui.Input.Move { x: x2, y: y2 }, .Down { x: x2, y: y2 }, .Up { x: x2, y: y2 }] { hand_to(mut t, mut s, ev) }
+    assert s.path == "/plan/b" && t.rect_of(move_id("b").child("in")) is .Some(_)
+}
+
+test "the website of an address is said as people say it, and nothing else is one" {
+    for (url, site) in [("https://www.Harbor.example/a?b", "harbor.example"), ("http://harbor.example:80#x", "harbor.example"), ("https://me@harbor.example/", "harbor.example"), ("https://", ""), ("file:///etc/hosts", ""), ("ünï", "")] {
+        assert (site_of(url) ?? "") == site
+    }
+}
+
+test "a plan of any words draws in any width" {
+    verify.property(seed: 43, trials: 150) { mut t =>
+        let states: Vec<str> = ["shown", "yes", "feedback", "skip", "running", "done", "dropped", "elsewhere"]
+        let moves: Vec<Move> = [Move {
+            id: ODD[t.pick(16)].clone(), title: odd(mut t), source: odd(mut t), from: Origin { brand: .Some(odd(mut t)), proof: [Evidence { text: odd(mut t), url: .Some(odd(mut t)), at: moment(mut t), seen: t.pick(2) == 0, brand: .Some(odd(mut t)) } for _ in 0..t.pick(4)] }
+            ours: odd(mut t), takes: odd(mut t), sign: odd(mut t), stop: odd(mut t), state: states[t.pick(8)].clone(), answer: .Some(MoveAnswered { by: odd(mut t), words: .Some(odd(mut t)) })
+        } for _ in 0..t.pick(5)]
+        let at = if moves.len() > 0 { moves[0].id.clone() } else { "gone" }
+        let s = on_plan(at, moves)
+        s.moves.plan = .Some(PlanAnswer { data: .Some(MarketingPlan { goal: odd(mut t), for_whom: .Some(odd(mut t)), say: .Some(odd(mut t)), state: odd(mut t), moves: moves.clone(), weeks: [PlanWeek { from: moment(mut t), to: moment(mut t), moves: [m.id.clone() for m in moves] } for _ in 0..t.pick(7)] }) })
+        s.moves.brands = [Teardown { brand: odd(mut t), domain: odd(mut t), does: .Some(odd(mut t)), why: .Some(odd(mut t)) } for _ in 0..t.pick(4)]
+        if t.pick(2) == 0 { let _ = s.typed.insert(change_of(at), odd(mut t)) }
+        drawn(s, [320u64, 480, 899, 1181, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+test "of thousands of moves a part is drawn, and the one of the address wherever it stands" {
+    let all = [a_move("m$i", if i % 2 == 0 { "shown" } else { "done" }) for i in 0..10_000u64]
+    let s = on_plan("m9999", all)
+    s.moves.brands = [Teardown { brand: "Brand $i", domain: "b$i.example", does: .None, why: .Some("Why") } for i in 0..10_000u64]
+    let t = ui.Scene.open<Msg>(12_000, 1280.0, 860.0)
+    t.prefer(.Instant)
+    seats(mut t, mut s)
+    assert t.focused() == head_of_move("m9999")
+    assert t.slab.v.decl.len() < 7_000
+}

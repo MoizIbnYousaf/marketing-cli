@@ -1,0 +1,42 @@
+/// Leads at the door of Studio: an agent brings and writes, and only the person says who fits, that a message is sent and
+/// what goes for good.
+namespace server
+
+priv fn seen(project: str, at: str) -> str needs { ground.cmem.CMemory, server.addresses.Others, server.turns.Turns, server.table.Inside, server.wait.Room } { call(http.TestReq.get(at).host("127.0.0.1:4900").bearer(TOKEN), project).body_text() ?? "" }
+
+test "an agent fills the table, and what is the person's alone waits for them" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("leads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, ground.web.MemoryFile, NoWay, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.aeo.Round.One, server.leads.Jobs.Kept, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let file = "$project/marketing/leads/leads.json"
+            let add = r#"{"companies":[{"name":"Harbor","site":"harbor.example"},{"name":"Pier","site":"pier.example"}]}"#
+            assert said("leads.add", add, false, project, "?dryRun=true").starts_with("200 ") && !core.disk.exists(file)
+            assert said("leads.add", add, false, project).starts_with("200 ")
+            assert said("leads.who", r#"{"who":"Small roasters"}"#, false, project).starts_with("200 ")
+            let before = core.disk.text_or_none(file)
+            for (name, body) in [("leads.agree", "{}"), ("leads.sender", r#"{"name":"Sam Rivers","business":"Paper Tools","address":"PO Box 1, Guelph","reason":"They published it"}"#), ("leads.sent", r#"{"id":"pier.example"}"#), ("leads.delete", r#"{"rows":["pier.example"]}"#)] {
+                let answer = said(name, body, false, project, "?confirm=true")
+                std.test.assert_eq("$name: $answer", answer.starts_with("400 ") || answer.starts_with("403 "), true)
+                assert core.disk.text_or_none(file) == before
+            }
+            assert said("leads.agree", "{}", true, project).starts_with("200 ") && seen(project, "/api/leads").contains("\"agreed\":{")
+            assert said("leads.delete", r#"{"rows":["pier.example"]}"#, true, project, "?confirm=true").starts_with("200 ")
+            assert said("leads.no", r#"{"id":"harbor.example"}"#, false, project).starts_with("200 ")
+            // Without a limit nobody is asked who costs something.
+            assert core.spending.budget("treg")?.limit is .None
+            assert seen(project, "/api/leads/rows").contains("harbor.example") && !seen(project, "/api/leads/rows").contains("pier.example")
+            assert seen(project, "/api/leads/rows/nobody.example").contains("NOT_FOUND")
+            ground.files.write_whole(file, "{ half")?
+            assert seen(project, "/api/leads").contains("marketing/leads/leads.json")
+            assert !said("leads.add", add, false, project).starts_with("200 ") && core.disk.text_or_none(file) == .Some("{ half")
+        }
+    }
+}

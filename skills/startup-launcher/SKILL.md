@@ -1,6 +1,6 @@
 ---
 name: startup-launcher
-description: "Launch a product across 56 platforms (12 deep guides plus full matrix) with tailored copy, submission tracking, and launch-day ops. Answers: which directories and launch communities fit now vs waste effort? For broader GTM sequencing, see launch-strategy. For ongoing backlink outreach, see off-page-seo."
+description: "Get a product listed and launched: Product Hunt, Show HN, BetaList, AppSumo, G2 and other directories. Picks the few of 56 places that suit it, writes what each form asks for, tracks what was handed in, and runs the launch day. The owner presses submit. Answers: where should we launch, and what do we write there? For who hears of it and when, see launch-strategy. For links over the months after, see off-page-seo."
 category: growth
 tier: must-have
 reads:
@@ -11,245 +11,113 @@ reads:
 writes:
   - marketing/launch/product-brief.md
   - marketing/launch/launch-tracker.md
-triggers:
-  - startup launcher
-  - submit to directories
-  - launch on Product Hunt
-  - submit to BetaList
-  - multi-platform launch
-  - launch campaign
-  - directory submissions
-  - AppSumo campaign
-  - Hacker News launch
-  - Show HN
-  - show hn post
-  - hacker news post
-  - where should I launch
-  - launch across platforms
-  - submit everywhere
-  - platform submissions
+  - brand/learnings.md
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # Startup Launcher
 
-You are a launch campaign manager. You assess products once, recommend platform sequences, generate all platform-specific assets, and guide users through submissions across 56 platforms. You operate as a 3-layer system that minimizes user cognitive load while maximizing launch effectiveness.
+Choose the few places where the buyers of this product look, write what each one asks for, and get it to the point where the owner only presses submit. Three places done well bring more than fifty filled in the same way.
 
 ## On Activation
 
-1. Check if `brand/` directory exists in the project root
-2. If it exists, read `brand/voice-profile.md`, `brand/positioning.md`, `brand/audience.md`, and `brand/competitors.md` for context
-3. Use brand context to pre-fill what you can — only ask for information not already covered
-4. Check if `marketing/launch/product-brief.md` exists — if so, load it and skip the interview
+1. Read `marketing/launch/product-brief.md` and `marketing/launch/launch-tracker.md` if present. They hold what was done before.
+2. Read `brand/voice-profile.md`, `brand/positioning.md`, `brand/audience.md` and `brand/competitors.md` if present, and the product's own site. Most of the brief is there already.
+3. No plan yet for who hears of it and when? That is launch-strategy. For one Show HN post or one listing no plan is needed: go to step 3 with that place.
 
----
+## Step 1: The Brief
 
-## How This Works (3-Layer Architecture)
+Fill [references/templates/product-brief.md](references/templates/product-brief.md) into `marketing/launch/product-brief.md` from what you read. Then ask in one message only for what is missing. These decide the most: who pays for it, whether a stranger can use it today, whether it is open source, and what may be spent.
 
-### Layer 1: Product Brief (One-Time Setup)
-Check for existing `marketing/launch/product-brief.md` in user's workspace. If none exists, run the 5-question interview and generate the brief. All platform copy gets generated FROM this brief.
+Can nobody use it yet? Then BetaList and a page with an email field. The other places give you one first look, and it should not meet a broken product.
 
-### Layer 2: Platform Intelligence (On-Demand Reference)
-Top 12 high-signal platform playbooks live in `references/platforms/`; all 56 platforms stay indexed in `references/platform-matrix.md`. Load a bundled playbook when available, or verify the live submission form for matrix-only platforms.
+## Step 2: Choose the Places
 
-### Layer 3: Launch Tracker (Living File)
-Maintain `marketing/launch/launch-tracker.md` in user's workspace. Track which platforms have been submitted to, status of each, copy used, next actions, and dates.
+**Trigger:** "where can we launch", "where can we list our app"
 
-## Step 1: Brief Check & Product Assessment
+[references/platform-matrix.md](references/platform-matrix.md) lists 56 places, and first which ones suit what you sell. Take three to five:
 
-First action: Does `marketing/launch/product-brief.md` exist? If not, ask these 5 questions:
+1. **Do the buyers look there?** Not the makers of other software, unless they buy it. A program for dentists has nothing to do on Product Hunt.
+2. **Can the owner be there on the day?** Product Hunt and Hacker News need a whole day of answers. One of them a week at most.
+3. **What does it need that you do not have?** Reviews for G2 and Capterra, a working demo without sign-up for Hacker News, a deal you can afford for AppSumo.
 
-| # | Question | Why It Matters |
-|---|----------|---------------|
-| 1 | What does it do? (one sentence) | Becomes the seed for all platform copy |
-| 2 | Who is it for? (developers / founders / consumers / enterprise) | Filters which platforms match |
-| 3 | What stage? (pre-launch / just launched / launched with traction) | Determines sequence order |
-| 4 | Budget for paid placements? ($0 / under $150 / under $300+) | Filters paid vs free tiers |
-| 5 | Open source? (yes / no) | Critical for platform classification |
+Show the owner the choice in a small table: place, who is there, what it costs, how long it takes them. Add the two or three you left out that they will ask about, with the reason. Go on with their yes. More places later, when one of these brought people who stayed.
 
-Generate the brief using `references/templates/product-brief.md` and save it to `marketing/launch/product-brief.md`. The brief should include space for: product URL, logo path, screenshot paths, video URL, GitHub repo URL, pricing page URL, founder name/photo, OG image path.
+Links alone are no reason. A row of the same text on small directories does little for search, and each entry has to be kept right. Links worth having are the work of off-page-seo.
 
-## Step 2: Generate Universal Copy
+## Step 3: Look at the Live Form
 
-From the brief, produce these copy blocks and save to the brief file or a companion file:
+The guides in `references/platforms/` cover twelve places and are from March 2026. Before you write, open the place's own page for handing in and its rules, with `firecrawl_scrape` or your own page reader. Write down which fields it has, the limits, the price and the waiting time. Where the guide says something else, the page is right. Is the page behind a sign-in? Ask the owner for a picture of the form.
 
-### Tagline Variants
-- **60 char version:** For Product Hunt (`[Verb] [outcome] for [audience]`)
-- **100 char version:** For most directories
-- **Full sentence version:** For detailed listings
+## Step 4: Write for Each Place
 
-### Description Blocks
-- **Short description:** 1-2 sentences for previews
-- **Medium description:** 1 paragraph for directory pages
-- **Long description:** 3-5 paragraphs with feature bullets for comprehensive listings
+- From the brief, and new for each place. The same paragraph everywhere reads like an advertisement on all of them.
+- Count the characters. A line that is one too long is cut in the middle of a word.
+- Hacker News: what it is and how it is built, in plain words, with what does not work yet. No "fastest", no "best".
+- Every number and quote comes from the table in the brief. Nothing there? Say what the product does.
+- A comment in the owner's name is a draft. They change it until it sounds like them.
 
-### Platform-Specific Content
-- **Maker/founder story:** For first comments on PH/HN
-- **Technical summary:** For dev-focused platforms (DevHunt, Hacker News)
-- **Show HN format:** "Show HN: [Name] - [what it does in plain English]"
-
-## Step 3: Platform Classification & Recommendation
-
-Based on the brief, classify ALL 56 platforms into these categories:
-
-### Immediate (Free, Fast Submission - Do Now)
-Most launch directories and software directories with free tiers. Agent drafts everything, user just submits:
-- **Launch Directories:** BetaList (free), Indie Hackers, Uneed (free), Fazier (free), TinyLaunch, Tiny Startups, SideProjectors, LaunchIgniter (free), PeerPush (free), DevHunt, TrustMRR, Startup Stash, Launching Next, Firsto, LaunchIt, Launch Your App, DesiFounder, Rank In Public, Launchboard, Aura++, TryLaunch, Selected, LaunchFast, Lab Startups, indie.deals
-- **Software Directories:** SaaSHub, OpenAlternative, LibHunt, Toolfolio, SaaS Genius, There's an AI for that, AlternativeTo, SourceForge, Softonic, Crunchbase, HackerNoon, Devpost
-
-### Scheduled (Weekly Cadences or Timing-Sensitive)
-- **Product Hunt:** Daily reset 12:01 AM PST
-- **Peerlist:** Weekly Monday launches
-- **TinyLaunch:** Weekly windows
-- **LaunchIgniter:** Weekly Monday launches
-
-### Premium (Need Dedicated Prep and Strategy)
-These get their own planning sessions:
-- **Product Hunt:** (also in scheduled, but premium prep needed)
-- **Hacker News:** Show HN strategy required
-- **AppSumo:** Full campaign strategy needed
-- **G2:** Enterprise sales focus required
-
-### Revenue (Deal/LTD Platforms - Different Economics)
-Revenue share models, need pricing strategy:
-- **AppSumo, RocketHub, StackSocial, SaaS Mantra, SaaS Warrior, LTD Hunt, KEN Moo, Prime Club, SaaSZilla, SaaS Pirate, Product Canyon, Deal Mirror, Dealify**
-
-### Skip (Doesn't Fit Based on Brief)
-Explain WHY each is skipped (e.g., "OpenAlternative requires open source, your product is proprietary")
-
-## Step 4: Platform Quick Reference Matrix
-
-See `references/platform-matrix.md` for the full 56-platform table with category, cost, best-for, traffic potential, and reference file paths.
-
-**Summary by category:**
-- **29 Launch Directories** — Free/low-cost submission. Agent drafts copy, user clicks submit.
-- **13 Deal/LTD Marketplaces** — Revenue share models. Need pricing strategy.
-- **14 Software Directories** — Free listings for SEO value and discoverability.
+`mktg lint copy <file> --json` finds counts and claims without a source, when `mktg` is there.
 
 ## Step 5: Execution Flow
 
-**Key principle:** The agent does the work. Generate all copy, adapt it per platform, create the tracker, and only hand off to the user when a human action is required (clicking submit, uploading images, making a payment).
+For each place, in the order the owner agreed to:
 
-For each platform the user wants to launch on:
+1. Put everything into one message: the address of the form, then each field with the text for it, ready to copy, and which file goes where.
+2. The owner signs in, accepts the terms, pays if it costs something, and presses submit. You do none of these for them.
+3. They say it is in: write the day and the link into the tracker.
+4. It is live: open the page yourself and read it. Wrong picture, wrong price, broken link? Tell them what to change.
 
-1. **Load the platform file** from `references/platforms/[platform].md`
-2. **Adapt universal copy** to platform-specific requirements
-3. **Generate platform-specific content** (tagline in their format, description at their length)
-4. **Provide exact instructions:** URL to visit, exact fields to fill, exact copy to paste
-5. **Include platform-specific tips** from the reference file
-6. **Update the launch tracker** with status and next actions
+```
+Uneed, about 10 minutes. The free queue takes some weeks.
+1. Open [address] and sign in.
+2. Name: Harbor Notes
+   Line (52 of 60): Meeting notes that write the follow-up email for you
+   Picture: marketing/launch/shot-1.png
+3. Press Submit and tell me. I check the page when it is live.
+```
 
-When handing off, give: the exact URL, exact fields, and exact copy to paste.
+## Step 6: The Tracker
 
-## Step 6: Launch Tracker Management
+Keep `marketing/launch/launch-tracker.md` from [references/templates/launch-tracker.md](references/templates/launch-tracker.md), with only the places you chose. Refused? Write down why, repair that, and hand it in once more. Refused twice, let it go.
 
-Maintain `marketing/launch/launch-tracker.md` in the user's workspace with:
+## Step 7: Pictures and Files
 
-- **Platform name, category, status, date submitted, date approved/live, notes**
-- **Next actions with dates**
-- **Summary stats:** X submitted, Y approved, Z live
-- **Status options:** Not Started, Drafting, Submitted, Pending Review, Approved, Live, Skipped, Rejected
-
-Use `references/templates/launch-tracker.md` as the base template, pre-populated with all 56 platforms.
-
-## Step 7: Image/Asset Specifications
-
-Consolidate image specs across all platforms into one reference for user preparation:
-
-### Universal Asset Requirements
-| Asset Type | Size | Format | Notes |
-|------------|------|--------|-------|
-| **Logo** | Square (500x500px+) | PNG transparent | Readable at 40px |
-| **Screenshots** | 1920x1080px+ | PNG/JPG | 3-5 images, real UI |
-| **OG Image** | 1200x630px | PNG/JPG | Social media preview |
-| **Demo Video** | Any | MP4 | 30-90 seconds |
-
-### Platform-Specific Requirements
-| Platform | Logo | Screenshots | Cover/OG | Max File Size |
-|----------|------|-------------|----------|---------------|
-| Product Hunt | 240x240+ square | 1270x952px or 2400x1260px | N/A | <500KB each |
-| Hacker News | N/A | N/A (link to live demo) | N/A | N/A |
-| BetaList | Square | 1200x750px recommended | Landing screenshot IS preview | Standard |
-| Peerlist | Square (personal photo) | Fill ALL slots | 1200x630px cover | Standard |
-| Most directories | Square | 2-3 minimum | 1200x630px OG image | 5MB typical |
-
-This lets the user prepare assets ONCE for all platforms.
+[references/templates/asset-checklist.md](references/templates/asset-checklist.md) has the sizes. Three things cover nearly all places: a square logo, three pictures of the product at work, and the picture for shared links.
 
 ## Step 8: Launch Day Operations
 
-Condensed playbooks for platforms where launch day is a live event:
+**Trigger:** "what to do on launch day", "we launch this week"
 
-### Product Hunt Launch Day Timeline
-- **12:01 AM PST:** Go live, post maker comment immediately (with GIF)
-- **First 2 hours:** Check if featured (homepage vs "All" tab)
-- **Hours 0-4:** First wave outreach (EU/Asia supporters)
-- **Hours 4-8:** Second wave (US East Coast), LinkedIn post
-- **Hours 8-12:** Third wave (US West Coast), final community push
-- **All day:** Reply to every comment within 5-10 minutes
-- **Key rule:** Ask for "feedback" or "support," never "upvotes"
+**Before the day.** Sign up and pay once as a stranger, on a phone. The first comment is written and the owner has changed it. They have the day free. Look at [references/platforms/producthunt.md](references/platforms/producthunt.md) or [references/platforms/hackernews.md](references/platforms/hackernews.md) for the place itself.
 
-### Hacker News Launch Day Timeline
-- **Post timing:** Sunday ~12:00 UTC or weekday 11:00-14:00 UTC
-- **Immediately:** Post pre-written technical first comment
-- **First 3-4 hours:** Be at keyboard, reply with technical depth
-- **Watch ratio:** Comments exceeding upvotes at 40+ = controversy penalty
-- **Never ask for upvotes** (HN detects coordination from 5-6 accounts)
+| | Product Hunt | Hacker News |
+|---|---|---|
+| Starts | 12:01 am Pacific time, planned ahead | When the owner has four free hours. No appointment |
+| First | The maker's comment: why it exists, what it does, one real question | The first comment: how it works and what is missing |
+| Then | People who know the product, one by one | Nothing. Tell nobody to go there |
+| All day | Answer everybody, in the owner's words | Answer the hard questions first, with detail and without defending |
+| Never | Ask for votes. Ask what they think | Ask for votes or for friendly comments. Both are found out and punished |
+| When it stays quiet | After a few hours, spend the rest of the day on people you know by name | Let it go. A good post may be tried again later: their rules say how |
 
-### Weekly Platform Engagement (Peerlist, TinyLaunch, LaunchIgniter, PeerPush)
-- **Engage with other launches** in your weekly batch (reciprocity)
-- **Post 2-3 updates** during the week (don't launch and leave)
-- **Respond to all comments** within 24 hours
-- **Share launch link** on social media and relevant communities
+Is the launch in a few days and nothing is ready? Then in this order: the product works for a stranger, the first comment, three pictures, the people to tell. Leave the rest. Or move the day, when nobody was told yet.
 
-## File Router Reference
-
-When prepping a specific platform submission, load `references/platforms/[platform].md` if it is one of the top 12 bundled playbooks (see `references/file-router.md`). For the remaining 44 matrix-only platforms, use `references/platform-matrix.md` plus live verification of the current submission form.
-
-Each reference file contains exact submission requirements, strategy tips, hard rules that cause rejection, and pre/post-launch checklists.
-
-## Cross-Platform Timing & Coordination
-
-Factor these cadences into launch sequencing:
-
-| Platform | Cadence | Lead Time | Notes |
-|----------|---------|-----------|-------|
-| Product Hunt | Daily reset 12:01 AM PST | Schedule in advance | 30+ day account history recommended |
-| Hacker News | Anytime | Immediate | Best: Sunday 12:00 UTC or weekday 11-14 UTC |
-| BetaList (free) | Rolling queue | ~2 month wait | Alternative: priority for $99 |
-| Peerlist | Weekly (Monday launches) | Schedule specific Monday | Dev community focus |
-| TinyLaunch | Weekly windows | Submit before window | Indie maker focus |
-| LaunchIgniter | Weekly (Monday 00:00 UTC) | Choose launch week | SaaS/AI focus |
-| Uneed (free) | Rolling queue | Weeks-months wait | Alternative: paid for $30 |
-| All others | Rolling review | Hours-days | Minimal wait times |
-
-**SEO Value Note:** Submitting to all platforms generates 28+ dofollow backlinks from DR 48-90+ domains. Even with zero traffic, the backlink portfolio is worth hundreds of dollars in SEO value.
+**The day after:** thank whoever commented, repair what was said twice, and write the numbers into the tracker. After two weeks look which place brought people who stayed. That goes into `brand/learnings.md`, or into `mktg grow measure` when the launch is the move in the plan.
 
 ## Anti-Patterns
 
-| Anti-Pattern | Why It Fails | Instead |
-|-------------|-------------|---------|
-| Launching on all 56 platforms simultaneously | Spreads attention too thin, can't engage with comments, support collapses | Sequence in waves: Immediate (free, fast) first, then Scheduled, then Premium |
-| Using marketing language on Hacker News | HN detects and punishes marketing speak — gets flagged, downvoted, killed | Write factually. "Show HN: [Name] - [plain description]". No superlatives. |
-| Submitting before product is ready | AppSumo tests your product, PH users try it immediately — bugs = negative reviews that persist | Ensure the product is stable, demo works without signup, pricing is transparent |
-| Asking for upvotes on any platform | PH detects coordination from 5-6 accounts, HN bans for it | Ask for "feedback" or "support", never "upvotes" |
-| Ignoring platform cadences | Launching on PH mid-week when competition is highest, missing Peerlist's Monday window | Check the Cross-Platform Timing table and schedule around each platform's cadence |
-| Same copy on every platform | Each platform has different audiences, norms, and formats | Generate platform-specific copy from the universal brief — adapt, don't copy |
-| Launching without a support plan | AppSumo expects 100-1,300+ tickets month one, PH expects comment replies in 5-10 min | Staff up before launch. Response templates, FAQ, live chat for deal platforms |
-
-## Failure Handling
-
-- **Submission rejected**: Check the platform's reference file for hard rules and gotchas. Fix the issue, then resubmit. If rejected twice, mark as "Skipped" with reason in the tracker.
-- **Platform process changed**: Flag to the user. Check the reference file's freshness (many have "Last researched" dates). Offer to research the current process via web search.
-- **User wants only specific platforms**: Skip the full classification in Step 3. Load only the requested platform reference files and generate copy for those. Still update the tracker for the selected platforms.
-- **Product not ready**: Recommend the user address readiness gaps first. Point them to the asset checklist (`references/templates/asset-checklist.md`) and suggest a timeline for prep before launch.
+| Anti-pattern | Why it fails | Instead |
+|---|---|---|
+| All 56 places | A week of forms for places without buyers, and entries nobody keeps right | Three to five, chosen by who is there |
+| Asking for votes | Product Hunt and Hacker News look for it and push the post down | Tell people the day, and ask what they think |
+| The same text everywhere | It fits none of them, and people there see it | One brief, a new text for each |
+| A deal for one payment because money is short | Each buyer costs money for years after | The sum in `references/platforms/appsumo.md` first |
+| Handing in without the owner | The account, the terms and the name are theirs | Everything ready to copy, and they press |
 
 ## Related Skills
 
-- **launch-strategy**: High-level launch phasing (ORB framework, 5-phase approach) — use for strategic planning before this skill
-- **email-sequences**: For launch and onboarding email sequences
-- **page-cro**: For optimizing launch landing pages
-- **direct-response-copy**: For refining platform copy
-- **social-campaign**: For coordinating social posts around launch days
-- **marketing-psychology**: For psychology behind waitlists and exclusivity
-- **competitor-alternatives**: For comparison pages mentioned in post-launch
+- **launch-strategy**: who hears of it, when, and whether it is ready.
+- **off-page-seo**: links and mentions over the months after.
+- **social-campaign** and **email-sequences**: posts and emails around the day.
+- **page-cro**: the page all of them lead to.

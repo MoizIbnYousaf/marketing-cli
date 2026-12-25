@@ -1,0 +1,442 @@
+/// Fills in what nobody asked yet. For each company its own site is read, and everybody else who can answer is asked at
+/// the same time. Cells are saved as they come, so whoever looks sees the table fill. As `src/core/leads/fill.ts`.
+namespace core.leads
+
+const WEB: str = "the web"
+const TREG: str = "treg"
+const AT_ONCE: u64 = 4
+/// Of one company's site, beside its first page.
+const MORE_PAGES: u64 = 5
+const SAVE_EVERY: i64 = 600_000_000
+/// A run that says nothing for this many seconds is over.
+const SILENT: i64 = 60
+const USUAL_ROWS: u64 = 25
+/// One fill never goes on for ever.
+const MOST_FILLED: u64 = 500
+
+pub fn Run.is_going_on(r: Run) -> bool needs { std.sys.Clock } { core.days.is_fresh(r.beat, SILENT) }
+
+priv fn Column.on_site(c: Column) -> bool { match c.how { .Site | .Person { .. } => true, .Fact { fact } => if usual(fact) is .Some(u) { u.on_site } else { false }, _ => false } }
+/// What this cell still needs. An answer from somebody else is checked once against its own site.
+priv fn Row.needs(r: Row, c: Column, again: bool) -> bool {
+    if c.is_worked_out() || (r.state is .No && c.is_person()) { return false }
+    let unread = r.site is .Some(_) && r.seen is .None
+    match r.cells.get_view(c.id) {
+        .None | .Some(.Failed { .. }) => true
+        .Some(.Found { from, .. }) => from != YOU && unread && c.how is .Fact { .. } && c.on_site()
+        .Some(.Nothing { .. }) => again || (c.on_site() && unread)
+        .Some(.Open { .. }) => false
+    }
+}
+
+/// What filling the table did, or in a dry run what it would do and cost.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Filling {
+    pub rows: u64
+    /// Companies that still miss something.
+    pub more: u64
+    pub price: Vec<Price>
+    pub cost: Cost = Cost {}
+    pub not_asked: Vec<str> = []
+    pub open: u64 = 0
+    pub stopped: bool = false
+}
+struct Plan { priv columns: Vec<Column>, priv rows: Vec<Row>, priv more: u64, priv again: bool }
+/// A filling that is under way: [[Work.finish]] does it.
+pub struct Work { priv plan: Plan, priv run: Run, priv all: Vec<Column>, priv price: Vec<Price> }
+
+priv fn Leads.plan(l: Leads, input: std.json.Value) -> Plan needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let (wanted, chosen) = (f.optional_list("columns"), f.optional_list("rows"))
+    let limit = if f.has("limit") { f.number_from("limit", "how many companies", 1.0).to_u64() } else { USUAL_ROWS }
+    let again = if f.has("again") { f.flag("again", "true asks again where nobody knew") } else { false }
+    finish(f)?
+    let ids = l.ids()
+    let strange: Vec<str> = [id.clone() for id in wanted if l.column(id) is .None]
+    for id in chosen { if ids.place(id) is .None { strange.push(id.clone()) } }
+    if !strange.is_empty() { fail core.invalid("Not in the table: ${std.text.join(strange, ", ")}", []) }
+    let columns: Vec<Column> = [c.clone() for c in l.columns if !c.is_worked_out() && (wanted.is_empty() || wanted.contains(c.id))]
+    let most = std.num.min(MOST_FILLED, if chosen.is_empty() { limit } else { chosen.len() })
+    let out = Plan { columns, rows: [], more: 0, again }
+    for r in l.rows {
+        if !(r.seen is .None && r.site is .Some(_)) && !out.columns.any({ c => r.needs(c, again) }) { continue }
+        if if chosen.is_empty() { r.state is .No | .Out || r.score(l.fit, l.columns).out is .Some(_) } else { !chosen.contains(r.id) } { continue }
+        if out.rows.len() < most { out.rows.push(r.clone()) } else { out.more += 1 }
+    }
+    out
+}
+
+// --- Who is asked what
+
+/// `key`: two columns with one key are answered by one question, which is asked and paid once.
+struct Paid { priv key: str, priv q: core.sources.Question }
+enum Answer { Facts { f: core.companies.Facts }, Words { all: Vec<str> }, Roles { all: Vec<core.companies.Role> }, News { all: Vec<core.companies.News> }, People { all: Vec<core.companies.Person> }, Tool { value: std.json.Value } }
+
+priv fn asked_of(row: Row, about: core.sources.About, role: str) -> Paid {
+    Paid { key: "$about $role", q: .Company { about, company: .{ site: (row.site ?? "").clone(), name: row.name.clone() }, role: role.clone(), limit: 3 } }
+}
+/// The paid questions that a column asks about a row. `.None` when a gap in it cannot be filled.
+priv fn paid_for(row: Row, c: Column, columns: [Column]) -> Option<Vec<Paid>> {
+    let has_site = row.site is .Some(_)
+    match c.how {
+        .Fact { fact } if has_site => if usual(fact) is .Some(u) { .Some([asked_of(row, u.about, "")]) } else { .Some([]) }
+        .Person { role } if has_site => .Some(if role == "" { [asked_of(row, .Addresses, "")] } else { [asked_of(row, .People, role), asked_of(row, .Addresses, "")] })
+        .Tool { tool, input, .. } => {
+            let keys: Vec<(str, str)> = []
+            for (name, text) in input.entries() { let .Some(said) = row.fill_in(text, columns) else { return .None }; keys.push((name.clone(), said)) }
+            let whole = object(keys)
+            .Some([Paid { key: "$tool ${ground.js.compact(whole)}", q: .Tool { tool: tool.clone(), input: whole } }])
+        }
+        _ => .Some([])
+    }
+}
+priv fn object(of: [(str, str)]) -> std.json.Value { let out: std.json.Value = std.json.object().finish(); for (k, v) in of { out = core.shape.with(out, k, ground.js.of(v)) }; out }
+priv fn read_answer(q: core.sources.Question, v: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
+    match q {
+        .Company { about, .. } => match about {
+            .Facts => if core.companies.read_facts(v) is .Some(f) { .Some(.Facts { f }) } else { .None }
+            .Tools => if core.companies.read_tools(v) is .Some(all) { .Some(.Words { all }) } else { .None }
+            .Roles => if core.companies.read_roles(v) is .Some(all) { .Some(.Roles { all }) } else { .None }
+            .News => if core.companies.read_news(v) is .Some(all) { .Some(.News { all }) } else { .None }
+            _ => if core.companies.read_people(v) is .Some(all) { .Some(.People { all }) } else { .None }
+        }
+        _ => .Some(.Tool { value: v.clone() })
+    }
+}
+priv fn several(names: Vec<str>, most: u64) -> str {
+    let more = names.len() - std.num.min(names.len(), most)
+    let first = names.clone()
+    first.truncate(most)
+    "${std.text.join(first, ", ")}${if more > 0 { " and $more more" } else { "" }}"
+}
+/// A usual fact out of what a source said, with the page it is on when there is one.
+priv fn Answer.fact(a: Answer, fact: str) -> Option<(std.json.Value, Option<str>)> {
+    match a {
+        .Facts { f } => {
+            if fact == "founded" { return if f.founded is .Some(n) { .Some((ground.js.number(n), .None)) } else { .None } }
+            let said: Option<str> = match fact { "what" => f.what.clone(), "industry" => f.industry.clone(), "people" => f.people.clone(), "place" => f.place.clone(), "country" => f.country.clone(), _ => .None }
+            if said is .Some(s) { .Some((ground.js.of(s), .None)) } else { .None }
+        }
+        .Words { all } if all.len() > 0 => .Some((ground.js.of(several(all, 12)), .None))
+        .Roles { all } if all.len() > 0 => {
+            let url: Option<str> = .None
+            for r in all { if url is .None { url = r.url.clone() } }
+            .Some((ground.js.of(several([r.title.clone() for r in all], 4)), url))
+        }
+        .News { all } if all.len() > 0 => .Some((ground.js.of(all[0].title), all[0].url.clone()))
+        _ => .None
+    }
+}
+
+/// The most this could cost, before it starts.
+priv fn Leads.price_of(l: Leads, p: Plan) -> Vec<Price> needs { core.sources.Asks } fails { core.Refusal } {
+    if p.rows.is_empty() { return [] }
+    let prices: Vec<Price> = []
+    let sample = p.rows[0].clone()
+    let reading = [r.id.clone() for r in p.rows if r.site is .Some(_)].len()
+    if reading > 0 {
+        let questions = [c.id.clone() for c in p.columns if c.how is .Site].len()
+        add_reading(mut prices, .Page { url: "https://${sample.site ?? "example.com"}/", country: COUNTRY.clone() }, reading * std.num.min(1 + MORE_PAGES, 2 + questions * 2))?
+    }
+    let seen: Vec<str> = []
+    for c in p.columns {
+        let times: u64 = 0
+        for r in p.rows { if !(r.cells.get_view(c.id) is .Some(.Found { .. } | .Open { .. })) { times += 1 } }
+        for paid in paid_for(sample, c, l.columns) ?? [] {
+            // One question can answer several columns, and is asked once.
+            if times == 0 || (!(paid.q is .Tool { .. }) && seen.contains(paid.key)) { continue }
+            seen.push(paid.key.clone())
+            for o in core.sources.offers(paid.q, [.Treg])? { add_price(mut prices, o, times) }
+        }
+    }
+    said_prices(prices)?
+}
+
+// --- One company
+
+/// What a run knows by now, for everybody who works at it. `next`: the first row that nobody took yet.
+struct Board { priv next: u64, priv left: Vec<str>, priv waiting: Vec<Filled>, priv blocked: Vec<(str, str)>, priv cost: Cost, priv open: u64, priv stopped: bool, priv saved: i64, priv working: u64, priv trouble: Option<core.Refusal> }
+priv fn Board.why(b: Board, who: str) -> bool { b.blocked.any({ x => x.0 == who }) }
+priv fn Board.block(mut b: Board, who: str, why: str) { if !b.why(who) { b.blocked.push((who.clone(), why.clone())) } }
+
+priv fn Board.take(mut b: Board, of: u64) -> Option<u64> { if b.stopped || b.next >= of { return .None }; b.next += 1; .Some(b.next - 1) }
+/// `true`: it is time to save. A company waits for next time when nobody could be asked about it.
+priv fn Board.add(mut b: Board, f: Filled, now: i64) -> bool {
+    if !b.blocked.is_empty() && f.seen is .None && f.cells.is_empty() { return false }
+    b.left = [id.clone() for id in b.left if id != f.row.id]
+    for (_, cell) in f.cells { b.cost = b.cost.and(cell.cost()); if cell is .Open { .. } { b.open += 1 } }
+    b.waiting.push(f.clone())
+    now - b.saved > SAVE_EVERY
+}
+
+struct Filled {
+    priv row: Row, priv seen: Option<Seen>, priv cells: Vec<(str, Cell)>, priv signals: Vec<Signal> = []
+    /// Whom each column of people found.
+    priv contacts: Vec<(str, Contact)> = []
+}
+struct Asked { priv got: Option<Answer>, priv at: str, priv cost: Cost, priv say: Option<str>, priv was_asked: bool }
+/// The pages of its own site, or what one of the others said.
+enum Heard { Pages { all: Vec<Read> }, Said { a: Asked } }
+/// The value under a name, or in a list the one at a number.
+priv fn into(value: std.json.Value, key: str) -> std.json.Value {
+    if !(value is .List { .. }) { return core.shape.child(value, key) }
+    let items = core.shape.items(value)
+    if ground.text.count(key) is .Some(at) && at < items.len() { items[at].clone() } else { .Null }
+}
+/// Hears each time that more of the table is filled, so that whoever looks sees it.
+pub shareable service Told { fn saved() }
+pub layer Told.Nobody: Told { fn saved() {} }
+pub bundle Fills = { Told, core.sources.Asks, std.tasks.Tasks }
+
+/// Why nobody can be asked any more stands on the board, so that the next company does not try again.
+priv fn ask_paid(p: Paid, board: std.sync.Mutex<Board>) -> Asked needs { Fills } {
+    let out = Asked { got: .None, at: core.now(), cost: Cost {}, say: .None, was_asked: false }
+    if std.sync.Mutex.with(board, { b => b.why(TREG) }) { return out }
+    let asked = core.sources.ask(p.q, [.Treg], GOOD_DAYS, { v => read_answer(p.q, v) }) catch { r => { out.say = .Some(r.message.clone()); out.was_asked = true; return out } }
+    if closed_for(asked.tried) is .Some(why) { std.sync.Mutex.with(board, { mut b => b.block(TREG, why) }); return out }
+    out.was_asked = true
+    if asked.tried.len() > 0 {
+        let first = asked.tried[0].clone()
+        out.cost = Cost { usd: .Some(first.cost) }
+        if first.state is .Failed { out.say = .Some(first.say) }
+    }
+    if asked.got is .Some(got) { out.at = got.at.clone(); out.got = .Some(got.value.clone()) }
+    out
+}
+
+fn opened(url: str) -> Read needs { core.sources.Asks } { read_page(url) }
+/// Its first page, and those that may answer what is still open.
+priv fn read_site(row: Row, site: str, todo: [Column], board: std.sync.Mutex<Board>) -> Vec<Read> needs { Fills } {
+    let home = opened("https://$site/")
+    let out: Vec<Read> = []
+    if home.over is .Some(why) {
+        // The next company is still asked about: a page that is saved here costs nothing.
+        std.sync.Mutex.with(board, { mut b => b.block(WEB, why) })
+        return out
+    }
+    let .Some(page) = home.page.clone() else { return [home] }
+    let facts = facts_on([home.clone()])
+    let open: Vec<str> = []
+    if row.seen is .None || todo.any({ c => c.on_site() && !(if c.how is .Fact { fact } { facts.contains(fact) } else { false }) }) { open = worth_opening(page, site, .None, 1) }
+    for c in todo { if c.how is .Site { for link in worth_opening(page, site, .Some(c.ask.clone()), 2) { if !open.contains(link) { open.push(link.clone()) } } } }
+    open.truncate(MORE_PAGES)
+    out.push(home)
+    for r in std.tasks.for_n_bounded(open.len(), MORE_PAGES, { i => opened(open[i]) }) { out.push(r.clone()) }
+    out
+}
+
+priv fn fill_row(row: Row, p: Plan, all: [Column], board: std.sync.Mutex<Board>) -> Filled needs { Fills } {
+    let todo: Vec<Column> = [c.clone() for c in p.columns if row.needs(c, p.again)]
+    // Each question goes out once, however many columns it answers.
+    let paid: Vec<Paid> = []
+    let mine: Vec<Option<Vec<str>>> = []
+    for c in todo {
+        if row.cells.get_view(c.id) is .Some(.Found { .. }) { mine.push(.Some([])); continue }
+        let .Some(asks) = paid_for(row, c, all) else { mine.push(.None); continue }
+        mine.push(.Some([a.key.clone() for a in asks]))
+        for a in asks { if !paid.any({ x => x.key == a.key }) { paid.push(a.clone()) } }
+    }
+    let heard = std.tasks.for_n_bounded(paid.len() + 1, MORE_PAGES, { i =>
+        if i > 0 { Heard.Said { a: ask_paid(paid[i - 1], board) } } else { Heard.Pages { all: if row.site is .Some(site) { read_site(row, site, todo, board) } else { [] } } }
+    })
+    let reads: Vec<Read> = []
+    let said_by: Vec<(str, Asked)> = []
+    for i in 0..heard.len() { match heard[i] { .Pages { all: pages } => reads = pages.clone(), .Said { a } => said_by.push((paid[i - 1].key.clone(), a.clone())) } }
+
+    let out = Filled { row: row.clone(), seen: .None, cells: [] }
+    let short: Option<str> = .None
+    let site_cost = Cost {}
+    for r in reads { if r.over is .Some(why) { short = .Some(why.clone()) }; site_cost = site_cost.and(r.cost) }
+    if short is .Some(why) { std.sync.Mutex.with(board, { mut b => b.block(WEB, why) }) }
+    // Only when every page was opened is it known that the site does not say it.
+    let looked = row.site is .None || (!reads.is_empty() && short is .None)
+    let at = if reads.is_empty() { core.now() } else { reads[0].at.clone() }
+    let unread: Option<str> = if !reads.is_empty() && reads[0].page is .None { .Some(reads[0].say.clone()) } else { .None }
+    if !reads.is_empty() { out.seen = .Some(Seen { url: if reads[0].page is .Some(page) { .Some(page.url.clone()) } else { .None }, on: at.clone(), named: reads.any({ r => r.does_name(row.name) }) }) }
+    let facts = facts_on(reads)
+
+    let charged: Vec<str> = []
+    for i in 0..todo.len() {
+        let c = todo[i].clone()
+        let .Some(keys) = mine[i].clone() else { continue }
+        if c.how is .Cmo { out.cells.push((c.id, .Open { from: "", at: at.clone(), parts: [] })); continue }
+        let got: Vec<Asked> = []
+        // What one call cost stands on one cell, so that the sum of all cells is what was spent.
+        let cost = Cost {}
+        for (key, a) in said_by { if keys.contains(key) { got.push(a.clone()); if !charged.contains(key) { charged.push(key.clone()); cost = cost.and(a.cost) } } }
+        if c.on_site() { cost = cost.and(site_cost); site_cost = Cost {} }
+
+        let said: Vec<Said> = []
+        let compared: Option<Compared> = .None
+        let had: Option<Cell> = row.cells.get_cloned(c.id)
+        match c.how {
+            .Site => {
+                let parts = sentences_about(reads, c.ask)
+                if !parts.is_empty() { out.cells.push((c.id, .Open { from: OWN_SITE.clone(), at: at.clone(), cost, parts })); continue }
+            }
+            .Fact { fact } => {
+                if usual(fact) is .Some(u) { compared = u.compared; if u.on_site && facts.get_cloned(fact) is .Some(own) { said.push(own) } }
+                if had is .Some(.Found { value, from, at, url, quote, others, .. }) {
+                    said.push(Said { value: value.clone(), from: from.clone(), at: at.clone(), url: url.clone(), quote: quote.clone() })
+                    for o in others { said.push(o.clone()) }
+                }
+                for g in got {
+                    let .Some(answer) = g.got else { continue }
+                    let .Some((value, url)) = answer.fact(fact) else { continue }
+                    said.push(Said { value: value.clone(), from: TREG.clone(), at: g.at.clone(), url: url.clone() })
+                    if url is .Some(page) && fact is "roles" | "news" { out.signals.push(Signal { kind: if fact == "roles" { "hiring" } else { "news" }, say: if fact == "roles" { "Hiring: ${say(value)}" } else { say(value) }, url: page, seen: g.at.clone() }) }
+                }
+            }
+            .Tool { tool, field, .. } => {
+                if got.len() > 0 && got[0].got is .Some(.Tool { value }) {
+                    let at_field = value.clone()
+                    for key in field.split(".") { at_field = into(at_field, key) }
+                    if as_kind(at_field, c.kind) is .Some(v) { said.push(Said { value: v, from: tool.clone(), at: got[0].at.clone() }) }
+                }
+            }
+            .Person { role } => if whom(got, reads, row, role, at) is .Some((contact, words, from)) { said.push(Said { value: ground.js.of(words), from, at: at.clone(), url: .Some(contact.found.clone()) }); out.contacts.push((c.id.clone(), contact)) }
+            _ => ()
+        }
+
+        let broke: Option<str> = .None
+        for g in got { if broke is .None { broke = g.say.clone() } }
+        let by_paid = broke is .Some(_)
+        if broke is .None && c.on_site() && unread is .Some(why) { broke = .Some("Its site could not be read: $why") }
+        let was_asked = got.any({ g => g.was_asked })
+        if cell_of(said, compared, if had is .Some(cell) { cell.cost().and(cost) } else { cost }) is .Some(cell) { out.cells.push((c.id, cell)) }
+        else if broke is .Some(why) { out.cells.push((c.id, .Failed { from: if by_paid { TREG.clone() } else { OWN_SITE.clone() }, at: at.clone(), cost, say: why })) }
+        // Where nobody was asked nothing is known, not even that nobody knows.
+        else if (c.on_site() && looked) || was_asked { out.cells.push((c.id, .Nothing { from: if c.on_site() && looked { if was_asked { "$OWN_SITE and $TREG" } else { OWN_SITE.clone() } } else { TREG.clone() }, at: at.clone(), cost })) }
+    }
+    out
+}
+
+/// Whom to write to: the person by their job, with an address that is published for them, or the company's own one. With
+/// the words for the table, and who said so.
+priv fn whom(got: [Asked], reads: [Read], row: Row, role: str, at: str) -> Option<(Contact, str, str)> needs { ground.text.Icu } {
+    let all: Vec<core.companies.Person> = []
+    for g in got { if g.got is .Some(.People { all: some }) { for p in some { all.push(p.clone()) } } }
+    let who: Option<core.companies.Person> = .None
+    if role != "" { for p in all { if who is .None && p.name is .Some(_) && p.role is .Some(_) { who = .Some(p.clone()) } } }
+    let name: Option<str> = if who is .Some(p) { p.name.clone() } else { .None }
+    let theirs: Option<(str, str)> = .None
+    for p in all { if p.address is .Some(a) && p.name == name { if address_of(a) is .Some(one) { theirs = .Some((one, p.page.clone())) }; break } }
+    let own: Option<(str, str)> = if row.site is .Some(site) { address_on(reads, site) } else { .None }
+    let is_own = theirs is .None
+    let address = if is_own { own } else { theirs }
+    if who is .Some(p) { return .Some((Contact { name, role: p.role.clone(), address: if address is .Some(a) { .Some(a.0.clone()) } else { .None }, found: p.page.clone(), at: at.clone() }, "${p.name ?? ""}, ${p.role ?? ""}", TREG.clone())) }
+    if role != "" { return .None }
+    let .Some((to, page)) = address else { return .None }
+    .Some((Contact { address: .Some(to.clone()), found: page, at: at.clone() }, to, if is_own { OWN_SITE.clone() } else { TREG.clone() }))
+}
+
+/// What was found about one company goes into its row as it is now, which can have changed since it was asked about.
+priv fn Leads.put(mut l: Leads, f: Filled, ids: Ids, now: str) needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    let .Some(at) = ids.place(f.row.id) else { return }
+    let row = l.rows[at].clone()
+    let allowed: Vec<str> = []
+    let contact: Option<Contact> = .None
+    for (column, c) in f.contacts {
+        let who = row.named()
+        who.person = c.name.clone()
+        who.address = c.address.clone()
+        if !(row.state is .No) && !l.forgotten.knows(who) { allowed.push(column.clone()); contact = .Some(c.clone()) }
+    }
+    for (column, cell) in f.cells {
+        if l.column(column) is .None { continue }
+        if row.cells.get_view(column) is .Some(.Found { from, .. }) && from == YOU { continue }
+        // Who asked to be left alone is not named here either.
+        if cell is .Found { from, at, cost, .. } && f.contacts.any({ c => c.0 == column }) && !allowed.contains(column) { row.cells.insert(column.clone(), .Nothing { from: from.clone(), at: at.clone(), cost }); continue }
+        row.cells.insert(column.clone(), cell.clone())
+    }
+    let signals: Vec<Signal> = [s.clone() for s in f.signals if !row.signals.any({ o => o.url == s.url })]
+    for s in row.signals { signals.push(s.clone()) }
+    signals.truncate(MOST_SIGNALS)
+    row.signals = signals
+    if f.seen is .Some(seen) { row.seen = .Some(seen.clone()) }
+    if row.contact is .None { row.contact = contact }
+    row.touched = now.clone()
+    l.rows[at] = row
+}
+
+// --- The whole of it
+
+const BUSY: str = "The table is being filled already. Wait for it, or stop it first"
+
+/// What would be filled in, and its price. Without `dry` it is under way from here on, and [[Work.finish]] does it.
+pub fn begin_fill(root: str, input: std.json.Value, by: str, dry: bool) -> (Filling, Option<Work>) needs { core.sources.Asks } fails { core.Refusal } {
+    let l = load(root)?
+    if !dry && l.run is .Some(run) && run.is_going_on() { fail not_now(BUSY) }
+    let first = l.plan(input)?
+    let price = l.price_of(first)?
+    if dry || first.rows.is_empty() { return (Filling { rows: first.rows.len(), more: first.more, price }, .None) }
+    let work: Option<Work> = .None
+    change(root, false, { mut l =>
+        if l.run is .Some(run) && run.is_going_on() { fail not_now(BUSY) }
+        // Planned again in the turn: somebody may have filled some of it since.
+        let plan = l.plan(input)?
+        let run = Run { id: short_id(), by: by.clone(), columns: [c.id.clone() for c in plan.columns], left: [r.id.clone() for r in plan.rows], all: plan.rows.len(), beat: core.now() }
+        l.run = .Some(run.clone())
+        work = .Some(Work { plan, run, all: l.columns.clone(), price: price.clone() })
+    })?
+    let begun = if work is .Some(w) { Filling { rows: w.plan.rows.len(), more: w.plan.more, price } } else { Filling { rows: 0, more: 0, price } }
+    (begun, work)
+}
+
+/// Asks about all of them, and saves what comes. It fails when saved answers still speak of somebody who was forgotten meanwhile.
+pub fn Work.finish(w: Work, root: str) -> Filling needs { Fills } fails { core.Refusal } {
+    let board = std.sync.Mutex.new<Board>(Board { next: 0, left: w.run.left.clone(), waiting: [], blocked: [], cost: Cost {}, open: 0, stopped: false, saved: std.sys.Clock.wall().ns, working: AT_ONCE, trouble: .None })
+    // One more beside those who ask: a slow site must not look like a program that died.
+    let _ = std.tasks.for_n_bounded(AT_ONCE + 1, AT_ONCE + 1, { i =>
+        if i == AT_ONCE { w.keep_alive(root, board) } else { w.ask_all(root, board) }
+        true
+    })
+    w.save(root, board, true)
+    Told.saved()
+    let b = std.sync.Mutex.into_inner(move board)
+    if b.trouble is .Some(r) { fail r.clone() }
+    w.ended(b)
+}
+priv fn Work.ask_all(w: Work, root: str, board: std.sync.Mutex<Board>) needs { Fills } {
+    while std.sync.Mutex.with(board, { mut b => b.take(w.plan.rows.len()) }) is .Some(at) {
+        let f = fill_row(w.plan.rows[at], w.plan, w.all, board)
+        let now = std.sys.Clock.wall().ns
+        if std.sync.Mutex.with(board, { mut b => b.add(f, now) }) { w.save(root, board, false); Told.saved() }
+    }
+    std.sync.Mutex.with(board, { mut b => b.working -= 1 })
+}
+priv fn Work.ended(w: Work, b: Board) -> Filling { Filling { rows: w.plan.rows.len() - b.left.len(), more: w.plan.more + b.left.len(), price: w.price.clone(), cost: b.cost, not_asked: [x.1.clone() for x in b.blocked], open: b.open, stopped: b.stopped } }
+
+priv fn Work.keep_alive(w: Work, root: str, board: std.sync.Mutex<Board>) needs { Fills } {
+    let last = std.sys.Clock.wall().ns
+    while std.sync.Mutex.with(board, { b => b.working }) > 0 {
+        std.time.sleep(std.time.millis(20))
+        if std.sys.Clock.wall().ns - last > SILENT / 4 * 1_000_000_000 { last = std.sys.Clock.wall().ns; w.save(root, board, false); Told.saved() }
+    }
+}
+
+/// Puts down what is ready. A table that cannot be written stops the run.
+priv fn Work.save(w: Work, root: str, board: std.sync.Mutex<Board>, end: bool) needs { Fills } {
+    let ready = std.sync.Mutex.with(board, { mut b => { b.saved = std.sys.Clock.wall().ns; std.mem.take(mut b.waiting) } })
+    let (left, did) = std.sync.Mutex.with(board, { b => (b.left.clone(), w.ended(b)) })
+    let gone: Vec<core.left_alone.Named> = []
+    let stopped = true
+    change(root, false, { mut l => stopped = w.put(mut l, ready, left, did, end, mut gone) }) catch { core.Refusal { .. } => stopped = true }
+    if stopped { std.sync.Mutex.with(board, { mut b => b.stopped = true }) }
+    // They were forgotten while they were asked about, and the answers came after that.
+    let cleared = try clear_answers(root, gone, false)
+    if cleared is .Err(r) { std.sync.Mutex.with(board, { mut b => b.stopped = true; b.trouble = .Some(r.clone()) }) }
+}
+/// `true`: somebody stopped it. What was found by then is kept.
+priv fn Work.put(w: Work, mut l: Leads, ready: [Filled], left: Vec<str>, did: Filling, end: bool, mut gone: Vec<core.left_alone.Named>) -> bool needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } {
+    let now = core.now()
+    let stopped = if l.run is .Some(run) { run.id != w.run.id } else { true }
+    let ids = l.ids()
+    for f in ready { l.put(f, ids, now) }
+    if !stopped { l.run = if end { .None } else { .Some(Run { left: left.clone(), beat: now.clone(), ..w.run.clone() }) } }
+    if end { l.filled = .Some(LastFill { by: w.run.by.clone(), at: now, rows: did.rows, more: did.more, cost: did.cost, not_asked: did.not_asked.clone(), open: did.open, stopped: did.stopped || stopped }) }
+    for f in ready { for n in l.gone_from(f.names()) { gone.push(n.clone()) } }
+    stopped
+}
+priv fn Filled.names(f: Filled) -> Vec<core.left_alone.Named> { let out = [f.row.named()]; for (_, c) in f.contacts { out.push(.{ person: c.name.clone(), address: c.address.clone() }) }; out }

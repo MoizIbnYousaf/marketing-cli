@@ -1,0 +1,93 @@
+/// A gap of the Notebook, from the yes on. Until then it stands in `marketing/notebook.json`, and here it is a move of
+/// the plan, never both. This is the one place that puts it into the plan, takes it back and closes it.
+namespace core.growth
+
+/// What the CMO would do about a part of the marketing. `stage`: the one that the part belongs to.
+pub struct Gap {
+    pub part: str, pub stage: Stage, pub title: str, pub ours: str, pub needs: str, pub minutes: f64, pub cost: f64, pub once: bool, pub sign: str, pub stop: str
+}
+pub struct PlannedGap { pub part: str, pub nth: u64, pub planned: Planned, pub state: PlannedState }
+pub fn PlannedGap.is_over(g: PlannedGap) -> bool { g.state is .Skip | .Done | .Dropped }
+
+pub fn Growth.gaps(g: Growth) -> Vec<PlannedGap> {
+    let .Some(plan) = g.plan else { return [] }
+    let out: Vec<PlannedGap> = []
+    for p in plan.moves { if p.gap() is .Some((part, nth)) { out.push(.{ part, nth, planned: p.clone(), state: g.state_of(p) }) } }
+    out
+}
+/// The last one of a part. The earlier ones are over.
+pub fn Growth.last_gap(g: Growth, part: str) -> Option<PlannedGap> {
+    let last: Option<PlannedGap> = .None
+    for one in g.gaps() { if one.part == part && (if last is .Some(l) { one.nth >= l.nth } else { true }) { last = .Some(one.clone()) } }
+    last
+}
+
+priv fn Gap.in_week(gap: Gap, id: str, week: i64, seen: Proof) -> Planned {
+    .{
+        id: id.clone(), title: gap.title.clone(), stage: gap.stage, source: "gap", brand: .None, proof: [seen.clone()], ours: gap.ours.clone(), needs: gap.needs.clone(), minutes: gap.minutes, cost: gap.cost
+        sign: gap.sign.clone(), stop: gap.stop.clone(), week: week.to_f64(), answer: .None, once: gap.once, done: .None
+    }
+}
+
+/// What would keep this gap out of the plan on any day: too many hours, too much money, or a word that they ruled out.
+/// It rests on what was seen at their own place, so nobody else's work stands in it.
+pub fn Growth.fault_of_gap(g: Growth, gap: Gap, seen: Proof) -> Vec<str> needs { ground.text.Icu } {
+    (Growth { plan: .None, ..g.clone() }).wrong_with([gap.in_week("gap-${gap.part}", 1, seen)])
+}
+
+/// Puts it into the plan with its yes. Done a second time, it changes nothing.
+pub fn Growth.agree_gap(mut g: Growth, gap: Gap, by: str, said: Option<str>, seen: Proof, today: str) needs { ground.text.Icu } fails { core.Refusal, NotNow } {
+    let nth: u64 = 1
+    if g.last_gap(gap.part) is .Some(last) {
+        if last.state is .Yes | .Running { return }
+        nth = if last.is_over() { last.nth + 1 } else { last.nth }
+    }
+    let id = "gap-${gap.part}${if nth > 1 { "-$nth" } else { "" }}"
+    let .Some(week) = g.week_with_room(gap.minutes, today) else { fail NotNow { why: "The four weeks of the plan are full" } }
+    let p = gap.in_week(id, week, seen)
+    let plan = g.plan.clone() ?? Plan { for_whom: .None, say: .None, goal: .None, starts: next_monday(today), moves: [] }
+    let wrong = g.wrong_with([p.clone()])
+    if g.too_many_beside(id) is .Some(why) { wrong.push(why) }
+    refuse_all(wrong)?
+    p.answer = .Some(.{ said: .Yes, by: by.clone(), on: today.clone(), words: said.clone() })
+    plan.moves = [m.clone() for m in plan.moves if m.id != id]
+    plan.moves.push(p)
+    g.plan = .Some(plan)
+}
+
+/// Why nothing of this part can be taken back or closed.
+priv fn not_open(gap: Option<PlannedGap>, name: str) -> core.Refusal {
+    let why = if gap is .Some(one) && one.state == .Done {
+        "\"${one.planned.title}\" is done${if one.planned.done is .Some(d) { " since ${d.on}: ${d.what}" } else { "" }}"
+    } else if gap is .Some(one) && one.state == .Running {
+        "\"${one.planned.title}\" has begun. mktg grow --json says where it stands"
+    } else { "They have not said yes to anything for \"$name\"" }
+    core.invalid(why, [])
+}
+
+/// Out of the plan again, as long as nobody has started. The answer is the gap as it stood on the page. `name`: what the
+/// person reads for this part.
+pub fn Growth.take_back_gap(mut g: Growth, part: str, name: str) -> Gap fails { core.Refusal } {
+    let last = g.last_gap(part)
+    let (.Some(one), .Some(plan)) = (last.clone(), g.plan.clone()) else { fail not_open(last, name) }
+    if one.state != .Yes { fail not_open(last, name) }
+    let p = one.planned
+    plan.moves = [m.clone() for m in plan.moves if m.id != p.id]
+    // A plan that only this gap had made is none without it.
+    g.plan = if plan.moves.len() == 0 && plan.for_whom is .None { .None } else { .Some(plan) }
+    .{ part: part.clone(), stage: p.stage, title: p.title.clone(), ours: p.ours.clone(), needs: p.needs.clone(), minutes: p.minutes, cost: p.cost, once: p.once, sign: p.sign.clone(), stop: p.stop.clone() }
+}
+
+/// It is there now. Only for work that needs no number to be judged by. The answer: what is there.
+pub fn Growth.finish_gap(mut g: Growth, part: str, name: str, input: std.json.Value, today: str) -> str needs { ground.text.Icu } fails { core.Refusal } {
+    let last = g.last_gap(part)
+    let (.Some(one), .Some(plan)) = (last.clone(), g.plan.clone()) else { fail not_open(last, name) }
+    if one.state != .Yes { fail not_open(last, name) }
+    if !one.planned.once { fail core.invalid("\"${one.planned.title}\" goes on, so a number tells whether it worked. Go on with mktg grow --json", []) }
+    let f = core.fields.of(input)
+    let what = f.text_within("what", "what is there now, in one sentence", 160)
+    f.finish([])?
+    for i in 0..plan.moves.len() { if plan.moves[i].id == one.planned.id { plan.moves[i].done = .Some(.{ on: today.clone(), what: what.clone() }) } }
+    g.plan = .Some(plan)
+    what
+}

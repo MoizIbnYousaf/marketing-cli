@@ -1,0 +1,42 @@
+/// What Search and AI answers have in common: what Studio says about them while it runs, and what a
+/// typed line there asks for.
+namespace studio
+
+/// What was looked up, changed or put into the plan is read again.
+pub fn Studio.hear_growth(mut s: Studio, what: str, line: str) {
+    match what {
+        "seo-checking" => s.is_checking(line)
+        "seo-changed" | "sources-changed" => s.refresh(.Seo)
+        "aeo-changed" => { s.refresh(.Aeo); s.refresh_answers() }
+        "marketing-plan-changed" => { s.refresh(.Seo); s.refresh(.Aeo) }
+        _ => ()
+    }
+}
+
+/// The question that is open.
+priv fn Studio.refresh_answers(mut s: Studio) { if s.here() is .Aeo { at } { s.refresh(.Answers { question: at.clone() }) } }
+
+pub fn Studio.is_seo(s: Studio, what: SeoDo) -> bool { s.is_on_its_way(.Seo { what: what.clone() }) }
+pub fn Studio.is_aeo(s: Studio, what: AeoDo) -> bool { s.is_on_its_way(.Aeo { what: what.clone() }) }
+
+/// What a line that is typed on these pages asks for.
+priv fn line_asks(what: str, text: str) -> Option<Decision> {
+    if key_line(what, text) is .Some(does) { return .Some(does) }
+    if seo_line(what, text) is .Some(does) { return .Some(.Seo { what: does }) }
+    aeo_line(what, text)
+}
+
+/// Whether what stands in the line is on its way.
+pub fn Studio.is_line(s: Studio, what: str) -> bool {
+    let text = trimmed(s.typed.lookup(what) ?? "")
+    if text.is_empty() { return false }
+    if line_asks(what, text) is .Some(same) { s.is_on_its_way(same) } else { false }
+}
+
+/// What is typed stays until it is kept. If it is not, it can be put right.
+pub fn Studio.send_words(mut s: Studio, what: str, was: str, at: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    let text = trimmed(s.typed.lookup(what) ?? was.clone())
+    if text.is_empty() || text == was { cmds.focus(at); return }
+    if s.is_line(what) { return }
+    if line_asks(what, text) is .Some(does) { s.decide(does, .None) }
+}

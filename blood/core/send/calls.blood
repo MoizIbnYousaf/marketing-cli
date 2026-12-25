@@ -1,0 +1,318 @@
+/// One way to talk to a platform or a source that costs money, so every answer is read alike and no key goes further.
+///
+/// [[Ask.go]] hands over an answer, or says that nothing left this computer, or that nobody knows what came of it. Only
+/// the last one is not sure. What an answer says comes without the keys, whatever the status: it is shown to the person,
+/// goes to the agent's chat and stays in files.
+namespace core.calls
+
+/// Who really asks. A test puts a made one in its place.
+pub shareable service Line { fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } }
+pub layer Https: Line needs { ground.cmem.CMemory, ground.web.Curl, ground.web.MemoryFile } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { provide { std.mem.Arena } { ground.web.ask(r)? } }
+}
+pub bundle Calls = { Line, Keys }
+
+// --- The keys
+
+/// Every key that is read, typed, sent or given is told here, and nothing is passed on with one in it. It never gives
+/// one back.
+pub shareable service Keys {
+    /// One shorter than eight letters is an ordinary word.
+    fn remember(key: str)
+    fn hide(text: str) -> str
+}
+pub layer Kept: Keys {
+    /// The longest first: a password may be a part of another one.
+    let forms: std.sync.Mutex<Vec<std.Redacted<str>>> = std.sync.Mutex.new<Vec<std.Redacted<str>>>([])
+    fn remember(key: str) {
+        if ground.text.units(key) < 8 { return }
+        std.sync.Mutex.with(forms, { mut all =>
+            if all.view_of().any({ f => f.eq_str(key) }) { return }
+            add(mut all, key)
+        })
+    }
+    fn hide(text: str) -> str {
+        let out = ""
+        std.sync.Mutex.with(forms, { all => out = without(all, text) })
+        out
+    }
+}
+/// For keys that somebody typed a moment ago and nothing remembers. Also a short one: it is theirs.
+pub fn keyless(text: str, keys: Vec<str>) -> str {
+    let forms: Vec<std.Redacted<str>> = []
+    for key in keys { add(mut forms, key) }
+    without(forms, text)
+}
+
+priv fn add(mut forms: Vec<std.Redacted<str>>, key: str) {
+    for f in forms_of(key) { if f != "" { forms.push(std.Redacted.new<str>(f.clone())) } }
+    forms.sort_by({ a, b => b.expose().len().cmp(a.expose().len()) })
+}
+priv fn without(forms: Vec<std.Redacted<str>>, text: str) -> str {
+    let out = text.clone()
+    for f in forms.view_of() { if out.contains(f.expose()) { out = out.replace(f.expose(), "[hidden]") } }
+    out
+}
+
+/// The key as it is, and as it travels: in an address, in a form, in JSON and in base64. Of "login:password" the
+/// password alone is one too, unless it is so short that it stands in every other sentence.
+priv fn forms_of(key: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(key)
+    let out: Vec<str> = [key.clone()]
+    // `encodeURIComponent`, RFC 3986 and a form leave different signs as they are.
+    for (plain, space) in [("-_.!~*'()", "%20"), ("-_.~", "%20"), ("*-._", "+")] {
+        let coded = in_percent(bytes, plain, space)
+        out.push(ground.rx.of("%[0-9A-F]{2}", "").replace_all(coded, { f => std.text.ascii_lower_str(f.text(coded, 0)) }))
+        out.push(coded)
+    }
+    // In JSON, and in JSON that stands in JSON as a text. Some programs write `\/` for a slash.
+    let inner = key.clone()
+    for _ in 0..2 {
+        let quoted = ground.js.compact(ground.js.of(inner))
+        inner = quoted[1..quoted.len() - 1].clone()
+        out.push(inner.replace("/", "\\/"))
+        out.push(inner.clone())
+    }
+    for kind in [std.enc.Base64.Standard, .StandardNoPad, .Url, .UrlNoPad] { out.push(std.enc.base64_str(bytes, kind)) }
+    if behind(key, ":") is .Some(password) && ground.text.units(password) >= 4 { out.append_move(forms_of(password)) }
+    out
+}
+priv fn behind(text: str, sign: str) -> Option<str> { if ground.text.place(text, sign) is .Some(at) { .Some(text[at + sign.len()..text.len()].clone()) } else { .None } }
+priv fn in_percent(bytes: [u8], plain: str, space: str) -> str {
+    let out = ""
+    for b in bytes {
+        let is_word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || std.bytes.of_str(plain).contains(b)
+        if is_word && b < 128 { out.push_byte(b) } else if b == 32 { out.push(space) } else { out.push("%${std.text.ascii_upper_str(std.enc.hex_str([b]))}") }
+    }
+    out
+}
+
+/// Before anything is asked in this account's name.
+pub fn know(account: core.accounts.Account) needs { Keys } { know_all(account.keys) }
+/// From here on no answer and no refusal shows a key of any account on this computer. When the file cannot be read,
+/// whoever needs an account says why.
+pub fn know_everybody(home: str) needs { Keys, std.sys.Fs } { for a in core.accounts.all(home) catch { core.Refusal { .. } => return } { know(a) } }
+pub fn know_all(keys: Map<str, std.Redacted<str>>) needs { Keys } { for (_, key) in keys.entries() { Keys.remember(key.expose().to_owned()) } }
+
+/// The same thing without the keys. The names in an object stay.
+pub fn hidden(v: std.json.Value) -> std.json.Value needs { Keys } {
+    match v {
+        .Str { value } => .Str { value: Keys.hide(value) }
+        .List { items } => ground.js.list([hidden(i) for i in items.view_of()])
+        .Object { keys, .. } => {
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(keys[i], hidden(core.shape.child(v, keys[i]))) }
+            out.finish()
+        }
+        _ => v.clone()
+    }
+}
+
+// --- Asking
+
+/// `Json` and `Fields` say what they are in a header. A file goes out piece by piece and never lies in memory.
+pub enum Send {
+    Nothing
+    Json { value: std.json.Value }
+    Fields { fields: Vec<(str, str)> }
+    Bytes { data: Vec<u8> }
+    File { path: str, at: u64, len: u64 }
+    Form { parts: Vec<ground.web.Part> }
+}
+
+pub struct Ask {
+    pub method: str = "POST"
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub send: Send = .Nothing
+    pub timeout_ms: u64 = 30_000
+    /// More than this is no answer: nobody could say what the rest of it was.
+    pub most: u64 = 32_000_000
+}
+
+/// The same with these headers too.
+pub fn Ask.with(a: Ask, headers: [(str, str)]) -> Ask {
+    let next = a.clone()
+    for (name, value) in headers { next.headers.push((name.clone(), value.clone())) }
+    next
+}
+
+pub enum Came {
+    Reply { reply: Reply }
+    /// The request itself was wrong, and stays so: nobody was asked.
+    NotAsked { detail: str }
+    /// No connection was made, so nothing can have arrived.
+    NotReached { detail: str }
+    /// It went out, and what came of it nobody knows.
+    NoAnswer { detail: str }
+}
+/// It answered, and did what it was asked.
+pub fn Came.done(c: Came) -> Option<Reply> { if c is .Reply { reply } && reply.status >= 200 && reply.status < 300 { .Some(reply.clone()) } else { .None } }
+
+/// `json` is `.Null` when the body was something else. `text`: all of it, for whoever has paid for it and keeps it.
+pub struct Reply { pub status: u16, pub json: std.json.Value, pub text: str, pub headers: Vec<(str, str)>, priv whole: std.Redacted<str> }
+
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    for (n, value) in r.headers { if n == name { return .Some(value.clone()) } }
+    .None
+}
+/// The same answer under another status, for a place whose numbers mean something of their own.
+pub fn Reply.as(r: Reply, status: u16) -> Reply {
+    let other = r.clone()
+    other.status = status
+    other
+}
+/// The one way to a key that a sign-in gives: the field as it came. It is hidden from then on.
+pub fn Reply.key_at(r: Reply, path: [str]) -> Option<std.Redacted<str>> needs { Keys } {
+    let .Some(key) = field(ground.js.or_null(r.whole.expose()), path) else { return .None }
+    Keys.remember(key)
+    .Some(std.Redacted.new<str>(key))
+}
+
+/// A field of an answer, when it is a text with something in it, or a number. In a list, "0" is the first.
+pub fn field(json: std.json.Value, path: [str]) -> Option<str> {
+    let at = json.clone()
+    for name in path { at = if at is .List { .. } { core.shape.items(at).get_cloned(ground.text.count(name) ?? 0xffff_ffff) ?? std.json.Value.Null } else { core.shape.child(at, name) } }
+    match at {
+        .Str { value } if value != "" => .Some(value.clone())
+        .Number { .. } => .Some(ground.js.compact(at))
+        _ => .None
+    }
+}
+
+/// Keys never travel over plain http, except to this computer.
+pub fn is_safe(url: str) -> bool { ground.web.https_url(url) || ground.web.local_http(url) }
+
+/// The platform's address. A test points it at this computer with `MKTG_<PLATFORM>_API`, and at nothing else.
+pub fn base(platform: str, real: str) -> str needs { std.sys.Env } { base_at(std.sys.Env.var("MKTG_${std.text.ascii_upper_str(platform)}_API") ?? "", real) }
+/// The same where the setting is known already.
+pub fn base_at(there: str, real: str) -> str {
+    if !ground.web.local_http(there) { return real.clone() }
+    ground.rx.of(r"\/+$", "").replace_all(there, { _ => "" })
+}
+
+/// It never goes on where a redirect leads: that could carry the key to another host.
+pub fn Ask.go(a: Ask) -> Came needs { Calls } {
+    if !is_safe(a.url) { return .NotAsked { detail: "The address must start with https://." } }
+    remember_sent(a)
+    let headers: Vec<str> = ["$name: $value" for (name, value) in a.headers]
+    let body: ground.web.Body = match a.send {
+        .Nothing => .Empty
+        .Json { value } => { headers.push("Content-Type: application/json"); .Bytes { data: std.bytes.of_str(ground.js.compact(value)) } }
+        .Fields { fields } => { headers.push("Content-Type: application/x-www-form-urlencoded"); .Bytes { data: std.bytes.of_str(form(fields)) } }
+        .Bytes { data } => .Bytes { data: data.clone() }
+        .File { path, at, len } => .File { path: path.clone(), at, len }
+        .Form { parts } => .Form { parts: parts.clone() }
+    }
+    let answer = Line.ask(ground.web.Request { method: a.method.clone(), url: a.url.clone(), headers, body, timeout_ms: a.timeout_ms, max_bytes: a.most }) catch {
+        ground.web.Error.Refused { why } => return .NotAsked { detail: Keys.hide(why) }
+        ground.web.Error.NotSent { .. } => return .NotReached { detail: "This computer could not reach it." }
+        ground.web.Error.NoAnswer { .. } => return .NoAnswer { detail: "It did not answer in time." }
+        ground.web.Error.TooLarge => return .NoAnswer { detail: "It answered with more than this computer takes in." }
+    }
+    let whole = std.text.from_utf8_lossy(answer.body)
+    .Reply { reply: Reply {
+        status: answer.status, json: hidden(ground.js.or_null(whole)), text: Keys.hide(whole)
+        headers: [(name.clone(), Keys.hide(value)) for (name, value) in answer.headers], whole: std.Redacted.new<str>(whole)
+    } }
+}
+
+/// `encodeURIComponent`: one part of an address.
+pub fn escaped(text: str) -> str { in_percent(std.bytes.of_str(text), "-_.!~*'()", "%20") }
+/// The names and values as a form in a browser sends them.
+pub fn form(fields: [(str, str)]) -> str {
+    let out: Vec<str> = ["${in_percent(std.bytes.of_str(name), "*-._", "+")}=${in_percent(std.bytes.of_str(value), "*-._", "+")}" for (name, value) in fields]
+    std.text.join(out, "&")
+}
+
+/// What a sign-in trades (RFC 6749 and 7636), and what Meta takes in an address.
+const TRADED: [str; 7] = ["access_token", "client_secret", "code", "code_verifier", "input_token", "refresh_token", "token"]
+
+priv fn remember_sent(a: Ask) needs { Keys } {
+    for (name, value) in a.headers {
+        if !ground.rx.of("^authorization$|(api-key|token)$", "i").test(name) { continue }
+        // `Bearer KEY`. Any other value is the key itself, and a key may have a blank in it.
+        let key: str = if ground.rx.of("^(?:basic|bearer|bot|oauth) ", "i").test(value) { behind(value, " ") ?? "" } else { value.clone() }
+        Keys.remember(key)
+        if value.starts_with("Basic ") { Keys.remember(std.text.from_utf8_lossy(std.enc.base64_decode_vec_with(std.bytes.of_str(key), .Standard, .Lenient) catch { std.Malformed { .. } => continue })) }
+    }
+    if a.send is .Fields { fields } { for (name, value) in fields { if TRADED.any({ t => t == name }) { Keys.remember(value) } } }
+    for part in (behind(a.url, "?") ?? "").split("&") {
+        let .Some(value) = behind(part, "=") else { continue }
+        if !TRADED.any({ t => part.starts_with("$t=") }) { continue }
+        let plain = ""
+        std.enc.push_percent_decode_form_lossy(mut plain, value)
+        Keys.remember(plain)
+    }
+}
+
+/// A call that is refused for its sign-in did nothing. So the sign-in is renewed, and the same is asked once more.
+/// `headers` is asked before every call, since a long video can take longer than a sign-in lasts. `true`: the platform
+/// has just refused the ones it got.
+pub fn signed(headers: |bool| -> Vec<(str, str)> from { headers } fails E, ask: |Vec<(str, str)>| -> Came from { ask }) -> Came fails E {
+    let first = ask(headers(false)?)
+    if !(first is .Reply { reply } && reply.status == 401) { return first.clone() }
+    ask(headers(true)?).clone()
+}
+
+// --- What an answer means
+
+/// The platform's own words, without the keys.
+pub fn said(text: str) -> str needs { ground.text.Icu, Keys } { one_line(Keys.hide(text)) }
+/// On one short line, with nothing hidden in it.
+pub fn one_line(text: str) -> str needs { ground.text.Icu } {
+    let plain = ground.rx.of(r"[\p{Cc}\p{Cf}]", "gu").replace_all(text, { _ => " " })
+    ground.text.first_units(ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(plain, { _ => " " })), 200)
+}
+
+/// Why a sign-in did not come off, in the server's own words where it has some.
+pub fn reason(came: Came) -> str needs { Keys, ground.text.Icu } {
+    match came {
+        .Reply { reply } => {
+            let own = said(core.shape.text(reply.json, "error_description") ?? core.shape.text(reply.json, "message") ?? core.shape.said(reply.json, "error"))
+            if own == "" { "HTTP ${reply.status}" } else { own }
+        }
+        .NotAsked { detail } | .NotReached { detail } | .NoAnswer { detail } => detail.clone()
+    }
+}
+
+const SECOND: i64 = 1_000
+const MINUTE: i64 = 60 * SECOND
+
+/// The wait that an answer asks for, in milliseconds: a number of seconds, seconds since 1970, or a date (RFC 9110,
+/// 10.2.3). 0 when it says nothing.
+pub fn asked_to_wait(r: Reply) -> i64 needs { std.sys.Clock } {
+    let asked = r.header("retry-after") ?? ""
+    // Mastodon, X and Bluesky say with every answer when a limit ends, so it counts only for one that was too many.
+    if r.status == 429 { for name in ["x-ratelimit-reset", "x-rate-limit-reset", "ratelimit-reset"] { if asked == "" { asked = r.header(name) ?? "" } } }
+    let seconds = ground.text.number(asked)
+    if seconds is .Some(s) && s < 1.0e9 { return std.num.max(0, std.f64.round(s * 1000.0).to_i64()) }
+    let end = if seconds is .Some(s) { std.f64.round(s * 1000.0).to_i64() } else if moment(asked) is .Some(at) { at.ns / 1_000_000 } else { return 0 }
+    // By its own clock when it tells the time. Ours may be wrong.
+    let now = moment(r.header("date") ?? "") ?? std.sys.Clock.wall()
+    std.num.max(0, end - now.ns / 1_000_000)
+}
+
+priv fn moment(text: str) -> Option<std.time.Timestamp> { if ground.dates.of_http(text) is .Some(at) { .Some(at) } else { ground.dates.moment(text) } }
+
+/// What a failed call means for the post it was about to make. `words`: the platform's own. `harmless`: it could not
+/// publish anything, such as an upload or a sign-in, so asking again is safe also where nobody knows what came of it.
+pub fn failure(name: str, came: Came, words: Option<str>, harmless: bool) -> core.platforms.Sent needs { ground.text.Icu, Keys, std.sys.Clock } {
+    let reply = match came {
+        .NotAsked { detail } => return core.platforms.no("$name: $detail")
+        .NotReached { detail } => return core.platforms.no_yet("$name: $detail", MINUTE)
+        .NoAnswer { detail } => return if harmless { core.platforms.no_yet("$name: $detail", 2 * MINUTE) } else { .MayBeOut { detail: "$name: $detail $LOOK" } }
+        .Reply { reply } => reply.clone()
+    }
+    let own = said(words ?? "")
+    let why = if own == "" { "HTTP ${reply.status}" } else { own }
+    let wait = asked_to_wait(reply)
+    let later = if wait == 0 { 5 * MINUTE } else { wait }
+    match reply.status {
+        401 => .No { detail: "$name no longer accepts this sign-in: $why", later: .None, sign_in: true }
+        429 => core.platforms.no_yet("$name is limiting how often you post: $why", later)
+        s if s == 408 || s >= 500 || (s >= 200 && s < 300) => if harmless { core.platforms.no_yet("$name had a problem: $why", later) } else { .MayBeOut { detail: "$name gave an unclear answer ($why). $LOOK" } }
+        _ => core.platforms.no("$name said no: $why")
+    }
+}
+const LOOK: str = "The post may be out. Look there before you try again."

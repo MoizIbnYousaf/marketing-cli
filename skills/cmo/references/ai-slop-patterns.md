@@ -1,12 +1,12 @@
 # AI Slop Pattern Reference
 
-Patterns that appear disproportionately in LLM-generated text vs human writing. /cmo applies this as a quality gate after ANY content skill produces output — social posts, landing pages, emails, SEO articles, ad copy, lead magnets. This list is not exhaustive; develop pattern recognition over time.
+Patterns that appear disproportionately in LLM-generated text vs human writing. /cmo applies this as a quality gate after ANY content skill produces output: social posts, landing pages, emails, SEO articles, ad copy, lead magnets. This list is not exhaustive; develop pattern recognition over time.
 
 ## Structural Patterns
 
 | Pattern | Example | Frequency in LLM | Fix |
 |---------|---------|------------------|-----|
-| Em dash overuse | "skills — the core unit" | 5-10x human baseline | Semicolon, comma, or recast |
+| Em dash overuse | "skills — the core unit" | Far more than people use | Semicolon, comma, or recast |
 | Triple anaphora | "No X. No Y. No Z." | Very common in lists | Max once per batch; comma-join rest |
 | Dramatic two-sentence | "X didn't exist. Now it does." | Classic LLM reveal | Combine or recast |
 | "It's not X, it's Y" | "It's not a tool, it's infrastructure" | Top-5 LLM frame | Recast entirely |

@@ -1,0 +1,70 @@
+/// The line over a post: on which platforms it goes, as whom, and when.
+namespace studio
+
+/// As a box of its own on a card, or as the head of the box with the words on the page of the post.
+pub fn where_line(s: Studio, mut v: ui.View<Msg>, post: Post, shown: u64, wide: f32, is_head: bool) {
+    let look = s.look
+    let (pt, side, least): (f32, f32, f32) = if is_head { (13.0, 14.0, 33.5) } else { (14.0, 13.0, 32.0) }
+    let (above, below): (f32, f32) = if is_head { (0.0, 0.0) } else if v.vp().w > SMALL { (2.0, 0.0) } else { (3.0, 3.0) }
+    let room = wide - 2.0 * side
+    let measure = ui.Font.sized(pt, TEXT)
+    let tabs = [v.measure_text(platform_name(w.platform), measure) for w in post.versions]
+    let across = sum(tabs) + 12.0 * (tabs.len().to_f32() - 1.0)
+    let goes: Option<str> = if post.versions.get_view(shown) is .Some(version) { version.goes_out.clone() } else { .None }
+    let as_who = if goes is .Some(said) { if v.vp().w > SMALL { if is_head { "·   $said" } else { "·  $said" } } else { said.clone() } } else { "" }
+    let when = if post.due() is .None { "No date yet" } else { post.when(s.clock) }
+    let parts: Vec<(Part, f32)> = [(.On, v.measure_text("On", measure)), (.Tabs, across)]
+    if !as_who.is_empty() { parts.push((.Goes, std.f32.min(v.measure_text(as_who, measure), room))) }
+    parts.push((.When, v.measure_text(when, measure)))
+    let shape = v.style(if is_head { ui.Style {} } else { ui.Style { border: .Some(look.line_field), border_w: 1.0, radius: 8.0 } })
+    v.col("where", ui.Box { style: shape, w: .Fill, h: .Hug, min_h: least, justify: .Center, pad: ui.Insets { left: side, top: above, right: side, bottom: below } }) { mut v =>
+        for (from, to) in rows_of([w for (_, w) in parts], 10.0, room) {
+            v.row("line-$from", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                for i in from..to {
+                    let (part, _) = parts[i]
+                    match part {
+                        .On => words(mut v, "on", "On", TEXT, pt, look.ink_3)
+                        .Tabs => v.col("tabs", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            v.describe(0u8, PLATFORMS_OF)
+                            for (a, b) in rows_of(tabs, 12.0, room) {
+                                v.row("tabs-$a", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 12.0 }) { mut v => for n in a..b { tab(s, mut v, post, n, n == shown, pt) } }
+                            }
+                        }
+                        .Goes => words(mut v, "goes", fitted(mut v, as_who, room, TEXT, pt), TEXT, pt, look.ink_3)
+                        .When => { v.space(); due(s, mut v, post, when, pt) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Part { On, Tabs, Goes, When }
+
+priv fn sum(all: Vec<f32>) -> f32 { let out: f32 = 0.0; for one in all { out += one }; out }
+
+/// A place can be pressed to see the post as it will look there.
+priv fn tab(s: Studio, mut v: ui.View<Msg>, post: Post, n: u64, is_here: bool, pt: f32) {
+    let (id, has_more) = (post.versions[n].platform.clone(), post.versions.len() > 1)
+    v.stack(id, ui.Box { w: .Hug, h: .Fixed(28.0) }) { mut v =>
+        if has_more {
+            v.on_click(.See { post: post.id, platform: id.clone() })
+            v.describe(if is_here { ui.SELECTED } else { 0u8 }, "")
+        }
+        v.row("name", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v => words(mut v, "is", platform_name(id), TEXT, pt, if is_here { s.look.ink } else { s.look.ink_3 }) }
+        if is_here && has_more {
+            v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.ink) }), w: .Fill, h: .Fixed(1.5) }) }
+        }
+    }
+}
+
+/// The date, which can be changed where it stands.
+priv fn due(s: Studio, mut v: ui.View<Msg>, post: Post, said: str, pt: f32) {
+    v.row("when", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center }) { mut v =>
+        if post.can_change() { v.on_click(.PickDay { post: post.id }); v.describe(0u8, "Change the date: $said") }
+        words(mut v, "is", said, TEXT, pt, s.look.ink_3)
+    }
+    // The calendar of the Mac points here.
+    if s.picks_day == .Some(post.id) { v.surface("picked", PICKED, .Fixed(1.0), .Fixed(20.0)) }
+}

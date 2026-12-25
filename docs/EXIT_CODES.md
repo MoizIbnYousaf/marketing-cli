@@ -7,12 +7,12 @@ All `mktg` CLI commands return structured exit codes. Errors are returned via `C
 | Code | Label | Constructor | When |
 |------|-------|-------------|------|
 | 0 | success | `ok(data)` | Command completed. Includes non-failing findings: `ship-check` verdict `pass` or `warn` (warnings are non-blocking), `mktg compete` (bare watch list), and any `--dry-run` plan |
-| 1 | not found | `notFound(what, suggestions?, docs?)` / `permissionError(path, operation)` / `ioError(path, message)` | Skill, file, agent, or resource not found, permission denied, or file I/O error. Also emitted for `UNHANDLED_ERROR` when a handler throws |
-| 2 | invalid args | `invalidArgs(message, suggestions?, docs?)` / `missingInput(example)` / `unsupportedFlag(flag, selected, supported)` | Bad arguments, missing required input, non-interactive mode without `--input`. Also `UNKNOWN_FLAG` (unrecognised `--flag`, with a `Did you mean` hint), `UNKNOWN_FIELD` (bad `--fields` path), `UNSUPPORTED_FLAG` (flag exists but the selected `--adapter` does not support it; suggestions list the supported adapters), a non-existent `--cwd`, `mktg publish --adapter <unknown>` or a repeated `--adapter` (`INVALID_ARGS`, suggestions list the valid adapters; refused before anything runs), and `SETTINGS_PARSE_ERROR` (`mktg setup` found an unparseable `.claude/settings.json`) |
-| 3 | dependency missing | `missingDep(dep, suggestions?, docs?)` | Required CLI tool or runtime dependency not installed. Also `mktg release --confirm` when npm auth is missing (`NPM_AUTH_MISSING`) or when npm has `ignore-scripts=true` (`NPM_SCRIPTS_DISABLED`); nothing is changed in either case |
-| 4 | execution failed | `skillFailed(skill, message, suggestions?, docs?)` | Skill execution error; `mktg cmo` `TIMEOUT` (subprocess exceeded `--timeout`); `mktg verify` `SUITE_FAILED`; `mktg ship-check` verdict `block` (full report returned as data: `verdict:"block"`, `blockers[]`, not an error envelope); `mktg release` when a stage fails after the release commit (full state returned as data: `ok:false`, `failed_stage`, `recovery[]`); `mktg publish` when any item failed, in a dry run or a confirmed run (full publish result returned as data: `failed>0`, `adapters[].results[].status:"failed"` with `detail`) |
-| 5 | network error | `networkError(message, docs?)` | Network request failed |
-| 6 | not implemented | `notImplemented(command)` | Command exists in schema but handler not yet built. Not for "this adapter does not support this flag": that is exit 2 `UNSUPPORTED_FLAG` |
+| 1 | not found | `notFound(what, suggestions?, docs?)` / `ioError(path, message)` | Skill, file, agent, or resource not found, permission denied, or file I/O error. Also what Studio refuses in `mktg cmo take`, `listen`, `leave`, `mktg show` and `mktg studio do`, such as `REPLACED` (another agent is the CMO now), `NO_CMO` (nobody is), `UNAUTHORIZED` (only the person may do it) and `CONFLICT`. `NOT_FOUND` when `mktg accounts wait` or `answer` names a sign-in that is over. `NO_BRAND_VOICE` when `mktg voice say` runs before the person chose a voice, `BRAND_VOICE_UNREADABLE` when that file is damaged. Also emitted for `UNHANDLED_ERROR` when a handler throws |
+| 2 | invalid args | `invalidArgs(message, suggestions?, docs?)` / `unsupportedFlag(flag, selected, supported)` | Bad arguments, missing required input, non-interactive mode without `--input`. Also `UNKNOWN_FLAG` (unrecognised `--flag`, with a `Did you mean` hint), `UNKNOWN_FIELD` (bad `--fields` path), `UNSUPPORTED_FLAG` (flag exists but the selected `--adapter` does not support it; suggestions list the supported adapters), a non-existent `--cwd`, `mktg publish --adapter <unknown>` or a repeated `--adapter` (`INVALID_ARGS`, suggestions list the valid adapters; refused before anything runs), `NEEDS_PERSON` (`mktg accounts add` without a terminal or the values in the environment: the person has to run it), `WRONG_ADDRESS` (what was passed to `mktg accounts answer` is not from the page that is open) and `NOTHING_ASKED` (nothing waits for an answer), `OTHER_PROJECT` (the open Studio belongs to another folder), a file for `mktg show` that lies outside the project or is no page, picture or video, and `SETTINGS_PARSE_ERROR` (`mktg setup` found an unparseable `.claude/settings.json`). `NEEDS_YES`: it would go public, reach people, change an account or cost money, and there is no yes from the person that covers it. Nothing was done. See [A yes from the person](#a-yes-from-the-person) |
+| 3 | dependency missing | `missingDep(dep, suggestions?, docs?)` | Required CLI tool or runtime dependency not installed. `NOT_CONNECTED` when ElevenLabs has no key or refuses it (bare `mktg voice` reports this as data and exits 0). `STUDIO_NOT_OPEN` when `mktg cmo take`, `listen`, `who`, `leave`, `mktg show` or `mktg studio do` finds no Studio or only one of somebody else, or Studio closes while `listen` waits, and when `mktg studio` could not open it, for example because the port is taken. `OLDER_STUDIO` when the open one is from an earlier version: close it with `mktg studio --close`. `STUDIO_NOT_FOUND` when Studio is not installed beside mktg. Also `mktg release --confirm` when npm auth is missing (`NPM_AUTH_MISSING`) or when npm has `ignore-scripts=true` (`NPM_SCRIPTS_DISABLED`); nothing is changed in either case |
+| 4 | execution failed | `err(code, message, suggestions, 4)` | `STUDIO_FAILED` when a Studio in the terminal ended with an error, or did not answer; `mktg cmo` `TIMEOUT` (subprocess exceeded `--timeout`); `mktg verify` `SUITE_FAILED`; `mktg ship-check` verdict `block` (full report returned as data: `verdict:"block"`, `blockers[]`, not an error envelope); `mktg release` when a stage fails after the release commit (full state returned as data: `ok:false`, `failed_stage`, `recovery[]`); `mktg publish` when any item failed, in a dry run or a confirmed run (full publish result returned as data: `failed>0`, `adapters[].results[].status:"failed"` with `detail`); `mktg outbox retry` when the post needs a person again (the post returned as data); `mktg compete scan` and `mktg catalog sync` when no page or release at all could be read (full result returned as data: every entry has an error); `mktg ad render` when no concept could be prepared (full result returned as data); `mktg skill validate` when the skill is not valid (the full report returned as data: `valid:false`, `errors[]`); `CONNECT_FAILED`, `OUTBOX_REFUSED`, `NO_RESULTS`, `TIMER_FAILED`, `ELEVENLABS_REFUSED`, `ELEVENLABS_UNCLEAR` |
+| 5 | network error | `networkError(message, docs?)` | Network request failed, or `ELEVENLABS_BUSY` |
+| 6 | not implemented | none | Reserved: no command returns it. Not for "this adapter does not support this flag": that is exit 2 `UNSUPPORTED_FLAG` |
 
 ## Findings vs failures
 
@@ -21,19 +21,39 @@ Some commands report a *finding* that an agent must act on, but which is not a p
 | Command | Finding | Where to look |
 |---|---|---|
 | `mktg ship-check` | non-blocking warnings | `verdict:"warn"`, `warnings[]` (exit 0). `verdict:"block"` is exit 4 with `blockers[]` |
-| `mktg publish` | none: a failed item is a failure | Exit 4 with the full result as data whenever `failed>0`. This holds for a dry run too: an item that cannot be planned (missing key, unconnected provider, provider error on a read) would fail the same way on `--confirm`. Items that succeeded in the same run are still reported (`published`, `drafts`, `queuedLocal`, `writtenFiles`) |
+| `mktg publish` | none: a failed item is a failure | Exit 4 with the full result as data whenever `failed>0`. This holds for a dry run too: an item that cannot be planned (missing key, unconnected provider, provider error on a read) would fail the same way on a real run. Items that succeeded in the same run are still reported (`published`, `drafts`, `queuedLocal`, `writtenFiles`) |
+| `mktg show` | the page has faults, or no window of Studio is open, so it was not opened for the person | `shown:false`, `next`, `look.faults[]`. `look.state:"unchecked"` with `look.why` when the check did not finish: then the page is shown |
 | `mktg compete` (bare) | tracked watch list | `urls[]`, `total`, `help[]` (offline; `mktg compete scan --json` performs the network scan) |
+
+## A yes from the person
+
+`NEEDS_YES` (exit 2) has one more field than other errors, `error.yes`:
+
+| Field | What it is |
+|---|---|
+| `leaves` | All that would leave, as a list of `{what, parts}`: words, pictures, platforms, accounts, recipients, time, price. Show the person all of it |
+| `say` | The question to ask them |
+| `changed` | What is not as it was when they were last asked, for example `item 0 (typefully): text`. Empty the first time |
+| `command` | The same command with room for their yes: `--yes-by "<their name>" --said "<their words>"` |
+
+`error.message` says why there is no yes yet. When `error.yes` is missing, the run cannot be asked about right now, and the message says what to do: another run is doing the same, or the record of earlier yeses cannot be read or written.
 
 ## Agent Usage
 
-Agents can check exit codes programmatically:
+Read the exit code first. With `--json`, standard output then holds one of two things:
 
 ```bash
-mktg doctor --json
-# Returns: { "ok": true, "exitCode": 0, ... } or { "ok": false, "exitCode": 3, ... }
+mktg list --json          # exit 0: the command's own data, with nothing around it
+# {"skills":[...],"total":53,...}
+
+mktg list --nope --json   # any other code: usually an error object
+# {"error":{"code":"UNKNOWN_FLAG","message":"...","suggestions":["..."]},"exitCode":2}
 ```
 
-All commands support `--json` for structured output. The `ok` and `exitCode` fields are always present in JSON responses, including the `UNHANDLED_ERROR` (exit 1) envelope emitted when a handler throws.
+- An error always has `error.code`, `error.message` and `error.suggestions`, and its `exitCode` is the code of the process. This includes `UNHANDLED_ERROR` (exit 1), when a command breaks.
+- An error of `mktg accounts connect`, `wait` and `answer` also has `next`: what to say or run instead.
+- Exit 4 can hold the full result instead of an error object, as the table above says for `publish`, `ship-check`, `release` and `skill validate`.
+- Exit 0 means the command ran, not that everything is well. `mktg doctor` exits 0 with `"passed": false` when a check fails.
 
 ## Security Utilities
 

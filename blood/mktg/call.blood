@@ -1,0 +1,186 @@
+/// One call of the command: what was typed, and what a command gets of it.
+namespace mktg.call
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Format { Json, Toon }
+
+/// The flags that every command has.
+pub struct Shared {
+    /// Machine-readable: asked for, or nobody reads it on a screen.
+    pub json: bool
+    /// Somebody looks at a screen that shows colours.
+    pub color: bool = false
+    pub pretty: bool = false
+    pub format: Format = .Json
+    pub dry: bool = false
+    pub fields: Vec<str> = []
+    pub cwd: str
+    pub input: Option<str> = .None
+    /// All that was typed, without the program's name: a yes covers one command and no other.
+    pub argv: Vec<str> = []
+}
+
+priv fn Shared.painted(s: Shared, how: u8, text: str) -> str { if s.color { "\u{1b}[${how}m$text\u{1b}[0m" } else { text.clone() } }
+pub fn Shared.bold(s: Shared, text: str) -> str { s.painted(1, text) }
+pub fn Shared.dim(s: Shared, text: str) -> str { s.painted(2, text) }
+pub fn Shared.red(s: Shared, text: str) -> str { s.painted(31, text) }
+pub fn Shared.green(s: Shared, text: str) -> str { s.painted(32, text) }
+pub fn Shared.yellow(s: Shared, text: str) -> str { s.painted(33, text) }
+
+/// `args[0]` and on, before anything was looked up. `bad_format`: what stood after `--format`.
+pub struct Typed { pub command: Option<str>, pub args: Vec<str>, pub shared: Shared, pub bad_format: Option<str> }
+
+/// `start`: what holds before a flag says otherwise.
+pub fn typed(argv: [str], start: Shared) -> Typed {
+    let t = Typed { command: .None, args: [], shared: start.clone(), bad_format: .None }
+    let i: u64 = 0
+    while i < argv.len() {
+        let arg: str = argv[i].clone()
+        i += 1
+        let next: Option<str> = if i < argv.len() && argv[i] != "" { .Some(argv[i].clone()) } else { .None }
+        if arg == "--json" { t.shared.json = true }
+        else if arg == "--pretty" { t.shared.pretty = true }
+        else if arg == "--dry-run" { t.shared.dry = true }
+        else if arg == "--format" {
+            if i < argv.len() { i += 1 }
+            t.format(next ?? "")
+        } else if after(arg, "--format=") is .Some(v) { t.format(v) }
+        else if arg == "--fields" && next is .Some(v) { i += 1; t.shared.fields = fields(v) }
+        else if after(arg, "--fields=") is .Some(v) { t.shared.fields = fields(v) }
+        else if arg == "--cwd" && next is .Some(v) { i += 1; t.shared.cwd = v.clone() }
+        else if after(arg, "--cwd=") is .Some(v) { t.shared.cwd = v }
+        else if arg == "--input" && next is .Some(v) { i += 1; t.shared.input = .Some(v.clone()) }
+        else if after(arg, "--input=") is .Some(v) { t.shared.input = .Some(v) }
+        else if t.command is .None && !arg.starts_with("-") { t.command = .Some(arg) }
+        else { t.args.push(arg) }
+    }
+    t
+}
+
+priv fn Typed.format(mut t: Typed, name: str) {
+    match name { "json" => t.shared.format = .Json, "toon" => t.shared.format = .Toon, _ => t.bad_format = .Some(name.clone()) }
+}
+
+priv fn after(arg: str, start: str) -> Option<str> { ground.text.after(arg, start) }
+
+priv fn fields(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in list.split(",") { out.push(ground.text.trim(f)) }
+    out
+}
+
+/// What a command gets. `flags`: its own, each with every value it was given. `words`: the others, the
+/// subcommand first. `typed`: both as they were typed, for a command that hands them on.
+pub struct Call { pub shared: Shared, pub flags: Map<str, Vec<str>>, pub words: Vec<str>, pub typed: Vec<str> = [] }
+
+/// A flag that the description calls boolean takes no value; any other takes the next word, unless that
+/// is a flag too. Behind a bare "--" all are words.
+pub fn read(shared: Shared, args: [str], command: std.json.Value) -> Call {
+    let switches: Vec<str> = []
+    for f in core.shape.list(command, "flags") { if core.shape.said(f, "type") == "boolean" { switches.push(core.shape.said(f, "name")) } }
+    for s in core.shape.list(command, "subcommands") {
+        for f in core.shape.list(s, "flags") { if core.shape.said(f, "type") == "boolean" { switches.push(core.shape.said(f, "name")) } }
+    }
+    let call = Call { shared: shared.clone(), flags: Map.new(), words: [], typed: args.to_vec() }
+    let i: u64 = 0
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i += 1
+        // The one short flag that scripts still pass. It is never a word.
+        if a == "-y" && !call.has("--") { call.give("--yes", .None); continue }
+        if !a.starts_with("--") || call.has("--") { call.words.push(a); continue }
+        if ground.text.place(a, "=") is .Some(eq) {
+            call.give(a[0..eq].clone(), .Some(a[eq + 1..a.len()].clone()))
+        } else if a == "--" || switches.contains(a) || i == args.len() || args[i] == "" || args[i].starts_with("--") {
+            call.give(a, .None)
+            // Empty words behind it were meant for it, and say nothing.
+            if !switches.contains(a) && a != "--" && i < args.len() && args[i] == "" { i += 1 }
+        } else {
+            call.give(a, .Some(args[i].clone()))
+            i += 1
+        }
+    }
+    call
+}
+
+priv fn Call.give(mut c: Call, name: str, value: Option<str>) {
+    let all: Vec<str> = c.flags.lookup(name) ?? []
+    if value is .Some(v) { all.push(v.clone()) }
+    c.flags.insert(name.clone(), all)
+}
+
+/// The value of a flag, the last one when it was repeated. `.None` when it is absent or was given without one.
+pub fn Call.text(c: Call, name: str) -> Option<str> {
+    let all = c.each(name)
+    if all.len() > 0 { .Some(all[all.len() - 1].clone()) } else { .None }
+}
+/// Every value of a flag that may be repeated.
+pub fn Call.each(c: Call, name: str) -> Vec<str> { c.flags.lookup(name) ?? [] }
+/// The names of a flag that takes several, with commas between them or given more than once.
+pub fn Call.names(c: Call, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in c.each(name) { for one in given.split(",") { let n = ground.text.trim(one); if n != "" { out.push(n) } } }
+    out
+}
+/// The whole path of a file that was named, from the folder of the call.
+pub fn Call.at(c: Call, path: str) -> str { std.path.normalize(if path.starts_with("/") { path.clone() } else { std.path.join(c.shared.cwd, path) }) }
+pub fn Call.has(c: Call, name: str) -> bool { c.flags.contains(name) }
+/// The words after the subcommand.
+pub fn Call.rest(c: Call) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..c.words.len() { out.push(c.words[i].clone()) }
+    out
+}
+
+/// What was typed, with the yes that an agent passes on when there is one.
+pub fn Call.yes(c: Call) -> core.gate.Typed {
+    let passed: Option<core.gate.Passed> = if c.has("--yes-by") || c.has("--said") { .Some(core.gate.Passed { by: c.text("--yes-by") ?? "", said: c.text("--said") ?? "" }) } else { .None }
+    .{ argv: c.shared.argv.clone(), input: c.shared.input.clone(), is_json: c.shared.json, passed }
+}
+
+/// Words that no command asked for are a mistake, and nothing is done before it is cleared up.
+pub fn Call.no_more_than(c: Call, n: u64) fails { core.Refusal } {
+    if c.words.len() <= n { return }
+    let more: Vec<str> = []
+    for i in n..c.words.len() { more.push(c.words[i].clone()) }
+    fail core.invalid("Unexpected: ${std.text.join(more, " ")}", ["Put words that belong together in quotes"])
+}
+
+const LARGEST_INPUT: u64 = 65_536
+
+/// The object given with `--input`. Read what is in it with [[std.json.Value.get_view]].
+pub fn Call.input(c: Call) -> Option<std.json.Value> fails { core.Refusal } {
+    let .Some(v) = c.any_input("Invalid --input JSON: ", [])? else { return .None }
+    if !(v is .Object { .. }) { fail core.invalid("--input must be a JSON object, such as {\"name\": \"value\"}", []) }
+    .Some(v)
+}
+
+/// What was given with `--input`, whatever it is.
+pub fn Call.any_input(c: Call, trouble: str, fixes: Vec<str>) -> Option<std.json.Value> fails { core.Refusal } { json(c.shared.input, trouble, fixes)? }
+
+/// JSON that was typed or piped in. `trouble`: what to say before the reason when it cannot be read.
+pub fn json(given: Option<str>, trouble: str, fixes: Vec<str>) -> Option<std.json.Value> fails { core.Refusal } {
+    let text = given ?? ""
+    if text == "" { return .None }
+    if text.len() > LARGEST_INPUT { fail core.invalid("${trouble}JSON input exceeds 64KB limit", fixes) }
+    let v = ground.js.parse(text) catch { std.json.Bad { .. } => fail core.invalid("${trouble}Invalid JSON", fixes) }
+    let whole = ground.js.compact(v)
+    if whole.contains("\"__proto__\"") || whole.contains("\"constructor\"") { fail core.invalid("${trouble}Unsafe JSON keys detected", fixes) }
+    .Some(v)
+}
+
+@derive(std.Copy)
+pub struct NoNumber {}
+
+/// More than any project has, so a number above it means the same: everything.
+const MOST_TOKENS: u64 = 9_007_199_254_740_991
+
+/// `--budget`: a whole number of tokens from 1. What stands behind the number does not count, as in "2000 tokens".
+pub fn budget(c: Call) -> Option<u64> fails { NoNumber } {
+    let .Some(text) = c.text("--budget") else { return .None }
+    let digits = ground.rx.of(r"^\s*\+?(\d+)", "").first(text, 0)
+    let .Some(f) = digits else { fail NoNumber {} }
+    let n = std.num.parse_u64(f.text(text, 1)) catch { std.Overflow { .. } => MOST_TOKENS, std.Malformed { .. } => fail NoNumber {} }
+    if n == 0 { fail NoNumber {} }
+    .Some(std.num.min(n, MOST_TOKENS))
+}

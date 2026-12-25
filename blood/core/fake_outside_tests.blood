@@ -1,0 +1,141 @@
+/// Everything outside this program, made up for tests: the platforms, the services and the outbox that
+/// `mktg outbox` keeps. It counts what is sent, and holds the outbox to its own rules.
+namespace core
+
+/// What the made-up outside has seen, and what it will say.
+struct Outside {
+    /// Every job that was handed over, in order.
+    sent: Vec<Job> = []
+    /// What the next hand-overs are answered with. The outbox takes a post in when this is empty.
+    answers: Vec<Answer> = []
+    posts: Vec<Waiting> = []
+    way: Way = .Unknown
+    /// Accounts that are connected beside the one in `way`.
+    others: Vec<Way> = []
+    /// Every account that was ever connected, by its id.
+    names: Vec<(str, str)> = []
+    problems: Vec<str> = []
+    /// Why the outbox cannot be read now.
+    closed: Option<str> = .None
+    /// Why a service does not take a post back.
+    keeps: Option<str> = .None
+    /// Everything that was asked beside a hand-over: `cancel 20260131-0000000001`.
+    asked: Vec<str> = []
+}
+
+shareable service Street {
+    fn see() -> Outside
+    fn set(now: Outside)
+}
+
+layer Street.Made(): Street {
+    let all: std.sync.Shared<std.sync.Mutex<Outside>> = std.sync.Shared.new_mutex<Outside>(Outside {})
+    fn see() -> Outside { all.with_mutex({ mut o => o.clone() }) }
+    fn set(now: Outside) { all.with_mutex({ mut o => { o = now.clone() } }) }
+}
+
+fn outbox_id(n: u64) -> str {
+    let digits = "$n"
+    "20260131-${"0000000000"[0..10 - digits.len()]}$digits"
+}
+
+fn Outside.at(o: Outside, id: str) -> Option<u64> {
+    for i in 0..o.posts.len() { if o.posts[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Puts a post of the made-up outbox in another state, as another program would.
+fn outside_says(id: str, state: Stage, detail: Option<str>) needs { Street, std.sys.Clock } {
+    let o = Street.see()
+    if o.at(id) is .Some(i) {
+        o.posts[i].state = state
+        o.posts[i].detail = detail.clone()
+        o.posts[i].changed_at = now()
+    }
+    Street.set(o)
+}
+
+layer Ways.Made: Ways needs { Street } {
+    fn way(platform: str, account: Option<str>) -> Way {
+        let o = Street.see()
+        if account is .Some(asked) {
+            for w in o.others { if w is .As { id, name, .. } && (id == asked || name == asked) { return w.clone() } }
+        }
+        o.way
+    }
+    fn last_name(id: str) -> Option<str> {
+        for (seen, name) in Street.see().names { if seen == id { return .Some(name.clone()) } }
+        .None
+    }
+}
+layer Sender.Made: Sender needs { Street, std.sys.Clock } {
+    fn send(job: Job) -> Answer {
+        let o = Street.see()
+        o.sent.push(job.clone())
+        // The outbox lets go of the one that this replaces, before it takes the new one in.
+        if job.replaces is .Some(old) && o.at(old) is .Some(i) && o.posts[i].state != .Cancelled { o.posts[i].state = .Cancelled; o.posts[i].changed_at = now() }
+        let answer = if o.answers.len() > 0 { o.answers.remove(0) ?? Answer.NotSent { detail: "" } } else {
+            let id = outbox_id(o.posts.len() + 1)
+            o.posts.push(Waiting {
+                id: id.clone(), campaign: job.campaign.clone(), platform: job.platform.clone(), account: .Some("harbor"), state: .Scheduled
+                detail: .None, url: .None, changed_at: now()
+            })
+            Answer.Kept { reference: id, detail: "Goes out as harbor.", url: .None, needs: .None }
+        }
+        Street.set(o)
+        answer
+    }
+    fn problems(jobs: Vec<Job>) -> Vec<str> fails { Refusal } { Street.see().problems }
+    fn outbox() -> Vec<Waiting> fails { Refusal } {
+        let o = Street.see()
+        if o.closed is .Some(why) { fail io("outbox", why) }
+        o.posts
+    }
+    fn tell(verb: Verb, id: str, not_out: Option<str>, url: Option<str>, how: How) -> OutboxSays {
+        let o = Street.see()
+        o.asked.push("${match verb { .Retry => "retry", .Cancel => "cancel", .MarkSent => "mark-sent" }} $id")
+        let says = o.told(verb, id, not_out, url)
+        // A dry run only looks.
+        if how == .Look { let before = Street.see(); before.asked = o.asked.clone(); Street.set(before) } else { Street.set(o) }
+        says
+    }
+    fn cancel(adapter: str, id: str, yes: str, dry: bool) -> Result<(), str> {
+        let o = Street.see()
+        o.asked.push("$adapter $id")
+        Street.set(o)
+        match o.keeps { .Some(why) => .Err(why.clone()), .None => .Ok(()) }
+    }
+}
+
+/// At once, so a test sees what became of it.
+layer Leftovers.Made: Leftovers needs { Sender } { fn forget(reference: str) { let _ = Sender.tell(.Cancel, reference, .None, .None, .Theirs) } }
+
+priv fn Outside.told(mut o: Outside, verb: Verb, id: str, not_out: Option<str>, url: Option<str>) -> OutboxSays needs { std.sys.Clock } {
+    if o.closed is .Some(why) { return .Unknown { detail: why.clone() } }
+    let .Some(i) = o.at(id) else { return .Gone { detail: "The outbox has no such post." } }
+    let w = o.posts[i].clone()
+    if not_out is .Some(at) && w.changed_at > at { return .Refused { detail: "It was tried again after you looked. Look there once more.", now: .Some(w) } }
+    let fine = match verb {
+        .Cancel => w.state != .Sent && w.state != .Sending && (w.state != .Unclear || not_out is .Some(_))
+        .Retry => w.state == .Failed || w.state == .Late || (w.state == .Unclear && not_out is .Some(_))
+        .MarkSent => w.state == .Yours || w.state == .Unclear
+    }
+    if !fine { return .Refused { detail: "That is not possible for one that is ${w.state}.", now: .Some(w) } }
+    o.posts[i].state = match verb { .Cancel => .Cancelled, _ => .Sent }
+    o.posts[i].detail = .None
+    if verb == .MarkSent { o.posts[i].url = url.clone() }
+    o.posts[i].changed_at = now()
+    .Done(o.posts[i].clone())
+}
+
+/// The C libraries of this Mac. Then a project of its own in memory, whose clock stands still until a
+/// test moves it.
+layer Mac = { ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, ground.p256.Security }
+layer Harbor = { Live.Nobody, Stock.None, Street.Made, Ways.Made, Sender.Made, Leftovers.Made, std.sys.Clock.Test, std.sys.MemFs }
+/// The same with the real disk, for what is about files.
+layer HarborOnDisk = { Live.Nobody, Stock.None, Street.Made, Ways.Made, Sender.Made, Leftovers.Made, std.sys.Clock.Test, std.sys.SystemFs }
+
+/// The person says something in Studio, about a post or in general.
+fn asks(text: str, post: Option<i64>) -> core.requests.Request needs { World } fails { Refusal } {
+    core.requests.say(core.requests.Said { text: text.clone(), post }, false)?
+}

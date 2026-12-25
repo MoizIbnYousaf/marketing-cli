@@ -1,0 +1,90 @@
+/// What is different inside one text, piece by piece: which words stayed, went and came. The screens strike through
+/// what went and underline what came.
+namespace core.seen
+
+@derive(std.Eq, std.Json, std.Show, std.Copy)
+@std.Json(rename_all: "kebab-case")
+pub enum Fate { Same, Out, In }
+@derive(std.Eq, std.Json, std.Show)
+pub struct Piece { pub text: str, pub is: Fate }
+
+/// With more than this changed, the old and the new stand whole: a patchwork cannot be read.
+const TOO_MUCH: f64 = 0.6
+
+/// One thing that happened to the words of a post.
+pub struct Deed { pub who: str, pub kind: str, pub platform: str, pub before: str, pub after: str }
+
+/// What became of the words for one platform after the last thing the person did with the post. When they never did
+/// anything with it, the whole post is new to them and nothing is told.
+pub fn since_you(deeds: [Deed], platform: str, name: str) -> Vec<Shift> {
+    let from: Option<u64> = .None
+    for i in 0..deeds.len() { if deeds[i].who == "you" || deeds[i].kind == "approved" { from = .Some(i + 1) } }
+    let .Some(start) = from else { return [] }
+    let since = [d.clone() for d in deeds[start..deeds.len()] if d.platform == platform]
+    if since.len() == 0 { return [] }
+    let fact = Fact { key: platform.clone(), name: name.clone(), text: "" }
+    shifts([Fact { text: since[0].before.clone(), ..fact.clone() }], [Fact { text: since[since.len() - 1].after.clone(), ..fact.clone() }])
+}
+
+pub fn pieces(before: str, after: str) -> Vec<Piece> {
+    // The last line ends like the others, so that what comes behind it starts a new one.
+    let end = if ground.text.trim(before).contains("\n") || ground.text.trim(after).contains("\n") { "\n" } else { "" }
+    let (a, b) = (lines_in("${ground.text.trim(before)}$end"), lines_in("${ground.text.trim(after)}$end"))
+    let out: Vec<Piece> = []
+    let (i, j): (u64, u64) = (0, 0)
+    let stayed = alike_in(a, b)
+    stayed.push((a.len(), b.len()))
+    for (to_i, to_j) in stayed {
+        compare(mut out, std.text.join(a[i..to_i].to_vec(), ""), std.text.join(b[j..to_j].to_vec(), ""))
+        if to_j < b.len() { put(mut out, .Same, std.text.join(words_in(b[to_j]), "")) }
+        i = to_i + 1
+        j = to_j + 1
+    }
+    if (try out.pop()).ok() is .Some(last) { out.push(Piece { text: trimmed_end(last.text), is: last.is }) }
+    out
+}
+
+/// The words between two lines that stayed.
+priv fn compare(mut out: Vec<Piece>, old: str, now: str) {
+    let (a, b) = (words_in(old), words_in(now))
+    if a.len() + b.len() == 0 { return }
+    let stayed = alike_in(a, b)
+    if 1.0 - 2.0 * stayed.len().to_f64() / (a.len() + b.len()).to_f64() > TOO_MUCH { stayed.clear() }
+    stayed.push((a.len(), b.len()))
+    let (i, j): (u64, u64) = (0, 0)
+    for (to_i, to_j) in stayed {
+        put(mut out, .Out, std.text.join(a[i..to_i].to_vec(), ""))
+        put(mut out, .In, std.text.join(b[j..to_j].to_vec(), ""))
+        if to_j < b.len() { put(mut out, .Same, b[to_j]) }
+        i = to_i + 1
+        j = to_j + 1
+    }
+}
+
+priv fn put(mut out: Vec<Piece>, is: Fate, text: str) {
+    if text.is_empty() { return }
+    let n = out.len()
+    // What came goes on in the line of what went, unless that was a whole line.
+    if is == .In && n > 0 && out[n - 1].is == .Out {
+        let above = if n > 1 { out[n - 2].text.clone() } else { "" }
+        let is_line = above.is_empty() || (above.len() > trimmed_end(above).len() && above[trimmed_end(above).len()..above.len()].contains("\n"))
+        if !is_line { out[n - 1].text = "${trimmed_end(out[n - 1].text)} " }
+    }
+    if n > 0 && out[n - 1].is == is { out[n - 1].text.push(text) } else { out.push(Piece { text: text.clone(), is }) }
+}
+
+/// Each word with the blanks behind it. A link, a name with a dash and a picture have no blanks inside, so none is cut.
+priv fn words_in(text: str) -> Vec<str> {
+    [if f.text(text, 2).is_empty() { "${f.text(text, 1)} " } else { f.text(text, 0) } for f in ground.rx.of(r"(\S+)(\s*)", "g").all(text)]
+}
+
+/// Each line with the empty ones behind it. Empty ones alone are none.
+priv fn lines_in(text: str) -> Vec<str> { [f.text(text, 0) for f in ground.rx.of(r"\S(?:[^\n]|\n(?!\S))*\n?", "g").all(text)] }
+
+priv fn trimmed_end(text: str) -> str { text[0..ground.text.trim("|$text").len() - 1].clone() }
+
+/// What both have in common, in order. Blanks are no difference.
+priv fn alike_in(a: Vec<str>, b: Vec<str>) -> Vec<(u64, u64)> {
+    let (x, y) = ([plain(one) for one in a], [plain(one) for one in b])
+    common(x, y)
+}

@@ -1,0 +1,79 @@
+/// The call that an agent keeps open, with a clock that only the test moves.
+namespace server
+
+/// One call of an agent, as the lane takes it. 299: it has a place to wait.
+priv layer Asks(conn: http.ConnId): http.Exchange needs { server.wait.Room, core.World, server.live.Audience, server.made.Desk, server.setup.Last, server.guard.Door } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/api/agent-requests", 1)? }
+    fn check_head(_meta: http.RequestMeta, _req: http.Request) -> http.ExchangeHeadVerdict { .Proceed }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let row = server.table.Row { name: "GET /api/agent-requests", method: "GET", path: "/api/agent-requests", line: "", confirm: false, is_list: true, body: .None }
+        let said = try { server.wait.begin(conn, server.asked.of(req, conn, row, "")?)? } catch { r => .Some(server.answer.refused(r)) }
+        .Reply(said ?? http.Response.status(299))
+    }
+}
+priv fn waits(n: u32, agent: str, seconds: u64 = 55) -> str needs { server.wait.Room, core.World, server.live.Audience, server.made.Desk, server.setup.Last, server.guard.Door } {
+    let conn = http.ConnId { slot: n, gen: 1 }
+    let got = provide { Asks(conn) } { http.call_exchange(http.TestReq.get("/api/agent-requests?agent=$agent&wait=$seconds").host("127.0.0.1:4900").bearer(TOKEN)) }
+    if got.status == 299 { "waits" } else { "${got.status} ${std.text.from_utf8_lossy(got.body)}" }
+}
+/// What went out since the last look: the number of the call, and its answer.
+priv fn heard() -> str needs { server.wait.Room } {
+    let all: Vec<str> = []
+    for r in server.wait.Room.answers() { if r.value is .Reply(said) { all.push("${r.conn.slot}: ${said.status} ${said.body}") } }
+    std.text.join(all, "\n")
+}
+priv fn look(is_news: bool) needs { server.wait.Room, core.World, server.live.Audience, server.made.Desk, server.setup.Last } { server.wait.look(is_news, std.sys.Clock.now()) }
+
+test "a call waits until the person says something, its time is over, or it is not the CMO's any more" {
+    provide { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } { provide { std.sys.Clock.Test } {
+        provide {
+            server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>(TOKEN.clone()))
+            ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.HarborOnDisk, server.wait.Room.Kept, server.setup.Last.Kept, server.awake.Rows.Kept, server.made.Desk.Kept("")
+        } {
+            core.tables.bring_up()?
+            let _ = core.agents.take("codex", .None, .None, false)?
+            assert waits(1, "codex") == "waits" && server.live.Audience.waits("Codex")
+            look(true)
+            assert heard() == "" && server.wait.Room.size() == 1
+            let _ = core.requests.say(core.requests.Said { text: "Shorter, please" }, false)?
+            // Not looked at before there is news.
+            look(false)
+            assert heard() == ""
+            look(true)
+            assert heard().starts_with("1: 200 ") && !server.live.Audience.waits("codex")
+
+            // Its time is over, and nothing was said.
+            let first = core.requests.list(.Some(.Taken))?.get_cloned(0) ?? return
+            let _ = core.requests.answer(first.id, "codex", .Done, .None, [], false)?
+            assert waits(2, "codex", 5) == "waits"
+            std.sys.Clock.TestControl.advance(std.time.seconds(4))
+            look(false)
+            assert heard() == ""
+            std.sys.Clock.TestControl.advance(std.time.seconds(2))
+            look(false)
+            assert heard().starts_with("2: 200 {\"ok\":true,\"data\":[]")
+
+            // The same agent in another window: the first one hears it, and the person hears one voice.
+            assert waits(3, "codex") == "waits" && waits(4, "Codex") == "waits"
+            let replaced = heard()
+            assert replaced.starts_with("3: 409 ") && replaced.contains("REPLACED") && server.wait.Room.size() == 1 && server.live.Audience.waits("codex")
+
+            // The caller hung up, and has no answer coming.
+            server.wait.gone(http.ConnId { slot: 4, gen: 1 })
+            assert server.wait.Room.size() == 0 && !server.live.Audience.waits("codex") && heard() == ""
+
+            // A step of the set-up: the call ends, so the CMO goes on.
+            assert waits(5, "codex") == "waits"
+            server.setup.Last.moved()
+            look(true)
+            assert heard().starts_with("5: 200 ")
+
+            // Somebody else has the role.
+            assert waits(6, "codex") == "waits"
+            let _ = core.agents.take("claude", .None, .None, false)?
+            look(true)
+            assert heard().starts_with("6: 409 ")
+            assert waits(7, "codex").starts_with("409 ")
+        }
+    } }
+}

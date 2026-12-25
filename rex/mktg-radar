@@ -1,0 +1,359 @@
+#!/usr/bin/env node
+'use strict';
+// Rex 1.0 bridge hosting the real Rex 1.1 com.moiz.mktg.radar block in a private process.
+// Captures sanitized SGR-only VT frames, forwards keyboard and SGR mouse events, and watches
+// project files so Marketing Studio Radar updates automatically.
+
+const fs = require('node:fs');
+const { spawn, spawnSync } = require('node:child_process');
+const { homedir, tmpdir } = require('node:os');
+const { emitKeypressEvents } = require('node:readline');
+const { EventEmitter } = require('node:events');
+const { join } = require('node:path');
+
+const home = homedir();
+const runtime = process.env.XDG_RUNTIME_DIR || tmpdir();
+const anchor = process.env.REX_BLOCK;
+
+const { values } = require('node:util').parseArgs({
+  options: {
+    session: { type: 'string' }, project: { type: 'string' }, cmo: { type: 'string' },
+    theme: { type: 'string' }, mktg: { type: 'string' },
+  },
+});
+const session = values.session || process.env.REX_SESSION || '';
+const project = values.project || process.env.MKTG_PROJECT_ROOT || process.cwd();
+const out = process.stdout;
+const input = process.stdin;
+
+if (!input.isTTY || !out.isTTY || !/^block:[a-f0-9-]+$/.test(anchor || '')) {
+  console.error('Open Marketing Studio Radar from inside a Rex terminal pane.');
+  process.exit(2);
+}
+
+function findExecutable(candidates, fallback) {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return fallback;
+}
+
+const rex = findExecutable(
+  [
+    process.env.MKTG_REX_11_BIN,
+    join(home, '.local/lib/mktg-radar/rex'),
+    join(home, '.local/bin/rex'),
+    '/opt/homebrew/bin/rex',
+    '/usr/local/bin/rex',
+  ],
+  'rex',
+);
+
+const moduleDir = [__dirname, join(home, '.config/rex'), join(home, '.local/lib/mktg-radar')]
+  .find((dir) => fs.existsSync(join(dir, 'mktg_radar.lua')));
+
+if (!moduleDir) {
+  console.error('Could not find mktg_radar.lua. Run rex/setup-rex.sh or mktg setup --rex.');
+  process.exit(2);
+}
+
+process.umask(0o077);
+const work = fs.mkdtempSync(join(runtime, 'mktg-radar-'));
+const initPath = join(work, 'init.lua');
+fs.writeFileSync(
+  initPath,
+  `package.path = ${JSON.stringify(join(moduleDir, '?.lua') + ';')} .. package.path\n` +
+    'rex.plugin{ name = "com.moiz.mktg", module = "mktg_radar" }\n',
+  { mode: 0o600 },
+);
+
+const endpoint = 'unix://' + join(work, 'rex.sock');
+const extraPaths = [
+  __dirname,
+  join(home, '.local/bin'),
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+];
+const currentPath = process.env.PATH ? process.env.PATH.split(':') : [];
+const env = {
+  PATH: [...new Set([...extraPaths, ...currentPath])].filter(Boolean).join(':'),
+  HOME: home,
+  XDG_RUNTIME_DIR: work,
+  MKTG_REX_RUNTIME: runtime,
+  SHELL: process.env.SHELL || '/bin/sh',
+  USER: process.env.USER || '',
+  LOGNAME: process.env.LOGNAME || process.env.USER || '',
+  LANG: process.env.LANG || 'C.UTF-8',
+  TERM: 'xterm-256color',
+};
+if (values.mktg || process.env.MKTG_BIN) env.MKTG_BIN = values.mktg || process.env.MKTG_BIN;
+// The server below is private. Explicitly route pane actions to its local
+// parent and never pass the parent's credentials or remote connection.
+env.MKTG_REX_HOST_BIN = process.env.MKTG_REX_HOST_BIN || process.env.MKTG_REX_BIN || 'rex';
+if (process.env.REX_SERVER?.startsWith('unix:///')) env.MKTG_REX_HOST_SOCKET = process.env.REX_SERVER;
+if (process.env.MKTG_TERMINAL_BROWSER) env.MKTG_TERMINAL_BROWSER = process.env.MKTG_TERMINAL_BROWSER;
+if (process.env.MKTG_REX_OPENER) env.MKTG_REX_OPENER = process.env.MKTG_REX_OPENER;
+if (process.env.STUDIO_PORT) env.STUDIO_PORT = process.env.STUDIO_PORT;
+
+let server;
+let sid;
+let block;
+let closed = false;
+let ready = false;
+const watchers = [];
+let changed;
+let resizeTimer;
+let pane = [];
+let w;
+let h;
+let mouseTail = '';
+let lastFrame = '';
+let mouseTimer;
+let nextMotion;
+let quiet = false;
+
+function cli(...args) {
+  const r = spawnSync(rex, ['-S', endpoint, '--autostart=false', '--timeout', '22s', ...args], {
+    env,
+    cwd: project,
+    encoding: 'utf8',
+    timeout: 24000,
+    maxBuffer: 6 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (r.status !== 0) throw new Error('Rex request failed: ' + args[0]);
+  return r.stdout;
+}
+
+const json = (...args) => JSON.parse(cli(...args));
+const call = (method, args = {}) => json('block', 'call', ...pane, method, JSON.stringify(args));
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function shutdown(code = 0) {
+  if (closed) return;
+  closed = true;
+  ready = false;
+  clearTimeout(changed);
+  clearTimeout(resizeTimer);
+  clearTimeout(mouseTimer);
+  for (const watcher of watchers) watcher.close();
+  if (input.isTTY) input.setRawMode(false);
+  input.pause();
+  out.write('\x1b[?1003l\x1b[?1006l\x1b[?7h\x1b[0m\x1b[?25h\x1b[?1049l');
+  if (code !== 0) {
+    process.stderr.write('Marketing Studio Radar closed. Check that a Rex 1.1+ binary is available.\n');
+  }
+  const finish = () => {
+    fs.rmSync(work, { recursive: true, force: true });
+    process.exit(code);
+  };
+  if (!server || server.exitCode !== null || server.signalCode) return finish();
+  server.once('exit', finish);
+  server.kill('SIGTERM');
+  setTimeout(() => server.kill('SIGKILL'), 2200).unref();
+}
+
+for (const sig of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(sig, () => shutdown());
+process.on('uncaughtException', () => shutdown(1));
+process.on('unhandledRejection', () => shutdown(1));
+
+function render(force = false) {
+  if (!ready || closed) return;
+  const screen = cli('capture', ...pane, '--format', 'vt');
+  // Allow SGR color and printable text only. The host owns cursor, history, and mouse mode.
+  const lines = screen
+    .split(/\r?\n/)
+    .slice(0, h)
+    .map((line) => line.replace(/\x1b(?!\[[\d;:]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f]/g, ''));
+  const frame = lines.map((l, i) => '\x1b[' + (i + 1) + ';1H\x1b[0m' + l + '\x1b[0m').join('');
+  if (force || frame !== lastFrame) out.write('\x1b[?2026h' + frame + '\x1b[?2026l');
+  lastFrame = frame;
+}
+
+function resize() {
+  if (!ready) return;
+  w = Math.min(420, Math.max(1, out.columns || 80));
+  h = Math.min(180, Math.max(1, out.rows || 24));
+  call('resize', { columns: w, rows: h });
+  out.write('\x1b[2J');
+  render(true);
+}
+
+function afterInput() {
+  call('status');
+  render();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => render(), 80);
+}
+
+function button(x, y, action) {
+  if (!ready || x < 1 || y < 1 || x > w || y > h) return;
+  cli(
+    'api',
+    'call',
+    'block.event',
+    JSON.stringify({
+      session_id: sid,
+      block_id: block,
+      event: { type: 'mouse', payload: { x: x - 1, y: y - 1, action, button: 'left' } },
+    }),
+  );
+  if (action === 'motion') render();
+  else afterInput();
+}
+
+function move(x, y) {
+  nextMotion = [x, y];
+  if (mouseTimer) return;
+  mouseTimer = setTimeout(() => {
+    mouseTimer = null;
+    if (nextMotion) button(...nextMotion, 'motion');
+    nextMotion = null;
+  }, 40);
+}
+
+const keys = new EventEmitter();
+emitKeypressEvents(keys);
+keys.on('keypress', (_, key) => {
+  if (!key || !ready) return;
+  if (key.name === 'q' || (key.ctrl && key.name === 'c')) return shutdown();
+  if (key.ctrl || key.meta) return;
+  const name = key.name === 'return' ? 'enter' : key.name;
+  if (!['left', 'right', 'up', 'down', 'tab', 'enter', 'h', 'j', 'k', 'l', 's', 'v', 'r', 'i', 'y', 'x', 'g', 'z', 't', 'b', 'a', 'c', 'd', 'e', 'm', 'o'].includes(name)) {
+    return;
+  }
+  cli('send-key', ...pane, name);
+  afterInput();
+});
+
+function receive(chunk) {
+  let str = mouseTail + chunk.toString('utf8');
+  mouseTail = '';
+  const partial = str.match(/\x1b\[<[\d;]*$/);
+  if (partial) {
+    mouseTail = partial[0];
+    str = str.slice(0, -mouseTail.length);
+  }
+  str = str.replace(/\x1b\[<(\d+);(\d+);(\d+)([mM])/g, (_, btn, x, y, kind) => {
+    if (btn === '0' && kind === 'M') {
+      nextMotion = null;
+      button(Number(x), Number(y), 'press');
+    } else if ((btn === '35' || btn === '32') && kind === 'M') move(Number(x), Number(y));
+    return '';
+  });
+  if (str) keys.emit('data', Buffer.from(str));
+}
+
+function watch() {
+  for (const dir of [project, join(project, 'brand'), join(project, '.mktg', 'start')]) {
+    if (!fs.existsSync(dir)) continue;
+    const watcher = fs.watch(dir, { persistent: false }, (_, name) => {
+      if (!ready || quiet || !name) return;
+      if (dir === project && !/^marketing\.db(?:-wal)?$/.test(name)) return;
+      clearTimeout(changed);
+      changed = setTimeout(() => {
+        if (!ready) return;
+        quiet = true;
+        try {
+          call('refresh');
+          render();
+        } finally {
+          setTimeout(() => {
+            quiet = false;
+          }, 150);
+        }
+      }, 240);
+    });
+    watcher.on('error', () => watcher.close());
+    watchers.push(watcher);
+  }
+}
+
+async function start() {
+  out.write('\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b[H  Opening Marketing Studio…');
+  // Keep private diagnostics with the private socket, outside the user's
+  // Rex logs. Both disappear when the bridge shuts down.
+  const log = fs.openSync(join(work, 'server.log'), 'wx', 0o600);
+  server = spawn(
+    rex,
+    [
+      'server',
+      'run',
+      '--listen',
+      endpoint,
+      '--socket-mode',
+      '0600',
+      '--state-dir',
+      join(work, 'state'),
+      '--config',
+      initPath,
+      '--restore=false',
+      '--max-sessions',
+      '1',
+      '--max-windows',
+      '1',
+      '--max-blocks',
+      '3',
+      '--no-fs',
+    ],
+    { cwd: project, env, stdio: ['ignore', log, log] },
+  );
+  fs.closeSync(log);
+  server.on('error', () => shutdown(1));
+  server.on('exit', () => {
+    if (!closed) shutdown(1);
+  });
+
+  let available = false;
+  for (let n = 0; n < 90 && !closed; n++) {
+    if (fs.existsSync(join(work, 'rex.sock'))) {
+      try {
+        available = json('block', 'types', '--json').creators.some((c) => c.name === 'com.moiz.mktg');
+      } catch {}
+    }
+    if (available) break;
+    await delay(45);
+  }
+  if (!available) return shutdown(1);
+
+  const initial = json('new', 'marketing', '--shell=none', '--cwd', project, '--json', '--', '/bin/cat');
+  sid = initial.session_id;
+  const idle = initial.initial_windows[0].block_ids[0];
+  const result = json(
+    'block',
+    'new',
+    '-s',
+    sid,
+    '-b',
+    idle,
+    '--json',
+    'com.moiz.mktg.radar',
+    JSON.stringify({ project, anchor, session, bridge: true, cmo: values.cmo, theme: values.theme }),
+  );
+  block = result.block_ids[0];
+  pane = ['-s', sid, '-b', block];
+  cli('block', 'close', '-s', sid, idle);
+
+  if (!call('status').project) call('refresh');
+  ready = true;
+  input.setRawMode(true);
+  input.resume();
+  out.write('\x1b[?1003h\x1b[?1006h');
+  input.on('data', receive);
+  out.on('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 55);
+  });
+  resize();
+  await delay(115);
+  render(true);
+  watch();
+}
+
+start().catch(() => shutdown(1));

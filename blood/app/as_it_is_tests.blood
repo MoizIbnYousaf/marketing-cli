@@ -1,0 +1,75 @@
+/// Old words go out only for somebody who was asked, and has seen them.
+namespace studio
+
+priv fn wants_a_change() -> Post {
+    let p = post(1, .Working, [version("x", "Hello")])
+    p.change_open = true
+    p.due_at = .Some("2026-12-24T09:00:00Z")
+    p.can_undo = true
+    p
+}
+
+test "without the change they asked for, a yes asks first, and the second press is the yes" {
+    let s = with(wants_a_change())
+    s.desk.cards = [1]
+    assert names(s) == "Undo, Skip, Feedback, Approve"
+    push(mut s, "Approve")
+    assert asked(mut s).is_empty() && names(s) == "Wait for it, Approve as it is"
+    assert s.in_the_way(s.home.posts[0]).0 == .Some("It can go out as it is, or wait for the change you asked for.")
+    push(mut s, "Wait for it")
+    assert asked(mut s).is_empty() && names(s) == "Undo, Skip, Feedback, Approve"
+    push(mut s, "Approve")
+    push(mut s, "Approve as it is")
+    assert asked(mut s) == [.Approve { post: 1, rev: 1, goes_out: [On { platform: "x", what: .None }], as_it_is: true }]
+}
+
+test "two quick presses are one" {
+    let s = with(wants_a_change())
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Approve { post: 1 }, mut cmds)
+    on(mut s, .Approve { post: 1 }, mut cmds)
+    assert asked(mut s).is_empty() && names(s) == "Wait for it, Approve as it is"
+}
+
+test "once the change is here nothing is asked, and a later change is asked about again" {
+    let s = with(wants_a_change())
+    push(mut s, "Approve")
+    s.home.posts = [Post { status: .NeedsYou, change_open: false, rev: 2, ..wants_a_change() }]
+    s.lay_out()
+    assert names(s) == "Skip, Feedback, Approve"
+    s.home.posts = [wants_a_change()]
+    s.lay_out()
+    assert names(s) == "Undo, Skip, Feedback, Approve"
+}
+
+test "a post that may be out goes again without the change only after both questions" {
+    let p = Post { status: .Failed, delivery: [there("x", "failed", .Some("look"))], ..wants_a_change() }
+    let s = with(p)
+    push(mut s, "Not there")
+    push(mut s, "Send it")
+    assert asked(mut s).is_empty() && names(s) == "Wait for it, Send it as it is"
+    push(mut s, "Send it as it is")
+    assert asked(mut s) == [.Retry { post: 1, platform: "x", not_out: .Some("2026-12-23T08:00:00Z"), as_it_is: true }]
+}
+
+const HANDS: [Msg; 9] = [
+    .Approve { post: 1 }, .Approve { post: 1 }, .Press { key: .Approve }, .WaitForIt { post: 1 }, .Settled, .Settled, .Leave { post: 1 }, .Keep, .Undo { post: 1 }
+]
+
+test "whatever is pressed in whatever order, nobody approves old words without the question" {
+    verify.property(seed: 71, trials: 400) { mut t =>
+        let s = with(wants_a_change())
+        let cmds = ui.Cmds.new<Msg>()
+        s.desk.has_keys = .Some(1)
+        let stood = false
+        for _ in 0..t.pick(12) + 1 {
+            if t.pick(4) == 0 { s.home.posts[0].change_open = !s.home.posts[0].change_open; s.lay_out() }
+            let open = s.home.posts[0].change_open
+            on(mut s, HANDS[t.pick(9)].clone(), mut cmds)
+            for one in asked(mut s) { if one is .Approve { as_it_is, .. } { assert as_it_is == open; assert !open || stood } }
+            stood = names(s) == "Wait for it, Approve as it is"
+        }
+        let _ = cmds.len()
+        true
+    }
+}

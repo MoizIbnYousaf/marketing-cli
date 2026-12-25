@@ -1,0 +1,131 @@
+/// What the brand posts, and what people say about it.
+namespace core.teardown.read
+
+struct Post { words: Option<str>, url: str, picture: Option<str>, at: Option<str>, size: f64, by: Option<str> = .None }
+/// `of`: what `size` counts, such as views. "" when the network does not say.
+struct Wall { label: str, of: str, is_best_first: bool }
+
+const POSTS: u64 = 5
+const PINNED: u64 = 3
+
+priv fn posts(all: Vec<Post>, w: Wall, about: About) -> Option<Read> {
+    if all.is_empty() { return .None }
+    let label = w.label.clone()
+    let findings: Vec<Draft> = []
+    let dates: Vec<str> = [d.clone() for p in all if p.at is .Some(d)]
+    dates.sort()
+    if !w.is_best_first && dates.len() > 0 && all.len() >= 3 {
+        // Up to three posts can be pinned to the top for years, so the oldest ones say nothing about how often.
+        let from = if dates.len() > PINNED * 2 { PINNED } else { 0 }
+        let last = dates[dates.len() - 1].clone()
+        let days = std.num.max(1, core.days.between(dates[from], last)).to_f64()
+        let quiet = core.days.between(last, about.day)
+        if quiet > 45 { findings.push(.{ text: "Its last post on $label is from $last, ${count(quiet.to_f64(), "day", "days")} ago", seen: true, url: about.look.clone() }) }
+        else { findings.push(.{ text: "It posts on $label about ${count(std.f64.max(1.0, std.f64.round((dates.len() - from).to_f64() * 7.0 / days)), "time", "times")} a week", seen: false, url: about.look.clone() }) }
+    }
+    let order = [i for i in 0..all.len()]
+    order.sort_by({ a, b => if all[a].size > all[b].size { .Less } else if all[a].size < all[b].size { .Greater } else { a.cmp(b) } })
+    let best = all[order[0]].clone()
+    if w.of != "" && best.size > 0.0 {
+        let words = if best.words is .Some(t) { ": ${quoted(t, QUOTE)}" } else { "" }
+        findings.push(.{ text: "Its best ${if w.is_best_first { "video" } else { "recent post" }} on $label has ${say(best.size)} ${w.of}$words", seen: true, url: best.url.clone() })
+    }
+    let shared: Vec<Post> = [p.clone() for p in all if p.by is .Some(_)]
+    let names: Vec<str> = [(p.by ?? "").clone() for p in shared]
+    let others = once(names)
+    if others.len() >= 2 { findings.push(.{ text: "${say(len(shared))} of its last ${say(len(all))} posts on $label are made together with others, such as @${others[0]} and @${others[1]}", seen: true, url: shared[0].url.clone() }) }
+    let pieces: Vec<DraftPiece> = []
+    for i in order {
+        if pieces.len() == POSTS { break }
+        let p = all[i].clone()
+        let facts: Vec<str> = if w.of != "" && p.size > 0.0 { ["${say(p.size)} ${w.of}"] } else { [] }
+        if p.by is .Some(b) { facts.push("with @$b") }
+        let is_long = ground.text.units(p.words ?? "") > 90
+        pieces.push(.{ label: label.clone(), title: flat(p.words ?? "", 90) ?? "A post on $label", words: if is_long { p.words.clone() } else { .None }, url: p.url.clone(), picture: p.picture.clone(), at: p.at.clone(), facts })
+    }
+    .Some(.{ findings, pieces })
+}
+priv fn somebody_else(network: str, name: str) -> Read { left_out("The $network account that came back is called ${quoted(name, 60)}, which does not look like this brand") }
+
+priv fn instagram(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let owner = core.shape.child(answer, "user")
+    let handle = text(owner, "username", 60)
+    if text(owner, "full_name", 80) is .Some(name) && handle is .Some(h) && !is_theirs(name, about.facts) && !is_theirs(h, about.facts) { return .Some(somebody_else("Instagram", name)) }
+    let all: Vec<Post> = []
+    for p in core.shape.list(answer, "items") {
+        let .Some(url) = link(p, "url") else { continue }
+        let by = text(core.shape.child(p, "user"), "username", 60)
+        let likes = num(p, "like_count")
+        all.push(.{
+            words: text(core.shape.child(p, "caption"), "text", TEXT), url, picture: picture([core.shape.said(p, "display_uri"), core.shape.said(first(core.shape.child(p, "image_versions2"), "candidates"), "url")])
+            at: or(day(p, "created_at"), day(p, "taken_at")), size: if likes > 0.0 { likes } else { num(p, "play_count") }, by: if by == handle { .None } else { by }
+        })
+    }
+    posts(all, .{ label: "Instagram", of: "likes", is_best_first: false }, about)
+}
+
+priv fn tiktok(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    if text(core.shape.child(first(answer, "aweme_list"), "author"), "nickname", 80) is .Some(name) && !is_theirs(name, about.facts) { return .Some(somebody_else("TikTok", name)) }
+    let all: Vec<Post> = []
+    for p in core.shape.list(answer, "aweme_list") {
+        let .Some(url) = link(p, "url") else { continue }
+        let video = core.shape.child(p, "video")
+        let covers: Vec<str> = []
+        for k in ["cover", "origin_cover", "dynamic_cover"] { for c in texts(core.shape.child(video, k), "url_list") { covers.push(c.clone()) } }
+        all.push(.{ words: text(p, "desc", TEXT), url, picture: picture(covers), at: or(day(p, "create_time_utc"), day(p, "create_time")), size: num(core.shape.child(p, "statistics"), "play_count") })
+    }
+    posts(all, .{ label: "TikTok", of: "views", is_best_first: true }, about)
+}
+
+/// The networks whose posts are a plain list: under which names it keeps what this reads.
+priv struct Names { words: str, shown: str, at: str, size: str }
+priv fn plain_posts(answer: std.json.Value, key: str, has: Names) -> Vec<Post> {
+    let out: Vec<Post> = []
+    for p in core.shape.list(answer, key) { if link(p, "url") is .Some(url) { out.push(.{ words: text(p, has.words, TEXT), url: url.clone(), picture: picture([core.shape.said(p, has.shown)]), at: day(p, has.at), size: num(p, has.size) }) } }
+    out
+}
+priv fn youtube(answer: std.json.Value, about: About) -> Option<Read> { posts(plain_posts(answer, "videos", .{ words: "title", shown: "thumbnail", at: "publishedTime", size: "viewCountInt" }), .{ label: "YouTube", of: "views", is_best_first: true }, about) }
+priv fn linkedin(answer: std.json.Value, about: About) -> Option<Read> { posts(plain_posts(answer, "posts", .{ words: "text", shown: "image", at: "datePublished", size: "likeCount" }), .{ label: "LinkedIn", of: "", is_best_first: false }, about) }
+
+struct Thread { url: str, title: str, words: Option<str>, place: str, answers: f64, at: Option<str> }
+
+priv fn reddit(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let name = ground.text.lower(about.facts.search)
+    let coupons = ground.rx.of(r"\b(?:coupons?|promo|discount|codes?)\b", "i")
+    let all: Vec<Thread> = []
+    for p in core.shape.list(answer, "posts") {
+        let .Some(url) = link(p, "url") else { continue }
+        let .Some(title) = text(p, "title", 160) else { continue }
+        let words = text(p, "selftext", 300)
+        // The search also brings words that only look alike, and pages of coupon codes.
+        if !ground.text.lower("$title ${words ?? ""}").contains(name) || coupons.test(title) { continue }
+        all.push(.{ url, title, words, place: text(p, "subreddit", 40) ?? "", answers: num(p, "num_comments"), at: day(p, "created_utc") })
+    }
+    if all.is_empty() { return .None }
+    let order = [i for i in 0..all.len()]
+    order.sort_by({ a, b => if all[a].answers > all[b].answers { .Less } else if all[a].answers < all[b].answers { .Greater } else { a.cmp(b) } })
+    let best = all[order[0]].clone()
+    let pieces: Vec<DraftPiece> = []
+    for i in order { if pieces.len() < 3 { let p = all[i].clone(); pieces.push(.{ label: "Reddit", title: p.title.clone(), words: p.words.clone(), url: p.url.clone(), at: p.at.clone(), facts: ["r/${p.place}", count(p.answers, "answer", "answers")] }) } }
+    .Some(.{ findings: [.{ text: "${count(len(all), "post", "posts")} on Reddit ${if all.len() == 1 { "names" } else { "name" }} it in the last year. The most answered, in r/${best.place}: ${quoted(best.title, QUOTE)}", seen: true, url: best.url.clone() }], pieces })
+}
+
+priv fn either(v: std.json.Value, a: str, b: str) -> f64 { let n = num(v, a); if n == 0.0 { num(v, b) } else { n } }
+priv fn app_reviews(answer: std.json.Value, about: About) -> Option<Read> {
+    let total = either(answer, "reviews", "total")
+    if total == 0.0 { return if core.shape.yes(answer, "partial") { .Some(left_out("The App Store did not give its reviews")) } else { .None } }
+    let stars = either(answer, "average_rating", "average")
+    let named: Vec<str> = []
+    for t in core.shape.list(answer, "complaint_terms") { if text(t, "term", 40) is .Some(term) { named.push(term.clone()) } }
+    let findings: Vec<Draft> = []
+    if stars > 0.0 { findings.push(.{ text: "Its last ${count(total, "App Store review", "App Store reviews")} give it ${one_place(stars)} of 5", seen: true, url: about.look.clone() }) }
+    if named.len() > 0 { findings.push(.{ text: "People who give it few stars write about ${joined(named, 4)}", seen: false, url: about.look.clone() }) }
+    let pieces: Vec<DraftPiece> = []
+    for r in core.shape.list(answer, "recent_low") {
+        if pieces.len() == 2 { break }
+        pieces.push(.{ label: "App Store review", title: text(r, "title", 90) ?? "A review", words: text(r, "text", 300), url: about.look.clone(), at: day(r, "date"), facts: ["${ground.js.float_text(num(r, "rating"))} of 5"] })
+    }
+    .Some(.{ findings, pieces })
+}
+/// "4.0", as a rating is written.
+priv fn one_place(n: f64) -> str { let tenths = std.f64.round(n * 10.0).to_u64(); "${tenths / 10}.${tenths % 10}" }

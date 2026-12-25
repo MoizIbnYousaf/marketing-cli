@@ -1,0 +1,111 @@
+/// Signing in to Mastodon on the server's own page. The app registers itself there first, so the person makes nothing
+/// and copies nothing. An access token that the person made works too.
+///
+/// Facts, read on 2026-12-22 at docs.joinmastodon.org: methods/apps (register), methods/oauth (authorize, token, revoke,
+/// and the server's own description, from 4.3.0), api/oauth-scopes and client/authorized. PKCE is there from 4.3.0; an
+/// older server passes over a parameter it does not know. A token does not end by itself.
+namespace core.mastodon
+
+const APP: str = "Marketing Studio"
+const ELSEWHERE: str = "That address leads on to another one. Use the address you see in the browser when you are signed in."
+const NO_SERVER: str = "That is not a server address. It looks like mastodon.social."
+
+/// "harbor.example" or a page on it, as the address of the server.
+fn server_from(raw: str) -> Option<str> {
+    // People also give their whole name there: @oda@mastodon.social.
+    let given = ground.rx.of(r"^@?[\w.-]+@(?=[^@/]+$)", "").replace_all(ground.text.trim(raw), { _ => "" })
+    let address = if given.contains("://") { given } else { "https://$given" }
+    let .Some(u) = (try std.url.parse(address)).ok() else { return .None }
+    if u.userinfo != "" || !(u.host.contains(".") || u.host == "localhost") || !core.calls.is_safe(address) { return .None }
+    .Some(core.address.origin(address))
+}
+priv fn host(server: str) -> str { ground.text.without_start(ground.text.without_start(server, "https://"), "http://") }
+priv fn leads_on(came: core.calls.Came) -> bool { came is .Reply { reply } && reply.status >= 300 && reply.status < 400 }
+
+/// `profile` is the smallest right to ask who signed in. Servers before 4.3 only know the larger one.
+priv fn scopes(server: str) -> str needs { core.calls.Calls } {
+    let came = core.calls.Ask { method: "GET", url: "$server/.well-known/oauth-authorization-server", timeout_ms: 15_000 }.go()
+    let is_new = good(came) is .Some(r) && core.shape.texts(r.json, "scopes_supported").any({ s => s == "profile" })
+    "${if is_new { "profile" } else { "read:accounts" }} read:statuses write:statuses write:media"
+}
+
+/// Registers with the server, and gives the address of its page.
+pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page needs { core.steps.Sends } {
+    let .Some(given) = server_from(core.signins.typed(values, "server")) else { return wrong(NO_SERVER) }
+    let server = core.calls.base("mastodon", given)
+    let scope = scopes(server)
+    let came = core.calls.Ask { url: "$server/api/v1/apps", send: .Fields { fields: [("client_name", APP), ("redirect_uris", back.clone()), ("scopes", scope.clone()), ("website", core.HOMEPAGE)] } }.go()
+    if leads_on(came) { return wrong(ELSEWHERE) }
+    let no_page = wrong("${host(server)} did not open a sign-in: ${core.calls.reason(came)} Check the address. It has to be a Mastodon server.")
+    let .Some(r) = good(came) else { return no_page }
+    let .Some(id) = core.calls.field(r.json, ["client_id"]) else { return no_page }
+    let .Some(secret) = r.key_at(["client_secret"]) else { return no_page }
+    let proof = core.steps.proof()
+    .Open {
+        url: core.steps.with_query("$server/oauth/authorize", [("response_type", "code"), ("client_id", id.clone()), ("redirect_uri", back.clone()), ("scope", scope), ("state", state.clone()), ("code_challenge", proof.challenge.clone()), ("code_challenge_method", "S256")])
+        kept: core.signins.keys([("given", given), ("server", server), ("clientId", id), ("clientSecret", secret.expose().to_owned()), ("verifier", proof.verifier.expose().to_owned())])
+    }
+}
+priv fn wrong(detail: str) -> core.signins.Page { .Shut { detail: detail.clone(), down: false, asks: .Some("server") } }
+
+pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (server, id, secret) = (core.signins.held(kept, "server"), core.signins.held(kept, "clientId"), core.signins.held_key(kept, "clientSecret"))
+    let answer = core.calls.Ask { url: "$server/oauth/token", send: .Fields { fields: [("grant_type", "authorization_code"), ("code", came.code.clone()), ("client_id", id.clone()), ("client_secret", secret.clone()), ("redirect_uri", came.back.clone()), ("code_verifier", core.signins.held_key(kept, "verifier"))] } }.go()
+    if good(answer) is .Some(r) && r.key_at(["access_token"]) is .Some(key) {
+        let new = account_at(core.signins.held(kept, "given"), key.expose().to_owned())?
+        new.facts.insert("signedIn", "browser")
+        new.facts.insert("clientId", id)
+        new.keys.insert("clientSecret", std.Redacted.new<str>(secret))
+        return new
+    }
+    fail core.signins.no("${host(server)} did not finish the sign-in: ${core.calls.reason(answer)}")
+}
+
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let .Some(given) = server_from(core.signins.typed(values, "server")) else { fail core.signins.no(NO_SERVER) }
+    let key = core.signins.typed(values, "key")
+    if !ground.rx.of(r"^[\x21-\x7e]{20,}$", "").test(key) { fail core.signins.no("That is not an access token. It is one long line of letters and numbers from Preferences, then Development. Never give your password.") }
+    account_at(given, key)?
+}
+
+/// Asks the server whose key this is, and what fits there.
+priv fn account_at(given: str, key: str) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let server = core.calls.base("mastodon", given)
+    let get = core.calls.Ask { method: "GET", url: "$server/api/v1/accounts/verify_credentials", headers: bearer(key) }
+    let who = get.go()
+    if leads_on(who) { fail core.signins.no(ELSEWHERE) }
+    let .Some(me) = good(who) else { fail core.signins.no(failed(who, true).why()) }
+    let (id, user) = (core.calls.field(me.json, ["id"]) ?? "", core.shape.said(me.json, "username"))
+    if id == "" || user == "" { fail core.signins.no(failed(who, true).why()) }
+    get.url = "$server/api/v1/apps/verify_credentials"
+    if missing_right(get.go()) is .Some(why) { fail core.signins.no(why) }
+    get.url = "$server/api/v2/instance"
+    let there = if good(get.go()) is .Some(r) { r.json.clone() } else { std.json.Value.Null }
+    let facts = core.senders.facts([("server", server)])
+    for (name, at, usual) in LIMITS {
+        facts.insert(name.clone(), core.calls.field(core.shape.child(there, "configuration"), at.split(" ")) ?? "$usual")
+    }
+    .{ id: "mastodon:${host(given)}:$id", name: "@$user@${core.shape.text(there, "domain") ?? host(given)}", sign_in_until: .None, facts, keys: core.signins.keys([("key", key.clone())]) }
+}
+
+/// What the key may do, when the server says so. Older ones do not.
+priv fn missing_right(came: core.calls.Came) -> Option<str> {
+    let .Some(r) = good(came) else { return .None }
+    let there = core.shape.texts(r.json, "scopes")
+    if there.is_empty() || there.contains("write") { return .None }
+    let missing: Vec<str> = [s.clone() for s in ["write:statuses", "write:media"] if !there.contains(s)]
+    if missing.is_empty() { return .None }
+    .Some("This key may not post. On your server, open Preferences, then Development, open your application, tick ${std.text.join(missing, " and ")}, save, and make a new key there.")
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.SignIn needs { core.steps.Sends } {
+    let who = ask(a, "GET", "/api/v1/accounts/verify_credentials").go()
+    if good(who) is .Some(_) { .Works } else { failed(who, true).as_sign_in() }
+}
+
+/// A key that the person made is theirs to end, on their server.
+pub fn sign_out(a: core.accounts.Account) needs { core.steps.Sends } {
+    if a.key("clientSecret") == "" { return }
+    // It is forgotten here already. When this does not arrive, the person can still end it on their server.
+    let _ = core.calls.Ask { url: "${a.fact("server")}/oauth/revoke", send: .Fields { fields: [("client_id", a.fact("clientId")), ("client_secret", a.key("clientSecret")), ("token", a.key("key"))] } }.go()
+}

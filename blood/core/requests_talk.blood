@@ -1,0 +1,54 @@
+/// The talk between the person and their CMO, as Studio shows it: what the person wrote there, and every line of the
+/// CMO. What an agent passes on is a request too, but it is not in the talk, because the person did not write it there.
+namespace core.requests
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Reached { Sent, Seen, Working, Done }
+
+/// `agent`: whose words they are, when they are not the person's. `place`: where in Studio that stands. `choices`:
+/// buttons, only under the newest question that nobody answered. `state`: how far a line of the person came.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Line {
+    pub id: i64, pub who: str, pub agent: Option<str>, pub text: str, pub about: Option<About>, pub place: Option<str>
+    pub pictures: Vec<str>, pub choices: Vec<str>, pub state: Option<Reached>
+    /// What it is about has a newer version. Only whoever serves the pages that were made can tell.
+    pub changed: bool = false
+    pub at: str
+}
+/// `more`: there are older lines than these.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Talk { pub lines: Vec<Line>, pub more: bool }
+
+/// The newest `limit` lines before `before`, oldest first.
+pub fn talk(before: Option<i64>, limit: i64) -> Talk needs { core.World } fails { core.Refusal } {
+    let found = rows("WHERE r.passed_on_by IS NULL AND r.id < ? ORDER BY r.id DESC LIMIT ?", [.Int(before ?? std.i64.MAX), .Int(limit + 1)])?
+    let question = open_question()?
+    let lines: Vec<Line> = []
+    for r in found { if lines.len().to_i64() < limit { lines.push(r.line(question)?) } }
+    lines.reverse()
+    Talk { lines, more: found.len().to_i64() > limit }
+}
+
+/// The newest that nobody answered. The CMO closes it with a newer answer to the same message.
+priv fn open_question() -> Option<i64> needs { ground.db.Db } fails { core.Refusal } {
+    let found = rows("WHERE r.choices IS NOT NULL AND reply IS NULL AND COALESCE(q.state, 'open') <> 'done' AND NOT EXISTS (SELECT 1 FROM agent_requests n WHERE n.answers = r.answers AND n.id > r.id) ORDER BY r.id DESC LIMIT 1", [])?
+    if found.get_view(0) is .Some(r) { .Some(r.id) } else { .None }
+}
+
+fn Row.line(r: Row, question: Option<i64>) -> Line needs { core.World } fails { core.Refusal } {
+    let is_theirs = r.who == "you"
+    let place: Option<str> = match r.subject()? {
+        .Some(about) => .Some(if about.post is .Some(post) { "/posts/$post" } else if about.page == "home" { "/" } else { "/${about.page}" })
+        .None => .None
+    }
+    let state: Reached = match r.state {
+        .Done => .Done
+        .Taken => .Working
+        .Open => if r.begun_at is .Some(_) { .Working } else if r.seen_by is .Some(_) { .Seen } else { .Sent }
+    }
+    Line {
+        id: r.id, who: r.who.clone(), agent: if is_theirs { .None } else { r.agent.clone() }, text: r.text.clone(), about: if is_theirs { r.points_at() } else { .None }, place
+        pictures: names_in(r.pictures), choices: if question == .Some(r.id) { r.choices.clone() } else { [] }, state: if is_theirs { .Some(state) } else { .None }, at: r.created_at.clone()
+    }
+}

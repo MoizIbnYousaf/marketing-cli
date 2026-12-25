@@ -1,0 +1,140 @@
+namespace core.telegram
+
+const KEY: str = "110201543:AAHarborSecretPart0000000000000000001"
+const API: str = "https://api.telegram.org/bot110201543:AAHarborSecretPart0000000000000000001"
+const CHAT: str = "-1001234567890"
+fn harbor(username: str) -> core.accounts.Account { core.senders.an_account("telegram", "@harbor", if username == "" { [("chat", CHAT)].to_vec() } else { [("chat", CHAT), ("username", username.clone())].to_vec() }, [("key", KEY)]) }
+fn values(key: str, channel: str) -> Map<str, str> { core.senders.facts([("key", key.clone()), ("channel", channel.clone())]) }
+fn yes(result: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(200, "{\"ok\":true,\"result\":$result}")) }
+fn refuses(code: u16, why: str) needs { core.calls.Desk } { core.calls.Desk.says(core.senders.json(code, "{\"ok\":false,\"error_code\":$code,\"description\":\"$why\"}")) }
+
+test "the bot, the channel and that it may post there are looked at, and nothing is posted" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        yes("{\"id\":110201543,\"is_bot\":true}")
+        yes("{\"id\":$CHAT,\"type\":\"channel\",\"title\":\"Harbor\",\"username\":\"harbor\"}")
+        yes("{\"status\":\"administrator\",\"can_post_messages\":true}")
+        let new = connect(values(" $KEY ", "https://t.me/harbor"))?
+        assert new.id == "telegram:$CHAT" && new.name == "@harbor" && new.account("telegram").key("key") == KEY && new.facts.get("chat")? == CHAT
+        assert core.calls.Desk.asked() == [
+            "POST $API/getMe Content-Type: application/json {}"
+            "POST $API/getChat Content-Type: application/json {\"chat_id\":\"@harbor\"}"
+            "POST $API/getChatMember Content-Type: application/json {\"chat_id\":\"$CHAT\",\"user_id\":110201543}"
+        ]
+        assert (try connect(values("my password", "@harbor"))).err() is .Some(no) && no.why.contains("not a bot token")
+        for odd in ["harbor news", "12345", "https://t.me/+abcdefgh", "", "@har", "-10012"] { assert (try connect(values(KEY, odd))).err() is .Some(no) && no.why.contains("not a channel") }
+        assert core.senders.after(3).is_empty()
+    } } }
+}
+
+test "what is wrong is said, without the bot's key" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        let bot = "{\"id\":110201543}"
+        let channel = "{\"id\":$CHAT,\"type\":\"channel\",\"title\":\"Harbor\"}"
+        for (good, code, answer, says) in [
+            (0u64, 401u16, "Unauthorized", "Telegram does not know this bot token. Copy it from BotFather again.")
+            (0, 500, "Internal error at /bot$KEY/getMe", "Telegram had a problem: Internal error at /bot[hidden]/getMe")
+            (1, 400, "Bad Request: chat not found", "Telegram said no: Bad Request: chat not found. Is the bot an administrator of @harbor?")
+            (1, 200, "{\"id\":-5,\"type\":\"group\",\"title\":\"Friends\"}", "@harbor is not a channel, and mktg posts to channels only.")
+            (2, 403, "Forbidden: bot is not a member of the channel chat.", "Telegram said no: Forbidden: bot is not a member of the channel chat. Is the bot an administrator of @harbor?")
+            (2, 200, "{\"status\":\"administrator\",\"can_post_messages\":false}", "The bot may not post in @harbor. Open the channel's administrators, choose the bot and let it post messages.")
+            (2, 200, "{\"status\":\"member\"}", "The bot may not post in @harbor. Open the channel's administrators, choose the bot and let it post messages.")
+        ] {
+            if good > 0 { yes(bot) }
+            if good > 1 { yes(channel) }
+            if code == 200 { yes(answer) } else { refuses(code, answer) }
+            assert (try connect(values(KEY, "@harbor"))).err() is .Some(no) && no.why == says
+        }
+    } } }
+}
+
+test "words, pictures and a video leave as they are, and the address is that of the first message" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        let tmp = std.r#test.TempDir.with_prefix("telegram")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let film = core.clips.put(tmp.path(), "1.mp4", core.clips.film(.{ early: true, seconds: 12.4, turned: true }), "video/mp4", "")?
+        let bare = core.clips.put(tmp.path(), "2.mp4", core.clips.nothing(500), "video/mp4", "")?
+        let door = core.clips.put(tmp.path(), "red door.png", [1, 2], "image/png", "")?
+        let pier = core.clips.put(tmp.path(), "pier.jpg", [3], "image/jpeg", "")?
+        for (media, text, options, answer, request, id) in [
+            (core.senders.none(), "*Hi* <b> & https://harbor.example/?a=1&b=2", "{}", "{\"message_id\":12}", "sendMessage Content-Type: application/json {\"chat_id\":\"$CHAT\",\"text\":\"*Hi* <b> & https://harbor.example/?a=1&b=2\"}", "12")
+            (core.senders.none(), "Hi", "{\"silent\":true,\"link_preview\":false}", "{\"message_id\":13}", "sendMessage Content-Type: application/json {\"chat_id\":\"$CHAT\",\"text\":\"Hi\",\"disable_notification\":true,\"link_preview_options\":{\"is_disabled\":true}}", "13")
+            ([door.clone()], "L\u{f6}\u{f6}k", "{\"silent\":true}", "{\"message_id\":14}", "sendPhoto  chat_id=$CHAT&disable_notification=true&caption=L\u{f6}\u{f6}k&photo=@red door.png image/png", "14")
+            ([door.clone(), pier.clone()], "Both", "{}", "[{\"message_id\":15},{\"message_id\":16}]", "sendMediaGroup  chat_id=$CHAT&media=[{\"type\":\"photo\",\"media\":\"attach://picture0\",\"caption\":\"Both\"},{\"type\":\"photo\",\"media\":\"attach://picture1\"}]&picture0=@red door.png image/png&picture1=@pier.jpg image/jpeg", "15,16")
+            ([film.clone()], "The tour", "{\"silent\":true}", "{\"message_id\":17,\"video\":{}}", "sendVideo  chat_id=$CHAT&disable_notification=true&caption=The tour&duration=12&width=720&height=1280&supports_streaming=true&video=@1.mp4 video/mp4", "17")
+            ([bare.clone()], "", "{}", "{\"message_id\":18}", "sendVideo  chat_id=$CHAT&video=@2.mp4 video/mp4", "18")
+        ] {
+            let draft = core.senders.a_draft(text, options)
+            draft.media = media.clone()
+            assert problem(draft) is .None
+            yes(answer)
+            let sent = send(core.senders.a_job(harbor("harbor"), draft))
+            assert sent == .Out { id: id.clone(), url: .Some("https://t.me/harbor/${id[0..2]}") }
+            let asked = core.calls.Desk.asked()
+            assert asked[asked.len() - 1] == "POST $API/$request"
+        }
+        // The posts of a private channel have an address for its members.
+        yes("{\"message_id\":12}")
+        assert send(core.senders.a_job(harbor(""), core.senders.a_draft("Hi", "{}"))) == .Out { id: "12", url: .Some("https://t.me/c/1234567890/12") }
+    } } }
+}
+
+test "a wait is what Telegram asked for, an answer that got lost is not known, and no word has the key in it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        core.calls.know(harbor(""))
+        for (status, body, means) in [
+            (429u16, "{\"ok\":false,\"description\":\"Too Many Requests: retry after 7200\",\"parameters\":{\"retry_after\":7200}}", "no in 7200 s: Telegram is limiting how often you post: Too Many Requests: retry after 7200")
+            (429, "{\"ok\":false,\"description\":\"Slow down\",\"parameters\":{\"retry_after\":99999999999999999}}", "no in 31536000 s: Telegram is limiting how often you post: Slow down")
+            (429, "{\"ok\":false,\"description\":\"Slow down\"}", "no in 300 s: Telegram is limiting how often you post: Slow down")
+            (413, "{\"ok\":false,\"description\":\"Too Large: /bot$KEY/sendMessage\"}", "no: Telegram said no: Too Large: /bot[hidden]/sendMessage")
+            (401, "{\"ok\":false,\"description\":\"Unauthorized\"}", "no sign-in: Telegram no longer accepts this sign-in: Unauthorized")
+            (502, "oops", "may be out: Telegram gave an unclear answer (HTTP 502). The post may be out. Look there before you try again.")
+            (200, "{\"ok\":true,\"result\":{}}", "may be out: Telegram gave an unclear answer (HTTP 200). The post may be out. Look there before you try again.")
+        ] {
+            core.calls.Desk.says(core.senders.json(status, body))
+            assert core.calls.words(send(core.senders.a_job(harbor(""), core.senders.a_draft("Hi", "{}")))) == means
+        }
+        assert check(harbor("")) is .NobodyKnows { .. }
+        refuses(401, "Unauthorized")
+        assert check(harbor("")) is .Over { .. }
+        yes("{\"id\":1}")
+        assert check(harbor("")) == .Works
+    } } }
+}
+
+test "a group goes as a whole, an older one stays, and what is no post of ours asks for nothing" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        yes("true")
+        assert take_down(harbor(""), "12") is .None
+        yes("true")
+        assert take_down(harbor(""), "13,14") is .None
+        assert core.calls.Desk.asked() == ["POST $API/deleteMessage Content-Type: application/json {\"chat_id\":\"$CHAT\",\"message_id\":12}", "POST $API/deleteMessages Content-Type: application/json {\"chat_id\":\"$CHAT\",\"message_ids\":[13,14]}"]
+        refuses(400, "Bad Request: message can't be deleted")
+        assert take_down(harbor(""), "12") is .Some(no) && no.detail == "Telegram said no: Bad Request: message can't be deleted. Telegram only lets a post be taken down within 48 hours."
+        for odd in ["all", "", "0", "12,", "-3", "12;13", "9".repeat(30)] { assert take_down(harbor(""), odd) == .Some(core.platforms.Cannot { detail: "Telegram has no post called $odd." }) }
+        assert core.senders.after(3).is_empty()
+    } } }
+}
+
+test "what Telegram takes, to the last letter" {
+    provide { std.sys.Host, std.os.Libc } {
+        let png = core.senders.a_file("/a.png", "image/png", 10_000_000, "")
+        let described = core.sending.Media { alt: "A red door", ..png.clone() }
+        let clip = core.senders.a_file("/a.mp4", "video/mp4", 50_000_000, "")
+        for (letters, media, options, says) in [
+            (4096u64, core.senders.none(), "{}", ""), (4097, core.senders.none(), "{}", "Telegram takes 4096 letters, and this has 4097.")
+            (1024, [png.clone()], "{}", ""), (1025, [png.clone()], "{}", "Telegram takes 1024 letters with a picture, and this has 1025.")
+            (1025, [clip.clone()], "{}", "Telegram takes 1024 letters with a video, and this has 1025."), (0, core.senders.none(), "{}", "This post has no text and no picture."), (0, [clip.clone()], "{}", "")
+            (1, [png.clone() for _ in 0..10], "{}", ""), (1, [png.clone() for _ in 0..11], "{}", "Telegram takes 10 pictures, and this has 11.")
+            (1, [core.sending.Media { bytes: 10_000_001, ..png.clone() }], "{}", "Telegram takes pictures up to 10 MB, and one is 10.1 MB.")
+            (1, [core.sending.Media { bytes: 50_000_001, ..clip.clone() }], "{}", "Telegram takes videos up to 50 MB, and this one is 50.1 MB.")
+            (1, [clip.clone(), png.clone()], "{}", "Telegram takes one video here, with nothing next to it, and this has 2 files.")
+            (1, [described.clone()], "{}", "Telegram has no place for a picture's description. Set without_descriptions to true to post without it.")
+            (1, [described.clone()], "{\"without_descriptions\":true}", ""), (1, [png.clone()], "{\"link_preview\":false}", "Telegram shows no link preview under a picture. Leave link_preview out.")
+            (1, core.senders.none(), "{\"silent\":1}", "Telegram: silent is either true or false.")
+        ] {
+            let draft = core.senders.a_draft("a".repeat(letters), options)
+            draft.media = media.clone()
+            assert (problem(draft) ?? "") == says
+        }
+    }
+}

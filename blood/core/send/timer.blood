@@ -1,0 +1,130 @@
+/// What wakes the outbox. On a Mac, launchd runs `mktg outbox run` every minute while the person is signed in, and once
+/// more when the Mac wakes up. Turning it on is the person's choice: nothing here runs by itself.
+namespace core.timer
+
+const NAME: str = "com.marketing-cli.outbox"
+/// The timer is on and the Mac is awake, so a run is never older than this.
+const QUIET: i64 = 600 * 1_000_000_000
+
+pub bundle Setting = { ground.files.Turns, std.sys.Env, std.sys.Process }
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct State {
+    pub on: bool
+    /// Whether mktg can set it here.
+    pub supported: bool = true
+    pub last_run_at: Option<str>
+    /// What is wrong with a timer that is on.
+    pub problem: Option<str>
+}
+
+priv fn file(home: str) -> str { "$home/Library/LaunchAgents/$NAME.plist" }
+priv fn last_run(home: str) -> str { "$home/.mktg/send/last-run.json" }
+
+pub fn state(home: str) -> State needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let last = core.shape.text(core.disk.json_or_null(last_run(home)), "at")
+    if !std.os.macos() { return State { on: false, supported: false, last_run_at: last, problem: .None } }
+    // Turning it on writes the file, so its age says how long the timer is on. One without a file is off.
+    let written: Option<i64> = if (try std.sys.Fs.stat(file(home))) is .Ok(there) { .Some(there.modified.ns) } else { .None }
+    let on = written is .Some(_) && is_loaded()
+    let ran = if last is .Some(at) && core.days.moment(at) is .Some(t) { t.ns } else { 0 }
+    let is_quiet = std.sys.Clock.wall().ns - std.num.max(written ?? 0, ran) > QUIET
+    State { on, last_run_at: last, problem: if on && is_quiet { .Some("The timer is on, but it has not run in the last ten minutes. Turn it off and on again") } else { .None } }
+}
+
+@derive(std.Json)
+struct LastRun { at: str }
+/// Written at every look that a timed run takes, so that "on" can be checked instead of believed.
+pub fn note(home: str) needs { ground.files.Turns } fails { core.Refusal } { core.turns.put(last_run(home), "${std.json.encode(LastRun { at: core.now() })}\n")? }
+
+/// What the timer runs. Shown before it is turned on. `program`: this one, by its real path.
+pub fn command(program: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } { [steady(program), "outbox", "run", "--timer", "--json"] }
+
+pub const ASKS: str = "Shall this Mac send your waiting posts by itself, also while Marketing Studio is closed?"
+/// What the person sees before they say yes. `runs`: [[command]].
+pub fn shown(runs: Vec<str>) -> core.yes.Leaving {
+    let parts: Map<str, str> = Map.new()
+    parts.insert("does", "Looks every minute for posts whose time has come, and sends them, while you are signed in and the Mac is awake")
+    parts.insert("runs", std.text.join(runs, " "))
+    .{ what: "the timer", parts }
+}
+
+/// The program by the name it is installed under. Its real path has a version in it and is gone after an update.
+priv fn steady(real: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
+        let named = "$folder/${std.path.file_name(real) ?? ""}"
+        if folder.starts_with("/") && core.disk.is_file(named) && ground.files.real(named) == ground.files.real(real) { return named }
+    }
+    real.clone()
+}
+
+priv fn failed(why: str) -> core.Refusal { core.Refusal { code: "TIMER_FAILED", exit: 4, message: why.clone(), fixes: [] } }
+
+pub fn turn_on(home: str, program: str) needs { Setting } fails { core.Refusal } {
+    if !std.os.macos() { fail failed("The built-in launchd timer is macOS-only. On Linux, run `mktg outbox run --timer --json` every minute from a systemd user timer or cron.") }
+    let path = file(home)
+    let folder = std.path.parent(path) ?? home
+    ground.files.make_folder(folder, 0o755) catch { std.sys.IoError { kind, .. } => fail failed("The timer could not be written to $folder: ${core.disk.why(kind)}.") }
+    core.turns.put(path, plist(command(program)))?
+    let _ = launchctl(["bootout", target()])
+    let start = ["bootstrap", domain(), path.clone()]
+    let last = launchctl(start)
+    // launchd lets go of the old one a moment after it says so.
+    for _ in 0..10 {
+        if last.code == .Some(0) { return }
+        std.time.sleep(std.time.millis(200))
+        last = launchctl(start)
+    }
+    if last.code == .Some(0) { return }
+    // A file without a timer behind it would start one at the next sign-in, after this said that there is none.
+    ground.files.clear(path)
+    let said = ground.text.trim("${last.out}${last.err}")
+    fail failed("The Mac did not take the timer: ${if said != "" { said } else if last.code is .Some(n) { "error $n" } else { "launchctl did not answer" }}")
+}
+
+pub fn turn_off(home: str) needs { Setting } fails { core.Refusal } {
+    if !std.os.macos() { return }
+    let _ = launchctl(["bootout", target()])
+    ground.files.clear(file(home))
+    if core.disk.is_file(file(home)) { fail failed("The timer is off until you sign in again: ${file(home)} could not be deleted. Delete it.") }
+    if is_loaded() { fail failed("The timer is still running. Sign out of this Mac and in again to stop it.") }
+}
+
+/// A small note in the corner of the screen. The words are arguments, never part of the script. Without one the post
+/// still stands under what needs the person, so nobody hears of a note that did not come.
+pub fn notify(title: str, text: str) needs { std.sys.Process } {
+    if std.os.macos() {
+        let _ = ground.programs.run("osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title.clone(), text.clone()], 5_000, .None)
+    } else {
+        let _ = ground.programs.run("notify-send", [title.clone(), text.clone()], 5_000, .None)
+    }
+}
+
+priv fn domain() -> str { "gui/${std.os.current_euid() ?? 0}" }
+priv fn target() -> str { "${domain()}/$NAME" }
+priv fn launchctl(args: [str]) -> ground.programs.Ran needs { std.sys.Process } { ground.programs.run("launchctl", args, 10_000, .None) }
+priv fn is_loaded() -> bool needs { std.sys.Process } { launchctl(["print", target()]).code == .Some(0) }
+
+pub fn plist(command: Vec<str>) -> str {
+    let parts: Vec<str> = ["    <string>${part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")}</string>" for part in command]
+    """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$NAME</string>
+  <key>ProgramArguments</key>
+  <array>
+${std.text.join(parts, "\n")}
+  </array>
+  <key>StartInterval</key><integer>60</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+
+"""
+}

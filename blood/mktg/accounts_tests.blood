@@ -1,0 +1,118 @@
+namespace mktg.accounts
+
+layer SignIns.Fixed(returned_id: str, returned_name: str): core.signins.SignIns {
+    fn open(_: str, _: Map<str, str>, _: str, _: str) -> core.signins.Page { core.signins.shut("unused") }
+    fn finish(_: str, _: Map<str, std.Redacted<str>>, _: core.signins.Back) -> core.accounts.New fails { core.accounts.No } { fail core.signins.no("unused") }
+    fn connect(_: str, _: Map<str, str>) -> core.accounts.New fails { core.accounts.No } {
+        .{ id: returned_id.clone(), name: returned_name.clone(), keys: core.signins.keys([("key", "secret-token-value")]) }
+    }
+}
+
+layer Platforms.Quiet: core.platforms.Platforms {
+    fn problem(_: str, _: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { .None }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> core.platforms.Size { .{ letters: text.len(), most: .None } }
+    fn repeats(_: str) -> bool { false }
+    fn send(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> { .{ answer: .Out { id: "1", url: .None } } }
+    fn look_up(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> { .{ answer: .NotThere } }
+    fn take_down(_: core.accounts.Account, _: str) -> core.platforms.Told<Option<core.platforms.Cannot>> { .{ answer: .None } }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { .{ answer: core.platforms.Reading {} } }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { .{ answer: .Works } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+}
+
+layer World.Refusing: core.connecting.World {
+    fn opener() -> Option<str> { .None }
+    fn open(_: str) -> bool { false }
+    fn behind(_: str) {}
+    fn studio() -> Option<str> { .None }
+}
+
+fn call_for(cwd: str, words: Vec<str>, flags: Vec<(str, Vec<str>)>, dry: bool) -> mktg.call.Call {
+    let map: Map<str, Vec<str>> = Map.new()
+    for (k, v) in flags { map.insert(k.clone(), v.clone()) }
+    mktg.call.Call { shared: mktg.call.Shared { json: true, dry, cwd: cwd.clone() }, flags: map, words: words.clone() }
+}
+
+test "accounts add validates --expect-account before any sign-in and rejects wrong subcommands or formats" {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, core.Mac, core.Stock.None, mktg.inside.Files, ground.web.Curl, ground.web.MemoryFile, core.calls.Kept
+        Platforms.Quiet, SignIns.Fixed("instagram:1", "@harbor")
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-accounts-flag")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = "${tmp.path()}/home"
+        let project = "${tmp.path()}/shop"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?), mktg.place.At(.None, "$home/mktg", "", "") } {
+            // --expect-account on non-add subcommands is rejected.
+            let wrong_sub = (try run(call_for(project, ["list"], [("--expect-account", ["x:1"])], true))).err()
+            assert wrong_sub is .Some(r) && r.code == "INVALID_ARGS"
+
+            // Invalid identity formats and repeated flags are rejected.
+            let bad_cases: Vec<(str, Vec<str>)> = [
+                ("youtube", ["@harbor"])
+                ("x", ["instagram:harbor"])
+                ("instagram", ["@"])
+                ("x", ["@one", "@two"])
+                ("x", [""])
+                ("x", ["x:1 2"])
+            ]
+            for (place, values) in bad_cases {
+                let bad = (try run(call_for(project, ["add", place.clone()], [("--expect-account", values.clone())], true))).err()
+                assert bad is .Some(r) && r.code == "INVALID_ARGS"
+            }
+
+            // Valid expected identities without env credentials refuse with NEEDS_PERSON and preserve --expect-account.
+            for (place, identity) in [("x", "@harbor"), ("instagram", "@harbor"), ("youtube", "youtube:harbor")] {
+                let needs = (try run(call_for(project, ["add", place.clone()], [("--with-key", []), ("--expect-account", [identity.clone()])], true))).err()
+                assert needs is .Some(r) && r.code == "NEEDS_PERSON" && r.fixes[0].contains("--expect-account $identity")
+            }
+            assert core.accounts.all(home)?.is_empty()
+        }
+    }
+}
+
+priv fn try_key(home: str, place: str, values: Map<str, str>, project: str, expected: Option<str>) -> str needs { core.connecting.Way } {
+    try {
+        let a = with_a_key(home, place, values, project, expected)?
+        "ok:${a.id}"
+    } catch {
+        core.accounts.No { why } => "no:$why"
+        core.Refusal { code, message, .. } => "refusal:$code:$message"
+    }
+}
+
+test "with_a_key refuses wrong provider or mismatched account identity before saving or changing routes" {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.tasks.PoolTasks, core.Mac, core.Stock.None, mktg.inside.Files, ground.web.Curl, ground.web.MemoryFile, core.calls.Kept
+        Platforms.Quiet, World.Refusing
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("mktg-accounts-key")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = "${tmp.path()}/home"
+        let project = "${tmp.path()}/shop"
+        core.channels.choose(project, "instagram", .ByHand, .None)?
+        let route = std.sys.Fs.read_text("$project/marketing/channels.json")?
+        let values: Map<str, str> = Map.new()
+        values.insert("key", "secret-token-value")
+
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?), mktg.place.At(.None, "$home/mktg", "", "") } {
+            // Wrong provider prefix returned from provider connect() is refused before save.
+            provide { SignIns.Fixed("x:99", "@harbor") } {
+                assert try_key(home, "instagram", values, project, .Some("@harbor")) == "no:${core.connecting.WRONG_PROVIDER}"
+            }
+            // Different account handle on the right provider is refused before save.
+            provide { SignIns.Fixed("instagram:99", "@other") } {
+                assert try_key(home, "instagram", values, project, .Some("@harbor")) == "no:${core.connecting.DIFFERENT_ACCOUNT}"
+            }
+            assert core.accounts.all(home)?.is_empty()
+            assert std.sys.Fs.read_text("$project/marketing/channels.json")? == route
+
+            // Matching account saves cleanly.
+            provide { SignIns.Fixed("instagram:99", "@Harbor") } {
+                assert try_key(home, "instagram", values, project, .Some("@harbor")) == "ok:instagram:99"
+                assert core.accounts.all(home)?.len() == 1
+            }
+        }
+    }
+}

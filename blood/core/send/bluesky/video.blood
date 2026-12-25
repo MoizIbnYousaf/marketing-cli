@@ -1,0 +1,118 @@
+/// A video for Bluesky, through its video service. The service prepares the video and keeps it at the account's own
+/// server. The post is written afterwards, so nothing here can be public and every failure is a clear no.
+///
+/// Facts, read on 2026-12-22: docs.bsky.app/docs/about-bluesky-content/video ("Recommended method"), and in
+/// github.com/bluesky-social/atproto the lexicons app/bsky/embed/video, app/bsky/video/defs, uploadVideo, getJobStatus
+/// and getUploadLimits, and com/atproto/server/getServiceAuth. MP4 and MOV are named at
+/// bsky.social/about/blog/09-11-2024-video. Ten minutes comes from Bluesky's own post of 2026-08-25
+/// (bsky.app/profile/bsky.app/post/3mtwf7gxkwc2r), and the service's own name and the words for a refused video from its
+/// app (github.com/bluesky-social/social-app, MIT).
+namespace core.bluesky
+
+const SERVICE: str = "https://video.bsky.app"
+const SERVICE_ID: str = "did:web:video.bsky.app"
+/// The docs advise half an hour, so a slow upload does not outlast its pass.
+const PASS_SECONDS: i64 = 1_800
+const MOST_SILENCES: u64 = 5
+/// The docs ask every second. After half a minute it is a long video, so less often: ten minutes in all.
+const LOOKS: u64 = 144
+
+const VIDEO: core.parts.Videos = .{ types: ["video/mp4", "video/quicktime"], bytes: 300_000_000, seconds: .Some(600.0) }
+
+@derive(Copy, std.Json)
+struct Shape { width: u64, height: u64 }
+@derive(std.Json)
+struct Film { @std.Json(rename: "$$type") kind: str = "app.bsky.embed.video", video: std.json.Value, @std.Json(omit_empty) alt: Option<str>, @std.Json(rename: "aspectRatio", omit_empty: true) shape: Option<Shape> }
+
+priv fn service() -> str needs { std.sys.Env } { core.calls.base("bluesky", SERVICE) }
+
+/// A refused pass says nothing about the person's sign-in, so it must not ask for a new one.
+priv fn refused(came: core.calls.Came) -> core.steps.Stopped needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    // The pass and the video go nowhere else.
+    if came is .Reply { reply } && reply.status >= 300 && reply.status < 400 { return core.steps.no_yet("$NAME's video service sent the video to another address, where I take nothing. Nothing is out.", 120_000) }
+    if came is .Reply { reply } && reply.status == 401 { return core.steps.no("$NAME's video service said no: ${core.calls.reason(came)}") }
+    core.steps.failed("$NAME's video service", came, words(came))
+}
+
+/// A pass for one kind of request at one place, signed by the account's server.
+priv fn pass(mut s: Session, aud: str, lxm: str, seconds: i64) -> std.Redacted<str> needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let until = core.steps.now_ms() / 1000 + seconds
+    let url = core.steps.with_query("${s.server}/xrpc/com.atproto.server.getServiceAuth", [("aud", aud.clone()), ("lxm", lxm.clone()), ("exp", "$until")])
+    let came = s.ask(core.calls.Ask { method: "GET", url })?
+    done(came)?.key_at(["token"]) ?? fail core.steps.failed(NAME, came, words(came))
+}
+
+/// Asked before the upload: an unconfirmed email or a full day would only show after it.
+priv fn may_upload(mut s: Session, bytes: u64) needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let given = pass(mut s, SERVICE_ID, "app.bsky.video.getUploadLimits", 60)?
+    let came = core.calls.Ask { method: "GET", url: "${service()}/xrpc/app.bsky.video.getUploadLimits", headers: [("Authorization", "Bearer ${given.expose()}")] }.go()
+    let .Some(r) = came.done() else { fail refused(came) }
+    let .Some(may) = r.json.get_view("canUpload") else { fail refused(came) }
+    let .Some(yes) = may.as_bool() else { fail refused(came) }
+    if !yes {
+        let why = core.calls.said(words(came) ?? "")
+        fail core.steps.no("$NAME takes no video from this account now${if why == "" { ". It may have reached its limit for today." } else { ": $why" }}")
+    }
+    if core.shape.number(r.json, "remainingDailyBytes") is .Some(left) && left < bytes.to_f64() { fail core.steps.no("This video is larger than what $NAME still takes from this account today.") }
+}
+
+/// What the service says about a video: its number there, and the video itself once it is ready.
+struct Work { id: str, state: str, blob: std.json.Value, why: str }
+/// The lexicon puts it under jobStatus. Bluesky's own sample reads an upload's answer without that.
+priv fn work_in(came: core.calls.Came) -> Work {
+    let json: std.json.Value = if came is .Reply { reply } { reply.json.clone() } else { .Null }
+    let inner = core.shape.child(json, "jobStatus")
+    if inner is .Null { inner = json }
+    let (error, code) = (core.shape.said(inner, "error"), core.shape.said(inner, "failureCode"))
+    let own = if in_words(error) is .Some(w) { w } else if in_words(code) is .Some(w) { w } else { core.shape.text(inner, "message") ?? if error == "" { code } else { error } }
+    Work { id: core.shape.said(inner, "jobId"), state: core.shape.said(inner, "state"), blob: core.shape.child(inner, "blob"), why: own }
+}
+priv fn in_words(code: str) -> Option<str> {
+    match code {
+        "video_too_long" => .Some("it is too long")
+        "bad_aspect_ratio" => .Some("it is too wide or too tall")
+        "unsupported_codec" => .Some("it is made in a way that Bluesky cannot read. Save it as an H.264 MP4")
+        "encoded_video_too_large" => .Some("it is too large. Make it shorter or smaller")
+        "pds_upload_unsupported_blob_size" => .Some("the account's own server does not take a video this large")
+        "pds_upload_failure" => .Some("the account's own server did not take it")
+        "encoding_failure" => .Some("Bluesky cannot read it. Save it as an H.264 MP4")
+        _ => .None
+    }
+}
+
+/// Asks until the video is ready. A video that Bluesky had before is ready at once, and comes with an error beside it.
+priv fn ready(id: str) -> std.json.Value needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let silences: u64 = 0
+    for look in 0..LOOKS {
+        core.steps.pause(if look < 30 { 1_000 } else { 5_000 })
+        let came = core.calls.Ask { method: "GET", url: core.steps.with_query("${service()}/xrpc/app.bsky.video.getJobStatus", [("jobId", id.clone())]) }.go()
+        let w = work_in(came)
+        if core.shape.is_object(w.blob) { return w.blob.clone() }
+        if w.state == "JOB_STATE_FAILED" {
+            let why = ground.rx.of(r"\.+$", "").replace_all(core.calls.said(w.why), { _ => "" })
+            fail core.steps.no("$NAME could not use this video${if why == "" { "" } else { ": $why" }}. Nothing is out.")
+        }
+        silences = if w.state == "" { silences + 1 } else { 0 }
+        if silences == MOST_SILENCES { fail refused(came) }
+    }
+    fail core.steps.no_yet("$NAME is still getting this video ready. Nothing is out yet.", 300_000)
+}
+
+/// Hands the video over and gives back what the post needs to show it.
+fn video(mut s: Session, m: core.sending.Media) -> std.json.Value needs { core.steps.Sends } fails { core.steps.Stopped } {
+    may_upload(mut s, m.bytes)?
+    // The service stores the video at the account's server, so the pass is for there.
+    let origin = core.address.origin(s.server)
+    let given = pass(mut s, "did:web:${ground.rx.of(r"^\w+:\/\/", "").replace_all(origin, { _ => "" })}", "com.atproto.repo.uploadBlob", PASS_SECONDS)?
+    let name = "${ground.text.first_units(m.sha256, 16)}.${if m.mime == "video/mp4" { "mp4" } else { "mov" }}"
+    let came = core.calls.Ask {
+        url: core.steps.with_query("${service()}/xrpc/app.bsky.video.uploadVideo", [("did", s.did.clone()), ("name", name)])
+        headers: [("Authorization", "Bearer ${given.expose()}"), ("Content-Type", m.mime.clone())], send: .File { path: m.path.clone(), at: 0, len: m.bytes }, timeout_ms: core.parts.upload_ms(m.bytes)
+    }.go()
+    let w = work_in(came)
+    let there = core.shape.is_object(w.blob)
+    if !there && w.id == "" { fail refused(came) }
+    let blob = if there { w.blob.clone() } else { ready(w.id)? }
+    let shape: Option<Shape> = if core.clips.of(m.path) is .Some(c) && c.size is .Some(z) { .Some(Shape { width: z.width, height: z.height }) } else { .None }
+    ground.js.of(Film { video: blob, alt: if m.alt == "" { .None } else { .Some(m.alt.clone()) }, shape })
+}

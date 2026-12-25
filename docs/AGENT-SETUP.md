@@ -1,0 +1,98 @@
+# Set up marketing-cli in this agent
+
+Copy and paste the prompt below into any coding agent (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or Pi) to install and verify `marketing-cli` with the native Blood `mktg` CLI, Marketing Studio, and OpenSEO engine.
+
+You can also print this prompt from the terminal at any time:
+
+```sh
+mktg setup --prompt
+```
+
+## Prompt
+
+```text
+Set up marketing-cli in this agent so we can run marketing workflows with the native mktg CLI, Marketing Studio, and its built-in SEO engine. Follow these 7 steps in order:
+
+1. Identify this agent and inspect what already exists.
+   - Run `mktg doctor --json` (if `mktg` is installed) and note the host name, installed version, and existing skills/plugins.
+   - Preserve any other integrations, hooks, and project files already present.
+
+2. Install the native plugin first for this host.
+   - Prefer the host's own plugin installer (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode, or Pi).
+   - Only if this host has no plugin route, fall back to `mktg update --host <app>`.
+   - Verify no duplicate skill copies were left behind.
+
+3. Never ask for passwords or API keys in chat.
+   - Do not ask me to paste credentials, cookies, tokens, or API keys into this conversation.
+   - If a channel or search provider needs sign-in or a spending limit, tell me to open `mktg studio` and connect it there.
+
+4. Inspect the current project safely.
+   - Check whether `brand/` or `marketing/` files already exist. Never overwrite existing brand memory, plans, or posts without asking.
+   - Keep every write inside this project folder (`brand/`, `marketing/`, `teardowns/`, `.seo/`, `.aeo/`, `.mktg/`).
+
+5. Verify with free read-only checks only (zero paid calls during setup).
+   - Run:
+     - `mktg status --json`
+     - `mktg cmo brief --json`
+     - `mktg seo health --dry-run --json`
+   - Report any missing setup cleanly instead of guessing or running paid requests.
+
+6. Know the built-in capabilities ready to use.
+   - Core CLI and CMO loop: `mktg start <site>`, `mktg cmo`, `mktg plan`, `mktg outbox`, `mktg studio`.
+   - Built-in OpenSEO engine: `mktg seo health` (add `--strict` for full parity checks), `mktg seo ideas`, `mktg seo metrics`, `mktg seo others`, and `mktg seo indexnow`.
+   - Local Marketing Studio: open with `mktg studio` to review posts, leads, search/AI answers, and results.
+
+7. Give me a crisp handoff (at most 140 words).
+   - Summarize what is installed, what passed in step 5, and any missing sign-ins (without asking for secrets).
+   - Recommend the next 4 concrete actions:
+     1) `mktg start <site>` to capture brand basics
+     2) Site SEO audit (`mktg seo health --dry-run --json`, then live)
+     3) Keyword research (`mktg seo ideas` and `mktg seo metrics`)
+     4) Weekly posts + review in `mktg studio`
+```
+
+## Live push into Rex (optional)
+
+When running inside Rex, keep an agent pane fed with Studio messages, approvals, and Review Stage feedback plus callout markup:
+
+```sh
+mktg cmo listen --follow --as <agent> --rex
+```
+
+Pass `--rex <block-id>` to target another pane, or omit `--rex` outside Rex to read JSON lines on stdout. Before each send, `mktg` captures the pane and waits if a permission or question dialog is open so queued Studio feedback is never dropped.
+
+Run `mktg cmo who --json` in the project directory. `cmo.agent` identifies the role holder.
+`listenerConnected` is true while that agent has a feedback call or stream open in this Studio.
+It can briefly be false between calls. Older servers omit the field. To verify Rex delivery, also
+check the listener's working directory, its explicit `--rex` target and the destination pane.
+
+If Studio has a recorded port but fails to answer, check that this shell can reach localhost.
+An outdated record can also remain after a crash. Reopen Studio from the project directory
+once you know the previous server has stopped.
+
+## Browser sign-ins and OAuth in `terminal-browser` (optional)
+
+When inspecting open browser windows or OAuth tabs inside Rex (including headless Linux or Rex 1.0.1 where `REX_SESSION` may be unset), always run:
+
+```sh
+terminal-browser ls --all --json
+```
+
+Avoid `terminal-browser list` (unsupported outside Kitty) and avoid omitting `--all` (without `REX_BLOCK` and `REX_SESSION`, tab-scoped `ls` can hide active browser windows).
+
+Before approving any OAuth consent screen or connecting a third-party provider (social channels, Search Console, Cloudflare, or OpenSEO):
+
+1. Inspect the active signed-in email, organization, or handle shown on the page.
+2. When multiple accounts or organizations exist, confirm with the person that the target account is selected before clicking Authorize or Consent.
+3. Never guess a hardcoded browser or tab identifier across restarts; discover the live browser and tab from `terminal-browser ls --all --json`.
+
+## Rex custom blocks (optional)
+
+Install the portable Marketing Studio Radar custom block (`com.moiz.mktg.radar`) and Rex actions for macOS and Linux without modifying a symlinked `~/.config/rex/init.lua`:
+
+```sh
+mktg setup --rex --dry-run --json
+mktg setup --rex
+```
+
+Then add `require("mktg")` to your Rex `init.lua` and verify with `rex config check`. See [rex/README.md](../rex/README.md) for RPCs, keyboard shortcuts, and Rex 1.0.1 bridge details.

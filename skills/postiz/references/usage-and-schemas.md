@@ -1,129 +1,60 @@
-# Postiz Usage, Inputs & Output Schemas
+# Every field, and every answer
 
-## How to Use
+Read this when a post needs a setting, a picture, or several items, or when an answer is not in the table of `SKILL.md`.
 
-This skill runs in one of two modes. Pick by looking at the input.
+## Fields of one item
 
-### Mode A — Single post to one or more platforms
+| Field | Needed | What it takes |
+|---|---|---|
+| `content` | yes | The finished text. The platform's limit counts: Bluesky 300 characters, Mastodon and Threads 500, LinkedIn 3,000 |
+| `metadata.platforms` | one of the two | Networks: `"linkedin"`, `"instagram"`, `"youtube"`. Each takes the one connected channel that fits |
+| `metadata.providers` | one of the two | The `identifier` of a channel, letter for letter (`"linkedin-page"`, `"reddit"`), or its `id` |
+| `metadata.publish_at` | no | `"now"`, `"next-free-slot"` (one channel per item) or an ISO 8601 time with a zone, not in the past. Missing: a draft |
+| `metadata.title` | YouTube | What the public sees, 2 to 100 characters. Also for Dribbble, Dev.to, Medium, Hashnode and WordPress |
+| `metadata.settings` | some platforms | One entry per platform, handed to Postiz as it is. It overrides what mktg fills in |
+| `metadata.mediaPaths` | no | Pictures or an MP4 inside the project. Copy a file from elsewhere into it first |
+| `metadata.mediaUrls` | no | Public addresses, which Postiz fetches itself |
 
-User says: *"Post this to LinkedIn and Bluesky"* + paste text.
+`metadata.campaign` is ignored: the campaign is the `name` at the top.
 
-1. Run the On Activation steps above. Step 2b resolves any user-said platform names ("LinkedIn") to postiz identifiers (`linkedin` or `linkedin-page` or both).
-2. Build a single-item `publish.json`. The manifest's top-level `name` is the campaign identifier (the adapter threads this into sent-marker keys — do NOT also put `campaign` in `metadata`; the adapter ignores it):
-   ```json
-   {
-     "name": "ad-hoc-{timestamp}",
-     "items": [{
-       "type": "social",
-       "adapter": "postiz",
-       "content": "<the user's text verbatim>",
-       "metadata": { "providers": ["linkedin", "bluesky"] }
-     }]
-   }
-   ```
-3. `mktg publish --adapter postiz --dry-run --input '<manifest>' --json` — preview.
-4. On user confirm: `mktg publish --adapter postiz --confirm --input '<manifest>' --json`.
-5. Report per-provider status from the adapter's response envelope.
+One item with several platforms is one post in Postiz with one answer. When the words differ by platform, make one item for each.
 
-### Mode B — Campaign from content-atomizer output
+## Settings
 
-User says: *"Schedule my atomized blog post to LinkedIn, Reddit, and Threads"*.
+Postiz has a page with the fields of each platform: `https://docs.postiz.com/public-api/providers/<identifier>.md`. A post on Reddit, with the name of the subreddit without `r/`:
 
-1. Run On Activation.
-2. Read `marketing/social/{source-slug}/linkedin-posts.md`, `reddit-posts.md`, `threads-posts.md`. Each file contains one or more posts with YAML frontmatter matching the atomizer's contract.
-3. Build a multi-item `publish.json` with one item per (file × post). Each item's `metadata.providers` is a single-element array matching the file's platform.
-4. Same dry-run → confirm → report flow as Mode A.
-
-### Example 1 — LinkedIn-only draft
-
-```bash
-mktg publish --adapter postiz --confirm --input '{
-  "name": "linkedin-announcement",
-  "items": [{
-    "type": "social",
-    "adapter": "postiz",
-    "content": "We shipped v2.0 today. Here is what changed...",
-    "metadata": { "providers": ["linkedin"] }
-  }]
-}' --json
+```json
+"settings": { "reddit": { "subreddit": [{ "value": { "subreddit": "espresso", "title": "How we set the grinder each morning", "type": "self", "is_flair_required": false } }] } }
 ```
 
-### Example 2 — Cross-platform (atomizer output + postiz distribution)
+**Filled in when you say nothing.** X: everyone may reply. Instagram: a normal post. YouTube: public. TikTok: public, posted directly, comments on, duet and stitch off, no added music, not declared as promotion.
 
-```bash
-/content-atomizer marketing/content/blog/v2-announcement.md
-# Atomizer writes marketing/social/v2-announcement/{linkedin,reddit,threads}-posts.md
+**Refused until somebody chooses.** `subreddit` (Reddit, Lemmy), `board` (Pinterest), `channel` (Discord, Slack), `subtitle` (Medium), `tags` (Hashnode), `type` (WordPress), `subject`, `preview` and `list` (Listmonk). On a platform mktg does not know, `metadata.settings` must say all of it. The refusal names the field.
 
-# Build a publish.json with one item per atomized post, then:
-mktg publish --adapter postiz --dry-run --json < <tmp_publish_manifest.json>
-# Review → confirm:
-mktg publish --adapter postiz --confirm --json < <tmp_publish_manifest.json>
-```
+A draft needs none of this. It is asked for when a time is set.
 
-### Example 3 — Mixed batch (postiz + typefully)
+## Posts from `content-atomizer`
 
-This is the social-campaign Phase 5 path. You do NOT handle this standalone — the orchestrator in social-campaign routes per-post per the Phase 5 routing table.
+It writes `marketing/social/<source>/linkedin-posts.md`, `reddit-posts.md` and so on. Make one item for each post in them, with the words as they are and the file's platform in `metadata.platforms`. One yes can cover the whole set: the person sees every item of it.
 
-## Inputs
-
-| Input | Required | Shape | Notes |
-|---|---|---|---|
-| `content` | yes | string | Platform-tailored post text. Must fit the target platform's character limit (LinkedIn 3000, Reddit no limit, Bluesky 300, Mastodon 500, Threads 500). Failing this → Step 4 tone-check surfaces a warning. |
-| `metadata.providers` | yes | string[] | **Postiz identifiers, not platform display names.** Canonical examples: `"linkedin"` (personal), `"linkedin-page"` (company page), `"reddit"`, `"bluesky"`, `"mastodon"`, `"threads"`, `"instagram"`, `"tiktok"`, `"youtube"`, `"pinterest"`, `"discord"`, `"slack"`. Must match `identifier` exactly from `GET /public/v1/integrations`. Unknown identifiers fail fast per-item with the connected list in the error. Alias resolution (user says "LinkedIn" → you pick `linkedin` vs `linkedin-page`) happens in Step 2b, never in the adapter. |
-| `metadata.mediaPaths` | no | string[] | v2 stub — **ignored in v1** (draft-only, images hardcoded to `[]` in the adapter). Don't populate this field in v1 manifests; it has no effect. |
-
-**Campaign identifier does NOT live in `metadata`.** The adapter reads it from the publish manifest's top-level `name` field. If you set `metadata.campaign`, the adapter silently ignores it. Never emit `metadata.campaign`.
-
-**Validation performed at publish-time, before the network:**
-- Control chars in `content` are rejected via the base pipeline's `rejectControlChars`.
-- For each item, any identifier in `providers` that isn't in the cached `/public/v1/integrations` result produces a per-item `failed` result with `detail: "Unconnected provider(s): X. Connected: {list}. Connect in the postiz UI first."`. The adapter does NOT short-circuit the whole batch — items with fully-connected providers still publish.
-- Missing `metadata.providers` fails per-item with `detail: "Missing item.metadata.providers[] — add at least one postiz identifier"`.
-
-## Outputs
-
-The adapter returns the standard `AdapterResult` envelope, one `results[]`
-entry per manifest item (an item with several providers is one Postiz post
-across those integrations, with one status):
+## What comes back
 
 ```json
 {
   "adapter": "postiz",
-  "items": 3,
-  "published": 0,
-  "drafts": 1,
-  "queuedLocal": 0,
-  "writtenFiles": 0,
-  "failed": 1,
-  "errors": ["Unconnected provider(s): reddit. Connected: bluesky, linkedin. Connect in the postiz UI first."],
+  "items": 3, "published": 1, "drafts": 0, "failed": 1,
   "results": [
-    { "item": 0, "status": "draft-external", "detail": "draft on postiz → linkedin, bluesky" },
-    { "item": 1, "status": "failed",         "detail": "Unconnected provider(s): reddit. Connected: bluesky, linkedin. Connect in the postiz UI first." },
-    { "item": 2, "status": "skipped",        "detail": "already-sent (sent-marker hit)" }
+    { "item": 0, "status": "sent", "detail": "...", "remoteId": "<the id for --cancel>" },
+    { "item": 1, "status": "failed", "detail": "Unconnected provider(s): reddit. Connected: bluesky, linkedin. ..." },
+    { "item": 2, "status": "skipped", "detail": "already-sent (sent-marker hit)" }
   ]
 }
 ```
 
-**Statuses and counts:** this adapter creates drafts only, so a created post
-is `draft-external` and is counted in `drafts`, never in `published`
-(`published` counts `sent` items, which Postiz drafts never are). Other
-values: `failed` (see `detail`) and `skipped` (dry-run preview, sent-marker
-hit, or after a hard-stop such as a rate limit). The full status table is
-`skills/cmo/rules/publish-index.md` ("Per-Item Status Truth").
+- `published` counts what Postiz has scheduled or is publishing. `drafts` counts what it only keeps.
+- One bad item does not stop the others. A rate limit does: the rest answers `skipped`, and running the same file later sends only what is missing.
+- `--cancel` answers `failed` (exit 4) when the post is already out, goes out within seconds, was not scheduled from this project, or Postiz gave no clear answer. Nothing has changed then.
 
-**Exit code:** `mktg publish` exits **4** when any item failed, with this full
-result still on stdout as data, in a dry run as well as a confirmed run; it
-exits 0 only when no item failed. Read `results[]` before reporting: items
-that did go through are listed there, and re-running is safe for them only
-because the sent-marker skips them.
+## What the project remembers
 
-**Sent-marker side-effect:** before each create the item is recorded as
-pending in `.mktg/publish/<campaign>-postiz.json`, and once Postiz accepts it
-the entry is marked sent. Re-running the same campaign skips sent items. An
-item whose answer was never recorded (a crash mid-request, or a 2xx with a
-body that is not JSON) fails with "Unconfirmed" / "not confirmed — check
-Postiz before re-sending" instead of being sent again: check Postiz, then
-remove that entry from the marker only if the draft is not there. A corrupt
-marker, an unwritable `.mktg/publish/` or a second confirmed run on the same
-campaign fails the items and sends nothing.
-
-**Platform coverage table (UI hint):** after a run, render a small confirmation table showing per-provider status, draft ID, and notes.
+`.mktg/publish/<campaign>-postiz.json` holds each item from just before it is sent. That is how a second run skips what is through, and how it knows about an item whose answer never came. What `--cancel` took back can be sent again. When the file is damaged, or another run of the same campaign is going on, nothing is sent.

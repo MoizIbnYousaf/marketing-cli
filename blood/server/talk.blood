@@ -1,0 +1,91 @@
+/// The talk with the CMO: `GET /api/talk`, the pictures in it, and what both sides say there. In the terminal the CMO
+/// answers with `mktg cmo listen --reply`.
+namespace server.talk
+
+const FIRST: i64 = 20
+const MOST: i64 = 100
+
+/// An older part of it says nothing of what changed: that stands with the newest line about a page.
+pub fn read(a: server.asked.Asked) -> http.Response needs { core.World, server.made.Desk } fails { core.Refusal } {
+    let before = whole(a, "before") catch { std.NotFound {} => fail core.invalid("before is not the id of a line", ["Use the id of the oldest line you have"]) }
+    let limit = (whole(a, "limit") catch { std.NotFound {} => .Some(MOST + 1) }) ?? FIRST
+    if limit > MOST { fail core.invalid("limit is not a number from 1 to $MOST", ["Leave it out for $FIRST"]) }
+    a.shown(std.json.encode(if before is .None { now(limit, true)? } else { core.requests.talk(before, limit)? }))?
+}
+
+/// The talk as the person sees it: also whether something they spoke about has changed since the CMO was done with it.
+/// `reads`: see [[server.made.new_since]].
+pub fn now(limit: i64, reads: bool) -> core.requests.Talk needs { core.World, server.made.Desk } fails { core.Refusal } {
+    let talk = core.requests.talk(.None, limit)?
+    let said: Set<str> = Set.new()
+    let i = talk.lines.len()
+    while i > 0 {
+        i -= 1
+        let l = talk.lines[i].clone()
+        if l.state != .Some(.Done) { continue }
+        let .Some(about) = l.about else { continue }
+        if about.made is .None || said.contains(about.page) { continue }
+        // What came before a message is no answer to it. It is one set of changes, so only the last line before it leads there.
+        let since = server.made.new_since(ground.text.after(about.page, "made/") ?? "", reads) ?? ""
+        if l.at < since { talk.lines[i].changed = true; let _ = said.insert(about.page.clone()) }
+    }
+    talk
+}
+/// `.None`: it is left out. It fails when that is no number from 1 on.
+priv fn whole(a: server.asked.Asked, name: str) -> Option<i64> fails { std.NotFound } {
+    let .Some(text) = a.text(name) else { return .None }
+    if text == "" || text.len() > 15 || text.starts_with("0") || !ground.text.is_digits(text) { fail std.NotFound {} }
+    .Some((ground.text.count(text) ?? fail std.NotFound {}).to_i64())
+}
+
+pub fn picture(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let .Some((bytes, kind)) = core.requests.picture(a.name) else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "This picture is not kept any more", fixes: ["Use a name from pictures in GET /api/talk"] }
+    }
+    // Opened by itself it is a picture and nothing else, whatever is in it.
+    http.Response.bytes(200, bytes).with_content_type(kind).with_header("X-Content-Type-Options", "nosniff").with_header("Content-Security-Policy", "sandbox; default-src 'none'")
+}
+
+// --- The person
+
+/// What needs nobody else. `.None`: the post they point at goes back to work, and somebody else has a part of it.
+pub fn say_here(a: server.asked.Asked) -> Option<http.Response> needs { core.World, server.posts.Stopping } fails { core.Refusal } {
+    let words = words(a)?
+    let .Some(post) = held(a, words)? else { return .Some(told(a, core.requests.speak(words, a.dry)?)?) }
+    server.posts.alone(post)?
+    match core.posts.end_here(post, .Pointed { words }, a.ask(.None))? { .Some(e) => .Some(after(a, e)?), .None => .None }
+}
+pub fn say(a: server.asked.Asked) -> http.Response needs { core.Asks, server.posts.Stopping } fails { core.Refusal } {
+    let words = words(a)?
+    let .Some(post) = held(a, words)? else { return told(a, core.requests.speak(words, a.dry)?)? }
+    if !server.posts.Stopping.begin(post) { fail server.posts.being_stopped() }
+    defer server.posts.Stopping.end(post)
+    after(a, core.posts.end(post, .Pointed { words }, a.ask(.None))?)?
+}
+
+priv fn words(a: server.asked.Asked) -> core.requests.Words needs { ground.hash.CommonCrypto } fails { core.Refusal } {
+    core.requests.Words { text: ground.text.trim(a.must("text")), about: server.agents.about(a), answers: a.number("answers"), pictures: core.requests.pictures_in(a.texts("pictures") ?? [])? }
+}
+/// The post that does not go out before it is changed.
+priv fn held(a: server.asked.Asked, w: core.requests.Words) -> Option<i64> fails { core.Refusal } {
+    if !core.shape.yes(a.body, "hold") { return .None }
+    let post: Option<i64> = if w.about is .Some(at) { at.post } else { .None }
+    if post is .None { fail core.invalid("hold needs the post it is about", ["Send the id of the post in about.post"]) }
+    post
+}
+priv fn told(a: server.asked.Asked, line: core.requests.Line) -> http.Response fails { core.Refusal } { a.changed(200, std.json.encode(line))? }
+/// A dry run left no line to show.
+priv fn after(a: server.asked.Asked, e: core.posts.Ended) -> http.Response needs { core.World } fails { core.Refusal } {
+    if a.dry { server.answer.dry() } else { told(a, core.requests.line(e.line ?? 0)?)? }
+}
+
+// --- The CMO
+
+pub fn answer(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    let text = ground.text.trim(a.must("text"))
+    if text == "" { fail server.body.wrong("text", "Too small: expected string to have >=1 characters") }
+    let choices = (a.texts("choices") ?? []).map({ c => ground.text.trim(c) })
+    if choices.contains("") { fail server.body.wrong("choices", "Too small: expected string to have >=1 characters") }
+    told(a, core.requests.tell_person(agent, text, a.number("to"), choices, a.dry)?)?
+}

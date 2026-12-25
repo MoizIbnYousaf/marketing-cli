@@ -1,0 +1,36 @@
+namespace mktg.inside_tests
+
+test "every text that a brand file starts with counts as blank" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, ground.hash.CommonCrypto, mktg.inside.Files } {
+        let tmp = std.r#test.TempDir.with_prefix("blank")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for f in core.brand.files() {
+            ground.files.write_whole("${tmp.path()}/brand/${f.name}", mktg.inside.blank(mktg.inside.files(), f.name))?
+            assert core.brand.state(tmp.path(), f)?.freshness() == .Template
+        }
+    }
+}
+
+test "agent setup prompt is embedded cleanly for mktg setup --prompt" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, mktg.inside.Files } {
+        let prompt = mktg.setup.prompt_text()
+        assert prompt.contains("1. Identify this agent")
+        assert prompt.contains("mktg seo health --dry-run --json")
+        assert prompt.contains("mktg seo indexnow")
+        assert !prompt.contains("\u{2014}")
+        let done = mktg.setup.prompt_answer()
+        let v = ground.js.ours(done.json)
+        assert core.shape.text(v, "prompt") == .Some(prompt)
+    }
+}
+
+test "the embedded CLI schema matches the checked-in pack after a rebuild" {
+    provide { std.os.Libc, std.sys.Host, ground.cmem.CMemory, mktg.inside.Files } {
+        let disk = std.sys.Fs.read("mktg/inside.pack")?
+        let size = mktg.inside.Files.size()
+        assert size == disk.len()
+        let embedded = ground.cmem.bytes_at(mktg.inside.Files.start(), size)
+        let same = embedded == disk
+        assert same
+    }
+}

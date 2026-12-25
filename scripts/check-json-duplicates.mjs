@@ -9,8 +9,8 @@
 // elsewhere. This parser follows RFC 8259 and compares keys after decoding escapes, so
 // "version" and "\u0076ersion" count as the same key.
 
-import { existsSync, readFileSync } from "node:fs";
-import { resolve, dirname } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
@@ -101,14 +101,31 @@ const position = (text, at) => {
   return `${before.length}:${before.at(-1).length + 1}`;
 };
 
+function walkJson(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".blood") continue;
+    const full = resolve(dir, entry.name);
+    if (entry.isDirectory()) walkJson(full, out);
+    else if (entry.isFile() && entry.name.endsWith(".json")) out.push({ file: full, name: relative(ROOT, full) });
+  }
+  return out;
+}
+
+function discoverFiles() {
+  if (existsSync(resolve(ROOT, ".git"))) {
+    return execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z", "--", "*.json"], { cwd: ROOT, encoding: "utf8" })
+      .split("\0")
+      .filter((name) => name && existsSync(resolve(ROOT, name)))
+      .map((name) => ({ file: resolve(ROOT, name), name }));
+  }
+  return walkJson(ROOT).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function main() {
   const args = process.argv.slice(2);
   const files = args.length
     ? args.map((name) => ({ file: resolve(name), name }))
-    : execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z", "--", "*.json"], { cwd: ROOT, encoding: "utf8" })
-        .split("\0")
-        .filter((name) => name && existsSync(resolve(ROOT, name)))
-        .map((name) => ({ file: resolve(ROOT, name), name }));
+    : discoverFiles();
 
   let problems = 0;
   for (const { file, name } of files) {

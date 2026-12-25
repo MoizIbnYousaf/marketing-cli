@@ -1,0 +1,56 @@
+/// The brands that were taken apart: `GET /api/teardowns` and what is below it. `mktg teardown` writes them in a terminal,
+/// so this only reads.
+namespace server.teardowns
+
+const FIX: str = "Build it again with mktg teardown build"
+
+/// One in the list: what was found, without the pieces and the gaps, which stand on its canvas.
+@derive(std.Json)
+struct Teardown {
+    brand: str, domain: str, place: Option<str>, why: Option<str>
+    @std.Json(rename: "in") sells: Option<str>
+    level: core.firecrawl.Level, at: str, credits: f64, findings: Vec<core.teardown.Finding>, plays: Vec<core.teardown.Play>, board: str
+}
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.Place, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let all: Vec<Teardown> = [Teardown {
+        brand: b.brand.clone(), domain: b.domain.clone(), place: b.place.clone(), why: b.why.clone(), sells: b.sells.clone(), level: b.level, at: b.at.clone(), credits: b.credits
+        findings: b.findings.clone(), plays: b.plays.clone(), board: b.board.clone()
+    } for b in core.teardown.built(core.teardown.like_yours()?)?] catch { r => fail server.answer.broken(r, FIX) }
+    a.shown(std.json.encode(all))?
+}
+
+priv fn read(name: str) -> core.teardown.Canvas needs { core.Place, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let of = if name == core.teardown.ALL { name.clone() } else {
+        core.teardown.domain_of(name) catch { r => fail core.invalid(r.message, ["Use a website from GET /api/teardowns, or \"${core.teardown.ALL}\" for all of them"]) }
+    }
+    let found = core.teardown.canvas(of) catch { r => fail server.answer.broken(r, FIX) }
+    found ?? fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "$name was not taken apart here", fixes: ["GET /api/teardowns lists the ones that were"] }
+}
+pub fn canvas(a: server.asked.Asked) -> http.Response needs { core.Place, ground.text.Icu, std.sys.Fs } fails { core.Refusal } { a.shown(std.json.encode(read(a.name)?))? }
+
+const MOST_BYTES: u64 = 12_582_912
+/// The person's own picture has this name.
+const YOU: str = "you"
+
+/// One picture of a canvas, from the page it stands on. The person's browser asks no other site for it, and only an
+/// address that is on the canvas is ever asked for.
+pub fn picture(a: server.asked.Asked) -> http.Response needs { core.Place, core.fetch.Web, ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    let (bytes, kind, seconds, status): (Vec<u8>, str, u64, u16) = if fetched(a.name, a.below) is .Some(got) { (got.bytes.clone(), got.kind.clone(), 86_400, 200) } else { ([], "", 300, 404) }
+    // Nothing runs in it, also when somebody opens it as a page.
+    let r = http.Response.bytes(status, bytes).with_header("Content-Security-Policy", "default-src 'none'; sandbox").with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "private, max-age=$seconds")
+    if kind == "" { r } else { r.with_content_type(kind) }
+}
+/// `.None`: it is not on the canvas, or no plain picture came from there.
+priv fn fetched(name: str, id: str) -> Option<core.fetch.Got> needs { core.Place, core.fetch.Web, ground.text.Icu, std.sys.Env, std.sys.Fs } {
+    // Whoever shows a picture shows its words when none comes, so the reason stays here.
+    let on = (try read(name)).ok()?
+    let at = address_of(on, id)?
+    let got = (try core.fetch.get(at, .{ headers: ["Accept: image/*"], timeout_ms: 15_000, max_bytes: MOST_BYTES, invented: core.fetch.invented() })).ok()?
+    if ground.rx.of(r"^image\/(?:png|jpeg|webp|gif|avif)\b", "").test(got.kind) { .Some(got) } else { .None }
+}
+priv fn address_of(on: core.teardown.Canvas, id: str) -> Option<str> {
+    if id == YOU { return if on.you is .Some(y) { y.picture.clone() } else { .None } }
+    for c in on.columns { for s in c.shown { if s.id == id { return s.picture.clone() } } }
+    .None
+}

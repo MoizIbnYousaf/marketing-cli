@@ -1,0 +1,46 @@
+#!/bin/sh
+# Everything that has to hold before a change is handed in: ./check.sh [quick]
+# Check and test every package including the window. Without `quick` also build the binaries.
+# Beside the TypeScript it says as well whether what both sides carry is still the same.
+set -eu
+cd "$(dirname "$0")"
+command -v blood >/dev/null || { echo 'blood is not here. export PATH="$HOME/.blood/bin:$PATH"' >&2; exit 2; }
+
+# No test may see the home folder of the person. The compiler keeps its packages in the usual cache.
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+HOME=$(mktemp -d)
+export HOME
+trap '/bin/rm -rf "$HOME"' EXIT
+
+OS=$(uname -s)
+if [ "$OS" = Linux ]; then
+    . ./linux-env.sh
+    ./prepare-renderer.sh
+fi
+blood check
+./lint.sh
+blood test --timeout=120
+if [ "$OS" = "Darwin" ] && [ -d ../src ]; then bun judge-copies.ts; fi
+[ "${1-}" = quick ] && exit
+mkdir -p bin
+# Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.
+stage=$(mktemp -d bin/.install.XXXXXX)
+trap '/bin/rm -rf "$HOME" "$stage"' EXIT
+blood build mktg.main -o "$stage/mktg-core"
+blood build studio.main -o "$stage/studio"
+if [ "$OS" = Linux ]; then
+    linked=$(ldd "$stage/studio")
+    if printf '%s\n' "$linked" | grep -Ei 'not found|lib(X11|Xext|xcb|Xrender|wayland|vulkan|wgpu|GLX|EGL|OpenGL|GLES|GL\.)|\.framework/'; then
+        echo 'Studio on Linux must link without a desktop display or GPU.' >&2
+        exit 1
+    fi
+    echo 'ok: headless Studio dependencies'
+    # argv[0] selects the CLI, HTTP server or window in this one program.
+    ln "$stage/studio" "$stage/mktg"
+else
+    mv "$stage/mktg-core" "$stage/mktg"
+fi
+ln -s mktg "$stage/mktg-studio"
+for program in studio mktg mktg-studio; do
+    mv -f "$stage/$program" "bin/$program"
+done

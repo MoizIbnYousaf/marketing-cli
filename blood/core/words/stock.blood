@@ -1,0 +1,324 @@
+/// The rules of the font behind [[core.Stock]], and a text read by them.
+///
+/// Every number is read as the file has it, big end first. A place outside of the file reads as 0, so a damaged font
+/// finds fewer phrases and nothing breaks.
+namespace core.stock
+
+/// The font inside this program, as the pages of Studio get it too.
+pub shareable extern service File {
+    fn start() -> u64 = "core_stock_start"
+    fn size() -> u64 = "core_stock_size"
+}
+pub fn file() -> Vec<u8> needs { File, ground.cmem.CMemory } { ground.cmem.bytes_at(File.start(), File.size()) }
+
+/// The font has 4 MB of rules and shapes. One that says it is much larger is not that font.
+const MOST: u64 = 64_000_000
+
+pub struct Font { rules: Vec<u8>, letters: Map<u32, u64>, order: Vec<u64>, lookups: Vec<Lookup>, pair_cache: Vec<Map<u64, Vec<Rule>>> }
+
+enum Lookup { Swap { to: Map<u64, u64> }, Chain { starting: Map<u64, Vec<Rule>> } }
+
+/// One rule, left in the file until a text needs it: there are twenty thousand of them.
+@derive(std.Copy)
+struct Rule {
+    at: u64
+    /// How many of its first glyphs are not written there, because its place in the table says them.
+    known: u64
+    /// What a number in the rule stands for.
+    means: Means
+}
+@derive(std.Copy)
+enum Means {
+    /// A list of glyphs, so far from `from`.
+    List { from: u64 }
+    /// A class of glyphs, in the table for that side.
+    Class { before: u64, now: u64, after: u64 }
+}
+@derive(std.Copy)
+enum Side { Before, Now, After }
+
+fn byte(t: [u8], at: u64) -> u64 { if at < t.len() { t[at].to_u64() } else { 0 } }
+fn word(t: [u8], at: u64) -> u64 { if at + 2 <= t.len() { t[at].to_u64() << 8 | t[at + 1].to_u64() } else { 0 } }
+fn long(t: [u8], at: u64) -> u64 { word(t, at) << 16 | word(t, at + 2) }
+fn name(t: [u8], at: u64) -> str { if at + 4 <= t.len() { std.text.from_utf8_lossy(t[at..at + 4]) } else { "" } }
+
+/// A font without a rule finds nothing.
+fn open(file: [u8]) -> Font needs { ground.brotli.Compression } {
+    let tables = tables_of(file)
+    read(tables.lookup_or("GSUB"), tables.lookup_or("cmap"))
+}
+
+// --- The file
+
+/// The names WOFF2 writes as a number, in its order.
+const KNOWN: str = "cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDTEBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUB"
+
+struct Tables { all: Vec<u8>, places: Map<str, (u64, u64)> }
+fn Tables.lookup_or(t: Tables, name: str) -> Vec<u8> {
+    let .Some((from, to)) = t.places.get_cloned(name) else { return [] }
+    if to <= t.all.len() { [b for b in t.all[from..to]] } else { [] }
+}
+
+priv fn tables_of(file: [u8]) -> Tables needs { ground.brotli.Compression } {
+    let places: Map<str, (u64, u64)> = Map.new()
+    let (at, from) = (48u64, 0u64)
+    for _ in 0..word(file, 12) {
+        let flags = byte(file, at)
+        at += 1
+        let which = flags & 63
+        let name = if which == 63 { at += 4; name(file, at - 4) } else if which * 4 < KNOWN.len() { KNOWN[which * 4..which * 4 + 4].clone() } else { "" }
+        let size = length(file, mut at)
+        // glyf and loca are stored in another form unless this says 3, everything else when it says anything.
+        let is_other = if name == "glyf" || name == "loca" { flags >> 6 != 3 } else { flags >> 6 != 0 }
+        if is_other { size = length(file, mut at) }
+        places.insert(name, (from, from + size))
+        from += size
+    }
+    let packed = long(file, 20)
+    if at + packed > file.len() || from > MOST { return Tables { all: [], places } }
+    Tables { all: ground.brotli.unpack(file[at..at + packed], from + 1) ?? [], places }
+}
+
+/// Seven bits in a byte, and the eighth says that more follow.
+priv fn length(file: [u8], mut at: u64) -> u64 {
+    let out: u64 = 0
+    for _ in 0..5 {
+        let next = byte(file, at)
+        at += 1
+        out = out << 7 | (next & 127)
+        if next < 128 { break }
+    }
+    out
+}
+
+// --- The tables
+
+/// The glyphs of a coverage table, in its order.
+priv fn covered(t: [u8], at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let count = word(t, at + 2)
+    if word(t, at) == 1 { for i in 0..count { out.push(word(t, at + 4 + 2 * i)) } }
+    else { for i in 0..count { for glyph in word(t, at + 4 + 6 * i)..word(t, at + 6 + 6 * i) + 1 { out.push(glyph) } } }
+    out
+}
+
+/// Which of the `count` records of `size` bytes from `at` on holds the glyph. They stand in order. `wide`: one says the
+/// first and the last of a row of glyphs, and not one glyph.
+priv fn record(t: [u8], at: u64, count: u64, size: u64, wide: bool, glyph: u64) -> Option<u64> {
+    let (low, high) = (0u64, count)
+    while low < high {
+        let middle = (low + high) / 2
+        let here = at + size * middle
+        if glyph < word(t, here) { high = middle }
+        else if glyph > word(t, if wide { here + 2 } else { here }) { low = middle + 1 }
+        else { return .Some(here) }
+    }
+    .None
+}
+
+priv fn covers(t: [u8], at: u64, glyph: u64) -> bool {
+    let wide = word(t, at) != 1
+    record(t, at + 4, word(t, at + 2), if wide { 6 } else { 2 }, wide, glyph) is .Some(_)
+}
+
+/// A glyph that no class names has class 0.
+priv fn class_of(t: [u8], at: u64, glyph: u64) -> u64 {
+    if word(t, at) == 1 {
+        let first = word(t, at + 2)
+        return if glyph >= first && glyph < first + word(t, at + 4) { word(t, at + 6 + 2 * (glyph - first)) } else { 0 }
+    }
+    match record(t, at + 4, word(t, at + 2), 6, true, glyph) { .Some(here) => word(t, here + 4), .None => 0 }
+}
+
+fn Rule.fits(r: Rule, t: [u8], side: Side, number: u64, glyph: u64) -> bool {
+    match r.means {
+        .List { from } => covers(t, from + number, glyph)
+        .Class { before, now, after } => class_of(t, match side { .Before => before, .Now => now, .After => after }, glyph) == number
+    }
+}
+
+priv fn read(move rules: Vec<u8>, cmap: Vec<u8>) -> Font {
+    let t = rules.view_of()
+    // Which lookups the feature runs, each once and in the order of the file.
+    let order: Vec<u64> = []
+    let features = word(t, 6)
+    for i in 0..word(t, features) {
+        let here = features + 2 + 6 * i
+        if name(t, here) != "calt" { continue }
+        let feature = features + word(t, here + 4)
+        for j in 0..word(t, feature + 2) { let which = word(t, feature + 4 + 2 * j); if !order.contains(which) { order.push(which) } }
+    }
+    order.sort()
+    let list = word(t, 8)
+    let lookups: Vec<Lookup> = []
+    let pair_cache: Vec<Map<u64, Vec<Rule>>> = []
+    for i in 0..word(t, list) { lookups.push(lookup(t, list + word(t, list + 2 + 2 * i))); pair_cache.push(Map.new()) }
+    Font { letters: letters(cmap), order, lookups, pair_cache, rules }
+}
+
+priv fn lookup(t: [u8], at: u64) -> Lookup {
+    let type_ = word(t, at)
+    let parts: Vec<u64> = []
+    for j in 0..word(t, at + 4) {
+        let part = at + word(t, at + 6 + 2 * j)
+        // 7: the part stands somewhere further away.
+        if word(t, at) == 7 { type_ = word(t, part + 2); parts.push(part + long(t, part + 4)) } else { parts.push(part) }
+    }
+    if type_ == 6 { return .Chain { starting: chains(t, parts) } }
+    let to: Map<u64, u64> = Map.new()
+    if type_ == 1 {
+        for part in parts {
+            let from = covered(t, part + word(t, part + 2))
+            for j in 0..from.len() {
+                let glyph = from[j]
+                to.insert(glyph, if word(t, part) == 1 { (glyph + word(t, part + 4)) & 0xFFFF } else { word(t, part + 6 + 2 * j) })
+            }
+        }
+    }
+    .Swap { to }
+}
+
+priv fn add(glyph: u64, r: Rule, mut to: Map<u64, Vec<Rule>>) { let _ = to.update_or_insert(glyph, { => [r] }, { mut all => all.push(r) }) }
+
+/// The rules that each glyph can start, in their order.
+priv fn chains(t: [u8], parts: Vec<u64>) -> Map<u64, Vec<Rule>> {
+    let out: Map<u64, Vec<Rule>> = Map.new()
+    for at in parts {
+        if word(t, at) == 3 {
+            let first = word(t, at + 2 * (3 + word(t, at + 2)))
+            for glyph in covered(t, at + first) { add(glyph, .{ at: at + 2, known: 0, means: .List { from: at } }, mut out) }
+        } else if word(t, at) == 2 {
+            let means: Means = .Class { before: at + word(t, at + 4), now: at + word(t, at + 6), after: at + word(t, at + 8) }
+            for glyph in covered(t, at + word(t, at + 2)) {
+                let set = word(t, at + 12 + 2 * class_of(t, at + word(t, at + 6), glyph))
+                if set == 0 { continue }
+                for i in 1..word(t, at + set) + 1 { add(glyph, .{ at: at + set + word(t, at + set + 2 * i), known: 1, means }, mut out) }
+            }
+        }
+    }
+    out
+}
+
+/// Which glyph stands for a letter.
+priv fn letters(t: [u8]) -> Map<u32, u64> {
+    let out: Map<u32, u64> = Map.new()
+    for i in 0..word(t, 2) {
+        let at = long(t, 8 + 8 * i)
+        if word(t, at) != 4 { continue }
+        let half = word(t, at + 6)
+        for k in 0..half / 2 {
+            let ends = at + 14 + 2 * k
+            let (starts, shifts, ranges) = (ends + half + 2, ends + 2 * half + 2, ends + 3 * half + 2)
+            let (start, range) = (word(t, starts), word(t, ranges))
+            for letter in start..std.num.min(word(t, ends) + 1, 0xFFFF) {
+                let found = if range == 0 { letter } else { word(t, ranges + range + 2 * (letter - start)) }
+                if found != 0 { out.insert(letter.to_u32(), (found + word(t, shifts)) & 0xFFFF) }
+            }
+        }
+    }
+    out
+}
+
+// --- A text
+
+/// How many glyphs a rule takes, and where its steps are written.
+@derive(std.Copy)
+struct Fit { length: u64, steps: u64 }
+
+/// Sentinel for the end of a line in the `(glyph, next)` cache key.
+const EOL: u64 = 0x10000
+
+/// Whether a rule starting at `glyph` can fit when `next` follows it.
+priv fn goes_on(t: [u8], r: Rule, next: u64) -> bool {
+    let now = r.at + 2 + 2 * word(t, r.at)
+    let length = word(t, now)
+    if length == 0 { return true }
+    if length > 1 { return next != EOL && r.fits(t, .Now, word(t, now + 4 - 2 * r.known), next) }
+    let after = now + 2 + 2 * (length - r.known)
+    word(t, after) == 0 || (next != EOL && r.fits(t, .After, word(t, after + 2), next))
+}
+
+priv fn fit(t: [u8], r: Rule, row: Vec<u64>, here: u64) -> Option<Fit> {
+    let (next, length) = (r.at, 0u64)
+    for side in [Side.Before, .Now, .After] {
+        let count = word(t, next)
+        next += 2
+        for i in (if side is .Now { r.known } else { 0 })..count {
+            if side is .Before && i >= here { return .None }
+            let .Some(glyph) = row.get_cloned(if side is .Before { here - 1 - i } else { here + length + i }) else { return .None }
+            if !r.fits(t, side, word(t, next), glyph) { return .None }
+            next += 2
+        }
+        if side is .Now { length = count }
+    }
+    .Some(Fit { length, steps: next })
+}
+
+/// Does what the lookup says at `here`, and answers where to go on.
+priv fn step(t: [u8], lookups: [Lookup], mut pair_cache: Vec<Map<u64, Vec<Rule>>>, which: u64, mut row: Vec<u64>, here: u64) -> u64 {
+    if here >= row.len() || which >= lookups.len() { return here + 1 }
+    let glyph = row[here]
+    let next = if here + 1 < row.len() { row[here + 1] } else { EOL }
+    let pair = (glyph << 17) | next
+    let matched: Option<Fit> = match lookups[which] {
+        .Swap { to } => {
+            row[here] = to.get_cloned(glyph) ?? glyph
+            return here + 1
+        }
+        .Chain { starting } => {
+            if !pair_cache[which].contains(pair) {
+                let kept: Vec<Rule> = []
+                if starting.get_view(glyph) is .Some(rules) {
+                    for r in rules.view_of() { if goes_on(t, r, next) { kept.push(r) } }
+                }
+                pair_cache[which].insert(pair, kept)
+            }
+            let found: Option<Fit> = .None
+            if pair_cache[which].get_view(pair) is .Some(rules) {
+                for r in rules.view_of() {
+                    if fit(t, r, row, here) is .Some(f) { found = .Some(f); break }
+                }
+            }
+            found
+        }
+    }
+    if matched is .Some(found) {
+        // The first that fits ends it, also when all it says is to leave this alone.
+        for i in 0..word(t, found.steps) {
+            let at = found.steps + 2 + 4 * i
+            let _ = step(t, lookups, mut pair_cache, word(t, at + 2), mut row, here + word(t, at))
+        }
+        return here + std.num.max(found.length, 1)
+    }
+    here + 1
+}
+
+/// Each phrase once, as it is written. One never goes over the end of a line.
+pub fn Font.phrases(mut f: Font, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !text.contains("\r") && !text.contains("\n") {
+        scan_line(mut f, text, mut out)
+        return out
+    }
+    for line in text.replace("\r", "\n").split("\n") { scan_line(mut f, line, mut out) }
+    out
+}
+
+priv fn scan_line(mut f: Font, line: str, mut out: Vec<str>) {
+    let places: Vec<u64> = []
+    let plain: Vec<u64> = []
+    for (at, letter) in line.char_indices() { places.push(at); plain.push(f.letters.get_cloned(letter) ?? 0) }
+    let row = plain.clone()
+    for which in f.order { let i: u64 = 0; while i < row.len() { i = step(f.rules.view_of(), f.lookups.view_of(), mut f.pair_cache, which, mut row, i) } }
+    places.push(line.len())
+    let from: Option<u64> = .None
+    for i in 0..row.len() + 1 {
+        let marked = i < row.len() && row[i] != plain[i]
+        if marked && from is .None { from = .Some(places[i]) }
+        if !marked && from is .Some(start) {
+            let phrase = ground.text.trim(line[start..places[i]])
+            if !phrase.is_empty() && !out.contains(phrase) { out.push(phrase) }
+            from = .None
+        }
+    }
+}

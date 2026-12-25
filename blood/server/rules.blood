@@ -1,0 +1,64 @@
+/// What may go out without asking (`/api/post-rules`), and what came of the posts (`/api/post-results`).
+namespace server.rules
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(core.rules.now()?))? }
+
+pub fn set(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg } fails { core.Refusal } {
+    a.only_the_person("change a rule", "${core.pass_on("rule.sender")}. How many go out by themselves is for them alone: ${server.screen.open_for("rules")}")?
+    can_send(a)?
+    a.changed(200, std.json.encode(core.rules.set(a.must("platform"), a.number("perDay"), a.field("adapter"), a.ask(.None))?))?
+}
+
+/// Ask the person first. That only makes things stricter, so the CMO may do it as well. The store takes a
+/// rule from nobody but the person, so this door answers for it, and it can say nothing but "ask".
+pub fn ask_first(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    a.changed(200, std.json.encode(core.rules.set(a.must("platform"), .Some(0), .Same, core.Ask { who: .Person, dry: a.dry })?))?
+}
+pub fn let_go(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let platform = a.must("platform")
+    let per_day = a.number("perDay")
+    let ask = if !a.is_person && per_day is .Some(n) && n >= 1 && core.rules.standing(platform)?.per_day is .Some(now) && now > 0 && n < now {
+        core.Ask { who: .Person, dry: a.dry }
+    } else { a.ask(.None) }
+    a.changed(200, std.json.encode(core.rules.set(platform, per_day, .Same, ask)?))?
+}
+/// What posts to a platform. This computer can do that for some of them, and `mktg` says which.
+pub fn sender(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg } fails { core.Refusal } {
+    can_send(a)?
+    a.changed(200, std.json.encode(core.rules.set(a.must("platform"), .None, a.field("adapter"), a.ask(.None))?))?
+}
+priv fn can_send(a: server.asked.Asked) needs { server.command.Mktg } fails { core.Refusal } {
+    if a.maybe("adapter") != .Some("direct") { return }
+    let platform = a.must("platform")
+    let read = server.command.Mktg.run(["accounts"], .None, 60_000).data()?
+    let names: Vec<str> = []
+    for p in core.shape.list(read, "platforms") {
+        if core.shape.text(p, "id") == .Some(platform.clone()) { return }
+        names.push(core.shape.said(p, "name"))
+    }
+    fail core.invalid("This computer cannot post to ${core.posts.called(platform)} by itself", ["It can post to ${std.text.join(names, ", ")}"])
+}
+
+pub fn results(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.shown(std.json.encode(core.rules.results()?))? }
+
+pub fn measured(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let post_id = a.id()?
+    let agent = a.agent()?
+    let measured_at = match a.time("measuredAt")? { .To(t) => t, _ => core.now() }
+    let value = if a.body.get_view("value") is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+    let reading = core.rules.Reading { post_id, platform: a.must("platform"), metric: a.must("metric"), value, measured_at }
+    a.changed(201, std.json.encode(core.rules.measured(reading, agent, a.dry)?))?
+}
+
+pub fn followers(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    let .To(measured_at) = a.time("measuredAt")? else { fail server.body.wrong("measuredAt", "Give the time you saw the count") }
+    let .Some(value) = a.number("value") else { fail server.body.wrong("value", "Give the observed count") }
+    let reading = core.rules.Audience { platform: a.must("platform"), handle: a.must("handle"), value, measured_at }
+    a.changed(200, std.json.encode(core.rules.followers(reading, agent, a.dry)?))?
+}
+
+pub fn learned(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let agent = a.agent()?
+    a.changed(201, std.json.encode(core.rules.learned(agent, a.must("headline"), a.texts("changes") ?? [], a.dry)?))?
+}

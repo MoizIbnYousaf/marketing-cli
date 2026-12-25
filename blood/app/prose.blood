@@ -1,0 +1,168 @@
+/// Words over several lines, with links, tags and names in their own ink.
+///
+/// `ui` breaks a text into lines itself, but in one ink and at the height its face has. A post
+/// needs both, and has to know which words stand on its third line.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum Voice {
+    Plain, Loud, Tag
+    /// A phrase people know from AI.
+    Stock
+}
+
+@derive(Eq)
+pub struct Run { text: str, voice: Voice }
+
+@derive(Eq)
+pub struct Line { runs: Vec<Run>, width: f32 }
+
+/// Where these phrases stand in `text`: from which byte to which.
+pub fn places_in(text: str, phrases: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for phrase in phrases {
+        let at: u64 = 0
+        while !phrase.is_empty() && at < text.len() {
+            if text.matches_at(at, phrase) { out.push((at, at + phrase.len())); at += phrase.len() } else { at += 1 }
+        }
+    }
+    out
+}
+
+priv fn is_in(places: Vec<(u64, u64)>, at: u64) -> bool { places.any { p => p.0 <= at && at < p.1 } }
+
+/// The plain parts of a word that begins at `at`, cut where one of the phrases begins or ends.
+priv fn cut_at(runs: Vec<Run>, at: u64, places: Vec<(u64, u64)>) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let start = at
+    for run in runs {
+        let end = start + run.text.len()
+        if run.voice != .Plain || run.text.is_empty() { out.push(run.clone()); start = end; continue }
+        let from = start
+        while from < end {
+            let to = end
+            for (a, b) in places { for edge in [a, b] { if edge > from && edge < to { to = edge } } }
+            out.push(Run { text: run.text[from - start..to - start].clone(), voice: if is_in(places, from) { .Stock } else { .Plain } })
+            from = to
+        }
+        start = end
+    }
+    out
+}
+
+/// Breaks `text` into lines no wider than `room`. `lead` is a name that stands in front of it, `stock` are the places
+/// of phrases in it that are marked.
+pub fn wrap(lead: Option<str>, text: str, room: f32, stock: Vec<(u64, u64)> = [], measure: |str, Voice| -> f32) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let line = Line { runs: [], width: 0.0 }
+    if lead is .Some(name) { line.add(name, .Loud, measure(name, .Loud)) }
+    let is_first = true
+    let here: u64 = 0
+    for paragraph in text.split("\n") {
+        if !is_first {
+            lines.push(line)
+            line = Line { runs: [], width: 0.0 }
+        }
+        is_first = false
+        for word in paragraph.split(" ") {
+            let runs = cut_at(voices(word), here, stock)
+            let is_inside = here > 0 && is_in(stock, here - 1) && is_in(stock, here)
+            here += word.len() + 1
+            let wide: f32 = 0.0
+            for run in runs { wide += measure(run.text, run.voice) }
+            let space = if line.runs.len() > 0 { measure(" ", .Plain) } else { 0.0 }
+            if line.runs.len() > 0 && line.width + space + wide > room {
+                lines.push(line)
+                line = Line { runs: [], width: 0.0 }
+            } else if line.runs.len() > 0 {
+                line.add(" ", if is_inside { .Stock } else { .Plain }, space)
+            }
+            for run in runs {
+                let w = measure(run.text, run.voice)
+                if w <= room { line.add(run.text, run.voice, w); continue }
+                // One word that is wider than a line breaks anywhere.
+                let at: u64 = 0
+                while at < run.text.len() {
+                    let next = std.text.next_grapheme(run.text, at)
+                    let letter: str = run.text[at..next].clone()
+                    let width = measure(letter, run.voice)
+                    if line.width + width > room {
+                        lines.push(line)
+                        line = Line { runs: [], width: 0.0 }
+                    }
+                    line.add(letter, run.voice, width)
+                    at = next
+                }
+            }
+        }
+    }
+    lines.push(line)
+    lines
+}
+
+fn Line.add(mut l: Line, text: str, voice: Voice, width: f32) {
+    l.width += width
+    let n = l.runs.len()
+    if n > 0 && l.runs[n - 1].voice == voice { l.runs[n - 1].text.push(text) } else { l.runs.push(Run { text: text.clone(), voice }) }
+}
+
+/// A word in its parts: an address, a #tag and an @name stand out, as they will there.
+pub fn voices(word: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let (from, at) = (0u64, 0u64)
+    while at < word.len() {
+        let c = word.byte(at)
+        let fresh = at == 0 || !is_name_byte(word.byte(at - 1))
+        let end = if c == 'h' && (word.matches_at(at, "https://") || word.matches_at(at, "http://")) { word.len() }
+            else if fresh && (c == '@' || c == '#') { name_end(word, at + 1) }
+            else { at }
+        if end <= at + 1 { at += 1; continue }
+        if at > from { out.push(Run { text: word[from..at].clone(), voice: .Plain }) }
+        out.push(Run { text: word[at..end].clone(), voice: .Tag })
+        from = end
+        at = end
+    }
+    if from < word.len() || out.len() == 0 { out.push(Run { text: word[from..word.len()].clone(), voice: .Plain }) }
+    out
+}
+
+/// A letter of any alphabet but ours is two bytes or more, and all of them are 0x80 or higher.
+priv fn is_name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+}
+
+/// A name may hold a dot and does not end with one.
+priv fn name_end(word: str, from: u64) -> u64 {
+    let end = from
+    while end < word.len() && (is_name_byte(word.byte(end)) || word.byte(end) == '.') { end += 1 }
+    while end > from && word.byte(end - 1) == '.' { end -= 1 }
+    end
+}
+
+/// Things of these widths, side by side with `gap` between them, on rows no wider than `room`: where
+/// each row begins and ends. A thing that is wider than a row has one of its own.
+pub fn rows_of(widths: Vec<f32>, gap: f32, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, taken) = (0u64, 0.0f32)
+    for i in 0..widths.len() {
+        if i > from && taken + gap + widths[i] > room {
+            out.push((from, i))
+            from = i
+            taken = 0.0
+        }
+        taken += widths[i] + (if i > from { gap } else { 0.0 })
+    }
+    if from < widths.len() { out.push((from, widths.len())) }
+    out
+}
+
+/// Things of these widths side by side, and in the next line when there is no room.
+pub fn wrapped(mut v: ui.View<Msg>, key: str, wides: Vec<f32>, gap: f32, between: f32, room: f32, one: |mut ui.View<Msg>, u64| -> ()) { wrapped_at(mut v, key, wides, gap, between, room, .Start) { mut v, i => one(mut v, i) } }
+
+/// The same, with each line at the left or at the right.
+pub fn wrapped_at(mut v: ui.View<Msg>, key: str, wides: Vec<f32>, gap: f32, between: f32, room: f32, justify: ui.Justify, one: |mut ui.View<Msg>, u64| -> ()) {
+    let lines = rows_of(wides, gap, room)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: between }) { mut v =>
+        for n in 0..lines.len() { v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap, align: .Center, justify }) { mut v => for i in lines[n].0..lines[n].1 { one(mut v, i) } } }
+    }
+}

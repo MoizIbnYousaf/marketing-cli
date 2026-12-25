@@ -1,0 +1,57 @@
+namespace studio
+
+/// Every letter is one wide, so a room is a number of letters.
+priv fn lines_of(text: str, room: f32) -> Vec<str> {
+    [text_of(line) for line in wrap(.None, text, room) { t, _ => letters(t) }]
+}
+
+priv fn letters(text: str) -> f32 { std.text.grapheme_count(text).to_f32() }
+
+priv fn text_of(line: Line) -> str {
+    let out = ""
+    for run in line.runs { out.push(run.text) }
+    out
+}
+
+test "words go to the next line when they do not fit" {
+    assert lines_of("one two three", 7.0) == ["one two", "three"]
+    assert lines_of("one two three", 13.0) == ["one two three"]
+}
+
+test "an empty line stays an empty line" {
+    assert lines_of("one\n\ntwo", 9.0) == ["one", "", "two"]
+}
+
+test "a word wider than the room breaks anywhere, and never inside a letter" {
+    assert lines_of("abcdefgh", 3.0) == ["abc", "def", "gh"]
+    assert lines_of("a \u{1F469}\u{200D}\u{1F373}\u{1F469}\u{200D}\u{1F373}\u{1F469}\u{200D}\u{1F373}", 2.0).len() == 3
+}
+
+test "the name in front takes room on the first line" {
+    let lines = wrap(.Some("harbor"), "Come in", 9.0) { t, _ => letters(t) }
+    assert lines.len() == 2
+    assert lines[0].runs[0] == Run { text: "harbor", voice: .Loud }
+}
+
+test "links, tags and names stand out, and what is around them does not" {
+    assert voices("(#coffee)") == [Run { text: "(", voice: .Plain }, Run { text: "#coffee", voice: .Tag }, Run { text: ")", voice: .Plain }]
+    assert voices("@harbor.example.") == [Run { text: "@harbor.example", voice: .Tag }, Run { text: ".", voice: .Plain }]
+    assert voices("https://harbor.example/menu") == [Run { text: "https://harbor.example/menu", voice: .Tag }]
+    assert voices("me@harbor") == [Run { text: "me@harbor", voice: .Plain }]
+    assert voices("#") == [Run { text: "#", voice: .Plain }]
+}
+
+test "a cut text ends in three dots and stays inside its room" {
+    assert fit("Harbor Coffee", 20.0, letters) == "Harbor Coffee"
+    assert fit("Harbor Coffee", 8.0, letters) == "Harbor …"
+    // A broken line goes on, and of a whole book only the start is measured.
+    assert fit("Harbor\r\n\n  Coffee\n", 20.0, letters) == "Harbor Coffee"
+    let book = "word ".repeat(20_000)
+    assert fit(book, 8.0, letters) == "word wo…"
+}
+
+test "buttons go to a new row when a row is full" {
+    assert rows_of([40.0, 40.0, 40.0], 10.0, 100.0) == [(0u64, 2u64), (2u64, 3u64)]
+    assert rows_of([400.0, 40.0], 10.0, 100.0) == [(0u64, 1u64), (1u64, 2u64)]
+    assert rows_of([], 10.0, 100.0).len() == 0
+}

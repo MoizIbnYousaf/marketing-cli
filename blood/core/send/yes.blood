@@ -1,0 +1,200 @@
+/// The record of every yes, and what it covers. `marketing/yes.json` stays with the project and survives a reset of
+/// the brand; what belongs to the whole computer, such as the timer, has its own in `~/.mktg/yes`. Beside it, in
+/// `.mktg/yes`, stands what was shown last and has no answer yet.
+///
+/// Who asks, and what counts as a yes, is not decided here.
+namespace core.yes
+
+pub enum Place { Project { root: str }, Computer { home: str } }
+
+/// The file, for the person.
+pub fn Place.record(p: Place) -> str { match p { .Project { root } => "$root/$OF_PROJECT", .Computer { home } => "$home/.mktg/yes/yes.json" } }
+const OF_PROJECT: str = "marketing/yes.json"
+
+// --- What it covers
+
+/// One thing that would leave, in words: "item 0 (resend)", and each part of it by its name.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Leaving { pub what: str, pub parts: Map<str, str> }
+
+/// Hashes of a [[Leaving]], so that no address and no text stays behind.
+@derive(std.Json)
+pub struct Marks { pub what: str, pub cover: str, pub parts: ground.by_name.ByName<str> }
+
+pub fn marks_of(leaves: [Leaving]) -> Vec<Marks> needs { ground.hash.CommonCrypto } {
+    let out: Vec<Marks> = []
+    for l in leaves {
+        let parts: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+        let listed: Vec<Vec<str>> = []
+        for (name, value) in l.parts.entries() { parts.insert(name.clone(), hashed(value)); listed.push([name.clone(), value.clone()]) }
+        // Without its name: the same post in another place of the list is the same post.
+        out.push(Marks { what: l.what.clone(), cover: hashed(ground.js.compact(ground.js.of(listed))), parts })
+    }
+    out
+}
+priv fn hashed(text: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(text)) }
+
+/// What is different now, in short lines: "item 0 (resend): subject".
+pub fn changed_since(before: [Marks], now: [Marks]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in now {
+        let .Some(was) = named(before, n.what) else { out.push("${n.what} is new"); continue }
+        let names = was.parts.keys_view().to_vec()
+        for name in n.parts.keys_view() { if !names.contains(name) { names.push(name.clone()) } }
+        for name in names { if was.parts.lookup(name) != n.parts.lookup(name) { out.push("${n.what}: $name") } }
+    }
+    for b in before { if named(now, b.what) is .None { out.push("${b.what} is gone") } }
+    out
+}
+priv fn named(all: [Marks], what: str) -> Option<Marks> {
+    for m in all { if m.what == what { return .Some(m.clone()) } }
+    .None
+}
+
+// --- The record
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum How { InStudio, PassedOn, Typed, Move, Standing }
+pub fn How.words(h: How) -> str {
+    match h { .InStudio => "in Studio", .PassedOn => "passed on by an agent", .Typed => "typed in a terminal", .Move => "approved move", .Standing => "standing" }
+}
+
+/// `about`: what it was for, in words for the person. `covers`: one mark for each thing.
+pub struct New { pub when: str, pub who: str, pub how: How, pub said: str, pub about: Vec<str>, pub covers: Vec<str> }
+
+pub fn New.given(n: New) -> Given {
+    Given { when: n.when.clone(), who: n.who.clone(), how: n.how.words(), said: n.said.clone(), about: n.about.clone(), covers: n.covers.clone(), outcome: STARTED.clone() }
+}
+
+/// As it lies there. Only `covers` is sure to be one: a person may have written in the file.
+@derive(std.Json)
+pub struct Given {
+    pub when: str = ""
+    pub who: str = ""
+    pub how: str = ""
+    pub said: str = ""
+    @std.Json(rename: "for")
+    pub about: Vec<str> = []
+    pub covers: Vec<str>
+    pub outcome: str = ""
+}
+
+pub const STARTED: str = "It started, and has not said how it ended."
+const ABOUT: str = "What you said yes to, newest first. mktg writes a line here before anything is sent, changed or paid for."
+
+/// Newest first. A file that is there and cannot be read is a refusal: what was used up must not be forgotten.
+pub fn all(p: Place) -> Vec<Given> needs { std.sys.Fs } fails { core.Refusal } {
+    let lines = lines(p) catch { no => fail needs_yes("${p.record()} says what was agreed before, and cannot be read: ${no.why}. Fix it, or restore it from Git.") }
+    [of(v) for v in lines]
+}
+
+/// Writes a yes down, before anything leaves. `against` is asked while nobody else can write, so of several runs at
+/// once each counts the ones before it. What it says is the answer, and then nothing is written.
+pub fn write_down(p: Place, new: New, against: |[Given]| -> Option<str> from { against }) -> Written needs { ground.files.Turns } fails { core.Refusal } {
+    let given = new.given()
+    let no: Option<str> = .None
+    change(p, { was =>
+        let before: Vec<Given> = [of(v) for v in was]
+        no = against(before).clone()
+        if no is .Some(_) { return .None }
+        let next: Vec<std.json.Value> = [ground.js.of(given.clone())]
+        for v in was { next.push(v.clone()) }
+        .Some(next)
+    }) catch { r => fail needs_yes("The yes could not be written down in ${p.record()}: ${r.why}.") }
+    if no is .Some(why) { .No { why: why.clone() } } else { .Down { given } }
+}
+pub enum Written { Down { given: Given }, No { why: str } }
+
+/// What came of it, in the line that was written before.
+pub fn came(p: Place, given: Given, outcome: str) needs { ground.files.Turns } fails { core.Refusal } {
+    change(p, { was =>
+        let next: Vec<std.json.Value> = []
+        for v in was {
+            let one = of(v)
+            next.push(if one.when == given.when && one.covers == given.covers { core.shape.with(v, "outcome", ground.js.of(outcome.clone())) } else { v.clone() })
+        }
+        .Some(next)
+    }) catch { r => fail needs_yes("What came of it could not be written down in ${p.record()}: ${r.why}.") }
+}
+
+struct No { why: str }
+priv fn needs_yes(message: str) -> core.Refusal { core.Refusal { code: "NEEDS_YES", exit: 2, message: message.clone() } }
+
+/// Each line as it is, so that one of a newer version stays whole.
+priv fn lines(p: Place) -> Vec<std.json.Value> needs { std.sys.Fs } fails { No } {
+    let text = match p {
+        // A link could lead to a record that belongs to somebody else.
+        .Project { root } => core.project.read_text(root, OF_PROJECT) catch { r => fail No { why: core.project.reason(r) } }
+        .Computer { .. } => ground.files.read(p.record()) catch { std.sys.IoError { kind, .. } => fail No { why: core.disk.why(kind) } }
+    }
+    let .Some(json) = text else { return [] }
+    let v = ground.js.parse(json) catch { std.json.Bad { .. } => fail No { why: "it is no JSON" } }
+    let .Some(.List { items }) = v.get_view("yes") else { fail No { why: SHAPE } }
+    let out: Vec<std.json.Value> = []
+    for i in items.view_of() {
+        if !(i.get_view("covers") is .Some(.List { .. })) { fail No { why: SHAPE } }
+        out.push(i.clone())
+    }
+    out
+}
+const SHAPE: str = "it is not in a shape this version can read"
+
+priv fn of(v: std.json.Value) -> Given {
+    Given {
+        when: core.shape.said(v, "when"), who: core.shape.said(v, "who"), how: core.shape.said(v, "how"), said: core.shape.said(v, "said")
+        about: core.shape.texts(v, "for"), covers: core.shape.texts(v, "covers"), outcome: core.shape.said(v, "outcome")
+    }
+}
+
+priv fn change(p: Place, edit: |Vec<std.json.Value>| -> Option<Vec<std.json.Value>> from { edit }) needs { ground.files.Turns } fails { No } {
+    let path = p.record()
+    let turn = core.turns.hold(path, core.turns.MOMENT_MS) catch { n => fail No { why: if n is .Held { .. } { "another run is writing it" } else { "this folder cannot be written" } } }
+    defer turn.release()
+    if edit(lines(p)?) is .Some(yes) { put(p, path, ground.js.of(Record { about: ABOUT.clone(), yes: yes.clone() })) catch { std.sys.IoError { kind, .. } => fail No { why: core.disk.why(kind) } } }
+}
+@derive(std.Json)
+struct Record { about: str, yes: Vec<std.json.Value> }
+
+priv fn put(p: Place, path: str, v: std.json.Value) needs { ground.files.Turns } fails { std.sys.IoError } {
+    ground.files.clear_left(path)
+    ground.files.write_all_whole([ground.files.Whole { path: path.clone(), content: "${ground.js.pretty(v)}\n" }], p is .Computer { .. })?
+}
+
+// --- What was shown last
+
+/// `subject`: the same for the same thing asked again, also when its words changed.
+priv fn shown_file(p: Place, subject: str) -> str needs { ground.hash.CommonCrypto } {
+    "${match p { .Project { root } => root.clone(), .Computer { home } => home.clone() }}/.mktg/yes/${hashed(subject)[0..16]}.json"
+}
+
+/// `None`: nothing was, or it cannot be read. Then the person is asked as if for the first time.
+pub fn shown(p: Place, subject: str) -> Option<Vec<Marks>> needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    ground.js.decoded<Vec<Marks>>(core.disk.text_or_none(shown_file(p, subject)) ?? return .None)
+}
+pub fn keep_shown(p: Place, subject: str, marks: Vec<Marks>) needs { ground.files.Turns } fails { core.Refusal } {
+    let path = shown_file(p, subject)
+    put(p, path, ground.js.of(marks.clone())) catch { std.sys.IoError { kind, .. } => fail core.io(path, core.disk.why(kind)) }
+}
+pub fn clear_shown(p: Place, subject: str) needs { ground.hash.CommonCrypto, std.sys.Fs } { ground.files.clear(shown_file(p, subject)) }
+
+/// One run at a time for a subject. A second one is not kept waiting: it would ask for what is being done.
+pub fn hold_subject(p: Place, subject: str) -> ground.lock.Held needs { ground.files.Turns } fails { core.turns.NoTurn } { core.turns.hold(shown_file(p, subject), 0)? }
+
+// --- A mark that only this computer can make
+
+/// A project can come from somebody else, with files that say "approved". What was agreed on this computer carries a
+/// mark made with a key in the home folder.
+pub fn mark_here(home: str, parts: std.json.Value) -> str needs { ground.files.Turns } fails { core.Refusal } {
+    let file = key_file(home)
+    let key = ground.files.secret(file, { text => if is_key(text) { .Some(text.clone()) } else { .None } }) catch { std.sys.IoError { kind, .. } => fail core.io(file, core.disk.why(kind)) }
+    marked(key, parts)
+}
+pub fn is_marked_here(home: str, mark: str, parts: std.json.Value) -> bool needs { ground.hash.CommonCrypto, std.sys.Fs } {
+    let .Some(key) = core.disk.text_or_none(key_file(home)) else { return false }
+    is_key(key) && ground.hash.same(mark, marked(key, parts))
+}
+priv fn key_file(home: str) -> str { "$home/.mktg/yes/key" }
+priv fn is_key(text: str) -> bool { ground.rx.of("^[0-9a-f]{64}$$", "").test(text) }
+priv fn marked(key: str, parts: std.json.Value) -> str needs { ground.hash.CommonCrypto } {
+    ground.hash.hmac_sha256(std.bytes.of_str(key), std.bytes.of_str(ground.js.compact(parts)))
+}

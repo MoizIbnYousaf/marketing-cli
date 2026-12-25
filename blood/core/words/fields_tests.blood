@@ -1,0 +1,76 @@
+namespace core.fields_tests
+
+priv fn read(text: str) -> core.fields.Fields fails { std.json.Bad } { core.fields.of(ground.js.parse(text)?) }
+
+test "every problem is told at once, and a key that nobody knows comes last" {
+    provide { ground.text.Icu, std.os.Libc } {
+        let f = read(r#"{"name":"  Ana \n Lee ","n":-1,"on":"2026-02-30","who":"claude","slot":"<your goal>","typo":1,"in":{"say":"hi","wrong":2}}"#)?
+        assert f.text("name", "a name") == "Ana Lee"
+        assert f.number_from("n", "a count", 0.0) == -1.0
+        assert f.date("on") == "1970-01-01"
+        assert f.person("who", "a name") == "claude"
+        assert f.text("slot", "the goal") == "<your goal>"
+        assert f.text("gone", "what it is") == ""
+        f.within("in", "an object")
+        assert f.text("say", "words") == "hi"
+        assert f.known("left", "how many") is .None
+        f.leave()
+        assert f.problems() == [
+            "n must be 0 or more"
+            "on must be a real date written YYYY-MM-DD"
+            "who must be the name of the person who said yes, not the agent. Show them and wait"
+            "slot still says <your goal>, which is the example; write the real answer"
+            "gone is missing: what it is"
+            "in.left must be a number, or null when nobody knows: how many"
+            "typo is not a field here; use: name, n, on, who, slot, gone, in"
+            "in.wrong is not a field here; use: say, left"
+        ]
+    }
+}
+
+test "null is an answer where nobody can know, and nowhere else" {
+    provide { ground.text.Icu, std.os.Libc } {
+        let f = read(r#"{"a":null,"b":null,"c":null,"d":[]}"#)?
+        assert f.known("a", "x") is .None && f.optional_text("b") is .None && f.optional_list("c").len() == 0 && f.optional_list("d").len() == 0
+        assert f.problems().len() == 0
+        assert f.text("a", "x") == ""
+        assert f.problems() == ["a is missing: x"]
+    }
+}
+
+test "a list of objects has its bounds, and one that is no object is named by its place" {
+    provide { ground.text.Icu, std.os.Libc } {
+        let f = read(r#"{"moves":[{"id":"a"},7,{"id":"c"}]}"#)?
+        let ids: Vec<str> = []
+        for i in 0..f.objects("moves", "the moves", 1, 2) { f.item("moves", i); ids.push(f.text("id", "a name")); f.leave() }
+        assert ids == ["a", ""]
+        assert f.problems() == ["moves must be a list of 1 to 2: the moves", "moves[1] must be an object", "moves[1].id is missing: a name"]
+        let empty = read("{}")?
+        assert empty.objects("moves", "the moves", 0, 2) == 0 && empty.problems().len() == 0
+        assert read("[1]")?.problems() == ["the input must be a JSON object"]
+    }
+}
+
+test "a link is one that a browser opens" {
+    provide { ground.text.Icu, std.os.Libc } {
+        for (typed, url) in [("https://harbor.example", "https://harbor.example/"), ("HTTP://Harbor.example/a b", "http://harbor.example/a%20b"), ("harbor.example", ""), ("javascript:alert(1)", ""), ("file:///etc/passwd", "")] {
+            let f = core.fields.of(core.shape.with(.Null, "url", ground.js.of(typed)))
+            assert f.link("url", "a link") == url
+            assert (f.problems().len() == 0) == (url != "")
+        }
+    }
+}
+
+test "text in any alphabet is kept, and its length is counted as JavaScript counts it" (seed: u64) {
+    provide { ground.text.Icu, std.os.Libc } {
+        let rng = std.rand.seeded(seed)
+        let signs: [str; 6] = ["a", "\u{e9}", "\u{65e5}", "\u{1f375}", "\u{0e44}", "\u{0627}"]
+        let line = ""
+        let n = rng.below(40) + 1
+        for _ in 0..n { line.push(signs[rng.below(6)]) }
+        let units = ground.text.units(line)
+        let f = core.fields.of(core.shape.with(.Null, "say", ground.js.of(line)))
+        assert f.text_within("say", "x", units) == line && f.problems().len() == 0
+        assert f.text_within("say", "x", units - 1) == line && f.problems() == ["say is $units characters; keep it under ${units - 1}"]
+    }
+}

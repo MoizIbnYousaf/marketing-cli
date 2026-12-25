@@ -1,0 +1,105 @@
+namespace core.discord
+
+const ID: str = "223704706495545344"
+const KEY: str = "harbor-secret_part-000000000000000000000000001"
+const API: str = "https://discord.com/api/v10/webhooks/223704706495545344/harbor-secret_part-000000000000000000000000001"
+const WHO: str = "User-Agent: DiscordBot (https://www.marketing-cli.com, 0.11.0)"
+const CHANNEL: str = "199737254929760256"
+const SERVER: str = "199737254929760999"
+const PLACE: str = "555555555555555555"
+fn harbor() -> core.accounts.Account { core.senders.an_account("discord", "#launches", [("webhook", ID), ("channel", CHANNEL), ("server", SERVER)], [("key", KEY)]) }
+fn values(link: str, channel: str) -> Map<str, str> { core.senders.facts([("link", link.clone()), ("channel", channel.clone())]) }
+fn hook(kind: u64) -> str { "{\"id\":\"$ID\",\"type\":$kind,\"channel_id\":\"$CHANNEL\",\"guild_id\":\"$SERVER\",\"token\":\"$KEY\"}" }
+
+test "Discord is asked where a link leads, and nothing is posted" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        let link = "https://discord.com/api/webhooks/$ID/$KEY"
+        core.calls.Desk.says(core.senders.json(200, hook(1)))
+        let new = connect(values(" $link ", "#launches"))?
+        let a = new.account("discord")
+        assert new.id == "discord:$ID" && a.fact("channel") == CHANNEL && a.fact("server") == SERVER && a.key("key") == KEY && stands_for(harbor(), a)
+        assert core.calls.Desk.asked() == ["GET $API $WHO "]
+        for odd in ["https://discord.gg/harbor", "https://evil.example/api/webhooks/$ID/$KEY", link.replace("https", "http"), "$link/github"] { assert (try connect(values(odd, "#launches"))).err() is .Some(no) && no.why.contains("not a Discord channel link") }
+        for odd in [link.clone(), KEY] { assert (try connect(values(link, odd))).err() is .Some(no) && no.why.contains("channel's name") }
+        assert core.senders.after(1).is_empty()
+        for (status, body, says) in [(404u16, "{\"message\":\"Unknown Webhook\",\"code\":10015}", "Discord no longer knows this link. Make a new one for the channel and connect it again."), (200, hook(2), "That link is not for posting to a channel. Make one in Server Settings, then Integrations, then Webhooks."), (200, "{}", "Discord had a problem: HTTP 200")] {
+            core.calls.Desk.says(core.senders.json(status, body))
+            assert (try connect(values(link, "#launches"))).err() is .Some(no) && no.why == says
+        }
+    } } }
+}
+
+test "nobody is called who was not to be, and every choice leaves as it was made" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        let tmp = std.r#test.TempDir.with_prefix("discord")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let door = core.clips.put(tmp.path(), "1.png", [1, 2], "image/png", "A red door")?
+        let pier = core.clips.put(tmp.path(), "2.jpg", [3], "image/jpeg", "")?
+        for (media, text, options, there, query, body) in [
+            (core.senders.none(), "Hello @everyone", "{}", CHANNEL, "?wait=true", "$WHO|Content-Type: application/json {\"content\":\"Hello @everyone\",\"allowed_mentions\":{\"parse\":[\"users\"]}}")
+            (core.senders.none(), "Hi", "{\"ping_everyone\":true,\"link_preview\":false,\"thread_name\":\"Launch\"}", PLACE, "?wait=true", "$WHO|Content-Type: application/json {\"content\":\"Hi\",\"allowed_mentions\":{\"parse\":[\"users\",\"roles\",\"everyone\"]},\"flags\":4,\"thread_name\":\"Launch\"}")
+            (core.senders.none(), "Hi again", "{\"thread\":\"$PLACE\"}", PLACE, "?wait=true&thread_id=$PLACE", "$WHO|Content-Type: application/json {\"content\":\"Hi again\",\"allowed_mentions\":{\"parse\":[\"users\"]}}")
+            ([door.clone(), pier.clone()], "Look", "{}", CHANNEL, "?wait=true", "$WHO payload_json={\"content\":\"Look\",\"allowed_mentions\":{\"parse\":[\"users\"]},\"attachments\":[{\"id\":0,\"filename\":\"1.png\",\"description\":\"A red door\"},{\"id\":1,\"filename\":\"2.jpg\"}]}&files[0]=@1.png image/png&files[1]=@2.jpg image/jpeg")
+        ] {
+            let draft = core.senders.a_draft(text, options)
+            draft.media = media.clone()
+            assert problem(draft) is .None
+            core.calls.Desk.says(core.senders.json(200, "{\"id\":\"1032\",\"channel_id\":\"$there\"}"))
+            assert send(core.senders.a_job(harbor(), draft)) == .Out { id: "$there/1032", url: .Some("https://discord.com/channels/$SERVER/$there/1032") }
+            let asked = core.calls.Desk.asked()
+            assert asked[asked.len() - 1] == "POST $API$query $body"
+        }
+        // A file that is gone stops the post before Discord hears of it.
+        std.sys.Fs.remove(door.path)?
+        let draft = core.senders.a_draft("Look", "{}")
+        draft.media = [door.clone()]
+        assert send(core.senders.a_job(harbor(), draft)) == core.platforms.no("Discord: the file 1.png could not be read, so nothing was sent.") && core.senders.after(4).is_empty()
+    } } }
+}
+
+test "a link that is gone waits for a new one, and a refusal has no key in it" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        core.calls.know(harbor())
+        for (status, body, means) in [
+            (401u16, "{\"message\":\"Invalid Webhook Token\",\"code\":50027}", "no sign-in: Discord no longer knows this link. Make a new one for the channel and connect it again.")
+            (413, "{\"message\":\"Request entity too large\",\"code\":40005}", "no: Discord said no: Request entity too large")
+            (403, "{\"message\":\"Not at /webhooks/$ID/$KEY\"}", "no: Discord said no: Not at /webhooks/$ID/[hidden]")
+            (200, "{}", "may be out: Discord gave an unclear answer (HTTP 200). The post may be out. Look there before you try again.")
+        ] {
+            core.calls.Desk.says(core.senders.json(status, body))
+            assert core.calls.words(send(core.senders.a_job(harbor(), core.senders.a_draft("Hi", "{}")))) == means
+        }
+    } } }
+}
+
+test "a post is taken down in its own channel or thread, and what is no post of ours asks for nothing" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } { provide { core.calls.Desk.Made, core.calls.Kept } { provide { core.calls.Line.Made } {
+        for there in [CHANNEL, PLACE] { core.calls.Desk.says(core.calls.made(204, [], "")); assert take_down(harbor(), "$there/1032") is .None }
+        assert core.calls.Desk.asked() == ["DELETE $API/messages/1032 $WHO ", "DELETE $API/messages/1032?thread_id=$PLACE $WHO "]
+        core.calls.Desk.says(core.senders.json(404, "{\"message\":\"Unknown Message\",\"code\":10008}"))
+        assert take_down(harbor(), "$CHANNEL/1032") is .Some(no) && no.detail == "Discord said no: Unknown Message"
+        for odd in ["../1032", "1032", "", "1/2/3", "a/1", "1/"] { assert take_down(harbor(), odd) == .Some(core.platforms.Cannot { detail: "Discord has no post called $odd." }) }
+        assert core.senders.after(3).is_empty()
+    } } }
+}
+
+test "what Discord takes, to the last letter" {
+    provide { std.sys.Host, std.os.Libc } {
+        let png = core.senders.a_file("/a.png", "image/png", 15_000_000, "")
+        let clip = core.senders.a_file("/a.mov", "video/quicktime", FILE_BYTES, "")
+        for (letters, media, options, says) in [
+            (2000u64, core.senders.none(), "{}", ""), (2001, core.senders.none(), "{}", "Discord takes 2000 letters, and this has 2001."), (0, core.senders.none(), "{}", "This post has no text and no picture.")
+            (1, [png.clone()], "{}", ""), (1, [png.clone(), png.clone()], "{}", "Discord takes up to 26.2 MB in one post, and these pictures are 30 MB together.")
+            (1, [core.sending.Media { bytes: FILE_BYTES + 1, ..png.clone() }], "{}", "Discord takes pictures up to 20.9 MB, and one is 21 MB.")
+            (0, [clip.clone()], "{}", ""), (0, [core.sending.Media { bytes: FILE_BYTES + 1, ..clip.clone() }], "{}", "Discord takes videos up to 20.9 MB, and this one is 21 MB.")
+            (1, [core.sending.Media { alt: "a".repeat(1025), ..png.clone() }], "{}", "Discord takes 1024 letters to describe a picture, and one has 1025.")
+            (1, core.senders.none(), "{\"ping_everyone\":\"yes\"}", "Discord: ping_everyone is either true or false."), (1, core.senders.none(), "{\"thread\":\"general\"}", "Discord: thread is the thread's id, a long number in quotes.")
+            (1, core.senders.none(), "{\"thread\":\"$PLACE\"}", ""), (1, core.senders.none(), "{\"thread_name\":\"\"}", "Discord: thread_name is a title of up to 100 letters."), (1, core.senders.none(), "{\"thread_name\":\"${"a".repeat(101)}\"}", "Discord: thread_name is a title of up to 100 letters.")
+            (1, core.senders.none(), "{\"thread\":\"$PLACE\",\"thread_name\":\"A\"}", "Discord: thread posts in one that exists and thread_name starts a new one. Choose one of them.")
+        ] {
+            let draft = core.senders.a_draft("a".repeat(letters), options)
+            draft.media = media.clone()
+            assert (problem(draft) ?? "") == says
+        }
+    }
+}

@@ -1,0 +1,207 @@
+/// A no-graphics surface for a small pane. Reading the queue or a preview
+/// never grants approval. Decisions belong to the complete Studio view.
+namespace studio
+
+pub struct RexRadar {
+    selected: u64 = 0
+    hits: Vec<(CellBox, u64)> = []
+    previous: Vec<str> = []
+    page: u64 = 0
+    detail: Option<u64> = .None
+    news: Option<u64> = .None
+    changed: bool = true
+    columns: u64 = 0
+    lines: u64 = 0
+    pressed: Option<u64> = .None
+}
+
+priv fn queue(s: Studio, page: u64) -> Vec<u64> {
+    if page == 0 { return in_group(s.home.posts, .NeedsYou, .None, s.clock.now) }
+    if page == 1 { return in_group(s.home.posts, .InProgress, .None, s.clock.now) }
+    in_group(s.home.posts, .Closed, .None, s.clock.now)
+}
+
+priv fn RexRadar.position(r: RexRadar, x: f32, y: f32) -> Option<u64> {
+    for (hit, i) in r.hits { if hit.has(x.to_u64(), y.to_u64()) { return .Some(i) } }
+    .None
+}
+
+priv fn RexRadar.open(mut r: RexRadar, s: Studio) {
+    if r.selected < 3 { r.page = r.selected; r.detail = .None }
+    else { r.detail = queue(s, r.page).get_cloned(r.selected - 3) }
+    r.changed = true
+}
+
+pub fn RexRadar.input(mut r: RexRadar, e: ui.Input, mut s: Studio, sz: RexSize) -> bool {
+    let n = 3 + queue(s, r.page).len()
+    let previous = r.selected
+    match e {
+        .Key { key, .. } => match key {
+            .Char { ch: 113 } => return false
+            .Char { ch: 106 } | .Down | .Tab => r.selected = (r.selected + 1) % n
+            .Char { ch: 107 } | .Up => r.selected = if r.selected == 0 { n - 1 } else { r.selected - 1 }
+            .Char { ch: 103 } | .Home => r.selected = 0
+            .Char { ch: 122 } | .Escape => { r.detail = .None; r.selected = r.page; r.changed = true }
+            .Char { ch: 114 } => { s.refresh(.Posts); r.changed = true }
+            .Enter | .Space => r.open(s)
+            _ => ()
+        }
+        .Move { x, y } => if r.position(x, y) is .Some(i) { r.selected = i }
+        .Down { x, y } => r.pressed = r.position(x, y)
+        .Up { x, y } => {
+            if r.position(x, y) is .Some(i) && r.pressed == .Some(i) { r.selected = i; r.open(s) }
+            r.pressed = .None
+        }
+        .Wheel { dy, .. } => {
+            if dy > 0.0 { r.selected = std.num.min(n - 1, r.selected + 1) }
+            else if r.selected > 0 { r.selected -= 1 }
+        }
+        _ => ()
+    }
+    if r.selected != previous || r.columns != sz.cols || r.lines != sz.rows { r.changed = true }
+    true
+}
+
+pub fn RexRadar.sheet(mut r: RexRadar, s: Studio, sz: RexSize) -> CellSheet {
+    let l = s.look
+    let c = CellSheet.new(sz, l.sheet)
+    let w = std.num.min(100, c.cols)
+    let x = (c.cols - w) / 2
+    let high = c.rows
+    let (state, count) = s.rex_status()
+    let accent = if state == "blocked" { if l.light == .Night { hex(GO) } else { l.up } } else if state == "working" { l.name } else { l.good }
+    let project = if s.home.project.name.trim() == "" { "Marketing Studio" } else { s.home.project.name.clone() }
+    if w < 22 || high < 6 {
+        c.put(x, 0, w, project, l.ink, l.sheet, true)
+        c.put(x, 1, w, "$count awaiting review", accent, l.sheet)
+        return c
+    }
+    let compact = high < 20
+    let top = if compact { 0u64 } else { 1u64 }
+    let left = x + 2
+    let width = w - 4
+    let name = if state == "blocked" { "Needs you" } else if state == "working" { "Working" } else { "Quiet" }
+    c.put(left, top, if width > 28 { width - 14 } else { width }, project, l.ink, l.sheet, true)
+    if width > 28 { c.pill(left + width, top, name, accent, l.sheet) }
+    if s.is_down {
+        c.put(left, top + 2, width, s.why_down, l.ink_2, l.sheet)
+        c.keys(left, width, "q  Close", l)
+        return c
+    }
+    let ids = queue(s, r.page)
+    let progress = count_in(s.home.posts, .InProgress, s.clock.now)
+    let closed = count_in(s.home.posts, .Closed, s.clock.now)
+    let total = count + progress + closed
+    let cmo = if s.home.cmo() is .Some(a) { "${a.state}" } else { "Not assigned" }
+    let mut_y = top + 1
+    if !compact {
+        c.card(CellBox { x: left, y: mut_y, w: width, h: 6 }, l)
+        c.put(left + 2, mut_y + 1, width - 4, "REVIEW QUEUE", l.ink_3, l.paper, true)
+        if width >= 41 { c.put(left + width - 22, mut_y + 1, 21, "CMO  $cmo", l.ink_2, l.paper) }
+        c.put(left + 2, mut_y + 2, width - 4, if count == 1 { "1 post needs you" } else if count == 0 { "All caught up" } else { "$count posts need you" }, l.ink, l.paper, true)
+        c.gauge(left + 2, mut_y + 3, width - 4, count, total, accent, l)
+        c.put(left + 2, mut_y + 4, width - 4, "$progress in progress   $closed closed", l.ink_3, l.paper)
+        if width > 40 { c.put(left + width - 6, mut_y + 4, 3, spark([count, progress, closed]), l.name, l.paper) }
+        mut_y += 7
+    }
+    if r.detail is .Some(id) && s.post(id) is .Some(p) {
+        c.put(left, mut_y, width, p.title, l.ink, l.sheet, true)
+        c.put(left, mut_y + 1, width, "${platform_name(p.first_place())}   ${p.when(s.clock)}", l.ink_3, l.sheet)
+        let y = mut_y + 3
+        for version in p.versions {
+            let line = ""
+            for word in version.text.split(" ") {
+                if y + 2 >= high { break }
+                if std.text.str_width(line) + std.text.str_width(word) + 1 > width && !line.is_empty() {
+                    c.put(left, y, width, line, l.ink_2, l.sheet)
+                    line = ""
+                    y += 1
+                }
+                if !line.is_empty() { line.push(" ") }
+                line.push(word)
+            }
+            if y + 2 < high { c.put(left, y, width, line, l.ink_2, l.sheet) }
+            y += 2
+        }
+        c.keys(left, width, "z  Back    q  Close", l)
+        return c
+    }
+    let split = width >= 78 && high >= 12
+    let nav = if split { 24u64 } else { width }
+    let stride = if high >= 30 { 3u64 } else { 1u64 }
+    let names: [str; 3] = ["Needs you", "In progress", "Closed"]
+    let nums: [u64; 3] = [count, progress, closed]
+    r.selected = std.num.min(r.selected, ids.len() + 2)
+    for i in 0..3 {
+        let b = CellBox { x: left, y: mut_y + i * stride, w: nav, h: stride }
+        c.choice(b, i, names[i], "${nums[i]}", r.selected == i, l)
+    }
+    let start = if split { left + nav + 4 } else { left }
+    let room = left + width - start
+    let y = if split { mut_y } else { mut_y + 3 * stride + 1 }
+    if y + 3 < high {
+        c.put(start, y, room, std.text.upper(names[r.page]), l.ink_3, l.sheet, true)
+        let line_h = if high >= 27 { 2u64 } else { 1u64 }
+        let first = y + (if high >= 24 { 2u64 } else { 1u64 })
+        let slots = (high - 2 - first) / line_h
+        let from = if r.selected >= 3 + slots { r.selected - 2 - slots } else { 0u64 }
+        if ids.is_empty() { c.put(start, first, room, "Nothing waiting here", l.ink_3, l.sheet) }
+        for i in from..std.num.min(from + slots, ids.len()) {
+            let .Some(p) = s.post(ids[i]) else { continue }
+            c.choice(CellBox { x: start, y: first + (i - from) * line_h, w: room, h: line_h }, i + 3, p.title, platform_name(p.first_place()), r.selected == i + 3, l)
+        }
+    }
+    let keys = if width >= 54 { "j k  Move    Enter  Open    g  Top    r  Refresh    q  Close" } else if width >= 32 { "j k  Move    Enter  Open    q  Quit" } else { "↵ Open   q Quit" }
+    c.keys(left, width, keys, l)
+    c
+}
+
+pub fn RexRadar.draw(mut r: RexRadar, s: Studio, sz: RexSize) -> bool needs { RexSurface } {
+    if !r.changed && r.news == .Some(s.news) && r.columns == sz.cols && r.lines == sz.rows { return true }
+    let c = r.sheet(s, sz)
+    let body = c.diff(r.previous)
+    r.previous = move c.lines
+    r.hits = move c.hits
+    r.news = .Some(s.news)
+    r.columns = sz.cols
+    r.lines = sz.rows
+    r.changed = false
+    body.is_empty() || RexSurface.write_text(body)
+}
+
+pub fn RexRadar.invalidate(mut r: RexRadar) {
+    r.previous.clear()
+    r.changed = true
+}
+
+/// The read-only terminal path has no graphics backend, image pool or OS
+/// window. Studio still owns the queue, the clock and all project events.
+pub fn live_radar(o: Opening) -> u8 needs { RexSurface, server.near.Near, std.sys.Clock, std.sys.Fs, std.sys.Env, Disk } {
+    let r = RexView {}
+    let s = Studio.from_opening(o)
+    let talk = Talk {}
+    r.size = RexSurface.size()
+    r.palette = RexSurface.theme()
+    s.look = r.palette.studio_look(o.light)
+    loop {
+        s.listen(mut talk)
+        s.unpack()
+        s.arrive()
+        s.ask_all(mut talk, o.answers)
+        if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+        if !r.report(s) || !r.radar.draw(s, r.size) { return 1 }
+        let input = RexSurface.read_input(if s.home.project.name.is_empty() { 8 } else { 100 })
+        if input.quit { return 0 }
+        if input.resized { r.size = RexSurface.size() }
+        if input.redraw || input.resized { r.radar.invalidate() }
+        let palette = RexSurface.theme()
+        if palette != r.palette {
+            r.palette = palette
+            s.look = palette.studio_look(o.light)
+            r.radar.changed = true
+        }
+        for e in input.events {
+            if !r.radar.input(e, mut s, r.size) { return 0 }
+        }
+    }
+}

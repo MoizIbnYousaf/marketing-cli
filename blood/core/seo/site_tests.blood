@@ -1,0 +1,202 @@
+/// The check of a site, what is worth repairing, and what becomes of it in the plan. The site is a made one in a file.
+namespace core.seo
+
+/// Pages of https://harbor.example, each `path` and its HTML.
+fn site(pages: [(str, str)]) -> str {
+    let all = std.json.object()
+    for (path, html) in pages { all.push("https://harbor.example$path", ground.js.of(html.clone())) }
+    let out = std.json.object()
+    out.push("pages", all.finish())
+    ground.js.compact(out.finish())
+}
+fn html(title: str, inside: str) -> str {
+    let words = ""
+    for i in 0..160 { words.push("word$i ") }
+    "<html><head><title>$title</title><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"description\" content=\"Coffee from our own roastery, sent to your door the day after it leaves the oven, each week or each month.\"></head><body><h1>$title</h1><p>$inside $words</p></body></html>"
+}
+fn ids(h: Health) -> str { let all: Vec<str> = ["${f.level} ${f.id} ${f.pages.len()}" for f in h.faults]; std.text.join(all, ", ") }
+fn told(h: Health, id: str) -> str { for f in h.faults { if f.id == id { return "${f.pages[0].address} ${f.pages[0].more ?? ""}" } } ; "" }
+bundle Site = { core.site.walk.Reads, core.Place, ground.files.Turns }
+fn checked(address: str) -> Health needs { Site, std.sys.Env } fails { core.Refusal } { plan_check(core.Place.root(), .Some(address.clone()), 20, false)?.check(core.Place.root(), { _r, _o => () })? }
+
+test "a site is checked, the worst comes first, and the next check says what was repaired" {
+    provide { Computer, ground.cmem.CMemory } {
+        let tmp = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let web = "${tmp.path()}/web.json"
+        provide { core.Place.At("${tmp.path()}/shop", tmp.path()), core.calls.Https, core.sources.Settings.Of(["MADE_UP_WEB=$web"]) } {
+            let root = core.Place.root()
+            ground.files.write_whole(web, site([
+                ("/", html("Harbor Coffee, roasted slowly", "<a href=\"/club\">Club</a> <a href=\"/gift\">Gift</a> <a href=\"/old\">Old</a>"))
+                ("/club", html("The Harbor Coffee club", "").replace("the oven", "the roaster"))
+                ("/gift", html("", "").replace("the oven", "the shop"))
+            ]))?
+            let first = checked("harbor.example")?
+            assert first.read == 3 && first.before is .None && first.site == "https://harbor.example/"
+            assert ids(first).starts_with("stops dead-link 1") || ids(first).starts_with("hurts dead-link 1")
+            assert told(first, "dead-link") == "https://harbor.example/ leads to /old" && told(first, "no-title").starts_with("https://harbor.example/gift")
+            // A first site becomes theirs, and one of somebody else is only shown.
+            assert read(root)?.site == .Some("https://harbor.example/")
+            ground.files.write_whole(web, site([
+                ("/", html("Harbor Coffee, roasted slowly", "<a href=\"/club\">Club</a> <a href=\"/gift\">Gift</a>"))
+                ("/club", html("The Harbor Coffee club", "").replace("the oven", "the roaster"))
+                ("/gift", html("Coffee as a gift", "").replace("the oven", "the shop"))
+            ]))?
+            std.sys.Clock.sleep(std.time.millis(2))
+            let second = checked("harbor.example")?
+            assert told(second, "dead-link") == "" && second.fine == 3
+            assert second.before is .Some(b) && b.fixed >= 2 && b.fresh == 0 && b.fine < 3
+            assert HEALTH.all<Health>(root)?.len() == 2
+            let other = try { plan_check(root, .Some("roast.example"), 5, false)?.yours } catch { core.Refusal { .. } => .None }
+            assert other == .Some("https://harbor.example/")
+            // A site that does not load says nothing about its pages, and nothing is kept.
+            ground.files.write_whole(web, "{\"offline\":true}")?
+            let no = try { checked("harbor.example")?.site } catch { core.Refusal { code, message, .. } => "$code: $message" }
+            assert no == "SITE_NOT_READ: https://harbor.example/ did not load: It could not be reached" && HEALTH.all<Health>(root)?.len() == 2
+        }
+    }
+}
+
+test "a local address is only for whoever says it is theirs, and the pages have a limit" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let no: Vec<(Option<str>, u64)> = [(.None, 5), (.Some("not a site"), 5), (.Some("localhost:3000"), 5), (.Some("192.168.1.1"), 5), (.Some("harbor.example"), 0), (.Some("harbor.example"), 501)]
+        for (typed, most) in no { assert (try plan_check(root, typed, most, false)).is_err() }
+        let own = plan_check(root, .Some("localhost:3000"), 5, true)?
+        assert own.own && !own.is_first && own.yours is .None && own.address == "http://localhost:3000/"
+        assert !core.disk.exists("$root/.seo")
+    }
+}
+
+fn fault(id: str, pages: [str]) -> Fault { let k = known(id); Fault { id: id.clone(), level: k.level.name(), what: k.what.clone(), why: k.why.clone(), fix: k.fix.clone(), pages: [At { address: p.clone(), more: .None } for p in pages] } }
+
+test "what keeps people out comes first, each fix has a move the plan takes, and the same one has the same name" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { core.Place.At(root, root), core.sources.Settings.Of([]) } {
+            says(root, .{ site: .Some("harbor.example") })?
+            let h = Health { site: "https://harbor.example/", at: "2026-12-01T09:00:00.000Z", read: 3, fine: 1, faults: [fault("no-alt", ["https://harbor.example/club"]), fault("home-hidden", ["https://harbor.example/"])], stopped: .None, closed: 0, before: .None }
+            HEALTH.put(root, h.at, ground.js.of(h))?
+            let row = FoundRow { words: "it's a <b>coffee</b> club", place: 5.4, page: .Some("https://harbor.example/club"), shown: .Some(1_200.0), clicks: .Some(9.0), volume: .None, difficulty: .None }
+            let f = Found { at: h.at.clone(), source: "Google", counted: true, site: h.site.clone(), total: 1.0, clicks: .Some(9.0), days: [], rows: [row] }
+            FOUND.put(root, f.at, ground.js.of(f))?
+            let look = standing(root)?
+            let names: Vec<str> = ["${x.when} ${x.id}" for x in look.fixes]
+            assert names[0] == "first fault/home-hidden" && names[1] == "next near/it's a <b>coffee</b> club" && names[2] == "next fault/no-alt"
+            let again = standing(root)?
+            for i in 0..look.fixes.len() {
+                let (one, other) = (look.fixes[i].r#move.clone(), again.fixes[i].r#move.clone())
+                assert one.id == other.id && one.source == "seo" && one.cost == 0.0 && one.week >= 1 && one.sign != "" && one.stop != ""
+                // The words of a page never end the quote of a command, and never read as a slot to fill.
+                assert one.command().split("'").len() == 3 && !one.title.contains("<") && one.title.len() <= 90
+            }
+        }
+    }
+}
+
+/// Whatever is written in a find, the plan takes it: short enough, no tag, no line, and a quote that is closed.
+test "a find fits the plan, whatever stands in it" (seed: u64) {
+    let parts = ["\"", "<div>", "coffee", " ", "\n", "'", "<", ">", "été", "東京", "club ", "\\"]
+    let n = seed + 5
+    let text = ""
+    for _ in 0..n % 90 { n = (n * 48_271 + 11) % 2_147_483_647; text.push(parts[n % parts.len()]) }
+    let m = core.proposals.ready_for(.{ version: 1, said_goal: .None, goal: .None, business: .None, readings: [], focus: .None, moves: [], plan: .None, saved_on: .None }, "2026-12-01", .{ id: "seo-a-1", source: "seo", title: text.clone(), why: text.clone(), url: .Some(text.clone()), ours: text.clone(), takes: .Read, sign: text.clone(), stop: text.clone() })
+    assert ground.text.units(m.title) <= 90 && ground.text.units(m.proof[0].text) <= 260 && !m.title.contains("\n") && m.command().split("'").len() == 3
+    assert !ground.rx.of("<[^<>]*>", "").test(m.title) && m.proof[0].url is .None
+}
+
+test "saved searches take the place of the time before, and what the person wrote stays" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let plan = "$root/brand/keyword-plan.md"
+        ground.files.make_folder("$root/brand", 0o755)?
+        ground.files.make_folder("$root/.seo", 0o755)?
+        ground.files.write_whole(plan, "# Keyword plan\n\nOur own words about coffee.\n")?
+        ground.files.write_whole("$root/$SAVED", "{\"version\":1,\"syncedAt\":\"2026-12-01T09:00:00Z\",\"keywords\":[{\"keyword\":\"coffee | club\",\"volume\":90},{\"keyword\":\"tea $$1\"}]}")?
+        let first = sync(root, .{})?
+        assert first.action == "preview" && first.added == 2 && !std.sys.Fs.read_text(plan)?.contains("OpenSEO")
+        assert sync(root, .{ sure: true })?.action == "merged"
+        let once = std.sys.Fs.read_text(plan)?
+        assert once.starts_with("# Keyword plan\n\nOur own words about coffee.\n") && once.contains("| coffee \\| club | unknown | 90 |") && once.contains("| tea $$1 |")
+        // Below the table they went on writing.
+        ground.files.write_whole(plan, "${once}Our last word.\n")?
+        let again = sync(root, .{ sure: true })?
+        assert again.replaces_existing_section && again.added == 0
+        let twice = std.sys.Fs.read_text(plan)?
+        assert twice.split("## OpenSEO Sync").len() == 2 && twice.contains("Our own words") && twice.ends_with("Our last word.\n")
+        // All that is wrong is said at once, and nothing is written.
+        ground.files.write_whole("$root/$SAVED", "{\"version\":2,\"syncedAt\":\"soon\",\"keywords\":[{\"keyword\":\" \"},{\"keyword\":\"a\\nb\",\"volume\":-1}]}")?
+        let no = try { sync(root, .{ sure: true })?.action } catch { core.Refusal { message, .. } => message }
+        for part in ["version: 1", "syncedAt", "keywords[0].keyword must be", "keywords[1].keyword contains control", "keywords[1].volume"] { assert no.contains(part) }
+        assert std.sys.Fs.read_text(plan)? == twice
+    }
+}
+
+test "the CMO hears one state and one next step, from the files alone" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("site")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { core.Place.At(root, root), core.sources.Settings.Of([]) } {
+            let empty = area(root)?
+            assert empty.state == .Empty && empty.next.is_empty() && empty.now == "Nothing is measured yet. Checking a site is free, and so is a place on Google Maps for whoever has none."
+            says(root, .{ site: .Some("harbor.example") })?
+            let begin = area(root)?
+            assert begin.state == .Empty && begin.next[0].how == "mktg seo health --json" && begin.next[0].cost is .None && begin.next[0].who == "cmo"
+            let h = Health { site: "https://harbor.example/", at: core.now(), read: 3, fine: 1, faults: [fault("home-hidden", ["https://harbor.example/"])], stopped: .None, closed: 0, before: .None }
+            HEALTH.put(root, h.at, ground.js.of(h))?
+            let hidden = area(root)?
+            assert hidden.state == .Broken && hidden.now.contains("The first page asks not to be in search") && hidden.next[0].how == "mktg seo fixes --json"
+            assert hidden.numbers[0].id == "seo.pages-fine" && hidden.numbers[0].value.as_f64() == .Some(1.0)
+        }
+    }
+}
+
+test "all fault ids are registered and strict mode catches OpenSEO parity checks without breaking defaults" {
+    provide { Computer, ground.cmem.CMemory } {
+        for id in ["canonical-conflict", "canonicalized-page", "no-outgoing-links", "broken-page", "rate-limited-page", "redirect-loop"] {
+            assert known(id).id == id
+        }
+        let conflict = core.site.page.read(html("Home", "<a href=\"/ext\">Ext</a>"), "https://harbor.example/", [("link", "<https://harbor.example/other>; rel=\"canonical\"")])
+        let canon_html = core.site.page.read(html("Canon", "").replace("</head>", "<link rel=\"canonical\" href=\"/canon-html\"></head>"), "https://harbor.example/", [("link", "<https://harbor.example/canon-hdr>; rel=\"canonical\"")])
+        let canon_other = core.site.page.read(html("Elsewhere", "<a href=\"/\">Home</a>").replace("</head>", "<link rel=\"canonical\" href=\"/target\"></head>"), "https://harbor.example/alias", [])
+        let dead_end = core.site.page.read(html("Dead end", "Just text here."), "https://harbor.example/dead", [])
+        let ext_only = core.site.page.read(html("External", "<a href=\"https://other.example/x\">Out</a>"), "https://harbor.example/ext", [])
+        let w = core.site.walk.Walk {
+            start: "https://harbor.example/"
+            seen: [
+                core.site.walk.Seen { address: "https://harbor.example/", status: 200, ms: 10, moved_to: .None, refused: false, say: .None, page: .Some(canon_html), clicks: .Some(0) }
+                core.site.walk.Seen { address: "https://harbor.example/alias", status: 200, ms: 10, moved_to: .None, refused: false, say: .None, page: .Some(canon_other), clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/dead", status: 200, ms: 10, moved_to: .None, refused: false, say: .None, page: .Some(dead_end), clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/ext", status: 200, ms: 10, moved_to: .None, refused: false, say: .None, page: .Some(ext_only), clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/missing", status: 404, ms: 10, moved_to: .None, refused: false, say: .None, page: .None, clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/busy", status: 429, ms: 10, moved_to: .None, refused: true, say: .None, page: .None, clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/loop-a", status: 301, ms: 10, moved_to: .Some("https://harbor.example/loop-b"), refused: false, say: .None, page: .None, clicks: .Some(1) }
+                core.site.walk.Seen { address: "https://harbor.example/loop-b", status: 301, ms: 10, moved_to: .Some("https://harbor.example/loop-a"), refused: false, say: .None, page: .None, clicks: .Some(1) }
+            ]
+            robots: .None
+            listed: .Some([])
+            closed: []
+            stopped: .None
+        }
+        let _ = conflict
+        let base_ids: Vec<str> = [f.id.clone() for f in find_faults(w)]
+        assert base_ids.contains("canonical-conflict")
+        assert base_ids.contains("refused") && base_ids.contains("long-way-round")
+        assert !base_ids.contains("broken-page") && !base_ids.contains("rate-limited-page") && !base_ids.contains("redirect-loop") && !base_ids.contains("no-outgoing-links") && !base_ids.contains("canonicalized-page")
+        let strict_faults = find_faults_with(w, true)
+        let strict_ids: Vec<str> = [f.id.clone() for f in strict_faults]
+        for expected in ["canonical-conflict", "canonicalized-page", "no-outgoing-links", "broken-page", "rate-limited-page", "redirect-loop"] {
+            assert strict_ids.contains(expected)
+        }
+        // Page with an external link only is NOT flagged as a dead-end.
+        assert !strict_faults.any({ f => f.id == "no-outgoing-links" && f.address.ends_with("/ext") })
+        assert strict_faults.any({ f => f.id == "no-outgoing-links" && f.address.ends_with("/dead") })
+    }
+}

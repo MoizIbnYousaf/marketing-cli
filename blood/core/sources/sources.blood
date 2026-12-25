@@ -1,0 +1,298 @@
+/// Asks whatever the person has: treg, DataForSEO, Firecrawl. It says the price first, stays under their monthly limit,
+/// keeps the answer with its date, and names what is missing.
+///
+/// A part of the marketing asks with one [[Question]] and says how to read what comes: [[ask]] pays at most once, and
+/// [[offers]] says what it would cost and asks nobody. Nobody else sends anything to a paid source. A new source is a
+/// line in [[Id]] and one file here, with what it can answer, the most that costs, how a call goes out, and what the
+/// answer says.
+namespace core.sources
+
+// --- What the sources need
+
+/// The keys and addresses of the sources, wherever this program has them from.
+pub shareable service Settings {
+    /// "" when it is not set.
+    fn of(name: str) -> str fails { core.Refusal }
+    /// Everything, each `NAME=value`, for a program that is started.
+    fn all() -> Vec<str>
+}
+pub layer Settings.Of(all: Vec<str>): Settings {
+    fn of(name: str) -> str fails { core.Refusal } {
+        for s in all { if s.starts_with("$name=") { return s[name.len() + 1..s.len()].clone() } }
+        ""
+    }
+    fn all() -> Vec<str> { all.clone() }
+}
+
+/// What was looked up a moment ago, such as whether a token works. It holds while this program runs, and never longer
+/// than it was kept for.
+pub shareable service Known {
+    fn get(name: str) -> Option<str>
+    fn keep(name: str, text: str, ms: u64)
+}
+pub layer Known.Here: Known needs { std.sys.Clock } {
+    let all: std.sync.Mutex<Map<str, (str, u64)>> = std.sync.Mutex.new<Map<str, (str, u64)>>(Map.new())
+    fn get(name: str) -> Option<str> {
+        let now = std.sys.Clock.now()
+        std.sync.Mutex.with(all, { m => if m.lookup(name) is .Some(one) && one.1 > now { .Some(one.0) } else { .None } })
+    }
+    fn keep(name: str, text: str, ms: u64) {
+        let end = std.sys.Clock.now() + ms * 1_000_000
+        std.sync.Mutex.with(all, { mut m => m.insert(name.clone(), (text.clone(), end)) })
+    }
+}
+
+pub bundle Asks = { Settings, Known, core.calls.Line, core.calls.Keys, core.Place, ground.text.Icu, ground.files.Turns }
+
+// --- The sources, the free ones first
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Id { FirecrawlOpen, Firecrawl, Treg, DataForSeo }
+pub const ALL: [Id; 4] = [.FirecrawlOpen, .Firecrawl, .Treg, .DataForSeo]
+
+/// As files and commands write it.
+pub fn Id.id(s: Id) -> str { match s { .FirecrawlOpen => "firecrawl-open", .Firecrawl => "firecrawl", .Treg => "treg", .DataForSeo => "dataforseo" } }
+pub fn Id.name(s: Id) -> str { match s { .FirecrawlOpen => "Firecrawl without an account", .Firecrawl => "Firecrawl", .Treg => "treg", .DataForSeo => "DataForSEO" } }
+pub fn Id.unit(s: Id) -> core.money.Unit { match s { .FirecrawlOpen => .Credits, .Firecrawl => .Credits, .Treg => .Usd, .DataForSeo => .Usd } }
+pub fn Id.who(s: Id) -> core.spending.Who { core.spending.Who { id: s.id(), name: s.name(), unit: s.unit() } }
+pub fn named(id: str) -> Option<Id> {
+    for s in ALL { if s.id() == id { return .Some(s) } }
+    .None
+}
+
+/// One call to a source: a tool of it, and what to send. An agent with its own tools can make the same one.
+@derive(std.Json)
+pub struct Call { pub tool: str, pub input: std.json.Value }
+/// `most`: what it can cost at the most, from the source's own price list. `.None` when only the source can say.
+pub struct Plan { pub call: Call, pub most: Option<f64> }
+
+/// `left` is what the account still has, when it says.
+pub enum Ready { Yes { left: Option<f64> }, No { say: str, fix: Option<str> } }
+
+/// What came of a call. `cost` is what the source says; `.None`: it does not say, and then the call counts as the most
+/// it can cost.
+pub enum Sent {
+    Done { data: std.json.Value, cost: Option<f64> }
+    /// It answered, and there was nothing. That is an answer too.
+    Empty { say: str, cost: Option<f64> }
+    /// The provider asks a person to accept its terms. Nobody else can.
+    Terms { say: str, link: Option<str> }
+    /// Nothing after it can work either, such as when the free pages of the day are used up.
+    Closed { say: str, cost: Option<f64> }
+    /// `unsure`: nobody can say whether it was paid for.
+    Failed { say: str, cost: Option<f64>, unsure: bool }
+}
+/// For certain not done, and nothing was paid.
+pub fn no(say: str) -> Sent { .Failed { say: say.clone(), cost: .Some(0.0), unsure: false } }
+/// It went out, and what came of it nobody knows.
+pub fn unsure(say: str) -> Sent { .Failed { say: say.clone(), cost: .Some(0.0), unsure: true } }
+
+/// How this source would answer. `.None`: it cannot.
+pub fn plan(s: Id, q: Question) -> Option<Plan> {
+    match s {
+        .FirecrawlOpen => core.firecrawl.plan(q, false)
+        .Firecrawl => core.firecrawl.plan(q, true)
+        .Treg => core.treg.plan(q)
+        .DataForSeo => core.dataforseo.plan(q)
+    }
+}
+/// Whether it can be asked from here, now. Asking this is free.
+pub fn ready(s: Id) -> Ready needs { Asks } fails { core.Refusal } {
+    match s { .FirecrawlOpen => core.firecrawl.ready(false)?, .Firecrawl => core.firecrawl.ready(true)?, .Treg => core.treg.ready()?, .DataForSeo => core.dataforseo.ready()? }
+}
+/// Today's price where it is higher than the list says, for a source whose prices move. Asking this is free.
+priv fn price(s: Id, p: Plan) -> Option<f64> needs { Asks } fails { core.Refusal } {
+    let now: Option<f64> = match s { .Firecrawl => core.firecrawl.price_now(p.call)?, .Treg => core.treg.price_now(p.call)?, _ => .None }
+    let .Some(n) = now else { return p.most }
+    .Some(std.f64.max(n, p.most ?? 0.0))
+}
+/// It knows a call by its id, and charges once for the same one. Any other call may cost its price each time it goes out.
+priv fn charges_once(s: Id, c: Call) -> bool { match s { .FirecrawlOpen => true, .Firecrawl => core.firecrawl.charges_once(c), .Treg => true, .DataForSeo => false } }
+priv fn send(s: Id, c: Call, id: str) -> Sent needs { Asks } fails { core.Refusal } {
+    match s { .FirecrawlOpen => core.firecrawl.send(c, id, false)?, .Firecrawl => core.firecrawl.send(c, id, true)?, .Treg => core.treg.send(c, id)?, .DataForSeo => core.dataforseo.send(c)? }
+}
+
+// --- What it would cost
+
+@derive(std.Json)
+pub struct Offer {
+    pub source: str, pub name: str, pub unit: core.money.Unit
+    /// The most it costs. `.None` when nobody can say, and then it is not asked.
+    pub most: Option<f64>
+    pub call: Call
+    /// Whether the person has connected it.
+    pub ready: bool
+    /// Whether it can go out now.
+    pub can: bool
+    /// The price, or what is in the way, in one sentence.
+    pub say: str
+    pub fix: Option<str>
+}
+
+/// What each of these sources would take for it, in this order, without asking any of them the question.
+pub fn offers(q: Question, from: [Id]) -> Vec<Offer> needs { Asks } fails { core.Refusal } {
+    let out: Vec<Offer> = []
+    for s in from { if planned(s, q) is .Some(p) { out.push(offer(s, p)?) } }
+    out
+}
+priv fn offer(s: Id, p: Plan) -> Offer needs { Asks } fails { core.Refusal } {
+    let budget = core.spending.budget(s.id())?
+    let is_ready = ready(s)?
+    let o = Offer { source: s.id(), name: s.name(), unit: s.unit(), most: p.most, call: p.call.clone(), ready: is_ready is .Yes { .. }, can: false, say: "", fix: .None }
+    if is_ready is .No { say, fix } { o.say = say.clone(); o.fix = fix.clone(); return o }
+    o.most = price(s, p)?
+    let .Some(most) = o.most else { o.say = unpriced(s); return o }
+    if core.spending.over(s.who(), most, budget) is .Some(no) { o.say = no; o.fix = .Some(core.spending.SET_A_LIMIT.clone()); return o }
+    o.can = true
+    o.say = if most == 0.0 { "${s.name()} answers this for free" } else { "${s.name()} costs up to ${core.money.amount(most, s.unit())} for this" }
+    o
+}
+priv fn unpriced(s: Id) -> str { "${s.name()} does not say what this costs" }
+
+/// An accent can be typed as one sign or as two. Both are the same call, so it is paid once.
+priv fn planned(s: Id, q: Question) -> Option<Plan> needs { ground.text.Icu } {
+    let .Some(p) = plan(s, q) else { return .None }
+    .Some(Plan { call: Call { tool: ground.text.normal(p.call.tool, .Nfc), input: ground.js.ours(ground.text.normal(ground.js.compact(p.call.input), .Nfc)) }, most: p.most })
+}
+
+// --- Asking
+
+pub struct Got<T> {
+    pub value: T
+    pub source: Id
+    /// When the source answered, which can be earlier than now.
+    pub at: str
+    pub cost: f64
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum State { Done, Empty, Terms, Failed, Closed, Limit, NotConnected, NoPrice }
+pub fn State.words(s: State) -> str {
+    match s { .Done => "done", .Empty => "empty", .Terms => "terms", .Failed => "failed", .Closed => "closed", .Limit => "limit", .NotConnected => "not connected", .NoPrice => "no price" }
+}
+/// What came of asking one source. `link`: where a person accepts a provider's terms.
+pub struct Try { pub source: Id, pub state: State, pub cost: f64, pub say: str, pub fix: Option<str> = .None, pub link: Option<str> = .None }
+
+/// `got` is `.None` when nobody had an answer, and then `tried` says why, source by source.
+pub struct Asked<T> { pub got: Option<Got<T>>, pub tried: Vec<Try> }
+
+/// Asks the sources in this order. The next one is asked only when the one before has nothing. An answer that is at most
+/// `days` old is still good and costs nothing. `read` gets what the source said, and `.None` says that no answer is in it.
+pub fn ask<T>(q: Question, from: [Id], days: u64, read: |std.json.Value| -> Option<T> from {}) -> Asked<T> needs { Asks } fails { core.Refusal } {
+    let tried: Vec<Try> = []
+    for s in from {
+        let .Some(p) = planned(s, q) else { continue }
+        match ask_one(s, q.name(), p, days)? {
+            .No(t) => tried.push(t.clone())
+            .Answer { data, at, cost, say } => {
+                let found: Option<T> = if data is .Null { .None } else { read(data) }
+                if found is .Some(value) {
+                    tried.push(Try { source: s, state: .Done, cost, say: "${s.name()} answered" })
+                    return Asked { got: .Some(Got { value, source: s, at: at.clone(), cost }), tried }
+                }
+                tried.push(Try { source: s, state: .Empty, cost, say: say ?? "${s.name()} has nothing on this" })
+            }
+        }
+    }
+    Asked { got: .None, tried }
+}
+
+priv enum One { Answer { data: std.json.Value, at: str, cost: f64, say: Option<str> }, No(Try) }
+priv fn from_before(name: str, days: u64) -> Option<One> needs { core.Place, std.sys.Clock, std.sys.Fs } {
+    let .Some(a) = core.answers.saved(name, days) else { return .None }
+    .Some(.Answer { data: a.data, at: a.at, cost: 0.0, say: a.say })
+}
+
+priv fn ask_one(s: Id, question: str, p: Plan, days: u64) -> One needs { Asks } fails { core.Refusal } {
+    let name = core.answers.name(s.id(), p.call)
+    if from_before(name, days) is .Some(a) { return a }
+    if ready(s)? is .No { say, fix } { return .No(Try { source: s, state: .NotConnected, cost: 0.0, say: say.clone(), fix: fix.clone() }) }
+    let .Some(most) = price(s, p)? else { return .No(Try { source: s, state: .NoPrice, cost: 0.0, say: unpriced(s) }) }
+    core.answers.in_turn(name, charges_once(s, p.call), { => if from_before(name, days) is .Some(a) { a } else { bought(s, question, p.call, name, most)? } })?
+}
+
+/// The one place where money goes out: the price is put aside, the call goes out, the answer is kept, and what it cost
+/// is written down, in this order.
+priv fn bought(s: Id, question: str, call: Call, name: str, most: f64) -> One needs { Asks } fails { core.Refusal } {
+    let once = charges_once(s, call)
+    let id = name.clone()
+    let is_again = false
+    if most > 0.0 {
+        match core.spending.hold(s.who(), question, most, if once { name.clone() } else { ground.hash.random_hex(16) })? {
+            .No(why) => return .No(Try { source: s, state: .Limit, cost: 0.0, say: why, fix: .Some(core.spending.SET_A_LIMIT.clone()) })
+            .Id(held) => id = held
+            .Again(held) => { id = held; is_again = true }
+        }
+    }
+    let sent = send(s, call, id)?
+    let at = core.now()
+    let (data, say, said, state, link): (std.json.Value, Option<str>, Option<f64>, State, Option<str>) = match sent {
+        // A call that may have been paid for stays open: it counts, and where that helps the next try goes out as the same one.
+        .Failed { say, unsure: true, .. } => return .No(Try { source: s, state: .Failed, cost: most, say: if once { say.clone() } else { "$say. It may have cost money, and so may the next try" } })
+        .Done { data, cost } => (data.clone(), .None, cost, State.Done, .None)
+        .Empty { say, cost } => (std.json.Value.Null, .Some(say.clone()), cost, .Empty, .None)
+        .Terms { say, link } => (.Null, .Some(say.clone()), .Some(0.0), .Terms, link.clone())
+        .Closed { say, cost } => (.Null, .Some(say.clone()), cost, .Closed, .None)
+        .Failed { say, cost, .. } => (.Null, .Some(say.clone()), cost, .Failed, .None)
+    }
+    // Without a price, or with a number that is none, the call counts as the most it can cost.
+    let cost = if said is .Some(n) && core.money.is_amount(n) { n } else { most }
+    let answered = state == .Done || state == .Empty
+    // A no to this try says nothing about the one before it, whose answer got lost and which may have been paid for.
+    if is_again && !answered { return .No(Try { source: s, state, cost: most, say: say ?? "", link }) }
+    // It is paid for, so it is kept before anything else: when the next step fails, the same question finds it.
+    let kept: Result<(), core.Refusal> = if answered { try core.answers.save(name, core.answers.Saved { source: s.id(), call: call.clone(), at: at.clone(), data: data.clone(), say: say.clone() }) } else { .Ok(()) }
+    if most > 0.0 || cost > 0.0 { core.spending.settle(id, s.id(), question, cost)? }
+    if !answered { return .No(Try { source: s, state, cost, say: say ?? "", link }) }
+    // One that costs nothing is asked again. One that was paid for is handed over all the same.
+    if cost == 0.0 { kept? }
+    .Answer { data, at, cost, say }
+}
+
+// --- All of them
+
+/// A source as the person sees it.
+@derive(std.Json)
+pub struct Info {
+    pub id: str, pub name: str, pub unit: core.money.Unit, pub answers: Vec<str>, pub ready: std.json.Value
+    pub limit: Option<f64>, pub used: f64, pub on: Map<str, f64>
+}
+@derive(Copy, std.Json)
+struct ReadyYes { ok: bool = true, left: Option<f64> }
+@derive(std.Json)
+struct ReadyNo { ok: bool = false, say: str, fix: Option<str> }
+
+pub fn all() -> Vec<Info> needs { Asks } fails { core.Refusal } {
+    let out: Vec<Info> = []
+    for s in ALL {
+        let b = core.spending.budget(s.id())?
+        let is_ready = match ready(s)? { .Yes { left } => ground.js.of(ReadyYes { left }), .No { say, fix } => ground.js.of(ReadyNo { say: say.clone(), fix: fix.clone() }) }
+        out.push(Info { id: s.id(), name: s.name(), unit: s.unit(), answers: answers(s), ready: is_ready, limit: b.limit, used: b.used, on: b.on })
+    }
+    out
+}
+priv fn answers(s: Id) -> Vec<str> {
+    match s { .FirecrawlOpen => core.firecrawl.answers(false), .Firecrawl => core.firecrawl.answers(true), .Treg => core.treg.answers(), .DataForSeo => core.dataforseo.answers() }
+}
+
+// --- The limit
+
+@derive(Copy)
+pub struct LimitMode { pub by_person: bool = false, pub dry: bool = false }
+
+/// The most a source may cost in one month. An agent never allows itself more: without `by_person` it can only be less.
+/// `.None` takes the limit away, and then nothing is spent. `dry`: only looks whether it may be so.
+pub fn set_limit(id: str, limit: Option<f64>, mode: LimitMode) needs { core.spending.Turns } fails { core.Refusal } {
+    if named(id) is .None { fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no source \"${ground.text.first_units(id, 64)}\"", fixes: ["The sources are ${std.text.join([s.id() for s in ALL], ", ")}"] } }
+    core.spending.check(limit)?
+    if mode.dry { return may_set(limit, core.spending.budget(id)?.limit, mode.by_person)? }
+    let _ = core.spending.set_limit(id, limit, { before => may_set(limit, before, mode.by_person)? })?
+}
+priv fn may_set(now: Option<f64>, before: Option<f64>, by_person: bool) fails { core.Refusal } {
+    if by_person || core.spending.is_lower(now, before) { return }
+    let stands = if before is .Some(n) { "The limit is ${ground.js.float_text(n)} now, and you can make it lower" } else { "No limit is set" }
+    fail core.Refusal {
+        code: "ONLY_THE_PERSON", exit: 2, message: "Only the person can allow more. $stands"
+        fixes: ["Say what it costs and what it is for, and ask the person to open Rules in Studio"]
+    }
+}

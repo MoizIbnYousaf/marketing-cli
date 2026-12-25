@@ -1,0 +1,210 @@
+/// The page an address opens, the posts beside a post, and what a post has gone through.
+namespace studio
+
+test "an address opens its page, and every other one today's web screen" {
+    assert page_of("/") == .Home && page_of("/posts") == .Posts { at: "" } && page_of("/posts/15") == .Posts { at: "15" }
+    assert page_of("/calendar/2026-12") == .Calendar { at: "2026-12" } && page_of("/rules") == .Rules
+    assert page_of("/plan/together") == .Canvas { name: "together" } && page_of("/plan/breadbox.example") == .Canvas { name: "breadbox.example" }
+    assert page_of("/notebook") == .Notebook && page_of("/plan") == .Plan { at: "" } && page_of("/plan/seo-one") == .Plan { at: "seo-one" }
+    assert page_of("/seo/words") == .Seo { at: "words" } && page_of("/aeo") == .Aeo { at: "" }
+    assert page_of("/leads/all/b.example") == .Leads { at: "all/b.example" } && page_of("/brand") == .Brand
+    // The canvas of a brand is no move of the plan.
+    for path in ["", "posts", "/brand/voice", "/postings"] { assert page_of(path) == .Web }
+    let s = studio()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Web { to: "/posts/3" }, mut cmds)
+    assert s.here() == .Web && s.path == "/posts/3"
+    on(mut s, .Go { to: "/posts/3" }, mut cmds)
+    assert s.here() != .Web
+}
+
+/// Three posts, one in each group.
+priv fn three() -> Studio {
+    let s = studio()
+    s.home.posts = [post(1, .NeedsYou, [version("x", "a")]), post(2, .Scheduled, [version("x", "b")]), post(3, .Idea, [version("x", "c")])]
+    s.home.has_posts = true
+    s.lay_out()
+    s
+}
+
+test "what a page shows is asked once, and again when it is opened again" {
+    let s = three()
+    s.path = "/posts/2"
+    s.arrive()
+    s.arrive()
+    assert s.asks == [.Story { post: 2 }]
+    s.asks = []
+    s.refresh(.Story { post: 1 })
+    assert s.asks.len() == 0
+    s.refresh(.Story { post: 2 })
+    assert s.asks == [.Story { post: 2 }]
+    s.asks = []
+    s.path = "/"
+    s.arrive()
+    s.path = "/posts/2"
+    s.arrive()
+    assert s.asks == [.Story { post: 2 }]
+}
+
+test "a post that moves on stays in the list it was opened from" {
+    let s = three()
+    s.path = "/posts/1"
+    s.arrive()
+    assert s.held.group == .NeedsYou && s.listed().len() == 1
+    s.home.posts[0].status = .Scheduled
+    s.arrive()
+    assert s.held.group == .NeedsYou && s.listed() == [1]
+    s.path = "/posts/3"
+    s.arrive()
+    assert s.held.group == .Closed && s.next_post(1) is .None && s.next_post(-1) is .None
+}
+
+test "the bare list opens on the first group with something in it" {
+    let s = three()
+    s.path = "/posts"
+    s.arrive()
+    assert s.held.group == .NeedsYou && (if s.open_post() is .Some(p) { p.id == 1 } else { false })
+    s.home.posts[0].status = .Scheduled
+    s.arrive()
+    assert s.held.group == .InProgress && s.next_post(1) == .Some(2)
+    s.path = "/posts/closed"
+    s.arrive()
+    assert s.held.group == .Closed
+}
+
+priv fn event(id: u64, kind: str, text: str) -> Event { Event { id, who: "cmo", kind: kind.clone(), text: text.clone(), created_at: "2026-12-23T08:00:00Z" } }
+
+test "a step is said in a sentence, and a message is quoted" {
+    assert event(1, "status", "Wrote the post").says() == ("wrote the post", .None)
+    assert event(1, "status", "X took it").says() == ("X took it", .None)
+    assert event(1, "status", "").says() == ("", .None) && event(1, "status", "Ünal").says() == ("Ünal", .None)
+    assert event(1, "message", "Make it shorter").says() == ("said", .Some("Make it shorter"))
+    assert event(1, "question", "Which photo?").says() == ("asked", .Some("Which photo?"))
+}
+
+test "a post of any words and history draws on its page, in any width" {
+    verify.property(seed: 29, trials: 120) { mut t =>
+        let p = post(1, STATES[t.pick(6)], [version(PLACES[t.pick(9)], ODD[t.pick(16)]), version(PLACES[t.pick(9)], ODD[t.pick(16)])])
+        p.title = ODD[t.pick(16)].clone()
+        p.say = .Some(ODD[t.pick(16)].clone())
+        p.due_at = .Some(MOMENTS[t.pick(6)].clone())
+        p.checks = [ODD[t.pick(16)].clone(), "The price"]
+        let needs: [Option<str>; 4] = [.None, .Some("post"), .Some("look"), .Some("connect")]
+        p.delivery = [there("x", ["sent", "waits", "failed"][t.pick(3)], needs[t.pick(4)])]
+        let s = with(p)
+        s.home.has_posts = true
+        s.path = ["/posts", "/posts/1", "/posts/9", "/posts/closed"][t.pick(4)].clone()
+        let _ = s.stories.insert(1, Detail { id: 1, events: [event(n, ["message", "question", "status"][t.pick(3)], ODD[t.pick(16)]) for n in 0..t.pick(6)] })
+        if t.pick(3) == 0 { let _ = s.desk.sending.insert(1, Sending { platform: "x", words: "Press **Post** there.", link: .Some("https://x.example/1"), is_open: true }) }
+        let _ = s.typed.insert("foot-1", ODD[t.pick(16)].clone())
+        s.arrive()
+        drawn(s, [320u64, 480, 899, 1181, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+test "a post they send themselves opens first, and is out when they say so" {
+    let own = post(1, .Scheduled, [version("x", "Hello")])
+    own.delivery = [Delivery { outbox: .Some("20270105-0a1b2c3d4e"), ..there("x", "waits", .Some("post")) }]
+    let s = with(own)
+    assert names(s) == "Feedback, Open in X"
+    push(mut s, "Open in X")
+    let what = Decision.Open { post: 1, platform: "x", outbox: "20270105-0a1b2c3d4e" }
+    assert asked(mut s) == [what.clone()]
+    s.did(what, .Opened { words: "Press **Post** there.", link: .Some("https://x.example/1"), is_open: true }, .None)
+    assert names(s) == "Back, It is out" && drawn(s, 1280.0) == 1
+    let _ = s.typed.insert("link-1", "x.example/harbor/status/9 ")
+    push(mut s, "It is out")
+    let found = Decision.Found { post: 1, platform: "x", url: .Some("https://x.example/harbor/status/9") }
+    assert asked(mut s) == [found.clone()]
+    s.did(found, kept(), .None)
+    assert !s.desk.sending.contains(1) && !s.typed.contains("link-1")
+}
+
+test "a link is taken as people paste it, and nothing else is" {
+    assert link_in("https://x.example/1") == .Some("https://x.example/1") && link_in(" x.example/1\n") == .Some("https://x.example/1")
+    assert link_in("http://x.example/1") == .Some("https://x.example/1")
+    for text in ["", "yes", "it is out.", "https://", "file:///etc/hosts", ".example"] { assert link_in(text) is .None }
+}
+
+test "a day that is picked keeps the hour, and another moment moves the post" {
+    let utc = studio().clock
+    let day = std.time.parse_date("2026-12-28")?
+    let p = post(1, .NeedsYou, [version("x", "Hello")])
+    assert std.time.format_rfc3339(utc.on_day(day, p)) == "2026-12-28T09:00:00Z"
+    p.due_at = .Some("2026-12-24T17:30:00Z")
+    assert std.time.format_rfc3339(utc.on_day(day, p)) == "2026-12-28T17:30:00Z"
+    // The hour is over today, so it is the next full one.
+    p.due_at = .Some("2026-12-24T01:00:00Z")
+    assert std.time.format_rfc3339(utc.on_day(utc.today(), p)) == "2026-12-23T15:00:00Z"
+    let s = with(p)
+    s.picks_day = .Some(1)
+    assert s.picked_day("day 1798480800") && s.picks_day is .None
+    assert asked(mut s) == [.Move { post: 1, due_at: "2026-12-28T18:00:00Z" }]
+    assert (if s.home.posts[0].due_at is .Some(at) { at == "2026-12-28T18:00:00Z" } else { false })
+    s.picks_day = .Some(1)
+    assert s.picked_day("day") && asked(mut s).len() == 0 && !s.picked_day("at /posts")
+}
+
+test "what is written at the foot goes to the CMO, and comes back when it is not kept" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    s.home.has_posts = true
+    s.path = "/posts/1"
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Typed { what: "foot-1", text: "Make it shorter" }, mut cmds)
+    assert s.is_writing_something()
+    on(mut s, .Tell { post: 1 }, mut cmds)
+    let what = Decision.Reply { post: 1, text: "Make it shorter" }
+    assert asked(mut s) == [what.clone()] && !s.is_writing_something()
+    s.did(what, .No { why: "Not now." }, .None)
+    assert s.desk.writing.lookup(1) == .Some("Make it shorter")
+}
+
+test "words that go on keep a name and its comma together" {
+    let bits: Vec<Bit> = [Bit { text: "See it on ", ink: hex(DAY) }, Bit { text: "LinkedIn", ink: hex(DAY), msg: .Some(.Blur) }, Bit { text: ", and more", ink: hex(DAY) }]
+    let lines = lay(bits, 19.0) { t, _ => t.len().to_f32() }
+    assert [std.text.join([p.text.clone() for p in l], "") for l in lines] == ["See it on LinkedIn,", "and more"]
+    let narrow = lay(bits, 12.0) { t, _ => t.len().to_f32() }
+    assert [std.text.join([p.text.clone() for p in l], "") for l in narrow] == ["See it on", "LinkedIn,", "and more"]
+}
+
+/// What stands on each line, where every letter is one wide.
+priv fn flowing(bits: Vec<Bit>, room: f32, ends: Ends) -> Vec<str> {
+    [std.text.join([w.text.clone() for w in line], "") for line in lay(bits, room, ends) { t, _ => t.len().to_f32() }]
+}
+priv fn plain_bit(text: str) -> Bit { Bit { text: text.clone(), ink: ui.Color.clear() } }
+
+test "a last word never stands alone, and a title has lines of one length" {
+    let says: Vec<Bit> = [plain_bit("one two three four")]
+    assert flowing(says, 13.0, .Full) == ["one two three", "four"] && flowing(says, 13.0, .Pretty) == ["one two", "three four"]
+    // There is no room to bring a word down.
+    assert flowing([plain_bit("a longerword otherword")], 12.0, .Pretty) == ["a longerword", "otherword"]
+    assert flowing([plain_bit("aa bb cc dd ee ff")], 14.0, .Full) == ["aa bb cc dd ee", "ff"] && flowing([plain_bit("aa bb cc dd ee ff")], 14.0, .Even) == ["aa bb cc", "dd ee ff"]
+}
+
+test "a word goes on after its hyphen, and one that is too long is cut between two signs" {
+    assert flowing([plain_bit("the check-in list")], 10.0, .Full) == ["the check-", "in list"] && flowing([plain_bit("on 2026-12-24")], 6.0, .Full)[0] == "on"
+    assert flowing([plain_bit("abcdefgh ij")], 5.0, .Full) == ["abcde", "fgh", "ij"]
+    for word in ODD { for line in flowing([plain_bit(word)], 1.0, .Even) { assert line.is_empty() || std.text.next_grapheme(line, 0) == line.len() } }
+}
+
+test "a space between words of two sizes has the size of the part it stands in" {
+    let line = lay([Bit { pt: 26.0, ..plain_bit("23") }, plain_bit(" paying cafes")], 99.0) { t, _ => t.len().to_f32() }
+    assert [(w.bit, w.text.clone()) for w in line[0]] == [(0, "23"), (1, " paying cafes")]
+    line = lay([plain_bit("Start it with "), Bit { pt: 13.0, ..plain_bit("mktg studio") }], 99.0) { t, _ => t.len().to_f32() }
+    assert [(w.bit, w.text.clone()) for w in line[0]] == [(0, "Start it with "), (1, "mktg studio")]
+}
+
+test "a draft opened before the ready event arrives joins its review queue" {
+    let s = three()
+    s.home.posts[1].status = .Working
+    s.path = "/posts/2"
+    s.arrive()
+    assert s.held.group == .InProgress
+    s.home.posts[1].status = .NeedsYou
+    s.arrive()
+    assert s.held.group == .NeedsYou
+    assert s.listed().len() == 2 && s.listed().contains(1) && s.listed().contains(2)
+    s.home.posts[1].status = .Scheduled
+    s.arrive()
+    assert s.held.group == .NeedsYou && s.listed().len() == 2
+}

@@ -6,11 +6,11 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 
 1. **Direction gate (`mktg ad init`):** Read `brand/creative-kit.md`, `brand/voice-profile.md`, and `brand/positioning.md`. Confirm campaign goal (`awareness | consideration | conversion`), target placements, and a single 1-sentence direction. Pin every real logo, wordmark, product photo, and UI capture in `lockedAssets[]` with SHA-256.
 2. **Concept divergence (`mktg ad concept add`):** Draft 2 to 3 genuinely distinct concepts (different visual mechanism and angle: `problem`, `proof`, `contrast`, `outcome`, `identity`, or `mechanism`). Reject synonym tweaks (`Jaccard > 0.65`). Avoid repeating identical phrases across headline, body, and CTA. Keep handoff captions `<= 2` sentences.
-3. **Sequential render (`mktg ad render`):** Generate one variant per isolated call so one failure never aborts the batch:
+3. **Job files, then pictures (`mktg ad render`):** The command writes `concepts/<id>/render-job.json` for each concept. It draws nothing. You make each picture from its job file, one at a time, so one failure never stops the rest:
    - `html`: Playwright composite using real SVG/PNG logos and local fonts at exact native pixel dimensions (best for exact brand fidelity and legible copy).
    - `gemini` / `higgsfield`: AI scene generation attaching locked assets as references (best for lifestyle scenes and backdrops, never for redrawing UI or logos).
    - `figma`: emit structured editable handoff spec when designers need layered files.
-4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
+4. **Native-size QA & pack (`mktg ad check --strict` -> `mktg ad pack`):** Put the path of each picture as `outputPath` of its concept in `ad-pack.json`; a concept without a picture fails the strict check. Check exact pixel dimensions, aspect ratio tolerance (`<= 2%`), unmodified SHA-256 pins, copy/claims/em-dash lints, and manual craft review. Output `legalApproval: "not-claimed"` and list required disclosures.
 
 ## Testing Matrix (Pick 3 to 4 Distinct Angles First)
 
@@ -30,11 +30,11 @@ Build high-converting paid ad creative packages for Meta, Google, LinkedIn, and 
 | Reels / Stories / TikTok | `1080x1920` (9:16) | Keep top 14%, bottom 20%, and right 15% free of critical text/CTAs |
 | LinkedIn Single Image | `1200x1200` (1:1), `1200x627` (1.91:1) | High-contrast B2B clarity, intro <= 150 chars above fold |
 | Google Display / PMax | `1200x628`, `1200x1200`, `960x1200` | Supply clean text-free images separately from headlines/logos |
-| Google Search RSAs | Text only | Defer to the `ads` skill (`references/rsa-output-spec.md`) |
+| Google Search RSAs | Text only | Defer to the `ads` skill (its RSA output spec) |
 
 ## Policy & Craft Guardrails
 
 - **No misleading UI:** Do not draw fake play buttons, fake OS notifications, or fabricated software screens.
 - **No prohibited claims:** Verify against `brand/landscape.md` (`## Claims Blacklist`) / `mktg brand claims` and avoid guaranteed earnings, medical/cure promises, or unverified superlatives.
 - **Manual review checklist:** For photography check anatomy, hands, reflections, contact shadows, and skin texture. For graphics check hierarchy, font crispness at mobile scale, logo clear space, and WCAG contrast.
-- **Handoff:** Review generated variants side by side using `../assets/creative-review-template.html`, then ship approved bundles into `ads` for campaign launch.
+- **Handoff:** Show the variants side by side on the review sheet (`../assets/creative-review-template.html`, with `mktg show`), then ship approved bundles into `ads` for campaign launch.

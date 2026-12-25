@@ -1,0 +1,100 @@
+/// Checks and small steps that several senders share, so that every place says no in the same words.
+namespace core.parts
+
+/// A kind of file as a person calls it.
+priv fn kind(mime: str) -> str {
+    match mime {
+        "image/jpeg" => "JPG", "image/png" => "PNG", "image/webp" => "WebP", "image/gif" => "GIF"
+        "video/mp4" => "MP4", "video/quicktime" => "MOV", "video/webm" => "WebM"
+        _ => mime.clone()
+    }
+}
+pub fn kinds(mimes: [str]) -> str {
+    let out = ""
+    for i in 0..mimes.len() { out.push("${if i == 0 { "" } else if i == mimes.len() - 1 { " and " } else { ", " }}${kind(mimes[i])}") }
+    out
+}
+
+/// Files round up and limits round down, so a file that is too big never reads as one that fits.
+pub fn megabytes(bytes: u64) -> str { "${in_tenths((bytes + 99_999) / 100_000)} MB" }
+pub fn up_to(bytes: u64) -> str { "up to ${in_tenths(bytes / 100_000)} MB" }
+/// 25 is "2.5", and 30 is "3".
+pub fn in_tenths(n: u64) -> str { if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" } }
+
+/// It is there and says no. One that is missing says nothing.
+pub fn is_off(options: std.json.Value, name: str) -> bool { options.get_view(name) is .Some(v) && v.as_bool() == .Some(false) }
+
+pub struct Pictures { pub most: u64, pub types: Vec<str>, pub bytes: u64, pub alt: Option<u64> = .None }
+
+pub fn picture_problem(place: str, media: [core.sending.Media], rules: Pictures) -> Option<str> {
+    if media.len() > rules.most { return .Some("$place takes ${rules.most} picture${if rules.most == 1 { "" } else { "s" }}, and this has ${media.len()}.") }
+    for m in media {
+        if !rules.types.contains(m.mime) { return .Some("$place takes ${kinds(rules.types)} pictures here, and one file is ${kind(m.mime)}.") }
+        if m.bytes > rules.bytes { return .Some("$place takes pictures ${up_to(rules.bytes)}, and one is ${megabytes(m.bytes)}.") }
+        let letters = ground.text.units(m.alt)
+        if rules.alt is .Some(most) && letters > most { return .Some("$place takes $most letters to describe a picture, and one has $letters.") }
+    }
+    .None
+}
+
+pub fn has_video(media: [core.sending.Media]) -> bool { media.any({ m => m.mime.starts_with("video/") }) }
+
+/// `hint`: what the person can do about a video that is too large or too long.
+pub struct Videos { pub types: Vec<str>, pub bytes: u64, pub least_bytes: u64 = 0, pub seconds: Option<f64> = .None, pub least_seconds: f64 = 0.0, pub alt: Option<u64> = .None, pub hint: str = "" }
+
+/// For a post that has a video in it. How long it lasts is asked of the file itself; one that does not say may go.
+pub fn video_problem(place: str, media: [core.sending.Media], rules: Videos) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if media.is_empty() { return .None }
+    let video = media[0]
+    if media.len() > 1 { return .Some("$place takes one video here, with nothing next to it, and this has ${media.len()} files.") }
+    if !rules.types.contains(video.mime) { return .Some("$place takes ${kinds(rules.types)} videos here, and this one is ${kind(video.mime)}.") }
+    if video.bytes > rules.bytes { return .Some("$place takes videos ${up_to(rules.bytes)}, and this one is ${megabytes(video.bytes)}.${rules.hint}") }
+    if video.bytes < rules.least_bytes { return .Some("$place takes videos from ${rules.least_bytes / 1000} KB, and this one is ${video.bytes / 1000} KB.") }
+    let letters = ground.text.units(video.alt)
+    if rules.alt is .Some(most) && letters > most { return .Some("$place takes $most letters to describe a video, and this has $letters.") }
+    let .Some(most) = rules.seconds else { return .None }
+    let .Some(clip) = core.clips.of(video.path) else { return .None }
+    let .Some(seconds) = clip.seconds else { return .None }
+    if seconds >= rules.least_seconds && seconds <= most { return .None }
+    let long = seconds > most
+    let from = if rules.least_seconds > 0.0 { "from ${lasting(rules.least_seconds, .Near)} to" } else { "of up to" }
+    .Some("$place takes videos $from ${lasting(most, .Near)}, and this one lasts ${lasting(seconds, if long { .Up } else { .Down })}.${if long { rules.hint.clone() } else { "" }}")
+}
+
+/// Away from the limit, so a video that does not fit never reads as one that does.
+@derive(std.Copy)
+enum Way { Near, Up, Down }
+priv fn rounded(n: f64, way: Way) -> u64 { (match way { .Near => std.f64.floor(n + 0.5), .Up => std.f64.ceil(n), .Down => std.f64.floor(n) }).to_u64() }
+priv fn counted(tenths: u64, unit: str) -> str { if tenths == 0 { "" } else { "${in_tenths(tenths)} $unit${if tenths == 10 { "" } else { "s" }}" } }
+priv fn lasting(seconds: f64, way: Way) -> str {
+    if seconds < 60.0 { return counted(rounded(seconds * 10.0, way), "second") }
+    if seconds >= 7200.0 { return counted(rounded(seconds / 360.0, way), "hour") }
+    let whole = rounded(seconds, way)
+    ground.text.trim("${counted(whole / 60 * 10, "minute")} ${counted(whole % 60 * 10, "second")}")
+}
+
+// --- The files of a post
+
+pub fn file_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+/// Two minutes, and time for a slow line: two megabits a second.
+pub fn upload_ms(bytes: u64) -> u64 { 120_000 + (bytes + 249) / 250 }
+pub fn bytes_in(media: [core.sending.Media]) -> u64 {
+    let n: u64 = 0
+    for m in media { n += m.bytes }
+    n
+}
+
+/// Every file is looked at before the first request, so one that is missing stops the post while nothing has left yet.
+/// They are read while they go out.
+pub fn unready(place: str, media: [core.sending.Media]) -> Option<core.platforms.Sent> needs { std.sys.Fs } {
+    for m in media {
+        let there = core.disk.size(m.path)
+        if there == .Some(m.bytes) { continue }
+        let what = if there is .None && !m.mime.starts_with("video/") { "could not be read" } else { "is gone or was changed" }
+        return .Some(core.platforms.no("$place: the file ${file_name(m.path)} $what, so nothing was sent."))
+    }
+    .None
+}
+/// A file of a post as a part of a form.
+pub fn part(name: str, m: core.sending.Media) -> ground.web.Part { .File { name: name.clone(), path: m.path.clone(), called: file_name(m.path), mime: m.mime.clone() } }

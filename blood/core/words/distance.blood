@@ -1,0 +1,17 @@
+namespace core.words
+
+/// How many letters to change, add or take away to get from one word to the other.
+pub fn distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..=b.len()]
+    for i in 1..=a.len() {
+        let before = row[0]
+        row[0] = i
+        for j in 1..=b.len() {
+            let above = row[j]
+            let swap = before + (if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 })
+            row[j] = std.num.min(std.num.min(above + 1, row[j - 1] + 1), swap)
+            before = above
+        }
+    }
+    row[b.len()]
+}

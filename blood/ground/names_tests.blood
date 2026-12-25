@@ -1,0 +1,38 @@
+namespace ground.names
+
+/// One question about `harbor.example`, and these answers behind it.
+priv fn answer(records: u64, rest: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 1, 0x81, 0x80, 0, 1, 0, records.to_u8(), 0, 0, 0, 0, 6]
+    for b in std.bytes.of_str("harbor") { out.push(b) }
+    out.push(7)
+    for b in std.bytes.of_str("example") { out.push(b) }
+    for b in [0u8, 0, 16, 0, 1] { out.push(b) }
+    for b in rest { out.push(b) }
+    out
+}
+
+test "a line of text that came in pieces is one line, also where the name was written before" {
+    // The name points back at byte 12. Then kind, class, how long it is good for, and how long it is.
+    let a = answer(2, [0xc0u8, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 8, 3, 118, 61, 115, 3, 112, 102, 49, 0xc0, 12, 0, 15, 0, 1, 0, 0, 0, 60, 0, 3, 0, 0, 0])
+    let texts = records(a, TEXT)
+    assert texts.len() == 1 && std.text.from_utf8_lossy(text_in(a[texts[0].0..texts[0].1])) == "v=spf1"
+    // A dot in the place of a name takes no mail.
+    let mail = records(a, MAIL)
+    assert mail.len() == 1 && mail[0].1 - mail[0].0 == 3
+}
+
+test "an answer that does not add up is read as far as it does, and never past its end" {
+    let whole = answer(2, [0xc0u8, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 4, 3, 97, 98, 99, 0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 4, 3, 100, 101, 102])
+    verify.property(seed: 17, trials: 6000) { mut t =>
+        let bytes: Vec<u8> = if t.pick(4) == 0 { [t.pick(256).to_u8() for _ in 0..t.pick(80)] } else { whole.clone() }
+        for _ in 0..t.pick(4) { if bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() } }
+        let cut = bytes.slice(0, t.pick(bytes.len() + 1))
+        let inside = true
+        for (from, to) in records(cut, TEXT) {
+            if from > to || to > cut.len() { inside = false; continue }
+            if text_in(cut[from..to]).len() > to - from { inside = false }
+        }
+        inside
+    }
+    assert records(whole, TEXT).len() == 2
+}

@@ -1,0 +1,21 @@
+namespace core.money
+
+test "an amount reads as money or credits, and nothing that costs something reads as nothing" {
+    let all: Vec<(f64, Unit, str)> = [
+        (0.0, .Usd, "$$0.00"), (5.0, .Usd, "$$5.00"), (0.1, .Usd, "$$0.10"), (0.0498, .Usd, "$$0.0498"), (0.00328, .Usd, "$$0.0033"), (0.00001, .Usd, "$$0.0001")
+        (0.615, .Usd, "$$0.61"), (1.005, .Usd, "$$1.00"), (0.125, .Usd, "$$0.13"), (1240.0, .Credits, "1,240 credits"), (1.0, .Credits, "1 credit"), (0.0, .Credits, "0 credits")
+    ]
+    for (n, unit, text) in all { assert amount(n, unit) == text }
+    assert left_of(0.0103, 0.07, .Usd) == "$$0.0103 of $$0.07 is left this month"
+    assert left_of(3.0, 1500.0, .Credits) == "3 of 1,500 credits are left this month"
+}
+
+test "a price fits exactly when the numbers that are shown say so" (seed: u64) {
+    let n = seed * 48_271 + 11
+    let price = (n % 20_000).to_f64() / 100_000.0
+    let limit = (n / 7 % 20_000).to_f64() / 100_000.0
+    assert fits(price, price, .Usd)
+    if amount(price, .Usd) == amount(limit, .Usd) { assert fits(price, limit, .Usd) && fits(limit, price, .Usd) }
+    assert fits(price, limit, .Usd) || fits(limit, price, .Usd)
+    if price > 0.0 { assert !fits(price, 0.0, .Usd) }
+}

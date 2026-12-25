@@ -1,0 +1,236 @@
+/// A new version of a package, out of its commits: the number in all its files, the changelog, one commit and one tag on
+/// this computer. Nothing is pushed. What npm gets is public and stays, so that is asked first ([[core.gate]]).
+namespace core.release
+
+pub bundle Tools = { std.sys.Env, std.sys.Fs, std.sys.Process }
+
+@derive(std.Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Bump { Patch, Minor, Major }
+pub fn bump_of(word: str) -> Option<Bump> { match word { "patch" => .Some(.Patch), "minor" => .Some(.Minor), "major" => .Some(.Major), _ => .None } }
+pub fn Bump.word(b: Bump) -> str { match b { .Patch => "patch", .Minor => "minor", .Major => "major" } }
+
+/// A commit since the last release, by the word before its colon.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Change { @std.Json(rename: "type") pub kind: str, pub subject: str }
+
+/// `head`: the commit that was looked at. A release is of that one or of none.
+pub struct Plan { pub root: str, pub name: str, pub old: str, pub new: str, pub bump: Bump, pub changes: Vec<Change>, pub head: str, priv before: Option<str> }
+
+@derive(Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Stage { Tag, NpmPublish }
+
+/// `Unsure`: npm was asked and gave no good answer, so nobody knows.
+@derive(std.Copy, std.Eq)
+pub enum OnNpm { No, Yes, Unsure }
+
+/// What was done. What failed after the commit says how to go on.
+pub struct Made { pub tagged: bool = false, pub on_npm: OnNpm = .No, pub failed: Option<Stage> = .None, pub recovery: Vec<str> = [], pub next: Vec<str> = [] }
+
+/// These name the version too, and the tests of the package hold them to it.
+const MANIFESTS: [str; 11] = [
+    "plugin.json", ".antigravity-plugin/plugin.json", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"
+    ".omp-plugin/marketplace.json", ".kimi-plugin/plugin.json", ".grok-plugin/plugin.json", ".devin-plugin/plugin.json", "gemini-extension.json"
+]
+const CHANGELOG: str = "CHANGELOG.md"
+
+/// Looks, and changes nothing.
+pub fn plan(root: str, bump: Bump) -> Plan needs { Tools } fails { core.Refusal } {
+    let path = "$root/package.json"
+    let .Some(text) = core.disk.text(path)? else { fail core.not_found("package.json at $path", ["Run mktg release from a package root, or pass --cwd <path>"]) }
+    let of = ground.js.or_null(text)
+    if !core.shape.is_object(of) { fail core.invalid("package.json is not valid JSON", []) }
+    let old = core.shape.text(of, "version") ?? "0.0.0"
+    let numbers = core.semver.numbers(old)
+    if numbers.is_empty() { fail core.invalid("package.json says version ${std.json.encode(old.clone())}, which is none that can be raised", ["Write one like 1.2.3 in package.json"]) }
+    let last = git(root, ["describe", "--tags", "--abbrev=0", "--match=v*"])
+    let before: Option<str> = if last.code == .Some(0) { .Some(ground.text.trim(last.out)) } else { .None }
+    let log = git(root, ["log", if before is .Some(tag) { "$tag..HEAD" } else { "HEAD" }, "--pretty=%s"])
+    .{
+        root: root.clone(), name: core.shape.said(of, "name"), new: raised(numbers, bump), old, bump, before
+        changes: if log.code == .Some(0) { changes(log.out) } else { [] }, head: head(root)
+    }
+}
+
+/// `1.2` counts as `1.2.0`.
+pub fn raised(numbers: Vec<u64>, bump: Bump) -> str {
+    let (major, minor, patch) = (numbers.get_cloned(0) ?? 0, numbers.get_cloned(1) ?? 0, numbers.get_cloned(2) ?? 0)
+    match bump { .Major => "${major + 1}.0.0", .Minor => "$major.${minor + 1}.0", .Patch => "$major.$minor.${patch + 1}" }
+}
+
+/// One subject to a line. One that names no kind is `other`: nothing of the history is dropped.
+pub fn changes(log: str) -> Vec<Change> {
+    let named = ground.rx.of(r"^(feat|fix|chore|docs|refactor|test|perf|style|ci|build)(\(.+?\))?!?:\s*(.+)$", "")
+    let out: Vec<Change> = []
+    for line in log.split("\n") {
+        let subject = ground.text.trim(line)
+        if subject == "" { continue }
+        out.push(if named.first(subject, 0) is .Some(f) { .{ kind: f.text(subject, 1), subject: f.text(subject, 3) } } else { .{ kind: "other", subject } })
+    }
+    out
+}
+
+/// The changelog with this version on top. What a person wrote under "Unreleased" is the text of the release, and takes
+/// its name. Without that it is the list of the commits.
+pub fn changelog(old: str, new: str, changes: [Change]) -> str {
+    let title = "# Changelog\n"
+    if !old.starts_with(title) { return "$title\n${section(new, changes)}\n$old" }
+    let rest = without_empty_lines(old[title.len()..old.len()])
+    let open = "## Unreleased\n"
+    if !rest.starts_with(open) { return "$title\n${section(new, changes)}\n$rest" }
+    let after = rest[open.len()..rest.len()].clone()
+    let written = if after.starts_with("## ") { "" } else { after[0..ground.text.place(after, "\n## ") ?? after.len()].clone() }
+    if ground.text.trim(written) == "" { "$title\n${section(new, changes)}\n${without_empty_lines(after)}" } else { "$title\n## v$new\n$after" }
+}
+priv fn without_empty_lines(text: str) -> str { let from: u64 = 0; while from < text.len() && text.byte(from) == '\n' { from += 1 }; text[from..text.len()].clone() }
+priv fn section(new: str, changes: [Change]) -> str {
+    let parts: Vec<str> = []
+    for kind in ["feat", "fix", "perf", "refactor", "docs", "chore", "test", "style", "ci", "build", "other"] {
+        let of: Vec<str> = ["- ${c.subject}" for c in changes if c.kind == kind]
+        if of.len() > 0 { parts.push("### $kind\n\n${std.text.join(of, "\n")}") }
+    }
+    "## v$new\n\n${if parts.is_empty() { "_No notable changes._" } else { std.text.join(parts, "\n\n") }}\n"
+}
+
+/// Why this cannot be released here now. Nothing is written yet.
+pub fn Plan.ready(p: Plan, to_npm: bool) needs { Tools } fails { core.Refusal } {
+    let bump = p.bump.word()
+    if !is_clean(p.root) {
+        fail core.Refusal {
+            code: "WORKING_TREE_DIRTY", exit: 2, message: "Working tree is not clean \u{2014} commit or stash changes before releasing"
+            fixes: ["git status", "git stash", "mktg release $bump --dry-run --json (preview without checks)"]
+        }
+    }
+    if p.changes.get_view(0) is .Some(last) && last.subject == "release v${p.old}" && p.before != .Some("v${p.old}") {
+        fail core.conflict("The last release stopped halfway: v${p.old} is committed and has no tag. Nothing was changed", "git tag v${p.old} -m \"Release v${p.old}\", or take it back: git reset --hard HEAD~1")
+    }
+    if !to_npm { return }
+    let instead = "mktg release $bump --skip-publish --json (then push the tag: the Release workflow builds and stages the version itself)"
+    // `prepublishOnly` makes the build. Without it an old one goes out and nobody is told.
+    if ground.text.trim(tool(p.root, "npm", ["config", "get", "ignore-scripts"], 20_000).out) == "true" {
+        fail core.Refusal {
+            code: "NPM_SCRIPTS_DISABLED", exit: 3, message: "npm is configured with ignore-scripts=true, so publishing from this machine would skip the build. Nothing was changed"
+            fixes: ["npm config get ignore-scripts (find where it is set: npm config list -l | grep ignore-scripts)", instead.clone()]
+        }
+    }
+    // Only a clear "no" stops it. Where npm is missing or does not answer, the last step says what is wrong.
+    if std.sys.Env.var_non_empty("NPM_CONFIG_TOKEN") is .None {
+        let who = tool(p.root, "npm", ["whoami"], 20_000)
+        if who.code != .Some(0) && ground.rx.of("ENEEDAUTH|E401|requires you to be logged in", "i").test(who.err) {
+            fail core.Refusal {
+                code: "NPM_AUTH_MISSING", exit: 3, message: "This machine is not logged in to npm, so the publish step would fail after the release commit and tag were created. Nothing was changed"
+                fixes: ["npm login, then re-run", instead.clone()]
+            }
+        }
+    }
+}
+
+pub fn skips_tests() -> bool needs { std.sys.Env } { std.sys.Env.var("MKTG_RELEASE_SKIP_TESTS") == .Some("1") }
+
+/// The tests, all files at once, the commit, the tag, and npm when `to_npm`. It stops at the first that fails.
+pub fn Plan.made(p: Plan, to_npm: bool) -> Made needs { Tools } fails { core.Refusal } {
+    if !skips_tests() {
+        let ran = tool(p.root, "bun", ["test"], 600_000)
+        if ran.code != .Some(0) {
+            fail core.Refusal { code: "TESTS_FAILED", exit: 4, message: "bun test failed (${ended(ran)}). Nothing was changed", fixes: ["Fix failing tests then re-run", "Last lines: ${last_lines(ran, 5)}"] }
+        }
+    }
+    let files = p.files()?
+    // The tests take minutes. What is committed now has to be what was looked at.
+    p.same(p.head)?
+    ground.files.write_all_whole(files, false) catch { std.sys.IoError { kind, path } => fail core.io(path, core.disk.why(kind)) }
+    let names: Vec<str> = [ground.text.without_start(f.path, "${p.root}/") for f in files]
+    // By name: whatever else changes here meanwhile is not part of the release.
+    let _ = git(p.root, with(["add", "--"], names))
+    let commit = git(p.root, with(["commit", "-m", "chore: release v${p.new}", "--"], names))
+    if commit.code != .Some(0) {
+        fail core.Refusal {
+            code: "GIT_COMMIT_FAILED", exit: 2, message: "git commit failed (${ended(commit)}). The new version stands in the files and nowhere else"
+            fixes: [if commit.err != "" { last_lines(commit, 5) } else { "Verify git is configured (user.name + user.email)" }, "git reset --hard (nothing else was changed when this started)"]
+        }
+    }
+    let made = head(p.root)
+    let tag = "v${p.new}"
+    let tagged = git(p.root, ["tag", tag.clone(), "-m", "Release $tag"])
+    if tagged.code != .Some(0) {
+        return Made { failed: .Some(.Tag), recovery: [
+            "git tag failed: ${last_lines(tagged, 5)}"
+            "If $tag exists only on this machine, delete it (git tag -d $tag); if it was ever pushed or published, pick another bump instead"
+            "The release commit is in place. Undo it with: git reset --hard HEAD~1"
+        ] }
+    }
+    let push = "git push origin ${branch(p.root)} --follow-tags"
+    if !to_npm {
+        return Made { tagged: true, next: [
+            push, "Pushing $tag starts the Release workflow, which stages ${p.new} on npm and creates the GitHub release"
+            "${p.new} becomes installable once a maintainer approves the staged version on npmjs.com (2FA)"
+        ] }
+    }
+    let undo = "To abandon instead: git tag -d $tag && git reset --hard HEAD~1"
+    // npm gets what lies in the folder, not what is in the commit.
+    p.same(made) catch { r => return Made { tagged: true, failed: .Some(.NpmPublish), recovery: [r.message.clone(), "Then: bun publish", "Or let the Release workflow stage it for approval: $push", undo.clone()] } }
+    let sent = tool(p.root, "bun", ["publish"], 300_000)
+    if sent.code != .Some(0) {
+        return Made { tagged: true, on_npm: .Unsure, failed: .Some(.NpmPublish), recovery: [
+            "bun publish failed (${ended(sent)}): ${last_lines(sent, 3)}"
+            "It may be on npm all the same. Look before you try again: npm view ${p.name}@${p.new} version"
+            "It is not there: check npm auth (npm whoami), then retry the publish from this commit: bun publish"
+            "Or let the Release workflow stage it for approval: $push"
+            undo
+        ] }
+    }
+    // The GitHub release needs a tag that GitHub has, so the workflow makes it when the tag arrives.
+    Made { tagged: true, on_npm: .Yes, next: [push, "Pushing $tag starts the Release workflow, which sees ${p.new} on npm, skips the publish and creates the GitHub release"] }
+}
+
+/// Every file as it will be. All that is wrong with them is said at once, and then none is touched.
+priv fn Plan.files(p: Plan) -> Vec<ground.files.Whole> needs { std.sys.Fs } fails { core.Refusal } {
+    let (out, wrong): (Vec<ground.files.Whole>, Vec<str>) = ([], [])
+    for name in with(["package.json"], MANIFESTS) {
+        let path = "${p.root}/$name"
+        let .Some(text) = core.disk.text(path)? else { wrong.push("$name is not there"); continue }
+        let .Some(v) = ground.js.or_none(text) else { wrong.push("$name is not valid JSON"); continue }
+        if with_version(v, name, p.new) is .Some(now) { out.push(.{ path, content: "${ground.js.pretty(now)}\n" }) } else { wrong.push("$name has no place for a version") }
+    }
+    if wrong.len() > 0 {
+        fail core.Refusal {
+            code: "MANIFEST_SYNC_FAILED", exit: 2, message: "Failed to sync plugin manifests to v${p.new}: ${std.text.join(wrong, "; ")}. Nothing was changed"
+            fixes: ["Verify these files exist and are valid JSON: ${std.text.join(MANIFESTS.to_vec(), ", ")}", "No file was written, so there is nothing to take back with git checkout package.json"]
+        }
+    }
+    let log = "${p.root}/$CHANGELOG"
+    out.push(.{ path: log.clone(), content: changelog(core.disk.text(log)? ?? "", p.new, p.changes) })
+    out
+}
+priv fn with(first: [str], more: [str]) -> Vec<str> { let all = first.to_vec(); for m in more { all.push(m.clone()) }; all }
+/// A marketplace names the version in its first plugin.
+priv fn with_version(v: std.json.Value, file: str, version: str) -> Option<std.json.Value> {
+    if !core.shape.is_object(v) { return .None }
+    if !file.ends_with("marketplace.json") { return .Some(core.shape.with(v, "version", ground.js.of(version.clone()))) }
+    let plugins = core.shape.list(v, "plugins")
+    if !(plugins.get_view(0) is .Some(first) && core.shape.is_object(first.to_owned())) { return .None }
+    plugins[0] = core.shape.with(plugins[0], "version", ground.js.of(version.clone()))
+    .Some(core.shape.with(v, "plugins", ground.js.list(plugins)))
+}
+
+priv fn Plan.same(p: Plan, commit: str) needs { Tools } fails { core.Refusal } {
+    if head(p.root) == commit && is_clean(p.root) { return }
+    fail core.conflict("Something else changed in ${p.root} since this was looked at, so v${p.new} did not go out", "git status, then run it again")
+}
+
+priv fn is_clean(root: str) -> bool needs { Tools } { let s = git(root, ["status", "--porcelain"]); s.code == .Some(0) && ground.text.trim(s.out) == "" }
+priv fn head(root: str) -> str needs { Tools } { ground.text.trim(git(root, ["rev-parse", "HEAD"]).out) }
+priv fn branch(root: str) -> str needs { Tools } { let name = ground.text.trim(git(root, ["rev-parse", "--abbrev-ref", "HEAD"]).out); if name == "" || name == "HEAD" { "main" } else { name } }
+
+priv fn git(root: str, args: [str]) -> ground.programs.Ran needs { Tools } { tool(root, "git", args, 30_000) }
+/// With the settings of the project, which may hold the key of npm.
+priv fn tool(root: str, program: str, args: [str], ms: u64) -> ground.programs.Ran needs { Tools } {
+    let env = ground.programs.env_of(std.sys.Env.snapshot())
+    ground.programs.run_in(root, ground.programs.resolve(program, env), args, ms, .Some(env))
+}
+priv fn ended(r: ground.programs.Ran) -> str { if r.code is .Some(n) { "exit $n" } else if r.timed_out { "it did not end in time" } else { "it could not be started" } }
+priv fn last_lines(r: ground.programs.Ran, most: u64) -> str {
+    let lines: Vec<str> = [ground.text.trim(l) for l in r.err.split("\n") if ground.text.trim(l) != ""]
+    std.text.join(lines[if lines.len() > most { lines.len() - most } else { 0 }..lines.len()].to_vec(), " | ")
+}

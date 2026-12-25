@@ -1,0 +1,125 @@
+/// `mktg transcribe`: what is said in a recording, as text and as subtitles. The rules are [[core.transcribe]].
+namespace mktg.transcribe
+
+const CHARGES: str = "ElevenLabs charges by the length of the recording, and does not say the price before."
+
+struct Asked { source: str, buys: bool, model: str, language: str, folder: str, summarize: bool, keep: bool, words: bool, threads: u64, confirm: bool }
+
+priv fn asked(c: mktg.call.Call) -> Asked fails { core.Refusal } {
+    c.no_more_than(1)?
+    let given = c.input()? ?? .Null
+    let source = core.shape.text(given, "source") ?? (c.words.get_cloned(0) ?? "")
+    if source == "" { fail core.invalid("Missing source argument", ["Usage: mktg transcribe <url|file>", "Or pass --input '{\"source\":\"...\"}'"]) }
+    core.say.refuse_control(source, "source") catch { r => fail core.invalid(r.message, ["Remove control characters from the source argument"]) }
+    core.say.refuse_encoded(source, "Pass a plain URL or file path, not URL-encoded")?
+    let with = said(c, given, "with") ?? "whisper"
+    if with != "whisper" && with != "elevenlabs" { fail core.invalid("Unknown --with '$with'", ["Valid: whisper, elevenlabs"]) }
+    let model = said(c, given, "model")
+    let threads: Option<f64> = if core.shape.number(given, "threads") is .Some(n) { .Some(n) } else if c.text("--threads") is .Some(t) { .Some(ground.text.number(ground.text.trim(t)) ?? -1.0) } else { .None }
+    let keep = is_on(c, given, "keepWav", "--keep-wav")
+    if with == "elevenlabs" && (model is .Some(_) || threads is .Some(_) || keep) { fail core.invalid("--model, --threads and --keep-wav are for whisper, not for --with elevenlabs", ["Leave them out"]) }
+    let named = model ?? "small"
+    if !core.transcribe.MODELS.any({ m => m == named }) { fail core.invalid("Unknown --model '$named'", ["Valid: ${std.text.join([m.clone() for m in core.transcribe.MODELS], ", ")}"]) }
+    let n = threads ?? 4.0
+    if !(n >= 1.0 && n <= 64.0 && n == std.f64.floor(n)) { fail core.invalid("Invalid --threads: ${c.text("--threads") ?? ground.js.float_text(n)}", ["Use a positive integer \u{2264} 64"]) }
+    Asked {
+        source, buys: with == "elevenlabs", model: named, language: said(c, given, "language") ?? "auto", folder: said(c, given, "output") ?? ".", threads: n.to_u64()
+        summarize: is_on(c, given, "summarize", "--summarize"), keep, words: is_on(c, given, "words", "--words"), confirm: is_on(c, given, "confirm", "--confirm")
+    }
+}
+priv fn said(c: mktg.call.Call, given: std.json.Value, name: str) -> Option<str> { if core.shape.text(given, name) is .Some(t) { .Some(t) } else { c.text("--$name") } }
+priv fn is_on(c: mktg.call.Call, given: std.json.Value, name: str, flag: str) -> bool { core.shape.child(given, name).as_bool() ?? c.has(flag) }
+
+@derive(std.Json)
+struct Planned {
+    action: str, source_type: str, would_transcribe: str, model: str, estimated_size: str, output_dir: str, would_overwrite: Vec<str>
+    @std.Json(omit_empty) characters_left: Option<f64>, @std.Json(omit_empty) needs_confirm: Option<Vec<str>>, steps: Vec<str>
+}
+@derive(std.Json)
+struct Transcribed {
+    transcript: str, segments: Vec<core.captions.Segment>, duration_seconds: f64, language: str, source_type: str, source_url: str, model: str
+    files: core.transcribe.Files, duration_ms: u64, warnings: Vec<str>, @std.Json(omit_empty) summary: Option<str>
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Calls, mktg.shell.Here } fails { core.Refusal } {
+    let q = asked(c)?
+    let source = core.transcribe.source(c.shared.cwd, q.source)?
+    let folder = core.project.inside(c.shared.cwd, q.folder) catch { r => fail core.invalid("Invalid --output directory: ${r.message}", ["Use a relative path inside the project"]) }
+    // A recording from the web gets a new name, so it can replace nothing.
+    let (replaced, never): (Vec<str>, Vec<str>) = if source.from is .File { path } {
+        (if q.buys { core.transcribe.bought_outputs(core.transcribe.stem(path), folder) } else { core.transcribe.outputs(path, folder) }).there(path)
+    } else { ([], []) }
+    if never.len() > 0 {
+        fail core.invalid("Refusing to write output through a symlink, over the source, or to an unreadable path: ${std.text.join(never, ", ")}", [
+            "Remove or rename these paths, then re-run (--confirm does not allow this)", "Or pass --output <dir> to write somewhere else"
+        ])
+    }
+    if c.shared.dry { return .{ json: ground.js.compact(ground.js.of(planned(q, source, folder, replaced)?)) } }
+    if !q.buys && replaced.len() > 0 && !q.confirm {
+        fail core.invalid("Refusing to overwrite existing file${if replaced.len() > 1 { "s" } else { "" }}: ${std.text.join(replaced, ", ")}", [
+            "Re-run with --confirm to overwrite them", "Or pass --output <dir> to write somewhere else", "Preview with --dry-run --json (see would_overwrite)"
+        ])
+    }
+    let start = std.sys.Clock.now()
+    let order = core.transcribe.Order { source, folder, model: q.model.clone(), language: q.language.clone(), threads: q.threads, words: q.words, keep: q.keep }
+    let heard = if q.buys { bought(c, q, order, replaced)? } else { order.heard(mktg.place.home())? }
+    let (summary, warnings): (Option<str>, Vec<str>) = (.None, heard.warnings.clone())
+    if q.summarize { summary = summarized(heard.transcript) catch { No { why } => { warnings.push(why.clone()); .None } } }
+    .{ json: ground.js.compact(ground.js.of(Transcribed {
+        transcript: heard.transcript, segments: heard.segments, duration_seconds: heard.seconds, language: heard.language, source_type: order.source.kind.clone(), source_url: order.source.name()
+        model: if q.buys { core.elevenlabs.HEARING_MODEL.clone() } else { q.model.clone() }, files: heard.files, duration_ms: (std.sys.Clock.now() - start) / 1_000_000, warnings, summary
+    })) }
+}
+
+priv fn planned(q: Asked, source: core.transcribe.Source, folder: str, replaced: Vec<str>) -> Planned needs { core.elevenlabs.Reach, std.sys.Fs } fails { core.Refusal } {
+    let is_web = source.from is .Web { .. }
+    let steps: Vec<str> = []
+    let (left, needs): (Option<f64>, Option<Vec<str>>) = (.None, .None)
+    if q.buys {
+        left = .Some(core.elevenlabs.account()?.left)
+        let why: Vec<str> = [CHARGES.clone()]
+        for r in replaced { why.push("It replaces $r.") }
+        needs = .Some(why)
+        steps = [if is_web { "ElevenLabs downloads it" } else { "send the file to ElevenLabs" }, "transcribe with ${core.elevenlabs.HEARING_MODEL}", "write the .srt and the .txt"]
+    } else {
+        if is_web { steps.push("download via yt-dlp") }
+        for s in [
+            "clean audio via ffmpeg (dynaudnorm + afftdn, 16kHz mono pcm_s16le)", "leave out pauses of a second or more, so that whisper invents no words in them"
+            "transcribe with whisper.cpp (model=${q.model}, language=${q.language}, threads=${q.threads})", "count the times back to the whole recording and write the .srt and the .txt"
+        ] { steps.push(s.clone()) }
+        if q.summarize { steps.push("pipe transcript through summarize CLI (if available)") }
+        if !q.keep { steps.push("delete intermediate .wav") }
+    }
+    Planned {
+        action: "dry-run", source_type: source.kind.clone(), would_transcribe: source.name(), model: if q.buys { core.elevenlabs.HEARING_MODEL.clone() } else { q.model.clone() }
+        estimated_size: if source.from is .File { path } { "${core.disk.size(path) ?? 0} bytes" } else { "unknown" }, output_dir: folder.clone(), would_overwrite: replaced.clone()
+        characters_left: left, needs_confirm: needs, steps
+    }
+}
+
+/// It costs money and the recording leaves this computer, so the person says yes to exactly this one.
+priv fn bought(c: mktg.call.Call, q: Asked, order: core.transcribe.Order, replaced: Vec<str>) -> core.transcribe.Heard needs { core.calls.Calls, mktg.shell.Here } fails { core.Refusal } {
+    let seen = order.source.seen()?
+    let parts: Map<str, str> = Map.new()
+    parts.insert("recording", seen.words.clone())
+    parts.insert("costs", "$CHARGES Without --with it is done on this computer, free.")
+    if replaced.len() > 0 { parts.insert("files", "It replaces ${std.text.join(replaced, ", ")}") }
+    let yes = core.gate.Ask {
+        place: .Project { root: c.shared.cwd.clone() }, subject: "transcribe ${order.source.name()}", kind: .Spends, say: "Shall I send this recording to ElevenLabs? They charge by its length."
+        about: ["${q.source}, written down by ElevenLabs"]
+    }.granted(c.yes(), { => .Ok(core.gate.Seen { leaves: [.{ what: q.source.clone(), parts: parts.clone() }] }) })?
+    let heard = try order.bought(seen)
+    yes.came(match heard { .Ok(h) => "${ground.js.float_text(h.seconds)} seconds were written down.", .Err(r) => r.message.clone() })
+    heard?
+}
+
+struct No { why: str }
+const SUMMARY_MS: u64 = 1_800_000
+
+priv fn summarized(transcript: str) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { No } {
+    if std.sys.which("summarize", .BinaryOnly) is .None { fail No { why: "--summarize: 'summarize' CLI not on PATH \u{2014} skipping" } }
+    let ran = ground.programs.told("summarize", [], transcript, SUMMARY_MS, .None, { => false })
+    let said = ground.text.trim(ran.out)
+    if ran.code != .Some(0) || said == "" { fail No { why: "summarize failed: summarize CLI exited ${if ran.code is .Some(n) { "$n" } else { "by itself" }} with ${said.len()} bytes" } }
+    .Some(said)
+}

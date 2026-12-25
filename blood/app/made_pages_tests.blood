@@ -1,0 +1,124 @@
+/// When a page comes on the screen, and what it may say then.
+namespace studio
+
+priv fn wants(main: str) -> Wants { Wants { of: "one", main: main.clone() } }
+priv fn load_of(p: Pages, path: str) -> u32 { if p.at(path) is .Some(i) { p.all[i].load } else { 0 } }
+priv fn on_screen(p: Pages) -> str { if p.front() is .Some(i) { p.all[i].path.clone() } else { "" } }
+
+test "the first page comes up as soon as it can be spoken to, and is told where to stand before that" {
+    let p = Pages {}
+    assert p.step(wants("/a"), 0) == [.Load { place: 0, load: 1, path: "/a" }]
+    assert on_screen(p) == "" && p.step(wants("/a"), 50) == [] && p.due(wants("/a"), 50) == .Some(PAGE_LATE - 50)
+    assert p.hears(1, .Ready, 60) is .None
+    assert p.step(wants("/a"), 60) == [.Greet { place: 0 }] && on_screen(p) == "/a"
+    assert p.step(wants("/a"), 70) == [] && p.due(wants("/a"), 70) is .None
+}
+
+test "a page that says nothing is shown as it is, and listens as soon as it can" {
+    let p = Pages {}
+    let _ = p.step(wants("/a"), 0)
+    assert p.step(wants("/a"), PAGE_LATE) == [] && on_screen(p) == "/a" && p.stands("/a") == .Silent
+    assert p.hears(1, .Ready, PAGE_LATE + 5) == .Some(.Greet { place: 0 }) && p.stands("/a") == .Ready
+}
+
+test "a newer version waits behind the one that is seen, and comes up once it stands there" {
+    let p = shown("/a")
+    let _ = p.step(wants("/b"), 1_000)
+    let _ = p.hears(2, .Ready, 1_100)
+    assert p.step(wants("/b"), 1_100) == [.Greet { place: 1 }] && on_screen(p) == "/a"
+    // What it says of itself counts from the moment it is seen. What was pressed in it does not.
+    let _ = p.hears(2, .Marked { found: [1] }, 1_150)
+    let _ = p.hears(2, .Escape, 1_150)
+    assert p.out.len() == 0 && p.due(wants("/b"), 1_150) == .Some(150)
+    let _ = p.step(wants("/b"), 1_100 + PAGE_SETTLES)
+    assert on_screen(p) == "/b" && p.out == [.Marked { found: [1] }]
+    // The old one is not heard any more.
+    let _ = p.hears(1, .Escape, 1_400)
+    assert p.out.len() == 1
+}
+
+test "a page stays under the hand that is on it" {
+    let p = shown("/a")
+    let _ = p.step(wants("/b"), 100)
+    let _ = p.hears(2, .Ready, 200)
+    let _ = p.hears(1, .Hand, 300)
+    assert p.step(wants("/b"), 400) == [] && on_screen(p) == "/a" && p.due(wants("/b"), 400) == .Some(PAGE_GRACE - 100)
+    assert p.step(wants("/b"), 300 + PAGE_GRACE) == [.Greet { place: 1 }]
+}
+
+test "a page that was loaded early comes up at once" {
+    let p = Pages {}
+    let early = Wants { early: "/a", early_of: "one" }
+    assert p.step(early, 0) == [.Load { place: 0, load: 1, path: "/a" }]
+    let _ = p.hears(1, .Ready, 80)
+    assert p.step(early, 80) == [] && on_screen(p) == ""
+    assert p.step(wants("/a"), 500) == [.Greet { place: 0 }] && on_screen(p) == "/a"
+}
+
+test "another file is off the screen at once, rests, and its process ends later" {
+    let p = shown("/a")
+    let _ = p.step(Wants { of: "two", main: "/b" }, 100)
+    assert on_screen(p) == "" && p.all[0].seat == .Under
+    let _ = p.step(Wants {}, 200)
+    let _ = p.step(Wants {}, 100 + PAGE_RESTS)
+    assert p.all[0].seat == .Away && p.stands("/a") == .Ready
+    // It is still there when they come back.
+    assert p.step(wants("/a"), 5_000) == [.Greet { place: 0 }] && on_screen(p) == "/a"
+    let _ = p.step(Wants {}, 6_000)
+    assert p.step(Wants {}, 6_000 + PAGE_COLD).len() == 2 && p.all.all({ one => one.stand == .Empty })
+}
+
+test "old and new stand beside each other" {
+    let p = shown("/b")
+    let both = Wants { of: "one", main: "/b", aside: "/a" }
+    let _ = p.step(both, 100)
+    let _ = p.hears(2, .Ready, 150)
+    assert p.step(both, 150) == [.Greet { place: 1 }]
+    assert p.all[1].seat == .Aside && on_screen(p) == "/b"
+    let _ = p.step(wants("/b"), 200)
+    assert p.all[1].seat == .Under
+}
+
+priv fn shown(path: str) -> Pages {
+    let p = Pages {}
+    let _ = p.step(wants(path), 0)
+    let _ = p.hears(1, .Ready, 10)
+    let _ = p.step(wants(path), 10)
+    p
+}
+
+test "whatever comes in whatever order, one page is on the screen at most, and only one that was wanted there" {
+    verify.property(seed: 101, trials: 600) { mut t =>
+        let p = Pages {}
+        let paths = ["/a", "/b", "/c", "/d", "/e"]
+        let now: u64 = 0
+        let w = Wants {}
+        for _ in 0..60 {
+            now += t.pick(900)
+            match t.pick(5) {
+                0 => w = if t.pick(4) == 0 { Wants {} } else { Wants { of: ["one", "two"][t.pick(2)].clone(), main: paths[t.pick(5)].clone(), aside: if t.pick(3) == 0 { paths[t.pick(5)].clone() } else { "" } } }
+                1 => w = Wants { early: paths[t.pick(5)].clone(), early_of: "one", ..w }
+                2 => { let _ = p.hears(t.pick(12).to_u32(), .Ready, now) }
+                3 => { let _ = p.hears(t.pick(12).to_u32(), [PageSays.Hand, .Gone, .Ended, .Escape][t.pick(4)].clone(), now) }
+                _ => ()
+            }
+            let heard = p.out.len()
+            for act in p.step(w, now) {
+                // Nothing is loaded over a page that somebody sees, and nobody is spoken to who cannot hear.
+                if act is .Load { place, .. } && p.all[place].seat is .Main | .Aside { return false }
+                if act is .Greet { place } && !(p.all[place].stand is .Ready | .Greeted) { return false }
+            }
+            if p.all.filter({ one => one.seat == .Main }).len() > 1 || p.all.filter({ one => one.seat == .Aside }).len() > 1 { return false }
+            if p.front() is .Some(i) && (p.all[i].of != w.of && p.all[i].path != w.main) { return false }
+            if w.main.is_empty() && (p.front() is .Some(_) || p.out.len() > heard) { return false }
+        }
+        // Left alone, what is wanted comes up.
+        if w.main.is_empty() { return true }
+        for _ in 0..12 {
+            now += 700
+            let _ = p.step(w, now)
+            let _ = p.hears(load_of(p, w.main), .Ready, now)
+        }
+        on_screen(p) == w.main
+    }
+}

@@ -1,0 +1,83 @@
+/// Reads and changes `marketing/leads/leads.json`. A change reads the file, works, and writes it again in one turn, so
+/// that two programs lose nothing of each other. Readers never wait. As `src/core/leads/table.ts`.
+namespace core.leads
+
+pub const FOLDER: str = "marketing/leads"
+pub const FILE: str = "marketing/leads/leads.json"
+/// The lock has the name that the TypeScript program takes.
+const TURN: core.project.Turn = .{ lock: "marketing/leads/.lock", busy: "Somebody else is changing the leads. Try again in a moment" }
+/// What a project's file may hold, with some room. A table that cannot be read again is never written.
+const MOST_BYTES: u64 = 22_000_000
+pub const MOST_ROWS: u64 = 10_000
+
+/// A project without leads is an empty table, not a problem.
+pub fn load(root: str) -> Leads needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let leads = core.project.read_as<Leads>(root, FILE)? ?? Leads { version: 1, columns: [], lists: [], forgotten: core.left_alone.nobody(), rows: [] }
+    if leads.version != 1 { fail core.project.damaged(FILE) }
+    leads
+}
+
+/// One row on each line: quick to write, and a change shows as one line.
+fn Leads.text(mut l: Leads) -> str {
+    let rows = std.mem.take(mut l.rows)
+    let head = match (try std.json.format_pretty_with(std.json.encode(l), std.json.PrettyOptions { indent: 1 })) { .Ok(s) => s, .Err(_) => std.json.encode(l) }
+    let out = std.bytes.Bytes.new()
+    out.push_str(ground.text.without_end(head, "[]\n}"))
+    out.push_str("[")
+    for i in 0..rows.len() {
+        out.push_str(if i == 0 { "\n" } else { ",\n" })
+        out.push_str(std.json.encode(rows[i]))
+    }
+    out.push_str("\n ]\n}\n")
+    l.rows = move rows
+    out.into_str_lossy()
+}
+
+/// Read, change and save as one step. Whoever writes down when it was reads the clock in `work`: nobody else can save
+/// then, so what is saved later never says that it changed earlier. `dry` does all of it but the saving. What `work` leaves as it was is not written.
+/// What it has to say it puts into a variable of the caller, so that nothing of the table is carried out.
+pub fn change(root: str, dry: bool, work: |mut Leads| -> () fails E) needs { ground.files.Turns } fails { core.Refusal, E } {
+    TURN.run(root, dry, { =>
+        let leads = load(root)?
+        if dry { work(mut leads)?; return }
+        let before = leads.text()
+        work(mut leads)?
+        let text = leads.text()
+        if text != before { save(root, leads.rows.len(), text)? }
+    })?
+}
+priv fn save(root: str, rows: u64, text: str) needs { std.sys.Fs, ground.files.Turns } fails { core.Refusal } {
+    if rows > MOST_ROWS { fail core.invalid("One table holds up to ${core.say.commas(MOST_ROWS.to_f64())} companies. Delete some first", []) }
+    if text.len() > MOST_BYTES { fail core.invalid("The table is full. Delete companies nobody touched, or a column nobody uses", []) }
+    let files: Vec<(str, str)> = []
+    // It holds companies and people of one person's business, so it stays out of Git until they say otherwise.
+    let ignored = "$FOLDER/.gitignore"
+    if !core.disk.is_file("$root/$FILE") && !core.disk.is_file("$root/$ignored") { files.push((ignored, "# Delete this file to keep your leads in Git.\n*\n")) }
+    files.push((FILE.clone(), text.clone()))
+    core.project.write_in_turn(root, files)?
+}
+
+/// When anything in the table last changed. "" for an empty one.
+pub fn Leads.newest(l: Leads) -> str { let at = ""; for r in l.rows { if r.touched > at { at = r.touched.clone() } }; at }
+
+/// Which row it is.
+pub fn Leads.place(l: Leads, id: str) -> Option<u64> { for i in 0..l.rows.len() { if l.rows[i].id == id { return .Some(i) } }; .None }
+pub fn Leads.must(l: Leads, id: str) -> u64 fails { core.Refusal } {
+    l.place(id) ?? fail core.invalid("There is no company \"${ground.text.first_units(id, 80)}\" in the table. mktg leads list --find <words> shows what it is called", [])
+}
+
+/// Finds a row among thousands, for whoever looks for thousands of them.
+pub struct Ids { priv order: Vec<(str, u64)> }
+pub fn Leads.ids(l: Leads) -> Ids {
+    let order = [(l.rows[i].id.clone(), i) for i in 0..l.rows.len()]
+    order.sort_by({ a, b => std.text.cmp(a.0, b.0) })
+    Ids { order }
+}
+pub fn Ids.place(ids: Ids, id: str) -> Option<u64> {
+    let (from, to) = (0u64, ids.order.len())
+    while from < to {
+        let mid = (from + to) / 2
+        match std.text.cmp(ids.order[mid].0, id) { .Equal => return .Some(ids.order[mid].1), .Less => from = mid + 1, .Greater => to = mid }
+    }
+    .None
+}

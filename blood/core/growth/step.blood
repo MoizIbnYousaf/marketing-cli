@@ -1,0 +1,49 @@
+/// The sixteen steps that save something, what each takes, and the command for it.
+namespace core.growth
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Step { Goal, Numbers, Focus, Move, Plan, Propose, Answer, Message, Agree, Made, Approve, Live, Progress, Measure, Avoid, Drop }
+
+pub const STEPS: [str; 16] = ["goal", "numbers", "focus", "move", "plan", "propose", "answer", "message", "agree", "made", "approve", "live", "progress", "measure", "avoid", "drop"]
+const EVERY: [Step; 16] = [.Goal, .Numbers, .Focus, .Move, .Plan, .Propose, .Answer, .Message, .Agree, .Made, .Approve, .Live, .Progress, .Measure, .Avoid, .Drop]
+
+pub fn step_of(name: str) -> Option<Step> {
+    for i in 0..STEPS.len() { if STEPS[i] == name { return .Some(EVERY[i]) } }
+    .None
+}
+pub fn Step.name(s: Step) -> str {
+    for i in 0..EVERY.len() { if EVERY[i] == s { return STEPS[i].clone() } }
+    ""
+}
+
+/// Whether the word after the step names a move.
+pub fn Step.takes_id(s: Step) -> bool { !(s is .Goal | .Numbers | .Focus | .Plan | .Propose | .Avoid) }
+
+const MESSAGE: str = r#"{"for":"<who it is for>","say":"<the one thing it says>","proof":"<what shows it is true, or none yet>"}"#
+const PLANNED: str = r#""source":"<teardown|seo|aeo|results>","title":"<what it is>","stage":"<reach|act|buy|stay>","brand":"<who it worked for, or leave out>","proof":[{"text":"<what shows that it works>","url":"https://<their-site.com/page>"}],"ours":"<how yours differs>","needs":"<what the owner has to give or do>","minutes":<90: the time it takes the owner>,"cost":<0>,"sign":"<the count that shows it worked, and by when>","stop":"<the result that ends it>","week":<1: to 4>"#
+
+/// What a step takes, to fill in. It is shown in the next step, in `--help`, and again whenever an input is wrong. None
+/// may hold an apostrophe, which would end the quote around it in a shell.
+pub fn Step.input(s: Step) -> str {
+    match s {
+        .Goal => r#"{"outcome":"<40 paying members>","metric":"<paying members>","start":<25>,"target":<40>,"by":"<YYYY-MM-DD>","customers":"<who buys today, where they came from, and what the last few did just before>","hoursPerWeek":<5 or null>,"monthlyBudget":<0 or null>,"currency":"<$>","limits":"<what not to say or do, in the words of the owner, or leave out>","neverSay":["<each word or name they ruled out>"],"words":{"reach":"<site visits>","act":"<trial classes>","buy":"<new members>"}}"#
+        .Numbers => r#"{"days":<30>,"now":<25: the goal number today>,"reach":<450 or null>,"act":<12 or null>,"buy":<3 or null: only the new ones in those days>,"left":<1 or null>,"source":"<where the numbers come from>"}"#
+        .Focus => r#"{"stage":"<reach|act|buy|stay>","why":"<the counts that point here>"}"#
+        .Move => r#"{"name":"<a few words>","why":"<the evidence>","ruledOut":"<the other moves you weighed, and why each lost>","skill":"<skill name, or leave out when done by hand>","doneBy":"<owner|agent: who sends, posts or does it once approved>","minutes":<90: the time it takes the owner>,"cost":<0>,"expect":{"what":"<what you will count>","from":<12: the count before>,"outOf":<450: the tries that count came from, or null when it is not a share of anything>,"to":<20>,"by":"<YYYY-MM-DD>"},"stopIf":"<the result that ends it>","message":MESSAGE}"#.replace("MESSAGE", MESSAGE)
+        .Plan => r#"{"forWhom":"<who it is for, in one line>","say":"<the one thing you say to them>","goal":"<what the plan is for, only while no goal is saved>","moves":[{PLANNED}]}"#.replace("PLANNED", PLANNED)
+        .Propose => "{$PLANNED}"
+        .Answer => r#"{"answer":"<yes|feedback|skip>","by":"<the person who said it>","words":"<their exact words. Needed for feedback>"}"#
+        .Message => MESSAGE
+        .Agree => r#"{"agreedBy":"<the person who said yes>"}"#
+        .Made => r#"{"files":["<marketing/move-name/file.md>"],"review":{"by":"<who read it and did not write it>","found":"<what they checked against the proof and the limits, and what was fixed>"}}"#
+        .Approve => r#"{"approvedBy":"<the person who read the final text and said yes>"}"#
+        .Live => r#"{"where":"<link, or what happened where>","seen":"<what was there when you opened it, or what the owner told you>","on":"<YYYY-MM-DD, or leave out for today>","by":"<new date for the result, only when the old one is too close>"}"#
+        .Progress => r#"{"got":<2 or null>,"count":<how many visits, calls or people that is out of, or null>,"note":"<what has happened so far>"}"#
+        .Measure => r#"{"got":<number or null>,"count":<how many visits, calls or people that is out of, or null>,"source":"<where the number comes from>","learned":"<one instruction for next time>","then":"<keep|change|stop>","endEarly":"<only before its date: why it is over>"}"#
+        .Avoid => r#"{"words":["<a word or name the owner ruled out>"]}"#
+        .Drop => r#"{"because":"<why it is not worth finishing>"}"#
+    }
+}
+
+/// The command that saves a step, ready to fill in.
+pub fn Step.command(s: Step, id: Option<str>) -> str { "mktg grow ${s.name()}${if id is .Some(i) { " $i" } else { "" }} --input '${s.input()}' --json" }

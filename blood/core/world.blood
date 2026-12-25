@@ -1,0 +1,34 @@
+/// What a move of the store may use, and nothing else. The command, the server and the window provide
+/// the real ones, a test its own.
+namespace core
+
+/// The store, the clock and the files of the project. Nothing in it waits for another program or the network,
+/// so the thread that answers everybody may do such a move itself.
+pub bundle World = { ground.db.Db, ground.hash.CommonCrypto, ground.text.Icu, Leftovers, Live, Place, Seal, Stock, Ways, std.os.Libc, std.sys.Clock, std.sys.Fs }
+/// A move that asks the outbox, a platform or a service as well, which may take a minute.
+pub bundle Asks = { World, Sender }
+
+/// Where this runs. A test gives its own two folders, so nothing of it can reach the real ones.
+pub shareable service Place {
+    /// The project's folder.
+    fn root() -> str
+    /// The person's own folder, where `.mktg` lies.
+    fn home() -> str
+}
+
+pub layer Place.At(root: str, home: str): Place {
+    fn root() -> str { root.clone() }
+    fn home() -> str { home.clone() }
+}
+
+/// What a project is called outside its own folder, in the names of files that this computer keeps for it.
+pub fn mark(root: str) -> str needs { ground.hash.CommonCrypto, std.sys.Fs } { ground.hash.sha256(std.bytes.of_str(ground.files.real(root)))[0..16].clone() }
+
+/// Who this program is, for places that ask. Both as in `package.json`; a test holds them together.
+pub const VERSION: str = "0.11.0"
+pub const HOMEPAGE: str = "https://www.marketing-cli.com"
+
+/// Now, as the store writes it: `2026-01-31T09:00:00.000Z`.
+pub fn now() -> str needs { std.sys.Clock } { ground.dates.iso(std.sys.Clock.wall()) }
+/// A moment as the name of a file: `2026-12-23T10-11-12-345Z`.
+pub fn file_name(moment: str) -> str { moment.replace(":", "-").replace(".", "-") }

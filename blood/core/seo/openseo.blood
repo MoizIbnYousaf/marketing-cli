@@ -1,0 +1,153 @@
+/// Which project of OpenSEO this folder belongs to, and whether OpenSEO can be asked from here.
+namespace core.seo
+
+const LINK: str = ".seo/openseo.json"
+/// Where OpenSEO itself runs. Somebody may run their own.
+pub const OPENSEO: str = "https://app.openseo.so/mcp"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Linked { pub version: i64, pub project_id: str, pub domain: str, pub mcp_url: str, pub linked_at: str, pub updated_at: str, @std.Json(omit_empty) pub last_keywords_sync: Option<str> = .None }
+
+priv fn linked_file(root: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    let bad = core.invalid("$LINK is not a valid binding. Fix it, or restore it from Git", ["To start over, look at the file, delete it, and link again"])
+    let .Some(v) = core.project.read_json(root, LINK) catch { core.Refusal { .. } => fail bad } else { return .None }
+    let whole = v.get_view("version") is .Some(n) && n.as_i64() == .Some(1) && ["projectId", "domain", "mcpUrl", "linkedAt", "updatedAt"].all({ k => core.shape.text(v, k) is .Some(_) })
+    if !whole { fail bad }
+    .Some(v)
+}
+/// `.None` when nothing is linked.
+pub fn linked(root: str) -> Option<Linked> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = linked_file(root)? else { return .None }
+    ground.js.decoded<Linked>(ground.js.compact(v))
+}
+/// Writes the link, and leaves what somebody else keeps in the file.
+priv fn keep_link(root: str, l: Linked) needs { std.sys.Fs } fails { core.Refusal } {
+    let was = linked_file(root)? ?? std.json.object().finish()
+    core.project.write_json(root, LINK, ground.js.compact(core.shape.merged(was, ground.js.of(l))))?
+}
+
+// --- Where OpenSEO answers
+
+/// The address of its MCP server, written one way. A key goes there, so nothing but HTTPS leaves this computer.
+priv fn endpoint(given: str) -> str fails { core.Refusal } {
+    let .Some(u) = core.site.address.read(given) else { fail core.invalid("mcpUrl must be a valid URL", []) }
+    if u.scheme != "https" && !(u.host is "localhost" | "127.0.0.1" | "[::1]") { fail core.invalid("mcpUrl must use HTTPS; HTTP is allowed only for loopback self-hosting", []) }
+    if u.userinfo != "" || u.query is .Some(_) || u.fragment is .Some(_) { fail core.invalid("mcpUrl must not contain credentials, query parameters, or a fragment", []) }
+    if ground.text.without_end(u.path, "/") != "/mcp" { fail core.invalid("mcpUrl must point to the OpenSEO /mcp endpoint", []) }
+    "${core.site.address.origin(u)}/mcp"
+}
+priv fn app_of(mcp: str) -> str { ground.text.without_end(mcp, "/mcp") }
+priv fn asked_at(l: Option<Linked>) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("OPENSEO_MCP_URL") ?? if l is .Some(b) { b.mcp_url.clone() } else { OPENSEO.clone() } }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Open { pub url: str, pub project_id: Option<str> }
+pub fn open(root: str) -> Open needs { std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let l = linked(root)?
+    let mcp = endpoint(asked_at(l)) catch { r => fail core.invalid("OpenSEO MCP endpoint is invalid: ${r.message}", ["Set OPENSEO_MCP_URL to $OPENSEO, or relink the project with a valid endpoint"]) }
+    let project: Option<str> = if l is .Some(b) { .Some(b.project_id.clone()) } else { .None }
+    .{ url: app_of(mcp), project_id: project }
+}
+
+// --- What is there
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Catalog { pub registered: bool, pub configured: bool, pub missing_envs: Vec<str>, pub mcp: std.json.Value, pub resolved_mcp_url: str, pub endpoint_error: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Files {
+    pub rank_snapshots: u64, pub has_backlink_overview: bool, pub backlink_snapshots: u64, pub audit_snapshots: u64, pub gsc_files: u64
+    @std.Json(rename: "ga4Files") pub ga4_files: u64
+    pub has_keywords_sync: bool, pub keywords_sync_at: Option<str>
+}
+/// `readiness`: "not_configured", "hosted_oauth_ready", "hosted_api_key_ready" or "selfhost_ready". `keyword_plan`:
+/// "missing", "template" or "populated".
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Standing { pub catalog: Catalog, pub readiness: str, pub project: std.json.Value, pub binding_corrupt: bool, pub state: Files, pub keyword_plan: str, pub open_url: str }
+
+priv fn how_many(root: str, folder: str, ends: [str]) -> u64 needs { std.sys.Fs } {
+    [n.clone() for n in core.disk.names_or_none("$root/.seo/$folder") if !n.starts_with(".") && ends.any({ e => n.ends_with(e) })].len()
+}
+
+/// `known`: the services that can be called here. All of it is on this computer, and nothing is asked.
+pub fn status(root: str, known: [core.catalogs.Service]) -> Standing needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Refusal } {
+    let file = try linked_file(root)
+    let project: std.json.Value = if file is .Ok(f) && f is .Some(v) { v.clone() } else { .Null }
+    let l: Option<Linked> = if file is .Ok(_) { linked(root)? } else { .None }
+    let service: Option<core.catalogs.Service> = .None
+    for s in known { if s.name == "openseo" { service = .Some(s.clone()) } }
+    let missing: Vec<str> = if service is .Some(s) { s.missing() } else { [] }
+    let mcp: std.json.Value = if service is .Some(s) { core.shape.child(s.entry, "mcp") } else { .Null }
+    let there = try endpoint(asked_at(l))
+    let url = match there { .Ok(u) => u.clone(), .Err(_) => OPENSEO.clone() }
+    let error: Option<str> = match there { .Ok(_) => .None, .Err(r) => .Some(r.message.clone()) }
+    let host = core.site.address.site_of(url)
+    let (key, client) = (std.sys.Env.var_non_empty("OPENSEO_API_KEY") is .Some(_), std.sys.Env.var("OPENSEO_MCP_CONFIGURED") == .Some("1"))
+    let is_hosted = host == "openseo.so" || host.ends_with(".openseo.so")
+    let readiness = if error is .Some(_) { "not_configured" } else if !is_hosted && (key || client || l is .Some(_)) { "selfhost_ready" } else if key { "hosted_api_key_ready" } else if client { "hosted_oauth_ready" } else { "not_configured" }
+    let plan = if core.brand.find("keyword-plan.md") is .Some(f) { core.brand.state(root, f)? } else { fail core.not_found("brand/keyword-plan.md", []) }
+    .{
+        catalog: .{ registered: service is .Some(_), configured: service is .Some(_) && missing.len() == 0, missing_envs: missing, mcp, resolved_mcp_url: url.clone(), endpoint_error: error }
+        readiness: readiness.clone(), project, binding_corrupt: !(file is .Ok(_))
+        state: .{
+            rank_snapshots: how_many(root, "rank-snapshots", [".json"]), has_backlink_overview: core.disk.is_file("$root/.seo/backlink-overview.json")
+            backlink_snapshots: how_many(root, "backlinks", [".json"]), audit_snapshots: how_many(root, "audits", [".json"]), gsc_files: how_many(root, "gsc", [".csv"])
+            ga4_files: how_many(root, "ga4", [".json", ".csv"]), has_keywords_sync: core.disk.is_file("$root/$SAVED"), keywords_sync_at: if l is .Some(b) { b.last_keywords_sync.clone() } else { .None }
+        }
+        keyword_plan: if !plan.exists { "missing" } else if plan.blank { "template" } else { "populated" }, open_url: app_of(url)
+    }
+}
+
+// --- Linking
+
+/// `linked`: it was written. `needs_confirm`: it would take the place of another project, and nothing was written.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Linking {
+    pub linked: bool
+    pub unchanged: bool
+    pub binding: std.json.Value
+    pub previous_project_id: Option<str>
+    @std.Json(omit_empty) pub needs_confirm: Option<bool> = .None
+    @std.Json(omit_empty) pub hint: Option<str> = .None
+    @std.Json(omit_empty) pub dry_run: Option<bool> = .None
+}
+const LINK_LIKE: str = "mktg seo link-project --input '{\"projectId\":\"proj_123\",\"domain\":\"example.com\"}' --json"
+
+/// `given`: `projectId`, `domain`, and `mcpUrl` for an OpenSEO of their own.
+pub fn link(root: str, given: std.json.Value, mode: Apply) -> Linking needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let wrong: Vec<str> = []
+    let id = ground.text.trim(core.shape.said(given, "projectId"))
+    if id == "" { wrong.push("projectId must be a non-empty string") }
+    if ground.text.units(id) > 128 { wrong.push("projectId exceeds 128 chars") }
+    if (try core.say.refuse_control(id, "projectId")) is .Err(r) { wrong.push(r.message.clone()) }
+    let domain = ground.text.lower(ground.text.trim(core.shape.said(given, "domain")))
+    if !ground.rx.of(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", "").test(domain) {
+        wrong.push(if domain == "" { "domain must be a non-empty string (e.g. example.com)" } else { "'${core.say.one_line(domain, 80)}' is not a bare hostname. Pass the domain only, no protocol or path (e.g. example.com)" })
+    }
+    let mcp = OPENSEO.clone()
+    if given.get_view("mcpUrl") is .Some(_) {
+        mcp = endpoint(core.shape.said(given, "mcpUrl")) catch { r => { wrong.push(r.message.clone()); "" } }
+    }
+    if wrong.len() > 0 { fail core.invalid(std.text.join(wrong, ". "), [LINK_LIKE.clone(), "mcpUrl can be left out: $OPENSEO"]) }
+    TURN.run(root, mode.dry, { =>
+        let was = linked(root)?
+        let previous: Option<str> = if was is .Some(b) { .Some(b.project_id.clone()) } else { .None }
+        if was is .Some(b) && b.project_id == id && b.domain == domain && b.mcp_url == mcp { return Linking { linked: false, unchanged: true, binding: linked_file(root)? ?? .Null, previous_project_id: .None } }
+        let at = core.now()
+        let next = Linked { version: 1, project_id: id.clone(), domain: domain.clone(), mcp_url: mcp.clone(), linked_at: if was is .Some(b) { b.linked_at.clone() } else { at.clone() }, updated_at: at }
+        let out = Linking { linked: false, unchanged: false, binding: ground.js.of(next), previous_project_id: previous }
+        if was is .Some(b) && b.project_id != id && !mode.sure {
+            out.needs_confirm = .Some(true)
+            out.hint = .Some("Relinking replaces the existing project binding. Run it again with --confirm")
+            return out
+        }
+        if mode.dry { out.dry_run = .Some(true); return out }
+        keep_link(root, next)?
+        out.linked = true
+        out
+    })?
+}

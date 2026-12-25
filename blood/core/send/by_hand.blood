@@ -1,0 +1,198 @@
+/// A post that the person sends themselves: the words they hear, the page that opens for them, and what is copied for it.
+/// Nothing here works a website. A page is opened, and the person presses.
+namespace core.by_hand
+
+const KEY: str = "Cmd+V"
+
+/// The place's own window, with the post in it.
+const WINDOWS: [(str, str); 3] = [("x", "https://x.com/intent/post?text="), ("threads", "https://www.threads.com/intent/post?text="), ("bluesky", "https://bsky.app/intent/compose?text=")]
+pub fn window(place: str, text: str) -> Option<str> {
+    for (id, page) in WINDOWS { if id == place { return .Some("$page${core.calls.escaped(text)}") } }
+    .None
+}
+
+/// Where a new post starts, what to press there, and how often. Without a page everybody has an address of their own, so
+/// they open it themselves.
+struct Hand { id: str, page: Option<str> = .None, presses: str, count: str }
+const HANDS: [Hand; 15] = [
+    Hand { id: "mastodon", presses: "start a new post, paste with $KEY, press **Post**", count: "four" }
+    Hand { id: "linkedin", page: .Some("https://www.linkedin.com/feed/"), presses: "press **Start a post**, paste with $KEY, press **Post**", count: "four" }
+    Hand { id: "instagram", page: .Some("https://www.instagram.com/"), presses: "press **Create**, then **Post**, drag the picture in, press **Next** twice, paste the words with $KEY, press **Share**", count: "seven" }
+    Hand { id: "discord", page: .Some("https://discord.com/channels/@me"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
+    Hand { id: "telegram", page: .Some("https://web.telegram.org/"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
+    Hand { id: "slack", page: .Some("https://app.slack.com/client"), presses: "open your channel, paste with $KEY, press Enter", count: "three" }
+    Hand { id: "whatsapp", page: .Some("https://web.whatsapp.com/"), presses: "the first time it shows a code, and you scan that with your phone. Then choose a chat, paste with $KEY, press Enter", count: "three" }
+    Hand { id: "facebook", page: .Some("https://www.facebook.com/"), presses: "start a new post, paste with $KEY, press **Post**", count: "four" }
+    Hand { id: "reddit", page: .Some("https://www.reddit.com/submit"), presses: "choose the community, paste with $KEY, press **Post**", count: "four" }
+    Hand { id: "substack", page: .Some("https://substack.com/home"), presses: "start a new post, paste with $KEY, and publish it", count: "four" }
+    Hand { id: "medium", page: .Some("https://medium.com/new-story"), presses: "paste with $KEY, press **Publish**", count: "four" }
+    Hand { id: "youtube", page: .Some("https://www.youtube.com/upload"), presses: "drag the video in, paste the words with $KEY, and publish it", count: "seven" }
+    Hand { id: "tiktok", page: .Some("https://www.tiktok.com/upload"), presses: "drag the video in, paste the words with $KEY, press **Post**", count: "seven" }
+    Hand { id: "pinterest", page: .Some("https://www.pinterest.com/pin-creation-tool/"), presses: "drag the picture in, paste the words with $KEY, press **Publish**", count: "seven" }
+    Hand { id: OWN_WORDS, page: .Some("https://news.ycombinator.com/submit"), presses: "type a title, add your link, press **submit**", count: "three" }
+]
+/// Its rules want no words from a program. news.ycombinator.com/newsguidelines.html
+const OWN_WORDS: str = "hackernews"
+priv fn hand(place: str) -> Hand {
+    for h in HANDS { if h.id == place { return h.clone() } }
+    HANDS[0].clone()
+}
+
+priv fn has_film(d: core.sending.Draft) -> bool { d.media.any({ m => m.mime.starts_with("video/") }) }
+/// One picture goes on the clipboard. Anything else waits in its folder.
+priv fn is_copied(d: core.sending.Draft) -> bool { d.media.len() == 1 && !has_film(d) }
+
+/// What the person hears before their post opens. `here`: a browser can open on this computer. `link`: the window with the
+/// post in it, for where it cannot.
+pub fn words(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str {
+    let (name, files) = (place.name.clone(), if has_film(d) { "video" } else if d.media.len() > 1 { "pictures" } else { "picture" })
+    let them = if d.media.len() > 1 { "them" } else { "it" }
+    if window(place.id, "") is .Some(_) {
+        if here {
+            let picture = if d.media.is_empty() { "" } else if is_copied(d) { " Your picture is copied too: press $KEY before you post." } else { " The folder with your $files opens too: drag $them in before you post." }
+            return "I open $name with it now.$picture Nothing is out until you press **Post** there."
+        }
+        if link is .Some(l) { return "Open this on your phone or computer. Your post is already in it:\n\n$l\n\nNothing is out until you press **Post** there." }
+    }
+    let h = hand(place.id)
+    if place.id == OWN_WORDS {
+        return "$name wants your own words, not mine, so I copy nothing. ${if here { "I open" } else { "Open" }} its page for a new post${if here { "" } else { ":\n\n${h.page ?? ""}\n\nThere" }}: ${h.presses}."
+    }
+    if !here { return "I cannot post to $name for you yet. Copy this, open $name on your phone or computer, and paste it there:\n\n${d.text}" }
+    let dragged = if d.media.is_empty() { "" } else { " The folder with your $files opens too${if h.presses.contains("drag") { "" } else { ": drag $them in" }}." }
+    "I cannot post to $name for you yet, so this takes ${h.count} presses. Your post is copied. ${if h.page is .Some(_) { "I open" } else { "Open" }} $name: ${h.presses}.$dragged"
+}
+
+/// The same in a chat, where no button stands beside it.
+pub fn in_chat(place: core.places.Place, d: core.sending.Draft, here: bool, link: Option<str>) -> str {
+    let said = words(place, d, here, link)
+    "$said${if said.ends_with(d.text) { "\n\n" } else { " " }}Then tell me \"done\", or what to change."
+}
+
+/// Only a page we know. Neither a project nor the draft can supply a browser destination.
+/// The operator verifies the account before any words or media reach the site.
+pub fn destination(place: str) -> Option<str> {
+    if place == OWN_WORDS { return .None }
+    if window(place, "") is .Some(page) { return .Some(page.clone()) }
+    hand(place).page
+}
+
+/// The approved copy and its local files. A browser receipt must refer to this exact version.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Handoff {
+    pub platform: str, pub expected_account: str, pub draft: core.sending.Draft
+    pub reserved_at: Option<str>, pub dry_run: bool, pub automatic_retry: bool = false, pub receipt_required: bool = true
+}
+
+/// What `mktg outbox open` and `mktg outbox browser` answer.
+@derive(std.Json)
+pub struct Opened {
+    pub post: str, pub link: Option<str>, pub words: str, pub opened: bool, pub copied: bool, pub folder: Option<str>, pub next: core.next.Step
+    @std.Json(omit_empty) pub handoff: Option<Handoff> = .None
+}
+
+/// The browser never gets the post as a URL, shell argument or clipboard entry.
+pub fn for_cmo(p: core.sending.Post, page: str, dry: bool) -> Opened needs { std.sys.Env, std.sys.Process } {
+    let opened = !dry && ground.desktop.in_pane() && ground.desktop.open_page(page)
+    let who = p.account.name.clone()
+    let what = if dry { "Preview only. Nothing changed." } else if opened { "Opened Terminal Browser. Automatic delivery is paused for this post." } else { "Terminal Browser did not confirm opening. This post is reserved. Check existing tabs before reopening." }
+    let words = "$what Verify $who on ${core.places.name(p.platform)} and check for the post before continuing. Record the live link only after verification."
+    let handoff = Handoff { platform: p.platform.clone(), expected_account: who, draft: p.draft.clone(), reserved_at: p.browser_at.clone(), dry_run: dry }
+    let steps: Vec<str> = if dry { ["Review the account, scheduled time, approved text, settings and media before reserving this post."] } else { [
+        "Use the visible Terminal Browser tab. Check the site, signed-in account, current approval and recent posts. Stop for a mismatch or uncertain delivery."
+        "Keep the exact approved text, media and settings. Respect the site's rules. Leave any required human action to the person."
+        "After verifying the live post on the intended account, record the clean permalink with outbox.receipt. Never retry an uncertain delivery."
+    ] }
+    let next = core.next.Step {
+        id: "browser", who: "agent", say: .Some(words.clone()), do: steps
+        command: .Some(if dry && p.browser_at is .None { "mktg outbox browser ${p.id} --json" } else { "mktg outbox --json" })
+    }
+    Opened { post: p.id.clone(), link: .Some(page.clone()), words, opened, copied: false, folder: .None, next, handoff: .Some(handoff) }
+}
+
+@derive(std.Json)
+struct Theirs { said: str }
+priv fn is_it_out(p: core.sending.Post, name: str, say: Option<str>) -> core.next.Step {
+    let header = "On $name"
+    .{
+        id: "by-hand", who: "person", say: say.clone(), do: ["If they give you the link to the post, pass it on as \"url\" beside \"said\""]
+        question: .Some(core.next.Question {
+            header: if std.text.char_count(header) > 12 { name.clone() } else { header }, ask: "Is it out?"
+            answers: [
+                .{ label: "Yes, it is out", means: "I write it down", command: "mktg outbox mark-sent ${p.id} --input - --json", input: .Some(ground.js.of(Theirs { said: "<their words>" })) }
+                .{ label: "Open it again", means: "The same post once more", command: "mktg outbox open ${p.id} --json" }
+                .{ label: "Leave it out", means: "It waits no longer", command: "mktg outbox cancel ${p.id} --confirm --json" }
+            ]
+        })
+    }
+}
+
+/// False where a browser would open for nobody.
+pub fn has_screen() -> bool needs { std.sys.Env } {
+    ground.desktop.in_pane() || (std.sys.Env.var_non_empty("SSH_CONNECTION") is .None && std.sys.Env.var_non_empty("SSH_TTY") is .None)
+}
+
+/// Puts the post in front of the person, as far as this computer can. Over a distance, and when `dry`, it only says where
+/// it goes.
+pub fn put_in_front(p: core.sending.Post, place: core.places.Place, dry: bool) -> Opened needs { std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let (d, here, title) = (p.draft.clone(), has_screen(), p.draft.title.clone() ?? "")
+    let own = window(place.id, d.text)
+    let takes_title = place.id == "reddit" && title != ""
+    let link: Option<str> = if own is .Some(w) { .Some(w.clone()) } else if hand(place.id).page is .Some(start) { .Some(if takes_title { "$start?title=${core.calls.escaped(title)}" } else { start.clone() }) } else { .None }
+    let out = Opened { post: p.id.clone(), link: link.clone(), words: words(place, d, here, link), opened: false, copied: false, folder: .None, next: is_it_out(p, place.name, .None) }
+    if dry || !here { return out }
+
+    let text = if title != "" && !takes_title { "$title\n\n${d.text}" } else { d.text.clone() }
+    let to_copy = own is .None && place.id != OWN_WORDS
+    let picture = own is .Some(_) && is_copied(d)
+    out.copied = if to_copy { copied(text) } else { picture && copied_picture(d.media[0].path) }
+    let folder_open = false
+    if d.media.len() > 0 && (to_copy || !out.copied) {
+        // A bare filename has no parent to reveal. Keep the text handoff available.
+        out.folder = (try std.path.parent(d.media[0].path)).ok()
+        // A remote pane cannot reveal a server folder in the client's Finder.
+        if !ground.desktop.in_pane() && out.folder is .Some(dir) {
+            let result = if std.os.macos() { ground.programs.run("open", ["-R", d.media[0].path.clone()], WAIT_MS, .None) }
+                else { ground.programs.run("xdg-open", [dir.clone()], WAIT_MS, .None) }
+            folder_open = result.code == .Some(0)
+        }
+    }
+    if link is .Some(l) {
+        out.opened = ground.desktop.open_page(l)
+        if !out.opened {
+            out.words = "I could not open ${place.name}. Your draft is still here."
+        } else if to_copy && !out.copied {
+            out.words = "I opened ${place.name}. Copy these words and paste them there:\n\n$text"
+        }
+    }
+    if out.opened && out.folder is .Some(dir) && !folder_open {
+        let more = if own is .Some(_) { "Your draft is in the browser. Add the media before you post." }
+            else if out.copied { "Paste the text and add the media before you post." }
+            else { "Copy the text and add the media before you post:\n\n$text" }
+        out.words = "$more\n\nMedia folder: $dir"
+    }
+    let missing: Option<str> = if !out.opened && link is .Some(page) { .Some("${out.words}\n\n$page") }
+        else if out.folder is .Some(_) && !folder_open { .Some(out.words.clone()) }
+        else if out.copied { .None } else if to_copy { .Some("I could not copy it on this computer. Here it is:\n\n$text") }
+        else if picture { .Some("I could not copy your picture. Its folder is open: drag it in before you post.") } else { .None }
+    out.next = is_it_out(p, place.name, missing)
+    out
+}
+
+const WAIT_MS: u64 = 5_000
+/// Always a list of arguments and never a shell, so nothing in a post is read as a command.
+priv fn copied(text: str) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Process } {
+    if !std.os.macos() {
+        if ground.programs.told("wl-copy", [], text, WAIT_MS, .None, { => false }).code == .Some(0) { return true }
+        return ground.programs.told("xclip", ["-selection", "clipboard"], text, WAIT_MS, .None, { => false }).code == .Some(0)
+    }
+    // Without it pbcopy takes the words for an old alphabet when an agent app starts it with an empty environment.
+    let patch = std.sys.EnvPatch.new().set("LC_ALL", "en_US.UTF-8") catch { std.Malformed { .. } => return false }
+    ground.programs.told("pbcopy", [], text, WAIT_MS, .Some(ground.programs.env_of(std.sys.Env.snapshot().apply(patch))), { => false }).code == .Some(0)
+}
+/// The file itself, as copying it in the Finder does.
+priv fn copied_picture(path: str) -> bool needs { std.sys.Process } {
+    if !std.os.macos() { return false }
+    ground.programs.run("osascript", ["-e", "on run argv", "-e", "set the clipboard to (POSIX file (item 1 of argv))", "-e", "end run", path.clone()], WAIT_MS, .None).code == .Some(0)
+}

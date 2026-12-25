@@ -1,0 +1,196 @@
+/// The page as Studio, the terminal and an agent get it: the saved sentences with today's numbers under them. Made on
+/// each read, so nothing here can go stale.
+namespace core.notebook
+
+/// A sentence that belongs to no part is old after this many days.
+const DAYS_FRESH: i64 = 30
+
+/// What the page leans on outside its own file.
+pub struct Around { pub today: str, pub numbers: Vec<core.areas.AreaNumber>, pub growth: core.growth.Growth }
+pub fn Around.number(a: Around, id: str) -> Option<core.areas.AreaNumber> {
+    for n in a.numbers { if n.id == id { return .Some(n.clone()) } }
+    .None
+}
+pub fn Around.number_ids(a: Around) -> str { if a.numbers.len() == 0 { "none yet" } else { let ids: Vec<str> = [n.id.clone() for n in a.numbers]; std.text.join(ids, ", ") } }
+
+pub fn around(root: str, home: str) -> Around needs { core.areas.Reads } { around_of(root, core.areas.measured(root, home)) }
+/// For whoever has read the parts already.
+pub fn around_of(root: str, areas: [core.areas.Area]) -> Around needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } {
+    let numbers: Vec<core.areas.AreaNumber> = []
+    for a in areas { for n in a.numbers { numbers.push(n.clone()) } }
+    // A plan that cannot be read says so on its own page. This one goes on without it.
+    let growth = core.growth.load(root) catch { core.Refusal { .. } => core.growth.empty() }
+    .{ today: core.days.today(), numbers, growth }
+}
+
+// --- What it looks like
+
+@derive(std.Json)
+pub struct ProofView { pub text: str, pub url: Option<str>, pub source: str, pub checked: bool }
+@derive(std.Json)
+pub struct LineView { pub text: str, pub on: str, pub old: bool, pub proof: Vec<ProofView> }
+/// `value` is `.Null` when nobody measures it now.
+@derive(std.Json)
+pub struct NumberView { pub id: str, pub name: str, pub value: std.json.Value, pub before: std.json.Value, pub at: Option<str> }
+@derive(std.Json)
+pub struct CellView { pub text: str, pub proof: ProofView }
+@derive(std.Json)
+pub struct RowView { pub name: str, pub you: Option<CellView>, pub them: Vec<Option<CellView>> }
+/// `planned`: its id in the plan, `.None` for a move that was chosen without one.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DoingView { pub id: str, pub planned: Option<str>, pub title: str, pub sign: str, pub so_far: Option<str> }
+
+@derive(std.Json)
+@std.Json(tag: "is", rename_all: "camelCase")
+pub enum BlockView {
+    Words { title: str, lines: Vec<LineView> }
+    Numbers { title: str, numbers: Vec<NumberView> }
+    Line { title: str, number: NumberView, points: Vec<core.growth.Point>, marks: Vec<Mark> }
+    Beside { title: str, them: Vec<str>, rows: Vec<RowView> }
+    Heard { title: str, quotes: Vec<ProofView> }
+    Doing { title: str, moves: Vec<DoingView> }
+}
+
+/// `again`: "You said no on December 29.", or `.None` when they are asked for the first time.
+@derive(std.Json)
+pub struct OfferView { pub part: str, pub title: str, pub again: Option<str>, pub seen: str, pub proof: Vec<ProofView>, pub costs: Option<str>, pub would: str, pub takes: str, pub sign: str, pub stop: str }
+/// `choice`: yes, later or not-for-us.
+@derive(std.Json)
+pub struct AnswerView { pub choice: str, pub said: Option<str>, pub on: str, pub until: Option<str> }
+/// `verdict` is `.None` while nobody has judged it. `answer`: the last thing they said to it, `.None` while a new gap of
+/// it waits.
+@derive(std.Json)
+pub struct PartView {
+    pub part: str, pub name: str, pub page: Option<str>, @std.Json(rename: "is") pub verdict: Option<Verdict>, pub why: Option<str>, pub on: Option<str>, pub old: bool, pub until: Option<str>, pub needs: Option<str>
+    pub proof: Vec<ProofView>, pub answer: Option<AnswerView>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct View {
+    pub rev: f64, pub saved_at: str, pub saved_by: str, pub headline: LineView
+    /// Said in place of a gap: "Your plan has 3 moves to answer."
+    pub plan_waits: Option<str>
+    pub offers: Vec<OfferView>, pub blocks: Vec<BlockView>, pub parts: Vec<PartView>
+}
+
+// --- How it is made
+
+priv struct Sight { page: Page, around: Around }
+
+priv fn Sight.proof(s: Sight, id: str) -> Option<ProofView> {
+    let .Some(p) = s.page.proof.lookup(id) else { return .None }
+    let place = match p { .Number { .. } => "Your own numbers", .Person { by, .. } => by.clone(), _ => if p.link() is .Some(url) { core.address.site(url) } else { "Looked and found none" } }
+    .Some(.{ text: p.words(), url: p.link(), source: "$place, ${core.days.plain(p.day(), s.around.today)}", checked: p.is_checked() })
+}
+priv fn Sight.proofs(s: Sight, ids: [str]) -> Vec<ProofView> {
+    let out: Vec<ProofView> = []
+    for id in ids { if s.proof(id) is .Some(p) { out.push(p) } }
+    out
+}
+/// A sentence is old when a number under it moved, or its days are over.
+priv fn Sight.is_old(s: Sight, ids: [str], on: str, days: i64) -> bool {
+    if core.days.between(on, s.around.today) > days { return true }
+    for id in ids { if s.page.proof.lookup(id) is .Some(.Number { number, was, .. }) && s.around.number(number) is .Some(now) && now.value != was { return true } }
+    false
+}
+priv fn Sight.line(s: Sight, l: Line) -> LineView { .{ text: l.text.clone(), on: l.on.clone(), old: s.is_old(l.proof, l.on, DAYS_FRESH), proof: s.proofs(l.proof) } }
+priv fn Sight.cell(s: Sight, c: Option<Cell>) -> Option<CellView> { if c is .Some(one) && s.proof(one.proof) is .Some(proof) { .Some(.{ text: one.text.clone(), proof }) } else { .None } }
+priv fn Sight.number(s: Sight, id: str) -> NumberView {
+    if s.around.number(id) is .Some(n) { .{ id: id.clone(), name: n.name.clone(), value: n.value.clone(), before: n.before.clone(), at: .Some(n.at.clone()) } }
+    else { .{ id: id.clone(), name: s.page.names.lookup(id) ?? id.clone(), value: .Null, before: .Null, at: .None } }
+}
+priv fn Sight.block(s: Sight, b: Block) -> BlockView {
+    match b {
+        .Words { title, lines } => .Words { title: title.clone(), lines: [s.line(l) for l in lines] }
+        .Numbers { title, show } => .Numbers { title: title.clone(), numbers: [s.number(id) for id in show] }
+        .Line { title, number, marks } => .Line { title: title.clone(), number: s.number(number), points: if s.around.number(number) is .Some(n) { n.line.clone() ?? [] } else { [] }, marks: marks.clone() }
+        .Beside { title, them, rows } => .Beside { title: title.clone(), them: them.clone(), rows: [RowView { name: r.name.clone(), you: s.cell(r.you), them: [s.cell(c) for c in r.them] } for r in rows] }
+        .Heard { title, quotes } => .Heard { title: title.clone(), quotes: s.proofs(quotes) }
+        .Doing { title } => .Doing { title: title.clone(), moves: s.around.doing() }
+    }
+}
+
+/// What is being made or is out, and the gaps they said yes to.
+pub fn Around.doing(a: Around) -> Vec<DoingView> {
+    let out: Vec<DoingView> = []
+    for g in a.growth.gaps() { if g.state == .Yes { out.push(.{ id: g.planned.id.clone(), planned: .Some(g.planned.id.clone()), title: g.planned.title.clone(), sign: g.planned.sign.clone(), so_far: .None }) } }
+    let moves: Vec<core.growth.Move> = if a.growth.open() is .Some(i) { [a.growth.moves[i].clone()] } else { [] }
+    for m in a.growth.live() { moves.push(m.clone()) }
+    for m in moves {
+        out.push(.{
+            id: m.id.clone(), planned: m.planned.clone(), title: m.name.clone(), sign: "${core.say.commas(m.expect.to)} ${m.expect.what} by ${core.days.plain(m.expect.by, a.today)}"
+            so_far: if m.so_far is .Some(n) { .Some(n.note.clone()) } else { .None }
+        })
+    }
+    out
+}
+
+/// Gaps of the plan that were over after the last save. What was seen then is no longer true.
+priv fn Sight.newly_ended(s: Sight) -> Vec<core.growth.PlannedGap> { [g.clone() for g in s.around.growth.gaps() if g.state is .Done | .Dropped && !s.page.ended.contains(g.planned.id)] }
+
+priv fn Sight.answer(s: Sight, part: str) -> Option<AnswerView> {
+    let (p, g) = (s.page.clone(), s.around.growth.clone())
+    if p.is_agreed(g, part) {
+        for m in p.moving { if m.offer.part == part { return .Some(.{ choice: "yes", said: m.said.clone(), on: m.on.clone(), until: .None }) } }
+        if g.last_gap(part) is .Some(gap) && gap.planned.answer is .Some(a) { return .Some(.{ choice: "yes", said: a.words.clone(), on: a.on.clone(), until: .None }) }
+    }
+    let .Some(a) = p.last_word(g, part) else { return .None }
+    .Some(.{ choice: if a.choice == .Later { "later" } else { "not-for-us" }, said: a.said.clone(), on: a.on.clone(), until: a.until.clone() })
+}
+
+pub fn Page.view(p: Page, a: Around) -> View needs { ground.hash.CommonCrypto } {
+    let s = Sight { page: p.clone(), around: a.clone() }
+    let offers: Vec<OfferView> = []
+    for o in p.waiting(a.growth) {
+        let .Some(about) = p.parts.lookup(o.part) else { continue }
+        let again: Option<str> = if p.last_word(a.growth, o.part) is .Some(w) { .Some("You said ${if w.choice == .Later { "later" } else { "no" }} on ${core.days.plain(w.on, a.today)}.") } else { .None }
+        offers.push(.{ part: o.part.clone(), title: o.title.clone(), again, seen: about.why.clone(), proof: s.proofs(about.proof), costs: about.costs.clone(), would: o.ours.clone(), takes: o.takes(a.growth), sign: o.sign.clone(), stop: o.stop.clone() })
+    }
+    let over = s.newly_ended()
+    let parts: Vec<PartView> = []
+    for one in PARTS {
+        let answer = if offers.view_of().any({ o => o.part == one.part }) { Option<AnswerView>.None } else { s.answer(one.part) }
+        let v = PartView { part: one.part.clone(), name: one.name.clone(), page: if one.area == "" { .None } else { .Some(one.area.clone()) }, verdict: .None, why: .None, on: .None, old: false, until: .None, needs: .None, proof: [], answer }
+        if p.parts.lookup(one.part) is .Some(j) {
+            v.verdict = .Some(j.verdict)
+            v.why = .Some(j.why.clone())
+            v.on = .Some(j.on.clone())
+            v.old = over.view_of().any({ g => g.part == one.part }) || s.is_old(j.proof, j.on, one.days)
+            v.until = j.until.clone()
+            v.needs = j.needs.clone()
+            v.proof = s.proofs(j.proof)
+        }
+        parts.push(v)
+    }
+    .{ rev: p.rev, saved_at: p.saved_at.clone(), saved_by: p.saved_by.clone(), headline: s.line(p.headline), plan_waits: plan_waits(a.growth), offers, blocks: [s.block(b) for b in p.blocks], parts }
+}
+
+// --- For the agent that comes back: what changed since the last save
+
+@derive(std.Json)
+pub struct NumberMoved { pub id: str, pub was: std.json.Value, pub now: std.json.Value }
+/// A gap of the plan that is over. `what`: what is there now, when somebody said it.
+@derive(std.Json)
+pub struct Ended { pub id: str, pub part: str, pub state: str, pub what: Option<str> }
+/// `parts`: to be judged again, because something moved, time is up, or the day has come that they named with their
+/// "later". `look`: there is a look that no agent has made a page of.
+@derive(std.Json)
+pub struct Due { pub numbers: Vec<NumberMoved>, pub parts: Vec<str>, pub moves: Vec<Ended>, pub look: bool }
+
+pub fn Page.due(p: Page, a: Around, looked_at: Option<str>) -> Due needs { ground.hash.CommonCrypto } {
+    let s = Sight { page: p.clone(), around: a.clone() }
+    let numbers: Vec<NumberMoved> = []
+    for (_, one) in p.proof.entries() {
+        if one is .Number { number, was, .. } && a.number(number) is .Some(now) && now.value != was && !numbers.view_of().any({ n => n.id == number }) { numbers.push(.{ id: number.clone(), was: was.clone(), now: now.value.clone() }) }
+    }
+    let parts: Vec<str> = []
+    for v in p.view(a).parts {
+        let has_come = v.answer is .Some(said) && said.until is .Some(day) && !core.days.is_after(day, a.today)
+        if v.old || has_come { parts.push(v.part.clone()) }
+    }
+    .{
+        numbers, parts, moves: [Ended { id: g.planned.id.clone(), part: g.part.clone(), state: g.state.name(), what: if g.planned.done is .Some(d) { .Some(d.what.clone()) } else { .None } } for g in s.newly_ended()]
+        look: if looked_at is .Some(at) { p.saved_by == "mktg" || core.days.is_after(at, p.saved_at) } else { false }
+    }
+}

@@ -1,0 +1,28 @@
+/// The keys and addresses that skills ask for, and the page that has each of them.
+namespace core.services
+
+/// `value`: what goes in the place of the value in an example.
+pub struct Service { pub name: str, pub env: str, pub docs: str, pub value: str }
+
+const KEY: str = "your-api-key"
+const ADDRESS: str = "its-web-address"
+const ALL: [(str, str, str, str); 8] = [
+    ("typefully", "TYPEFULLY_API_KEY", "https://typefully.com/settings/integrations", KEY)
+    ("resend", "RESEND_API_KEY", "https://resend.com/api-keys", KEY)
+    ("gemini", "GEMINI_API_KEY", "https://aistudio.google.com/apikey", KEY)
+    ("postiz", "POSTIZ_API_KEY", "https://docs.postiz.com/public-api", KEY)
+    ("postiz-address", "POSTIZ_API_BASE", "https://docs.postiz.com/public-api", ADDRESS)
+    ("openseo", "OPENSEO_API_KEY", "https://app.openseo.so", KEY)
+    ("openseo-address", "OPENSEO_MCP_URL", "https://app.openseo.so/mcp", ADDRESS)
+    ("elevenlabs", "ELEVENLABS_API_KEY", "https://elevenlabs.io/app/developers/api-keys", KEY)
+]
+
+pub fn all() -> Vec<Service> { [.{ name: name.clone(), env: env.clone(), docs: docs.clone(), value: value.clone() } for (name, env, docs, value) in ALL] }
+
+/// The page that has this key.
+pub fn docs(env: str) -> Option<str> {
+    for s in all() { if s.env == env { return .Some(s.docs.clone()) } }
+    .None
+}
+
+pub fn Service.is_set(s: Service) -> bool needs { std.sys.Env } { (std.sys.Env.var(s.env) ?? "") != "" }

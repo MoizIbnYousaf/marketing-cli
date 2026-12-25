@@ -1,0 +1,83 @@
+/// The rules of the store, each one asked of the store afterwards, in a folder and a home of the test's
+/// own.
+namespace core.posts
+
+test "a post is kept as it was written, and a dry run answers the same and keeps nothing" {
+    provide { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-posts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide {
+            ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody, core.Place.At(tmp.path(), tmp.path())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+        } {
+            core.tables.bring_up()?
+            let options = std.json.Value.parse("{\"visibility\":\"connections\",\"account\":\"harbor\"}")?
+            let input = New {
+                agent: "codex", title: "Autumn menu", why: .Some("The menu changes on Monday"), checks: ["No price"]
+                due_at: .Some("2026-10-05T09:00:00.000Z")
+                versions: [Draft { platform: "x", text: "Two new teas." }, Draft { platform: "linkedin", text: "Two new teas are in.", options: .Some(options) }]
+            }
+            let dry = create(input, true)?
+            assert dry.id == 1
+            assert list(Filter {})?.len() == 0
+
+            let made = create(input, false)?
+            let (post, said) = read(made.id)?
+            assert std.json.encode(post) == std.json.encode(made)
+            assert post.status == .Working && post.rev == 1 && post.why == .Some("The menu changes on Monday")
+            assert ground.js.compact(post.versions[1].options) == "{\"account\":\"harbor\",\"visibility\":\"connections\"}"
+            assert post.versions[1].notes == ["Goes out as harbor", "Only connections see it"]
+            assert std.json.encode(post.delivery[0]) == "{\"platform\":\"x\",\"state\":\"none\",\"adapter\":null,\"detail\":null,\"url\":null,\"at\":null,\"canCancel\":false,\"needs\":null,\"outbox\":null}"
+            assert said.len() == 1 && said[0].who == "codex" && said[0].text == "wrote the post"
+        }
+    }
+}
+
+test "posts come by date, those without one last, and a filter takes its part" {
+    provide { std.os.Libc, std.sys.Host, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("core-posts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide {
+            ground.db.Db.Open(core.tables.file(tmp.path())), core.Live.Nobody, core.Place.At(tmp.path(), tmp.path())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None
+        } {
+            core.tables.bring_up()?
+            for (title, at) in [("no date", ""), ("late", "2026-10-09T09:00:00.000Z"), ("early", "2026-10-01T09:00:00.000Z")] {
+                let due: Option<str> = if at == "" { .None } else { .Some(at.clone()) }
+                let _ = create(New { agent: "codex", title: title.clone(), status: if title == "late" { .Idea } else { .Working }, versions: [Draft { platform: "x", text: title.clone() }], due_at: due }, false)?
+            }
+            assert titles(Filter {})? == "early, late, no date"
+            assert titles(Filter { statuses: [.Idea] })? == "late"
+            assert titles(Filter { from: .Some("2026-10-01T09:00:00.000Z"), to: .Some("2026-10-09T09:00:00.000Z") })? == "early"
+            // The tables themselves keep out a state nobody knows.
+            assert (try core.sql.run("UPDATE posts SET status = 'invented' WHERE id = 1", [])) is .Err(core.Refusal { code: "DATABASE", .. })
+        }
+    }
+}
+
+fn titles(f: Filter) -> str needs { core.World } fails { core.Refusal } {
+    let all: Vec<str> = []
+    for p in list(f)? { all.push(p.title.clone()) }
+    std.text.join(all, ", ")
+}
+
+@budget(max_heap_allocs: 460_000, max_buffer_copies: 0)
+priv fn all_of_them() -> u64 needs { core.World } fails { core.Refusal } { list(Filter {})?.len() }
+/// The same however many posts there are.
+@budget(max_heap_allocs: 120, max_buffer_copies: 0)
+priv fn one_of_them() -> i64 needs { core.World } fails { core.Refusal } { read(5_000)?.0.id }
+@budget(max_heap_allocs: 500, max_buffer_copies: 0)
+priv fn newest_lines() -> u64 needs { core.World } fails { core.Refusal } { core.activity.list("", "", 50, 0)?.len() }
+
+test "10,000 posts are listed with one question and without a copy, and one of them costs as much as if it were alone" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made-up")), core.Harbor } {
+        core.tables.bring_up()?
+        core.sql.script("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+            INSERT INTO posts (id, title, status, rev, agent, created_at, updated_at) SELECT i, 'Autumn ' || i, 'working', 1, 'cmo', '2026-01-31T09:00:00.123Z', '2026-01-31T09:00:00.123Z' FROM n;
+            INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, updated_at) SELECT id, 'x', 0, 'Two new teas.', '{}', 'agent', 'none', updated_at FROM posts;
+            INSERT INTO activity (kind, skill, summary, created_at) SELECT 'skill-run', 'cmo', title, created_at FROM posts;
+            """)?
+        for _ in 0..3 { assert all_of_them()? == 10_000 && one_of_them()? == 5_000 && newest_lines()? == 50 }
+    } }
+}

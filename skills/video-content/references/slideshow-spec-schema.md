@@ -1,6 +1,6 @@
-# Content Spec YAML Schema
+# The slide plan
 
-The content spec is the shared contract across the video pipeline, read by design tools, ffmpeg, and Remotion (`remotion-video`).
+One YAML file with the text, the order and the size of the slides. Write it when the same slides will be drawn, joined and perhaps animated, so that a changed word is changed in one place. For one quick video a list in the chat is enough.
 
 ## Schema
 
@@ -57,20 +57,11 @@ Examples:
 - `marketing/content-specs/lumi-pas.yaml`
 - `marketing/content-specs/myapp-stat-flip.yaml`
 
-## Consumers
-
-| Consumer | What They Read | How They Use It |
-|----------|---------------|-----------------|
-| Design agents | `slides[].type`, `slides[].headline/subhead/body`, `visual_direction` | Layout decisions, text content, archetype-aware design |
-| ffmpeg (v1/v1.5) | `slides[].index`, `platform.width/height` | Slice coordinates, crossfade timing |
-| Remotion (v2) | `slides[].type`, `slides[].animation_hint`, full slide content | Archetype component selection, spring configs, text |
-| /video-content | `platform`, `cta`, `voice_constraints` | Output format, overlays, TTS voice settings |
-
 ## Validation Rules
 
 1. `spec_version` must be `1`
 2. At least 3 slides, at most 12
-3. First slide must have `role: hook` or `role: attention` or `role: problem` or `role: stat`
+3. The first slide has the role `hook`, `attention`, `problem`, `before` or `star`
 4. Last slide must have `type: cta`
 5. Every slide must have at least `headline` OR `body`
 6. `animation_hint` must be one of: `spring_bouncy`, `spring_smooth`, `spring_heavy`, `spring_snappy`

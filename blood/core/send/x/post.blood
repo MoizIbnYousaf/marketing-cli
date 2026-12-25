@@ -1,0 +1,204 @@
+/// X, with an app the person made in X's developer console.
+///
+/// Facts, all under docs.x.com: fundamentals/authentication/oauth-2-0/{authorization-code, user-access-token,
+/// oauth-1-0a-token-exchange}, fundamentals/developer-apps, x-api/getting-started/pricing,
+/// x-api/posts/{create-post, delete-post, get-post-by-id}, x-api/posts/manage-tweets/{introduction, integrate},
+/// x-api/media/introduction (sizes and lengths), x-api/fundamentals/{data-dictionary (a description is for pictures
+/// only), metrics, response-codes-and-errors, rate-limits}, and docs.x.com/openapi.json (repeat-safe keys, reasons,
+/// 1000 letters for a picture).
+///
+/// The newer sign-in (OAuth 2.0 with PKCE), because X no longer gives new apps the older one (1.0a) and ends it on
+/// March 31, 2027. Not here: polls, subtitles, and replies to or quotes of other people, which X limits for these apps.
+namespace core.x
+
+const NAME: str = "X"
+const LETTERS: u64 = 280
+const LONG_LETTERS: u64 = 25_000
+
+pub fn about() -> core.senders.About needs { std.sys.Env } {
+    .{
+        id: "x", name: NAME, sign_in: .App
+        takes: "280 letters in each post, with up to 20 pictures, or one MP4 or MOV video of up to 20 minutes and 512 MB, on the first one. X charges for every post, and its price list has no extra for a video"
+        fields: [
+            .{ name: "clientId", label: "Client ID", help: "In your app's sign-in settings at console.x.com" }
+            .{ name: "clientSecret", label: "Client Secret", help: "Only for an app of the type Web App or Automated App. A Native App has none, so leave it empty.", secret: true, usual: .Some("") }
+        ]
+        steps: core.senders.nothing_to_connect("$NAME opens with the post in it, and you press Post")
+        key_steps: [
+            .{ does: "Open X's developer console and sign in with the account that posts", page: .Some("https://console.x.com") }
+            .{ does: "Buy credits there, because X charges for posting: \"Post: Create\" is $$0.015 per request, \"Post: Create (with URL)\" is $$0.200 per request, and \"Media Metadata\", which describes a picture, is $$0.005 per request. Each post of a thread counts. Prices are subject to change", page: .Some("https://docs.x.com/x-api/getting-started/pricing") }
+            .{ does: "Press Create App and give it a name, a description and a use case", page: .Some("https://console.x.com") }
+            .{ does: "In the app's authentication settings (OAuth 2.0) choose the type Native App and add this callback URL, exactly like this: ${core.signins.back()}" }
+            .{ does: "Copy the Client ID from Keys and Tokens, paste it here, press Sign in and allow it" }
+        ]
+        options: [
+            ("thread", "a list with the text of every post after the first")
+            ("longPosts", "true: up to 25,000 letters, for an account with X Premium")
+            ("longVideo", "true: a video of up to 16 GB and 6 hours, for an account with X Premium")
+            ("without_descriptions", "true: post although X has no place for the description of a video (mediaAlt)")
+        ]
+    }
+}
+
+// --- What it takes
+
+priv fn is_on(d: core.sending.Draft, name: str) -> bool { core.shape.yes(d.options, name) }
+priv fn thread(d: core.sending.Draft) -> Vec<str> {
+    let all: Vec<str> = [d.text.clone()]
+    all.append_move(core.shape.texts(d.options, "thread"))
+    all
+}
+priv fn is_thread(v: std.json.Value) -> bool { v is .List { items } && items.len() > 0 && items.view_of().all({ i => ground.text.trim(i.as_str() ?? "") != "" }) }
+
+priv fn text_problem(text: str, limit: u64, called: str) -> Option<str> needs { ground.text.Icu } {
+    let n = size(text)
+    if n > limit { return .Some("$NAME takes $limit letters, and counts $n in $called. An address counts as 23, an emoji as 2.${if limit == LETTERS { " With X Premium, set longPosts to true." } else { "" }}") }
+    let all = shares(text)
+    if all.len() > 1 { return .Some("$NAME takes one share sign in a post that a program sends, and $called has ${std.text.join(all, " and ")}.") }
+    if has_hidden_mark(text) { .Some("There is a hidden mark in $called that $NAME refuses. Type the text again instead of pasting it.") } else { .None }
+}
+
+pub fn problem(d: core.sending.Draft) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    if about().odd_option(d.options, ["longPosts", "longVideo", "without_descriptions"]) is .Some(wrong) { return .Some(wrong) }
+    if d.options.get_view("thread") is .Some(t) && !is_thread(t) { return .Some("A thread is a list of texts, one for each post after the first.") }
+    if ground.text.trim(d.text) == "" && d.media.is_empty() { return .Some("This post has no text, no picture and no video.") }
+    let posts = thread(d)
+    for i in 0..posts.len() {
+        let called = if posts.len() > 1 { "post ${i + 1} of the thread" } else { "this text" }
+        if text_problem(posts[i], if is_on(d, "longPosts") { LONG_LETTERS } else { LETTERS }, called) is .Some(wrong) { return .Some(wrong) }
+    }
+    if d.media.len() > 1 && d.media.any({ m => m.mime == "image/gif" }) { return .Some("$NAME takes one GIF alone, without other pictures.") }
+    if !core.parts.has_video(d.media) {
+        return core.parts.picture_problem(NAME, d.media, core.parts.Pictures { most: 20, types: ["image/jpeg", "image/png", "image/webp", "image/gif"], bytes: 5_000_000, alt: .Some(1000) })
+    }
+    if d.media.len() > 1 { return .Some("$NAME takes one video alone, without pictures or other files.") }
+    if d.media[0].alt != "" && !is_on(d, "without_descriptions") { return .Some("$NAME has no place for the description of a video. Set without_descriptions to true to post without it.") }
+    let long = is_on(d, "longVideo")
+    core.parts.video_problem(NAME, d.media, core.parts.Videos {
+        types: ["video/mp4", "video/quicktime"], bytes: if long { 16_000_000_000 } else { 512_000_000 }, seconds: .Some(if long { 21_600.0 } else { 1200.0 }), least_seconds: 0.5
+        hint: if long { "" } else { " With X Premium, set longVideo to true." }
+    })
+}
+
+// --- What an answer means
+
+fn api() -> str needs { std.sys.Env } { core.calls.base("x", "https://api.x.com") }
+
+priv fn words(json: std.json.Value) -> str {
+    for path in ["detail", "error_description", "errors 0 detail", "errors 0 message", "title", "message", "error"] {
+        if core.calls.field(json, path.split(" ")) is .Some(own) { return own }
+    }
+    ""
+}
+/// X's reason as a whole sentence.
+fn reason(r: core.calls.Reply) -> str needs { core.calls.Keys, ground.text.Icu } {
+    let own = core.calls.said(words(r.json))
+    if own == "" { "no reason given." } else { "${ground.text.without_end(own, ".")}." }
+}
+
+/// What a failed call means, with X's own reasons in words that say what to do.
+fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    let .Reply { reply } = came else { return core.calls.failure(NAME, came, .None, harmless) }
+    let parts = core.shape.said(reply.json, "type").split("/problems/")
+    let kind: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if reply.status == 402 || kind == "credits-depleted" { return core.platforms.no("Your $NAME developer account has no credits left. Add some at console.x.com, then try again.") }
+    if kind == "spend-cap-reached" { return core.platforms.no("Your $NAME developer account reached the spending limit you set. Raise it at console.x.com, then try again.") }
+    if kind == "missing-scopes" { return core.platforms.signed_out("This sign-in does not allow mktg to do that on $NAME. Connect $NAME again and allow everything it asks for.") }
+    if kind.starts_with("idempotency-") { return .MayBeOut { detail: "$NAME already got an earlier try of this post. It may be out. Look there before you try again." } }
+    core.calls.failure(NAME, came, .Some(words(reply.json)), harmless)
+}
+/// The answer, when it did what it was asked. Only for a call that publishes nothing.
+fn done(came: core.calls.Came) -> core.calls.Reply needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } fails { core.steps.Stopped } { came.done() ?? fail core.steps.Stopped { sent: failed(came, true) } }
+
+// --- A post
+
+@derive(std.Json)
+struct After { in_reply_to_tweet_id: str }
+@derive(std.Json)
+struct Files { media_ids: Vec<str> }
+@derive(std.Json)
+struct Post { text: str, @std.Json(omit_empty) reply: Option<After>, @std.Json(omit_empty) media: Option<Files> }
+
+/// The key lets X recognise the same post again, for apps where X has turned that on. X does not promise it, so a post
+/// that may be out is never sent again.
+priv fn publish(mut s: Session, post: Post, key: str) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let body = ground.js.of(post)
+    let name = ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.list([ground.js.of(key), body.clone()]))))
+    let ask = core.calls.Ask { url: "${api()}/2/tweets", send: .Json { value: body } }
+    let once = ask.clone()
+    once.headers.push(("Idempotency-Key", name))
+    let came = s.ask(once)?
+    // An old refusal, played back. It made no post, so the question may be asked anew.
+    if came is .Reply { reply } && reply.header("idempotency-replayed") == .Some("true") && reply.status >= 400 && reply.status < 500 { came = s.ask(ask)? }
+    let id = if came.done() is .Some(r) { core.calls.field(r.json, ["data", "id"]) ?? "" } else { "" }
+    if id == "" { failed(came, false) } else { .Out { id, url: .None } }
+}
+
+priv fn page(a: core.accounts.Account, id: str) -> str { "https://x.com/${if a.fact("handle") == "" { "i" } else { a.fact("handle") }}/status/$id" }
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> needs { core.steps.Sends } {
+    let s = Session { account: job.account.clone() }
+    let answer = put(mut s, job) catch { stopped => stopped.sent.clone() }
+    .{ answer, renewed: core.steps.changed(job.account, s.account) }
+}
+/// The files first: they cannot be seen before a post shows them. Then one post after the other, each an answer to the
+/// one before it.
+priv fn put(mut s: Session, job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let d = job.draft
+    if core.parts.unready(NAME, d.media) is .Some(sent) { fail core.steps.Stopped { sent: sent.clone() } }
+    let files: Vec<str> = []
+    for m in d.media { files.push(if m.mime.starts_with("video/") { video(mut s, m)? } else { picture(mut s, m)? }) }
+    let posts = thread(d)
+    let out: Vec<str> = []
+    for i in 0..posts.len() {
+        let post = Post {
+            text: posts[i].clone(), reply: if i == 0 { .None } else { .Some(After { in_reply_to_tweet_id: out[i - 1].clone() }) }
+            media: if i > 0 || files.is_empty() { .None } else { .Some(Files { media_ids: files.clone() }) }
+        }
+        let sent = publish(mut s, post, "${job.key} $i") catch { stopped => stopped.sent.clone() }
+        if sent is .Out { id, .. } { out.push(id.clone()); continue }
+        if i > 0 { return .MayBeOut { detail: "$i of ${posts.len()} posts of this thread are out, from ${page(job.account, out[0])}. Post ${i + 1} stopped it: ${sent.why()} Do not send the whole thread again." } }
+        return if posts.len() > 1 && sent is .MayBeOut { detail } { .MayBeOut { detail: "$detail The rest of the thread was not sent." } } else { sent.clone() }
+    }
+    .Out { id: std.text.join(out, ","), url: .Some(page(job.account, out[0])) }
+}
+
+// --- A post that is out
+
+/// X takes money for every post that is read, and nobody has said yes to that.
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Found {
+    .NobodyKnows { detail: "$NAME charges for looking a post up, so I did not. Look at https://x.com/${job.account.fact("handle")}." }
+}
+
+/// A thread keeps all its ids, so all of it goes, the last post first. One that is gone already counts as gone.
+pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> needs { core.steps.Sends } {
+    let s = Session { account: a.clone() }
+    let ids = id.split(",")
+    let answer: Option<core.platforms.Cannot> = .None
+    for i in 0..ids.len() {
+        let one = ids[ids.len() - 1 - i]
+        let why = try {
+            let came = s.ask(core.calls.Ask { method: "DELETE", url: "${api()}/2/tweets/${core.calls.escaped(one)}" })?
+            if !(came is .Reply { reply } && reply.status == 404) { done(came)? }
+            ""
+        } catch { stopped => stopped.sent.why() }
+        if why == "" { continue }
+        answer = .Some(.{ detail: "${if i > 0 { "$i of ${ids.len()} posts of this thread are gone. " } else { "" }}$why" })
+        break
+    }
+    .{ answer, renewed: core.steps.changed(a, s.account) }
+}
+
+/// For a thread, what people did with its first post.
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Told<core.platforms.Reading> needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    let s = Session { account: a.clone() }
+    let reading: core.platforms.Reading = try {
+        let came = s.ask(core.calls.Ask { method: "GET", url: "${api()}/2/tweets/${core.calls.escaped(id.split(",")[0])}?tweet.fields=public_metrics" })?
+        if came is .Reply { reply } && (reply.status == 404 || (came.done() is .Some(_) && core.calls.field(reply.json, ["data", "id"]) is .None)) { fail core.steps.no("$NAME no longer has this post.") }
+        let n = core.shape.child(core.shape.child(done(came)?.json, "data"), "public_metrics")
+        // X's pages say retweet_count, and its newer description of the same answer says repost_count.
+        let again = std.num.max(core.shape.count(n, "repost_count"), core.shape.count(n, "retweet_count"))
+        .{ likes: .Some(core.shape.count(n, "like_count")), replies: .Some(core.shape.count(n, "reply_count")), reposts: .Some(again + core.shape.count(n, "quote_count")), views: .Some(core.shape.count(n, "impression_count")) }
+    } catch { stopped => fail stopped.cannot() }
+    .{ answer: reading, renewed: core.steps.changed(a, s.account) }
+}

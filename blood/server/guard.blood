@@ -1,0 +1,132 @@
+/// Who may talk to this Studio, and who is the person.
+///
+/// Every request needs one of our own names as its `Host`, or a page that points its name at this computer
+/// could read it. Below `/api/` a program needs the token, and the screens the cookie they get. A change must come
+/// from our own page or carry the token itself: a browser sends the cookie along for any page on localhost.
+namespace server.guard
+
+pub const COOKIE: str = "mktg_studio_session"
+/// Gives the screens their session.
+const LOGIN: str = "/api/auth/bootstrap"
+
+pub struct At {
+    pub port: u16
+    /// The names this Studio answers to, in small letters.
+    pub names: Vec<str> = ["localhost", "127.0.0.1", "[::1]"]
+    /// Where the token is kept, for whoever has to look it up.
+    pub file: str = ""
+    /// `MKTG_STUDIO_AUTH=disabled`: nobody is asked for the token. For tests.
+    pub is_open: bool = false
+}
+
+/// Where this Studio listens, and the secret that opens it.
+pub shareable service Door {
+    fn at() -> At
+    /// True when `given` is the token.
+    fn opens(given: str) -> bool
+    /// True when `given` is the session of the screens.
+    fn knows(given: str) -> bool
+    /// The header that gives the screens their session.
+    fn cookie() -> str
+}
+
+pub layer Door.With(at: At, token: std.Redacted<str>): Door needs { ground.hash.CommonCrypto } {
+    // A browser sends the cookie to every port of this computer, so to other people's servers there too. What they
+    // read does not lead back to the token. Two Studios share the cookies, so it is the same for both.
+    let session: std.Redacted<str> = session_of(token)
+    fn at() -> At { at.clone() }
+    fn opens(given: str) -> bool { ground.hash.same(given, token.expose()) }
+    fn knows(given: str) -> bool { ground.hash.same(given, session.expose()) }
+    fn cookie() -> str { "$COOKIE=${session.expose()}; HttpOnly; SameSite=Strict; Path=/" }
+}
+
+priv fn session_of(token: std.Redacted<str>) -> std.Redacted<str> needs { ground.hash.CommonCrypto } {
+    std.Redacted.new<str>(ground.hash.hmac_sha256(std.bytes.of_str(token.expose()), std.bytes.of_str("studio-session")))
+}
+
+/// Where the token lies when nobody says otherwise.
+pub fn token_file(home: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("MKTG_STUDIO_TOKEN_PATH") ?? std.path.join(server.place.folder(home), "studio-token")
+}
+
+/// The same order as ever: `MKTG_STUDIO_TOKEN`, the file, and a new one that only its owner can read.
+pub fn token(file: str) -> std.Redacted<str> needs { ground.files.Turns, std.sys.Env } fails { core.Refusal } {
+    if std.sys.Env.var("MKTG_STUDIO_TOKEN") is .Some(t) && t.len() >= 32 { return std.Redacted.new<str>(t.clone()) }
+    let kept = ground.files.secret(file, { text => let t = ground.text.trim(text); if t.len() >= 32 { .Some(t) } else { .None } }) catch {
+        std.sys.IoError { kind, .. } => fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 1, message: "Studio could not start: ${core.disk.in_the_way(file, kind)}, then open Studio again.", fixes: [] }
+    }
+    std.Redacted.new<str>(move kept)
+}
+
+/// Why this request gets no answer. `None`: it may go on. `stops`: it keeps something from going out, and nobody is
+/// ever too late for that because of how often they called.
+pub fn refusal(req: http.Request, stops: bool) -> Option<http.Response> needs { Door, server.limit.Limit, std.sys.Clock } {
+    let at = Door.at()
+    let path = std.text.from_utf8_lossy(req.path())
+    let is_api = path.starts_with("/api/")
+    if is_api && req.method() is .Options { return .Some(http.Response.status(204)) }
+    if !is_ours(at, req.header("host") ?? "") {
+        return .Some(if is_api { server.answer.problem(400, "BAD_INPUT", "Host header rejected -- studio binds to localhost only", "Connect via http://127.0.0.1 or http://localhost (DNS rebinding guard)") }
+            else { http.Response.text(400, "Open Studio at http://localhost") })
+    }
+    if !is_api { return .None }
+    // Which page asks, as the browser says it and no script can change. A program says nothing, or what it likes.
+    if path == LOGIN && (req.header("sec-fetch-site") ?? "same-origin") != "same-origin" {
+        return .Some(server.answer.problem(403, "UNAUTHORIZED", "Only Studio's own page gets a session here", "Open the address that `mktg studio` says"))
+    }
+    if !at.is_open && !["/api/health", "/api/schema", "/api/help", LOGIN].any({ p => p == path }) {
+        let (token, session) = (req.bearer() ?? "", cookie_in(req.header("cookie") ?? ""))
+        if token == "" && session == "" {
+            return .Some(server.answer.problem(401, "UNAUTHORIZED", "Missing bearer token", "Send Authorization: Bearer <token>, or bootstrap a browser session at /api/auth/bootstrap. Token at ${at.file}"))
+        }
+        if !(if token != "" { Door.opens(token) } else { Door.knows(session) }) { return .Some(server.answer.problem(401, "UNAUTHORIZED", "Invalid bearer token", "Token at ${at.file} -- restart studio to rotate")) }
+    }
+    match req.method() { .Get => return .None, .Head => return .None, _ => () }
+    let from_us = match req.header("origin") {
+        .Some(origin) => is_own_page(at, origin)
+        .None => req.header("authorization").is_some() || cookie_in(req.header("cookie") ?? "") == ""
+    }
+    if !from_us {
+        return .Some(server.answer.problem(403, "UNAUTHORIZED", "Changes are accepted only from Studio's own page", "Use the page that `mktg studio` opened, or call the API from a program with Authorization: Bearer <token>"))
+    }
+    let kind = ground.text.trim((req.header("content-type") ?? "").split(";").get_cloned(0) ?? "")
+    let has_body = (req.header("content-length") ?? "0") != "0" || req.header("transfer-encoding").is_some()
+    if has_body && std.text.ascii_lower_str(kind) != "application/json" {
+        return .Some(server.answer.problem(415, "BAD_INPUT", "Request bodies must be JSON", "Send Content-Type: application/json"))
+    }
+    if stops || is_dry(req) { return .None }
+    let caller = ground.text.trim((req.header("x-forwarded-for") ?? req.header("x-real-ip") ?? "local").split(",").get_cloned(0) ?? "")
+    let who = if is_person(req) { "person" } else { "agent" }
+    match server.limit.Limit.take("$who:$caller:${req.method()}", std.sys.Clock.wall().ns.to_u64() / 1_000_000) {
+        .Some(wait) => .Some(server.answer.problem(429, "RATE_LIMITED", "That was a lot in one minute. Try again in $wait ${if wait == 1 { "second" } else { "seconds" }}.",
+            "Studio takes 60 changes a minute from the agents together. Wait as long as Retry-After says. post.hold and post.skip always work").with_header("Retry-After", "$wait"))
+        .None => .None
+    }
+}
+
+/// It only asks what would happen. Where the address cannot be read it is no dry run, and [[server.asked.of]] refuses it.
+priv fn is_dry(req: http.Request) -> bool {
+    for (key, value) in server.asked.query_of(req) ?? [] { if key == "dryRun" { return value == "true" } }
+    false
+}
+
+/// What an agent in the person's own browser sends along.
+const BY_AGENT: str = "x-studio-agent"
+
+/// Our own page without a token of its own is the person. Everything else is an agent, whatever it says.
+pub fn is_person(req: http.Request) -> bool needs { Door } { said_by(Door.at(), req.header("origin") ?? "", req.header("authorization").is_some() || req.header(BY_AGENT).is_some()) }
+priv fn said_by(at: At, origin: str, has_token: bool) -> bool { !has_token && is_own_page(at, origin) }
+
+priv fn is_ours(at: At, host: str) -> bool {
+    let name = std.text.ascii_lower_str(host)
+    at.names.any({ ours => name == ours || (name.starts_with("$ours:") && ground.text.is_digits(name[ours.len() + 1..name.len()])) })
+}
+priv fn is_own_page(at: At, origin: str) -> bool { at.names.any({ ours => origin == "http://$ours:${at.port}" }) }
+
+priv fn cookie_in(header: str) -> str {
+    for part in header.split(";") {
+        let one = ground.text.trim(part)
+        if one.starts_with("$COOKIE=") { return one[COOKIE.len() + 1..one.len()].clone() }
+    }
+    ""
+}

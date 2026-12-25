@@ -1,234 +1,133 @@
 ---
 name: brand-voice
-description: "Define, extract, or auto-scrape a brand voice profile into brand/voice-profile.md. Answers: why does our copy sound generic or inconsistent, and what tone rules should every channel follow? Run first for a new project. For visual style and image prompts, see creative. For auditing all brand files, see document-review."
+description: "Write down how the brand sounds, so that every text sounds like the same person: tone, words, sentences, and what it never says, in brand/voice-profile.md. Learns it from their own texts, from their website, or from a few questions. Use for: write the way I talk, this sounds like AI, our copy sounds generic, our texts do not sound like us, tone of voice, brand voice guide. For how the brand looks, see brand-kit-playground. For a voice that speaks, see text-to-speech."
 category: foundation
 tier: must-have
 reads:
   - brand/voice-profile.md
   - brand/positioning.md
   - brand/audience.md
+  - brand/learnings.md
 writes:
   - brand/voice-profile.md
   - brand/learnings.md
-triggers:
-  - what's my voice
-  - analyze my brand
-  - define my voice
-  - make this sound like me
-  - voice guide
-  - brand personality
-  - analyze my website
-  - brand voice
 ---
 
-# /brand-voice -- Brand Voice Engine
+# Brand voice
 
-Generic copy converts worse than copy with a distinct voice. Not because the
-words are different -- because the reader feels like they're hearing from a
-PERSON, not a marketing team.
+A good profile lets somebody who never met the owner write a text that a regular customer takes for the real thing. "Friendly but professional" does not do that. "Never says sorry twice, signs with her first name, one joke in each email at most" does.
 
-This skill defines that voice. Either by extracting it from existing content,
-building it strategically from scratch, or auto-scraping a URL to analyze a
-brand's public presence.
+You find the habits, prove them with their own words, try them out, and write `brand/voice-profile.md`. Every writing skill reads it before the first line.
 
-For output quality checks, see /cmo [rules/quality-gate.md](../cmo/rules/quality-gate.md).
+## Start
 
----
-
-## On Activation
-
-1. Read `brand/` context:
-   - **positioning.md** — If available, use market angles to inform voice differentiation. A brand positioned as "the anti-course course" needs a different voice than one positioned as "enterprise-grade."
-   - **audience.md** — If available, tailor vocabulary and tone to the target reader. Technical builders get different language than busy executives.
-   - If neither exists, proceed with defaults. Ask the user about their market and audience during the question sequence.
-2. Check whether `./brand/voice-profile.md` has been filled in. `mktg init` writes `brand/voice-profile.md` as a blank form, so the file being there does not mean the work was done. Run `mktg brand freshness --json`: `template` for this file means a first run, not an update. Without the CLI, the file is blank when every value in it is still a hint inside an HTML comment.
-   - **Filled in** → Update mode: show current profile summary, ask what to change.
-   - **Missing or blank** → Proceed to Mode Selection below.
-3. Assess the user's request to determine which mode to use (Extract, Build, or Auto-Scrape).
+- Read `brand/positioning.md`, `brand/audience.md` and `brand/learnings.md` if they are there. None is needed.
+- **Blank form.** `mktg init` writes `brand/voice-profile.md` as a blank form, so a file that is there may still be empty. `mktg brand freshness --json` says `template` for it: that is a first run. Without the CLI, it is blank when every value is still a hint in an HTML comment.
+- **Filled in?** Somebody may have corrected it by hand. Show what you would change, line by line, and write it after their yes.
+- **Whose voice is it?** The company's, or the owner's own? For one person working alone it is nearly always theirs, and it says "I". If both write in public, the company has the profile and the person gets a line under `By channel`.
 
 ## Three Modes
 
-### Mode 1: Extract (analyze existing content)
+**Trigger:** "write the way I talk", "our texts do not sound like us"
 
-User provides 3-5 pieces of existing content (blog posts, emails, social posts, about page, etc).
+| Mode | Take it when | What you need |
+|---|---|---|
+| **Extract** from their texts | They have written things themselves | Three to five texts, about 500 words together |
+| **Scrape** their website | You have an address and nothing else | The site, read with Firecrawl (`firecrawl_scrape`) or your own page reading |
+| **Build** from questions | There is nothing yet, or they dislike what is there | Ten minutes of their time |
 
-**The analysis process:**
+Mix them freely. Most often you scrape the site, see that it says little, and ask for two emails.
 
-1. **Read all provided content** -- look for patterns, not individual word choices
-2. **Identify the voice DNA:**
-   - Sentence structure (short/punchy vs. flowing/complex)
-   - Vocabulary level (everyday vs. technical vs. academic)
-   - Emotional register (warm/friendly vs. authoritative vs. irreverent)
-   - Perspective (first-person storytelling vs. objective analysis)
-   - Rhythm (varies sentence length? staccato? musical?)
-3. **Map the personality axes** (see Voice DNA Framework below)
-4. **Generate the voice profile**
-5. **Write to ./brand/voice-profile.md**
+**Which text counts.** Best is what they wrote when they were not selling: an answer to a customer, a message to a friend about the shop, a reply to a bad review. Next is what they posted themselves. Last is the website, because an agency, a template or an AI may have written it. When all of it sounds like that, say so and ask for a sent email. A copied voice nobody has is worse than none.
 
-### Mode 2: Build (construct from scratch)
+**Build: the questions.** In one message, and they may answer by voice note or in half sentences:
 
-No existing content. Build voice strategically through guided questions.
+1. How would you tell a friend what you sell? Write it as you would type it to them.
+2. A customer is angry because the order came late. What do you write back?
+3. Which words can you not stand in advertising?
+4. Whose texts do you like to read, and what about them?
 
-**The question sequence:**
-
-1. "If your brand were a person at a dinner party, how would they talk?"
-2. "Who is your audience? Technical builders, creative professionals, busy executives, everyday consumers, or a mix?"
-3. "Name 2-3 brands whose tone you admire (not their product -- their VOICE)."
-4. "What words should NEVER appear in your marketing? What feels off-brand?"
-5. "Show me something you've written that felt 'right' -- even a Slack message or email."
-
-### Mode 3: Auto-Scrape (URL analysis)
-
-User provides a URL. Skill uses Exa MCP to research the brand's public presence.
-
-1. Use Exa MCP to search for the brand's website content, social profiles, and public-facing copy
-2. Analyze homepage, about page, social bios, recent posts
-3. Extract voice patterns using the same DNA framework as Mode 1
-4. Present findings and ask user to confirm/adjust
-5. Generate voice profile
-
-## Mode Selection
-
-Not sure which mode? Here's the decision tree:
-- **Have 3+ pieces of existing content** (blog posts, emails, landing pages) → Mode 1: Extract
-- **Starting fresh with no content** → Mode 2: Build via interview
-- **Have a live website URL** → Mode 3: Auto-Scrape
-
-If the brand has both a website AND existing content, prefer Mode 1 (Extract) — it captures the voice the brand already uses, which is more authentic than what a URL scan reveals.
-
----
+The first two are the voice. The answers to 3 and 4 are opinions about it, so where they disagree, the first two win.
 
 ## Voice DNA Framework
 
-Every voice maps across these axes:
+Look for these, and count where you can. A habit is one that shows in at least two texts.
 
-### Personality Spectrum
+| Look at | Write down |
+|---|---|
+| **Sentences** | How long on average, how long the longest, whether fragments occur |
+| **First and last lines** | How a text opens, how it closes, how it is signed |
+| **Words** | The ones that come back. Trade words, and whether they are explained |
+| **Person** | "I" or "we". How the reader is addressed |
+| **Feeling** | Jokes, and about whom. How praise, bad news and prices are told |
+| **What is missing** | No exclamation marks, no emoji, no big promises. Often the strongest sign of all |
 
-Rate each 1-10 with brief justification:
-- Formal / Casual
-- Reserved / Expressive
-- Serious / Playful
-- Traditional / Progressive
-- Complex / Simple
-- Cautious / Bold
-
-### Voice Markers
-
-**Sentence patterns:** Average length, variation, structure (simple/compound/fragmented)
-
-**Vocabulary:** Jargon level (none/light/technical), power words, forbidden words
-
-**Perspective:** Person (I/we/you), distance (intimate/conversational/professional), authority (peer/mentor/expert/challenger)
-
-### The Do/Don't Table
-
-Minimum 5 rows, maximum 10. Specific voice behaviors and example phrases.
-
-### Platform Adaptation Table
-
-| Platform | Tone Shift | Length | Special Notes |
-|----------|-----------|--------|--------------|
-| LinkedIn | More professional, authority-forward | Medium | Lead with insight |
-| Twitter/X | Punchier, more direct | Short | Fragment sentences OK |
-| Instagram | Warmer, more visual language | Short-Medium | Casual, aspirational |
-| Email | Most personal, conversational | Medium-Long | First-person storytelling |
-| Blog/SEO | Most detailed, structured | Long | Can be more technical |
-| TikTok | Most casual, spoken-word feel | Very short | Conversational, raw |
-| Threads | Thoughtful, conversational | Short-Medium | Opinion-led |
-| Bluesky | Nuanced, substantive | Short | Informed, not aggressive |
-
----
-
-## Output Format
-
-### Header
-
-```
-  BRAND VOICE PROFILE
-  [Brand/Person Name]
-  Generated [Month Day, Year]
-```
-
-### Content
-
-1. **Voice Summary** (2-3 sentences capturing the essence)
-2. **Personality Spectrum** (rated axes)
-3. **Voice Markers** (sentence patterns, vocabulary, perspective)
-4. **The Do/Don't Table**
-5. **Platform Adaptation Table**
-6. **Sample Copy** (3 examples: short social post, email opener, landing page headline)
-
-### Files Saved
-
-Write to `./brand/voice-profile.md`.
-
-### What's Next
-
-```
-  -> /positioning-angles   Find your market angle
-  -> /direct-response-copy Write copy in your voice
-  -> /content-atomizer     Create social content
-```
-
----
-
-## File Output Protocol
-
-Write ./brand/voice-profile.md with: last updated, voice summary, personality spectrum, voice markers, do/don't table, platform adaptations, sample copy.
-
-**If ./brand/voice-profile.md already exists:** Read existing file, show what will change, ask for confirmation before overwriting.
-
----
-
-## Feedback
-
-After the voice profile is saved and used in at least one downstream skill, collect feedback:
-- "How did the voice feel in that [email/post/page]? (a) Nailed it, (b) Close but edited, (c) Off, (d) Haven't used yet"
-- For (a) or (b): append what worked to `brand/learnings.md` with date and skill name.
-- For (c): ask what felt wrong, adjust the voice profile, and log the change to `brand/learnings.md`.
-
+Turn each finding into a rule that somebody could break. "Warm" cannot be broken. "Thanks people by name for one exact thing" can. Beside each rule stands a sentence of theirs that shows it.
 
 ## Voice Test Loop (Required)
 
-After generating a voice profile from ANY mode, validate before saving. Full details in [references/voice-modes.md](references/voice-modes.md).
+A profile that reads well can still sound wrong, and every later text copies the mistake.
 
-1. Generate 3 sample paragraphs in the brand's voice: email opening, social post, landing page hero.
-2. Present with options: (1) Nails it → save, (2) Close but needs adjustment → ask what's off, revise, re-test, (3) Not quite right → ask for examples, rebuild relevant sections, re-test.
-3. After 3 rounds without confirmation, offer: save current version, one more round, or restart with a different mode.
+1. **Hold one text back** that you did not use. Write the same message from the profile alone, then lay the two side by side. Where yours is longer, smoother or louder, a rule is missing. Add it and write again. With fewer than three texts, skip this step.
+2. **Write three short samples** about something real of this week: the opening of an email, a post, a headline. Nothing in them is made up.
+3. **Ask one question:** "Which sentence would you never say?" People find the wrong one faster than they can describe the right one. Change the rule behind it, not only the sentence.
 
-Never skip this step. Never save a profile without user confirmation.
+Two rounds are usually enough. When it still does not fit after three, the texts were wrong: ask for others.
+
+Nobody there to answer? Save it, mark what you could not check as `(guess: ...)`, and say which lines those are.
+
+## Write `brand/voice-profile.md`
+
+```markdown
+# Brand Voice Profile
+
+## Voice DNA
+- **Tone:** <plain and dry, a joke now and then, never about the customer> (from: <text>, <day>)
+- **Personality:** <the neighbour who knows about coffee and does not make a thing of it> (from: <text>, <day>)
+- **Vocabulary:** <everyday words. Says "beans", never "product". Explains "washed" when it comes up> (from: <text>, <day>)
+- **Sentence patterns:** <9 words on average, rarely over 18. Opens with a fact. No questions as a hook> (from: <text>, <day>)
+- **Person:** <"I" for the shop, "you" for the reader, signs "Mara"> (from: <text>, <day>)
+
+## Never say
+- <handcrafted, passion, elevate>
+
+## Do / Don't
+| Do | Don't |
+|----|-------|
+| <Say the bad news first: "Your order is late."> | <"We regret to inform you"> |
+
+## Examples
+- **Good:** "<a real sentence of theirs>" (from: <text>, <day>)
+- **Bad:** "<the same thing as anyone would write it>"
+
+## By channel
+- **<Email>:** <only what is really different there>
+```
+
+- `Tone`, and the good and bad examples, stand on the Brand page in Studio with the source behind them.
+- `Never say` holds single words and short phrases with commas between them, because the set-up reads them one by one. Only what they ruled out or never use. Your own dislikes do not belong there.
+- Five to ten rows under `Do / Don't`, three or more of each example. Writers learn more from these than from the rules above.
+- Under `By channel`, only channels they use.
+- Quote customers and other private people without their names.
+
+## Check
+
+- `mktg brand freshness --json` no longer says `template` for `voice-profile.md`.
+- With a goal set (`mktg grow --json`), hand the ruled-out words over as well. From then on, finished work that holds one is refused, and `mktg lint copy` finds it:
+
+```bash
+mktg grow avoid --input '{"words":["handcrafted"]}' --json
+```
+
+Hand back to `/cmo` with the tone in one sentence, the words that are out, and what is still a guess. If they still need their message, that is `positioning-angles`. If they need a page, `direct-response-copy`.
+
+## Later
+
+The best source comes after this: what they change in your texts. One word crossed out goes to `Never say`. The same change twice is a new rule. Note it with `mktg brand append-learning`, and look at the profile again after thirty days. `document-review` finds where it no longer matches what goes out.
 
 ## Anti-Patterns
 
-| Anti-pattern | Instead | Why |
-|-------------|---------|-----|
-| Generating a generic "professional yet approachable" voice | Extract specific patterns from real content or deep questioning | Generic profiles are useless — every downstream skill produces the same bland output. The whole point is differentiation. |
-| Skipping the Voice Test Loop | Always validate with 3 samples before saving | A profile that looks right on paper can sound wrong in practice. The test loop catches mismatches before they propagate to all other skills. |
-| Copy-pasting platform adaptation template defaults | Each brand has different platform behaviors — think about each one | A casual brand might be MORE formal on LinkedIn. A formal brand might loosen up on Twitter. Defaults are wrong by definition. |
-| Writing the profile without reading existing brand context | Check positioning.md and audience.md first | Voice should align with positioning and audience. Writing voice in isolation means rewriting it later when those files exist. |
-| Overwriting an existing profile without showing diff | Read existing file, show what will change, get confirmation | The user may have manually tweaked the profile. Blindly overwriting loses their refinements. |
-| Producing a profile with no example phrases | On-brand and off-brand examples are required | Examples are the fastest way for downstream skills to calibrate. Without them, other skills have to interpret abstract axes, which leads to drift. |
-
-## Invocation
-
-This skill activates when:
-- User asks "what's my voice" or "analyze my brand"
-- User says copy sounds "generic" or "off-brand"
-- Another skill needs voice context but ./brand/voice-profile.md doesn't exist
-- User provides a URL and asks to analyze the brand
-
-## What This Skill Is NOT
-
-- Does NOT write copy (that is /direct-response-copy)
-- Does NOT define positioning (that is /positioning-angles)
-- Does NOT research the audience (that is /audience-research)
-- Does NOT create visual identity (that is /creative)
-
-## Epistemic Tagging & Verification
-
-Tag every extracted voice or brand claim with its evidence level:
-- `[Documented]` — explicitly stated in official docs, repo files, or user-approved brand memory
-- `[Observed]` — directly seen in fetched pages, transcripts, or shipped assets (cite URL/path + date)
-- `[Inferred]` — reasoned from patterns across examples; never promote into `brand/` without human confirmation
-
-Run `mktg brand evidence --json` to verify epistemic tag coverage across `brand/` files.
+- **Write adjectives without a sentence that shows them.** Everybody hears something else in "bold".
+- **Tidy them up.** The odd word, the sentence that starts with "And", the dry remark: that is the voice. Take out what is wrong and leave what is theirs.
+- **Copy a brand they admire.** Ask what they like about it and find that in their own texts.
+- **Turn one text into a rule.** An angry email shows a bad day.

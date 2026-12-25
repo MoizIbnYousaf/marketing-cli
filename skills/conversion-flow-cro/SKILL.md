@@ -1,249 +1,120 @@
 ---
 name: conversion-flow-cro
-description: "Audit and optimize multi-step flows (signup, onboarding, upgrade, checkout) by mapping friction, drop-off, and copy/UX fixes. Answers: where are users stalling and should we cut a step or rewrite microcopy? For single landing pages, see page-cro. For test sizing and stopping rules, see ab-testing."
+description: "Find the step where people give up between starting and finishing: signup, checkout, booking, onboarding, trial to paid, upgrade. Counts how many reach each step, walks the way on a phone, and rewrites or removes the one that loses the most. For one page that people leave, see page-cro. For customers who cancel, see churn-prevention. For testing two versions, see ab-testing."
 allowed-tools: []
 ---
 
-# Conversion Flow CRO
+# Fix the steps where people give up
 
-## Purpose
+Somebody started: they put something in the cart, typed an email, opened the trial. Between there and done, some of them leave. Find the one step that loses the most by counting, learn why, and fix that step.
 
-Audit and optimize any multi-step conversion flow — signup, onboarding, trial-to-paid, checkout, upgrade. Map every step, find where people drop off, and fix each screen with specific copy and UX changes.
+## On Activation
 
-## Reads
-
-- `brand/audience.md` — Personas, pain points, motivation levels at each stage
-- `brand/positioning.md` — Value props for reinforcement copy at each step
-- `brand/voice-profile.md` — Brand voice for all copy suggestions
-
-## Brand Integration
-
-- **audience.md** — Persona determines friction tolerance. A developer persona accepts more setup steps; a non-technical buyer needs fewer. Pain points inform which value reminders to show at each step.
-- **positioning.md** — Value proposition reinforcement copy at each step should echo the positioning angle. If the brand positions on "saves time," every motivation booster references time savings.
-- **voice-profile.md** — All redesigned copy (headlines, CTAs, supporting text) must match brand voice. A casual brand writes "Almost there!" while a professional brand writes "One final step."
+1. Read `brand/audience.md`, `brand/positioning.md` and `brand/voice-profile.md` when they exist. Without them, go by the screens themselves.
+2. Came here from `mktg run conversion-flow-cro --with-context --json`? Its `brief` holds the agreed message and the limits. Those win over this page.
+3. Settle where it starts and what counts as finished: the paid order, the booked class, the first useful result. "Signed up" is seldom the end. An account nobody uses is not a customer.
 
 ## Workflow
 
 ### Step 1: Map the Current Flow
 
-Get the flow information. Try these in order:
-1. **User provides screenshots or screen recordings** — Best source, map directly
-2. **Read the codebase** — If accessible, find route files, page components, and form definitions
-3. **User walks through the flow verbally** — Accept but flag that recommendations will be more accurate with actual screens
-4. **Use browser tool on live URL** — Walk through the flow step by step
+Take the best source you have: the code of the flow (routes, forms, validation, mails), the live site, screenshots or a recording, and last a description.
 
-If the flow is partially provided (only some screens), audit what's available and note which steps need investigation.
+**Walk it yourself**, at 390px wide first, then on a desktop. Use invented data. Stop before anything real happens: a payment, a booking in someone's calendar, an account on a live service. For those ask for the test mode, or for a yes to one test order. When you could not walk a step, write "not seen" beside it.
 
-Document every screen/step in the flow:
+Write one row per screen, and count waiting for a mail or a code as a step of its own:
 
-```
-Flow: [Signup / Onboarding / Upgrade / Checkout]
-
-Step 1: [Page/Screen name]
-- URL/Route: [path]
-- Fields/Actions: [what user must do]
-- Copy: [headline, body, CTA]
-- Friction points: [identified issues]
-
-Step 2: [Next screen]
-...
-
-Total steps: [N]
-Total required fields: [N]
-Total decisions: [N]
-Estimated completion time: [X minutes]
-```
+| Step | What they must do | What they get for it | Reached | Went on |
+|---|---|---|---|---|
+| Cart | Check, press "Checkout" | sees the total without delivery | 210 | 140 |
+| Address | 9 fields and an account | delivery cost appears | 140 | 61 |
+| Payment | Card | | 61 | 48 |
 
 ### Step 2: Identify Drop-Off Points
 
-For each step, assess drop-off risk:
+**Trigger:** "people drop out during signup", "people start but do not finish", "nobody finishes the form", "nobody finishes the booking"
 
-| Risk Factor | Score 1-5 | Notes |
-|------------|-----------|-------|
-| Too many fields | | More than 3 per step = high risk |
-| Unclear value | | User doesn't know why this step matters |
-| Unexpected ask | | Requesting info that feels premature |
-| No progress signal | | User doesn't know how far along they are |
-| Decision fatigue | | Too many choices without guidance |
-| Trust gap | | Asking for sensitive info without context |
-| Technical friction | | Slow load, validation errors, mobile issues |
+Fill the last two columns first. Look in the shop's own checkout report, `mktg tool plausible` or `mktg tool ga4`, the database (accounts made, first project made, paid), or the payment provider. The same days for every step, people and not page views.
+
+- The step that loses the most **people** comes first, not the one with the ugliest screen. Above, the address loses 79 and payment 13.
+- Few people? Under about 30 at a step, read each case: the orders that stopped, the last thing each person did, and ask three of them. "What made you stop?" beats any table.
+- Nothing is counted? Say so, and make counting these steps the first change. Meanwhile go by what you saw on the walk, and call it a guess.
+- Look at phone and desktop apart when there are enough people. A step that fails only on a phone is a fault, not a matter of persuasion.
+
+Then find the reason at that step, in this order: it breaks (test the wrong inputs, the back button, a declined card, autofill), it asks too much, it shows something unwelcome (a cost, a rule, a wait), it is not clear why it is asked, it is asked too soon.
 
 ### Step 3: Apply Friction Reduction
 
-For each step, apply these principles:
+Try the first that fits. Each one down the list is weaker.
 
-#### Progressive Disclosure
-- Ask for minimum info at each step
-- Defer optional fields to later (post-signup settings)
-- Start with the easiest, most natural question
-- Example: Email only -> Name -> Company -> Role (not all at once)
+1. **Repair** what fails.
+2. **Take the step out.** Is this needed before they get what they came for? A company size, a password, a phone number usually is not.
+3. **Move it later,** after the first thing of value, when the reason is plain.
+4. **Do it for them:** a sensible default, autofill, an example already filled in, an import.
+5. **Tell the truth earlier:** the full price, delivery, the time it takes, whether a card is needed.
+6. **Say why,** beside the field: "Your number, so the driver can call you."
+7. **Rewrite** the heading and the button so that they name what comes next. "Pay $24" beats "Continue".
 
-#### Single-Field Starts
-- First interaction should be ONE field or ONE click
-- "Enter your email to get started" > 5-field signup form
-- Google/GitHub OAuth as primary option, email form as secondary
-
-#### Smart Defaults
-- Pre-select the most common option
-- Use detection (timezone, language, company size from email domain)
-- Show recommended plan with visual emphasis
-
-#### Motivation Maintenance
-- Show progress (Step 2 of 4)
-- Remind of value at each step ("You're 1 step away from [outcome]")
-- Use micro-commitments (each step delivers a small win)
-- Show social proof inline ("12,000 teams completed this step today")
-
-#### Social Proof Injection Points
-- Before payment: "Join [X] companies already using [Product]"
-- During onboarding: "[Role] at [Company] set this up in 3 minutes"
-- At upgrade prompt: "[X]% of free users upgrade within [Y] days"
-
-#### Urgency Without Sleaze
-- Real deadlines: "Trial ends in 7 days" (if true)
-- Opportunity cost: "Teams using [feature] save [X] hours/week"
-- Progress anchoring: "You've already set up [X] — unlock [Y] to get full value"
-- Never: fake countdown timers, "only 2 left", manufactured scarcity
+Keep what the law or safety needs (consent, age, identity, a confirmed address). Make it shorter or clearer, and never remove it. When you do not know why a step is there, ask before you take it out.
 
 ### Step 4: Redesign Each Step
 
-For every step in the flow, output:
+Write out only the step you change, and any screen that changes because of it:
 
 ```markdown
-### Step [N]: [Name]
+### <step>: <what is wrong>
 
-**Current State:**
-- Headline: "[current]"
-- Fields: [list]
-- CTA: "[current]"
-- Issues: [specific problems]
-
-**Redesigned:**
-- Headline: "[new — ties to value]"
-- Fields: [reduced/reordered list]
-- CTA: "[new — action + outcome]"
-- Supporting copy: "[anxiety reducer or motivation booster]"
-- Social proof: "[inline proof element]"
-
-**Changes Made:**
-1. [Specific change + reasoning]
-2. [Specific change + reasoning]
-
-**Evidence:** [What shows people leave at this step, or "none yet"]
-**Measure:** [The step's completion rate today if known, and where to read it after the change]
+**Now:** <heading, fields, button, as they are>
+**Change to:** <heading, fields, button, error messages, finished>
+**Gone or moved:** <what, and to where>
+**Evidence:** [the counts, the screenshot, the person who said it. "None yet" when there is none]
+**Measure:** [people who go on from this step, today's count, where to read it, and when to look]
 ```
 
-### Step 5: A/B Test Suggestions
+Check the words with `mktg lint copy <file> --json`.
 
-For each high-impact change, define a test:
+### Step 5: Put it in, and see
 
-```markdown
-## A/B Test: [Test Name]
+- In this project: change the step, walk the whole way again on both widths, wrong inputs included, and show before and after. On a hosted shop or form: say which setting to change, and give the words.
+- A checkout or signup is where money and accounts live. It goes live only after the owner has seen it and said yes.
+- Compare the same number of days before and after, for this step and for the finish. An easier step can send people on who stop one screen later.
+- A split test needs many people: **ab-testing** says in a minute whether you have them.
+- Not in the plan yet? `mktg grow propose --input` saves it: source `results`, stage `buy`, its proof and its sign.
 
-**Hypothesis:** Changing [element] from [A] to [B] will increase [metric] by [X]% because [reasoning].
-
-**Control:** [Current version]
-**Variant:** [New version]
-**Primary metric:** [Conversion rate at this step]
-**Secondary metric:** [Overall flow completion rate]
-**Sample size needed:** [Estimate based on current traffic]
-**Duration:** [Minimum 2 weeks or X conversions]
-```
-
-## Flow-Specific Patterns
+## What each kind needs
 
 ### Signup Flow
-- Goal: Minimize time-to-value
-- Ideal: 1-2 steps max before product access
-- Pattern: Email -> Magic link -> Product (skip password creation)
-- Anti-pattern: Email -> Password -> Verify email -> Profile -> Team -> Product
+
+They came to use the thing. One field or one tap ("Continue with Google"), then the product. A mail to confirm can wait until something depends on it. No password where a mailed link will do, as long as the mail comes within seconds.
 
 ### Onboarding Flow
-- Goal: Reach "aha moment" fast
-- Ideal: 3-5 steps, each delivering visible value
-- Pattern: Welcome -> Import data OR use template -> See first result -> Invite team
-- Anti-pattern: Long feature tour -> Settings configuration -> Empty state
+
+**Trigger:** "new users get lost after signing in"
+
+Name the first moment at which it was worth it: the first invoice sent, the first class booked. Count how many people get there, and cut everything before it. Start them with an example or their own data. A tour of the features is not a start, and an empty screen is where people leave. Whoever stops halfway gets one mail that leads back to that very step (**email-sequences**).
 
 ### Trial-to-Paid Flow
-- Goal: Demonstrate value before asking for money
-- Ideal: Usage triggers upgrade prompt, not calendar
-- Pattern: Hit feature limit -> See what you'd unlock -> One-click upgrade
-- Anti-pattern: Day 13 email -> Pricing page -> Checkout -> Success
+
+**Trigger:** "trial users do not pay", "people start a trial and never come back"
+
+First split them: those who never reached that first moment, and those who did and still did not pay. The first is onboarding. The second is price, trust or timing: ask them. Ask for money when they meet a limit they care about, show what they made so far, and say what happens to it when the trial ends.
 
 ### Checkout Flow
-- Goal: Reduce payment anxiety
-- Ideal: 1-2 steps with full transparency
-- Pattern: Plan summary -> Payment (with guarantees visible) -> Confirmation
-- Anti-pattern: Plan -> Billing info -> Review -> Confirm -> Upsell -> Success
 
-## Worked Example
+**Trigger:** "people leave at checkout"
 
-**Before:** 8-step signup requiring name, email, password, company, role, team size, use case, phone
-**After:** 3-step progressive flow:
-1. Email only → instant access to limited features
-2. After first value moment → ask name + role (contextualized: 'Help us personalize your experience')
-3. After 3 sessions → ask company + team size (gated behind upgrade)
-
-**Measure:** signups completed out of signups started, before and after. Progressive disclosure should help because each ask feels justified by the value already delivered; the size of the change is unknown until it is measured.
-
-## Copy Templates Per Step
-
-### First Touch (Signup)
-- "Get started free — no credit card required"
-- "Create your [product] in 60 seconds"
-- "Join [X] [role]s already using [Product]"
-
-### Mid-Flow (Onboarding Step)
-- "Nice — you're [X]% set up"
-- "Most [role]s complete this in under 2 minutes"
-- "This step unlocks [specific feature/outcome]"
-
-### Commitment Point (Payment/Upgrade)
-- "You've already [achievement] — unlock [next level]"
-- "Plans start at $[X]/mo. Cancel anytime."
-- "[X]-day money-back guarantee. No questions asked."
-
-### Completion
-- "You're all set. Here's what to do first:"
-- "[Product] is ready. Your first [outcome] is [X] away."
-
-See `references/flow-benchmarks.md` for completion rate benchmarks by flow type, step-by-step drop-off patterns, mobile-specific data, and A/B test priorities. Use these to ground recommendations in real numbers.
-
-## Output
-
-Each flow audit produces:
-- Visual flow map (current state with step count, fields, decisions)
-- Drop-off risk assessment per step
-- Redesigned copy and UX for each step
-- Prioritized A/B test suggestions
-- Before/after comparison of total flow friction score
-- Implementation checklist ordered by impact
+The full price before the first form. Buying as a guest. The ways to pay that people there use. Delivery time, returns and a way to reach a person beside the button. What shoppers name as their reason for leaving, measured across shops, is in [references/flow-benchmarks.md](references/flow-benchmarks.md).
 
 ## Anti-Patterns
 
-- Don't remove security steps (2FA, email verification) — flag them as necessary friction and suggest making them smoother, not removing them
-- Don't skip legally required fields (KYC, age verification, GDPR consent) — these stay; optimize their placement and copy instead
-- Don't simplify past compliance requirements — if a step exists for legal reasons, note it and move on
-- Don't suggest removing steps without understanding the business logic behind them — ask first
-- Don't use fake urgency (countdown timers, "only 2 left") — the "Urgency Without Sleaze" principles apply
-- Don't optimize for signup completion at the expense of user quality — vanity signups that never activate are worse than fewer, engaged signups
+- **Invented company:** "12,000 teams finished this step today" when nobody counted. It is a lie at the moment they decide to trust you.
+- **False hurry:** countdowns that start again, "only 2 left". A real end date is fine, said once.
+- **Hiding the bad news** (delivery, renewal, a card for a "free" trial): they find it one step later, and then they leave angry.
+- **Making it hard to leave or to say no:** it lowers the count of today and the trust of tomorrow, and in many places it is against the law.
+- **Promising a lift:** nobody has measured this change here. Name the evidence and the count to watch.
+- **More signups as the goal:** easier entry for people who never use it moves the loss, and hides it.
 
-## Edge Cases
+## Related Skills
 
-- **Partial flow information:** Audit available steps, clearly flag gaps, and ask the user for the missing screens before finalizing recommendations.
-- **Mobile vs. desktop divergence:** If the flow differs by platform, audit both. Mobile-specific issues: tap targets, keyboard types for input fields, thumb-zone CTA placement.
-- **Legally required steps:** Mark as "required — optimize, don't remove." Focus copy and UX improvements within the constraint.
-- **Enterprise/B2B flows:** Longer flows are acceptable when the buyer expects a consultative process. Don't force a consumer-style 2-step signup on an enterprise product.
-
-## Quality Checks
-
-- [ ] Total steps reduced or justified
-- [ ] Every field has a clear reason to exist at that step
-- [ ] Progress indicator present throughout
-- [ ] Value reminder at each step
-- [ ] Social proof placed at high-anxiety moments
-- [ ] CTA copy is action + outcome, not generic
-- [ ] Mobile experience considered for every step
-- [ ] Error states are helpful, not punishing
-- [ ] Security and compliance steps preserved (not removed)
-- [ ] Copy rewrites match brand voice (if voice-profile.md exists)
+- **page-cro**: they leave before they start. **pricing-strategy**: they reach the price and stop there.
+- **conversion-tracking**: the steps are not counted. **churn-prevention**: they paid, and leave later.

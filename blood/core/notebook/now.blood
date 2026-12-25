@@ -1,0 +1,103 @@
+/// What `mktg notebook` and GET /api/notebook answer, what the brief says about the Notebook, and which pages of Studio
+/// have something in them.
+namespace core.notebook
+
+@derive(std.Json)
+pub struct Answers { pub state: str, pub looking: bool, pub say: Option<str>, pub wrong: Option<str>, pub notebook: Option<View>, pub due: Option<Due> }
+
+/// With `refresh`, what somebody left halfway is finished, and the page for people is written again when something under
+/// it has moved. Where that file cannot be written, the answer is no less true.
+pub fn read_now(root: str, home: str, refresh: bool) -> Answers needs { Changes } {
+    let looking = is_looking(root)
+    let now = settle(root, home, !refresh) catch { r => return .{ state: "damaged", looking, say: .Some("I left the file as it is. Ask your agent to repair it."), wrong: .Some(core.project.reason(r)), notebook: .None, due: .None } }
+    let .Some(page) = now.page else { return .{ state: "none", looking, say: .Some("Ask your agent: where are my gaps?"), wrong: .None, notebook: .None, due: .None } }
+    if refresh { let _ = (try refresh_page(root, now.around)).ok() }
+    let looked: Option<str> = if last_look(root) is .Some(l) { .Some(l.at.clone()) } else { .None }
+    .{ state: "ready", looking, say: .None, wrong: .None, notebook: .Some(page.view(now.around)), due: .Some(page.due(now.around, looked)) }
+}
+
+// --- In the brief: the gap that waits, the one question, or what the CMO has to look at again
+
+const NOTEBOOK: str = "mktg notebook --json"
+const LOOK: str = "mktg notebook look --json"
+/// Letters. The brief is read at every start, so the Notebook takes at most 500 bytes of it.
+const ASK: u64 = 115
+const WHY: u64 = 100
+
+priv fn cmo(command: str, ask: str, why: str) -> core.areas.AreaStep { core.areas.for_cmo(command, core.say.one_line(ask, ASK), core.say.one_line(why, WHY)) }
+
+priv fn Page.for_person(p: Page, growth: core.growth.Growth) -> Vec<core.areas.AreaStep> needs { ground.hash.CommonCrypto } {
+    let .Some(step) = p.question(growth) else { return [] }
+    let .Some(q) = step.question else { return [] }
+    let (ask, why) = (q.ask.clone(), "Nothing that can be seen from outside says as much")
+    if p.waiting(growth).get_view(0) is .Some(o) {
+        ask = "${core.say.one_line(core.say.sentence(o.ours), ASK)} Shall I?"
+        why = if p.parts.lookup(o.part) is .Some(j) { core.say.sentence(j.why) } else { o.title.clone() }
+    }
+    [core.areas.for_person(q.answers[0].command, ask, core.say.one_line(why, WHY))]
+}
+priv fn Due.again(d: Due) -> Vec<core.areas.AreaStep> {
+    if d.look { return [cmo(LOOK, "Shall I look for the other gaps?", "So far only a program has looked")] }
+    let names: Vec<str> = []
+    for m in d.moves { if !names.contains(name_of(m.part)) { names.push(name_of(m.part)) } }
+    for part in d.parts { if !names.contains(name_of(part)) { names.push(name_of(part)) } }
+    if names.len() > 0 {
+        let more = if names.len() > 1 { " and ${core.say.count(names.len() - 1, "other part", "other parts")}" } else { "" }
+        return [cmo(NOTEBOOK, "Shall I look at \"${names[0]}\"$more again?", "What the Notebook says about it may no longer be true")]
+    }
+    if d.numbers.len() > 0 { [cmo(NOTEBOOK, "Shall I bring the Notebook up to date?", "A number that it rests on has moved")] } else { [] }
+}
+
+/// The last one of the parts to be read, because it rests on the numbers of all the others.
+pub fn area(root: str, others: [core.areas.Area]) -> core.areas.Area needs { core.areas.Reads } {
+    let blank = core.areas.Area { area: "notebook", state: .Empty, now: "Nobody has looked for the gaps yet.", next: [cmo(LOOK, "Shall I look where you lose people?", "It is free and takes a minute")], more: NOTEBOOK, skill: "cmo" }
+    let page = load(root) catch { r => return core.areas.Area { state: .Broken, now: "The Notebook cannot be read.", next: [cmo(NOTEBOOK, "Shall I repair the file of the Notebook?", core.project.reason(r))], ..blank } }
+    let .Some(p) = page else { return blank }
+    let a = around_of(root, others)
+    // One question a day. The next gap stands on the page already, and nobody brings it up before tomorrow.
+    let rests = p.last_answer_on(a.growth) == a.today
+    let waiting: u64 = if rests { 0 } else { p.waiting(a.growth).len() }
+    let asks = if rests { [] } else { p.for_person(a.growth) }
+    let work = p.due(a, if last_look(root) is .Some(l) { .Some(l.at.clone()) } else { .None }).again()
+    let next = asks.clone()
+    next.append_cloned(work)
+    core.areas.Area {
+        state: if asks.len() > 0 { .NeedsPerson } else if work.len() > 0 { .Work } else { .Good }, next
+        now: if waiting > 0 { "${core.say.count(waiting, "gap", "gaps")} ${if waiting == 1 { "waits" } else { "wait" }} for an answer." } else { core.say.sentence(p.headline.text) }, ..blank
+    }
+}
+
+// --- Which pages have something in them. One that has nothing sleeps: it has no row in the side bar, and its address
+// works all the same. Nothing about it is stored.
+
+/// The order never changes, so nothing in the side bar jumps.
+pub const SLEEPERS: [str; 7] = ["plan", "results", "rules", "seo", "aeo", "leads", "made"]
+pub fn can_sleep(area: str) -> bool { SLEEPERS.any({ one => one == area }) }
+
+/// A file that cannot be read keeps its page awake: that is where it says so.
+pub fn awake(root: str, home: str) -> Vec<str> needs { core.areas.Reads } {
+    let page = load(root) catch { core.Refusal { .. } => .None }
+    let damaged = false
+    let growth = core.growth.load(root) catch { core.Refusal { .. } => { damaged = true; core.growth.empty() } }
+    let agreed: Set<str> = Set.new()
+    if page is .Some(p) { for m in p.moving { let _new = agreed.insert(m.offer.part.clone()) } }
+    for g in growth.gaps() { if g.state != .Skip { let _new = agreed.insert(g.part.clone()) } }
+    let areas = core.areas.measured(root, home)
+    let begun: Set<str> = Set.new()
+    for a in areas { if a.state != .Empty { let _new = begun.insert(a.area.clone()) } }
+    for p in PARTS { if agreed.contains(p.part) { let _new = begun.insert(p.area.clone()) } }
+    // A first post that they pressed themselves stands with the set-up.
+    let is_out = areas.view_of().any({ a => a.numbers.view_of().any({ n => n.id == "posts.out" }) }) || core.start.is_live(root)
+    let has: [bool; 7] = [
+        damaged || growth.goal is .Some(_) || growth.plan is .Some(_) || growth.moves.len() > 0
+        damaged || is_out || growth.readings.len() > 0 || growth.moves.view_of().any({ m => m.live is .Some(_) })
+        has_rules(root, home), begun.contains("seo"), begun.contains("aeo"), begun.contains("leads"), core.made.any(root)
+    ]
+    [SLEEPERS[i].clone() for i in 0..7 if has[i]]
+}
+priv fn has_rules(root: str, home: str) -> bool needs { core.areas.Reads } {
+    try {
+        if core.accounts.all(home)?.len() > 0 { return true }
+        core.studio.ask(root, ["SELECT platform FROM post_rules LIMIT 1"])? is .Some(all) && all[0].rows.len() > 0
+    } catch { core.Refusal { .. } => true }
+}

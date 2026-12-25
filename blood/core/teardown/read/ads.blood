@@ -1,0 +1,153 @@
+/// Ad libraries. An ad that has run for long is the best sign there is that it pays, because nobody goes on paying for
+/// one that does not.
+namespace core.teardown.read
+
+/// `since`: the first day it ran, when the library says so.
+struct Ad { words: Option<str> = .None, title: Option<str> = .None, to: Option<str> = .None, url: str, picture: Option<str>, since: Option<str> = .None, at: Option<str> = .None, form: str, copies: f64 = 1.0 }
+
+const PIECES: u64 = 12
+/// A Google ad is only a picture of words, and many look the same.
+const GOOGLE_PIECES: u64 = 6
+/// Google says when it last saw an ad. One not seen for a week has stopped.
+const STOPPED_AFTER: i64 = 7
+
+/// A catalogue ad's own words are only placeholders such as {{product.name}}.
+priv fn real(v: std.json.Value, key: str, most: u64) -> Option<str> { let words = text(v, key, most)?; if ground.rx.of(r"\{\{.*\}\}", "").test(words) { .None } else { .Some(words) } }
+priv fn bare_link(v: std.json.Value, key: str) -> Option<str> { let url = link(v, key)?; .Some(ground.rx.of(r"[?#].*$", "").replace_all(url, { _ => "" })) }
+/// The library's own way back to it, from the text of a day: "" when it says none.
+priv fn days_to(since: str, today: str) -> f64 { std.f64.max(0.0, core.days.between(since, today).to_f64()) }
+
+/// The same ad with the same words is one ad, however often it was uploaded. The oldest day counts.
+priv fn alike(ads: [Ad]) -> Vec<Ad> {
+    let out: Vec<Ad> = []
+    for ad in ads {
+        let has_words = ad.words is .Some(_) || ad.title is .Some(_)
+        let at: Option<u64> = .None
+        if has_words { for i in 0..out.len() { if out[i].form == ad.form && out[i].words == ad.words && out[i].title == ad.title { at = .Some(i); break } } }
+        let .Some(i) = at else { out.push(ad.clone()); continue }
+        out[i].copies = out[i].copies + ad.copies
+        if out[i].since is .Some(known) && ad.since is .Some(s) && core.days.is_after(known, s) { out[i].since = .Some(s.clone()) }
+    }
+    out
+}
+
+priv fn ad_pieces(ads: [Ad], label: str, today: str, most: u64) -> Vec<DraftPiece> {
+    let out: Vec<DraftPiece> = []
+    for ad in alike(ads) {
+        if out.len() == most { break }
+        let facts: Vec<str> = if ad.since is .Some(s) { ["Running for ${count(days_to(s, today), "day", "days")}"] } else { [] }
+        facts.push(ad.form.clone())
+        if ad.copies > 1.0 { facts.push("${say(ad.copies)} copies") }
+        out.push(.{ label: label.clone(), title: ad.title.clone() ?? ad.words.clone() ?? label.clone(), words: if ad.title is .Some(_) { ad.words.clone() } else { .None }, url: ad.url.clone(), picture: ad.picture.clone(), at: ad.at.clone(), facts })
+    }
+    out
+}
+
+/// `all`: where all of them stand.
+priv fn summary(ads: [Ad], total: f64, place: str, all: str, today: str) -> Vec<Draft> {
+    let findings: Vec<Draft> = [.{ text: "${count(total, "ad", "ads")} on $place", seen: true, url: all.clone() }]
+    let oldest: Option<Ad> = .None
+    for ad in ads {
+        let .Some(s) = ad.since else { continue }
+        if oldest is .Some(o) && !core.days.is_after(o.since ?? "", s) { continue }
+        oldest = .Some(ad.clone())
+    }
+    if oldest is .Some(ad) && ad.since is .Some(s) && core.days.between(s, today) >= 30 {
+        let words = if or(ad.title, ad.words) is .Some(w) { ": ${quoted(w, QUOTE)}" } else { "" }
+        findings.push(.{ text: "One ad on $place has run for ${count(days_to(s, today), "day", "days")}$words", seen: true, url: ad.url.clone() })
+    }
+    let (read, lines, places): (f64, Map<str, f64>, Map<str, f64>) = (0.0, Map.new(), Map.new())
+    for ad in ads {
+        read += ad.copies
+        if ad.words is .Some(w) { lines.insert(w.clone(), (lines.lookup(w) ?? 0.0) + ad.copies) }
+        if ad.to is .Some(t) { places.insert(t.clone(), (places.lookup(t) ?? 0.0) + ad.copies) }
+    }
+    if top(lines) is .Some((line, times)) && times >= 3.0 {
+        for ad in ads { if ad.words == .Some(line.clone()) { findings.push(.{ text: "${say(times)} of the ${say(read)} ads read there say ${quoted(line, QUOTE)}", seen: false, url: ad.url.clone() }); break } }
+    }
+    if top(places) is .Some((to, times)) && times >= 3.0 && path_of(to) != "/" {
+        findings.push(.{ text: "${say(times)} of the ${say(read)} ads read there lead to ${core.site.address.site_of(to)}${path_of(to)}, not the home page", seen: false, url: to.clone() })
+    }
+    findings
+}
+
+priv fn form_of(name: str) -> str {
+    match name { "VIDEO" => "Video", "IMAGE" => "Picture", "CAROUSEL" => "Several pictures", "DCO" => "Several versions", "DPA" => "From a catalogue", "TEXT" => "Words", _ => "Ad" }
+}
+
+priv fn meta_ads(library: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let ads: Vec<Ad> = []
+    for group in core.shape.list(library, "results") {
+        let versions: Vec<std.json.Value> = if group is .List { .. } { core.shape.items(group) } else { [group.clone()] }
+        if versions.is_empty() { continue }
+        let ad = versions[0].clone()
+        let shot = core.shape.child(ad, "snapshot")
+        let (card, video, image) = (first(shot, "cards"), first(shot, "videos"), first(shot, "images"))
+        let pictures: Vec<str> = [core.shape.said(video, "video_preview_image_url"), core.shape.said(image, "resized_image_url"), core.shape.said(image, "original_image_url"), core.shape.said(card, "resized_image_url"), core.shape.said(card, "original_image_url"), core.shape.said(card, "video_preview_image_url")]
+        let since = or(day(ad, "start_date_string"), day(ad, "start_date"))
+        ads.push(.{
+            words: or(real(core.shape.child(shot, "body"), "text", 300), real(card, "body", 300)), title: or(real(shot, "title", 120), real(card, "title", 120))
+            to: or(bare_link(shot, "link_url"), bare_link(card, "link_url")), url: link(ad, "url") ?? about.look.clone(), picture: picture(pictures)
+            since: since.clone(), at: since, form: form_of(core.shape.said(shot, "display_format")), copies: len(versions)
+        })
+    }
+    if ads.is_empty() { return .None }
+    let country = about.facts.country.clone()
+    let all = if text(library, "page_id", 40) is .Some(page) { "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=$country&view_all_page_id=${core.content.encoded(page)}" } else { about.look.clone() }
+    let total = num(library, "number_of_ads")
+    .Some(.{ findings: summary(ads, if total == 0.0 { len(ads) } else { total }, "Facebook and Instagram in ${country_name(country)}", all, about.day), pieces: ad_pieces(ads, "Facebook ad", about.day, PIECES) })
+}
+
+priv fn google_ads(library: std.json.Value, about: About) -> Option<Read> {
+    let all = core.shape.list(library, "ads")
+    let ads: Vec<Ad> = []
+    let last = ""
+    for ad in all {
+        if day(ad, "last_seen") is .Some(seen) {
+            if core.days.is_after(seen, last) { last = seen.clone() }
+            if core.days.between(seen, about.day) > STOPPED_AFTER { continue }
+        }
+        let shown = core.shape.said(first(ad, "variants"), "content")
+        let pictures: Vec<str> = if ground.rx.of(r#"\ssrc=["'](https:\/\/[^"'\s>]+)["']"#, "i").first(shown, 0) is .Some(f) { [f.text(shown, 1)] } else { [] }
+        let since = day(ad, "start")
+        ads.push(.{ url: link(ad, "original_url") ?? about.look.clone(), picture: picture(pictures), since: since.clone(), at: since, form: match core.shape.said(ad, "format") { "Image" => "Picture", "Video" => "Video", _ => "Words" } })
+    }
+    if ads.is_empty() { return if last == "" { .None } else { .Some(.{ findings: [.{ text: "Its last Google ad was seen on $last", seen: true, url: about.look.clone() }] }) } }
+    let total = num(library, "total_ad_count")
+    let findings = summary(ads, if total == 0.0 { len(all) } else { total }, "Google", about.look, about.day)
+    let stopped = all.len() - ads.len()
+    if stopped > 0 { findings[0].text = "${findings[0].text}. Of the ${say(len(all))} read, ${say(stopped.to_f64())} have stopped" }
+    ads.sort_by({ a, b => std.text.cmp(a.since ?? "", b.since ?? "") })
+    .Some(.{ findings, pieces: ad_pieces(ads, "Google ad", about.day, GOOGLE_PIECES) })
+}
+
+/// TikTok's library is searched by name, so the account has to be the one that the home page links to.
+priv fn tiktok_ads(library: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let own = if about.facts.home is .Some(h) && h.accounts.lookup("tiktok") is .Some(at) { ground.text.lower(at[(ground.text.place(at, "@") ?? at.len() - 1) + 1..at.len()].clone()) } else { "" }
+    if text(library, "handle", 60) is .Some(handle) && ground.text.lower(handle) != own {
+        let bio = if text(core.shape.child(library, "advertiser_data"), "signature", 90) is .Some(b) { ", whose page says ${quoted(b, QUOTE)}" } else { "" }
+        return .Some(left_out("The ads that came back belong to @$handle$bio. The home page does not link to that account, so they may be somebody else's"))
+    }
+    let ads: Vec<Ad> = []
+    for ad in core.shape.list(library, "brand_ads") {
+        ads.push(.{ words: text(ad, "desc", 300), to: bare_link(ad, "shop_product_url"), url: bare_link(ad, "url") ?? about.look.clone(), picture: picture([core.shape.said(ad, "thumbnail_url")]), at: day(ad, "posted_at"), form: "Video" })
+    }
+    if ads.is_empty() { return .None }
+    .Some(.{ findings: summary(ads, len(ads), "TikTok", about.look, about.day), pieces: ad_pieces(ads, "TikTok ad", about.day, PIECES) })
+}
+
+priv fn linkedin_ads(library: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    let all = core.shape.list(library, "ads")
+    if text(core.shape.child(first(library, "ads"), "advertiser"), "name", 80) is .Some(name) && !is_theirs(name, about.facts) { return .Some(left_out("The ads that came back belong to ${quoted(name, QUOTE)} on LinkedIn, which does not look like this brand")) }
+    let ads: Vec<Ad> = []
+    for ad in all {
+        let since = day(core.shape.child(ad, "eu_transparency"), "startDate")
+        ads.push(.{
+            words: text(core.shape.child(ad, "commentary"), "text", 300), title: text(core.shape.child(ad, "headline"), "title", 120), to: bare_link(ad, "destinationUrl"), url: link(ad, "view_details_link") ?? about.look.clone()
+            picture: picture([core.shape.said(core.shape.child(ad, "image"), "url")]), since: since.clone(), at: since, form: match core.shape.said(ad, "type") { "video" => "Video", "carousel" => "Several pictures", _ => "Picture" }
+        })
+    }
+    if ads.is_empty() { return .None }
+    let total = num(library, "total_ads")
+    .Some(.{ findings: summary(ads, if total == 0.0 { len(ads) } else { total }, "LinkedIn", about.look, about.day), pieces: ad_pieces(ads, "LinkedIn ad", about.day, PIECES) })
+}

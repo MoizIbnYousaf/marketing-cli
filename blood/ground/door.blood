@@ -1,0 +1,132 @@
+/// A small address on this computer that nobody else reaches, for as long as somebody waits there for one answer: the
+/// browser that comes back from a sign-in page. It is no web server. Each caller asks once and gets one page.
+///
+/// A browser opens connections that it says nothing on, so all callers are heard side by side.
+namespace ground.door
+
+pub linear struct Door { priv fd: std.os.Fd, priv poll: std.sys.Poller, priv callers: Vec<Caller> }
+struct Caller { raw: i32, heard: std.bytes.Bytes, since: u64 }
+
+pub bundle Opening = { std.sys.Clock, std.sys.Net, std.sys.Poll }
+
+/// `host`: "" when it names none, or more than one.
+@derive(std.Eq, std.Show)
+pub struct Request { pub method: str, pub target: str, pub host: str }
+pub struct Page { pub status: u16, pub html: str }
+
+const LONGEST_HEAD: u64 = 16_384
+const MOST_CALLERS: u64 = 32
+const MOMENT: u64 = 1_000_000
+/// So long may a caller say nothing.
+const SILENT_FOR: u64 = 10_000 * MOMENT
+
+/// `.None`: another program has the port.
+pub fn open(port: u16) -> Option<Door> needs { Opening } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return .None }
+    let poll = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        p
+    }
+    match move poll {
+        .Ok(p) => .Some(Door { fd: move fd, poll: p, callers: [] })
+        .Err(_) => { std.sys.Net.close_quiet(move fd); .None }
+    }
+}
+
+/// Whether nobody listens there. A program may listen on one of the two only, and a browser asks both for "localhost".
+pub fn is_free(port: u16) -> bool needs { std.sys.Net } {
+    for there in [std.sys.SocketAddr.localhost(port), std.sys.SocketAddr.localhost_v6(port)] {
+        let c = try std.sys.Net.connect(there, .Some(std.os.Timespec { sec: 1, nsec: 0 }))
+        match move c {
+            .Ok(fd) => { std.sys.Net.close_quiet(move fd); return false }
+            .Err(e) => if e.kind is .TimedOut { return false }
+        }
+    }
+    true
+}
+
+/// The port that it has, for whoever asked for any.
+pub fn Door.port(d: Door) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(d.fd) ?? 0 }
+
+/// The port is free again when this returns, and whoever is still there hears nothing more.
+pub fn Door.close(move d: Door) needs { Opening } {
+    let Door { fd, poll, callers } = move d
+    for c in callers { hang_up(c.raw) }
+    std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+priv fn hang_up(raw: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+
+/// Waits up to `ms` for somebody to say something, and gives everybody who has asked the page that `answer` makes.
+pub fn Door.turn(mut d: Door, ms: u64, answer: |Request| -> Page from { answer }) needs { Opening } {
+    let ready: Vec<std.sys.PollEvent> = []
+    if (try std.sys.Poll.wait(mut d.poll, mut ready, .Some(ms * MOMENT))) is .Err(_) { std.time.sleep(std.time.millis(ms.to_i64())) }
+    d.let_in()
+    let stay: Vec<Caller> = []
+    let now = std.sys.Clock.now()
+    for c in d.callers {
+        let caller = Caller { raw: c.raw, heard: c.heard.clone(), since: c.since }
+        match caller.said_more() {
+            .Asks { request } => { reply(c.raw, answer(request)); d.forget(c.raw) }
+            .Quiet if now < c.since + SILENT_FOR => stay.push(caller)
+            _ => d.forget(c.raw)
+        }
+    }
+    d.callers = stay
+}
+
+priv fn Door.let_in(mut d: Door) needs { Opening } {
+    while d.callers.len() < MOST_CALLERS {
+        let fd = std.sys.Net.accept_nonblocking(d.fd) catch { std.sys.IoError { .. } => return }
+        let raw = std.os.into_raw(move fd)
+        std.sys.Poll.register(mut d.poll, raw, std.sys.Token { raw: raw.to_u64() }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => { hang_up(raw); return } }
+        d.callers.push(Caller { raw, heard: std.bytes.Bytes.new(), since: std.sys.Clock.now() })
+    }
+}
+priv fn Door.forget(mut d: Door, raw: i32) needs { Opening } {
+    // It is closed the next moment, and the system forgets it then.
+    std.sys.Poll.deregister(mut d.poll, raw) ?? ()
+    hang_up(raw)
+}
+
+priv enum Said { Quiet, Asks { request: Request }, Gone }
+priv fn Caller.said_more(mut c: Caller) -> Said needs { std.sys.Net } {
+    let fd = std.os.from_raw(c.raw)
+    let gone = loop {
+        let n = std.sys.Net.recv_upto(fd, mut c.heard, 4_096) catch { std.sys.IoError { kind, .. } => break !(kind is .WouldBlock) }
+        if n == 0 || c.heard.len() > LONGEST_HEAD { break true }
+    }
+    let _ = std.os.into_raw(move fd)
+    let text = std.text.from_utf8_lossy(c.heard.view_of())
+    let .Some(end) = ground.text.place(text, "\r\n\r\n") else { return if gone { .Gone } else { .Quiet } }
+    let request = request_of(text[0..end].clone())
+    if request is .Some(r) { .Asks { request: r.clone() } } else { .Gone }
+}
+
+/// The first line and the host of a request. What is no HTTP is nothing.
+pub fn request_of(head: str) -> Option<Request> {
+    let lines = head.split("\r\n")
+    let first = (lines.get_cloned(0) ?? "").split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || first[0] == "" || first[1] == "" { return .None }
+    let hosts: Vec<str> = []
+    for i in 1..lines.len() {
+        let .Some(at) = ground.text.place(lines[i], ":") else { return .None }
+        if std.text.ascii_lower_str(lines[i][0..at].clone()) == "host" { hosts.push(ground.text.trim(lines[i][at + 1..lines[i].len()])) }
+    }
+    .Some(Request { method: first[0].clone(), target: first[1].clone(), host: if hosts.len() == 1 { hosts[0].clone() } else { "" } })
+}
+
+/// Nothing on such a page runs, is loaded, is kept or tells the next page where the browser came from.
+priv fn reply(raw: i32, page: Page) needs { std.sys.Net } {
+    let head = ["HTTP/1.1 ${page.status} ${name_of(page.status)}", "Content-Type: text/html; charset=utf-8", "Content-Length: ${page.html.len()}", "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'"
+        "Referrer-Policy: no-referrer", "X-Content-Type-Options: nosniff", "Cache-Control: no-store", "Connection: close", "", ""].to_vec()
+    let fd = std.os.from_raw(raw)
+    // Somebody who left before the answer came needs none.
+    let _sent = (try { std.sys.Net.send(fd, "${std.text.join(head, "\r\n")}${page.html}")?; std.sys.Net.shutdown_write(fd)? }).is_ok()
+    let _ = std.os.into_raw(move fd)
+}
+priv fn name_of(status: u16) -> str {
+    match status { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 410 => "Gone", _ => "Answer" }
+}

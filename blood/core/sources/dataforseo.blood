@@ -1,0 +1,65 @@
+/// The person's own DataForSEO key. A second way in, for people who have one.
+namespace core.dataforseo
+
+const HOME: str = "https://api.dataforseo.com"
+const WAIT_MS: u64 = 90_000
+const FINE: f64 = 20_000.0
+
+pub fn answers() -> Vec<str> { ["search/found-for", "search/ideas", "search/metrics", "search/competitors", "search/results", "links/count", "links/list"] }
+
+pub fn plan(q: core.sources.Question) -> Option<core.sources.Plan> {
+    match q {
+        .FoundFor { site, country, limit } => .Some(core.searches.found_for(site, country, limit))
+        .Ideas { words, country, limit } => .Some(core.searches.ideas(words, country, limit))
+        .KeywordMetrics { words, country } => .Some(core.searches.keyword_metrics(words, country))
+        .SerpCompetitors { words, country, limit } => .Some(core.searches.serp_competitors(words, country, limit))
+        .Results { words, country } => .Some(core.searches.results(words, country))
+        .LinkCount { site } => .Some(core.searches.count(site))
+        .Links { site, limit } => .Some(core.searches.links(site, limit))
+        _ => .None
+    }
+}
+
+/// The key as DataForSEO wants it. The person may paste "login:password" or the coded form.
+priv fn key() -> str needs { core.sources.Settings } fails { core.Refusal } {
+    let key = ground.text.trim(core.sources.Settings.of("DATAFORSEO_API_KEY")?)
+    if key.contains(":") { std.enc.base64_str(std.bytes.of_str(key), .Standard) } else { key }
+}
+
+pub fn ready() -> core.sources.Ready needs { core.sources.Settings } fails { core.Refusal } {
+    if key()? != "" { .Yes { left: .None } } else { .No { say: "No DataForSEO key", fix: .Some("If you have an account there, type its key in Studio, on the page Sources") } }
+}
+
+pub fn send(c: core.sources.Call) -> core.sources.Sent needs { core.calls.Calls, core.sources.Settings, ground.text.Icu } fails { core.Refusal } {
+    let there = core.sources.Settings.of("DATAFORSEO_API_BASE")?
+    let base = ground.rx.of(r"\/+$", "").replace_all(if there == "" { HOME.clone() } else { there }, { _ => "" })
+    let came = core.calls.Ask { url: "$base${c.tool}", headers: [("Authorization", "Basic ${key()?}")], send: .Json { value: ground.js.list([c.input.clone()]) }, timeout_ms: WAIT_MS }.go()
+    match came {
+        .Reply { reply } => read(reply.status, reply.json)
+        .NoAnswer { .. } => core.sources.unsure("DataForSEO did not answer in time")
+        _ => core.sources.no("DataForSEO cannot be reached")
+    }
+}
+
+/// What DataForSEO's own numbers mean, for the ones a person can do something about.
+priv fn why(code: f64) -> Option<str> {
+    let known: [(f64, str); 6] = [
+        (40_100.0, "DataForSEO did not accept the key"), (40_104.0, "DataForSEO wants you to verify your account first"), (40_200.0, "There is no money left at DataForSEO")
+        (40_204.0, "Your DataForSEO account does not include this part"), (40_210.0, "There is no money left at DataForSEO"), (40_202.0, "DataForSEO wants us to slow down. Try again in a minute")
+    ]
+    for (n, say) in known { if n == code { return .Some(say.clone()) } }
+    .None
+}
+
+priv fn read(status: u16, answer: std.json.Value) -> core.sources.Sent needs { core.calls.Keys, ground.text.Icu } {
+    let task = core.searches.task_of(answer)
+    let cost = core.shape.number(task, "cost")
+    let from = if task.get_view("status_code") is .Some(_) { task } else { answer.clone() }
+    // Only DataForSEO's own no is certain. A server in between can lose the answer to a call that was paid for.
+    let .Some(code) = core.shape.number(from, "status_code") else { return core.sources.unsure("DataForSEO answered $status and nothing else") }
+    if code == FINE { return .Done { data: answer.clone(), cost } }
+    let words = core.calls.said(core.shape.said(from, "status_message"))
+    // The same number stands for "nothing found" and for a wrong question, so the words decide.
+    if ground.rx.of("no search results", "i").test(words) { return .Empty { say: "DataForSEO found nothing for this", cost } }
+    .Failed { say: why(code) ?? "DataForSEO could not answer: ${if words == "" { "it did not say why" } else { words }}", cost: .Some(cost ?? 0.0), unsure: cost is .None && code >= 50_000.0 }
+}

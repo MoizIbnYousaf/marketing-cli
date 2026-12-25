@@ -1,0 +1,222 @@
+/// Results, Rules and Accounts: what they read, what they say about it, and what a press there decides.
+namespace studio
+
+const MOVED: str = """
+{"ok":true,"data":{"next":{"ask":"Count how the last 3 posts did","why":"Nobody counted"},"say":"Replies went up","why":null,
+"moved":[{"id":"r","name":"Replies","value":12104,"before":8820.5,"at":"2026-12-23","area":"results","change":"up"},
+{"id":"n","name":"Answers that name you","value":"3 of 8","before":null,"at":"2026-12-23T03:00:00Z","area":"elsewhere","change":"first"}],
+"unknown":[{"area":"seo","now":"Nothing is measured yet"}],"posts":{"metric":"link_clicks","rows":[{"postId":11,"title":"A","value":48}]},
+"learned":[{"id":"l","text":"Ask first","changes":[],"at":"2026-12-23T08:03:13.646Z"}]}}
+"""
+
+/// The page at this address, after Studio has said this about it.
+priv fn read_of(path: str, ask: Ask, status: u64, body: str) -> Studio {
+    let s = studio()
+    s.path = path.clone()
+    s.arrive()
+    s.asks = []
+    s.take_in(Said { ask: ask.clone(), status, body: body.clone() })
+    s
+}
+
+test "a number is said with its thousands and three places at most" {
+    for (n, said) in [(0.0f64, "0"), (6.0, "6"), (12_104.0, "12,104"), (340.5, "340.5"), (0.30000000000000004, "0.3"), (0.0004, "0"), (-3.25, "-3.25"), (999.9996, "1,000"), (1_234_567.891, "1,234,567.891")] {
+        assert number(n) == said
+    }
+    for (n, unit, said) in [(500.0f64, "credits", "500 credits"), (1.0, "credits", "1 credit"), (5.0, "usd", "$$5.00"), (0.0, "usd", "$$0.00"), (1_204.5, "usd", "$$1,204.50"), (0.004, "usd", "$$0.004"), (0.03, "usd", "$$0.03")] {
+        assert amount(n, unit) == said
+    }
+}
+
+test "what the work brought is read as Studio says it" {
+    let s = read_of("/results", .Results, 200, MOVED)
+    let .Some(now) = s.results else { assert false; return }
+    assert s.missing() is .None && s.misread.len() == 0
+    assert counted(now.moved[0].value) == .Some("12,104") && counted(now.moved[0].before) == .Some("8,820.5")
+    assert counted(now.moved[1].value) == .Some("3 of 8") && counted(now.moved[1].before) is .None
+    let (name, to) = area_of("results")
+    assert name == "Posts" && to == "/posts"
+    let (other, there) = area_of("elsewhere")
+    assert other == "elsewhere" && there == "/elsewhere"
+}
+
+test "an answer that cannot be read says why, keeps the older one, and a press asks again" {
+    let s = read_of("/results", .Results, 500, "{\"error\":{\"message\":\"The database is locked\"}}")
+    assert s.misread.lookup("results") == .Some("The database is locked") && s.missing() == .Some(.Results)
+    on(mut s, .Again, mut ui.Cmds.new<Msg>())
+    assert s.asks.contains(.Posts) && s.asks.contains(.Project)
+    s.arrive()
+    assert s.asks.contains(.Results)
+    s.take_in(Said { ask: .Results, status: 200, body: MOVED })
+    assert s.misread.lookup("results") is .None && s.missing() is .None
+    s.take_in(Said { ask: .Results, status: 200, body: "{\"data\":{\"say\":7}}" })
+    assert s.misread.lookup("results") is .Some(_) && s.results is .Some(_)
+}
+
+test "that Studio stopped is said by the window, and not once more on the page" {
+    let s = read_of("/accounts", .Accounts, 0, "")
+    assert s.misread.len() == 0 && s.missing() == .Some(.Accounts)
+}
+
+priv fn rule(platform: str, adapter: Option<str>) -> Rule { Rule { platform: platform.clone(), adapter: adapter.clone() } }
+priv fn sending(platform: str, sends: str) -> Rule { Rule { sends: sends.clone(), ..rule(platform, .None) } }
+
+test "the person presses Post where the rules say so, and a place that is not connected says that" {
+    let s = studio()
+    s.path = "/rules"
+    s.home.has_rules = true
+    s.home.rules = [sending("x", "by-itself"), sending("instagram", "by-hand"), sending("email", "not-connected"), sending("blog", "not-connected")]
+    let said = all_said(s, 1280.0)
+    assert said.contains("Change X") && !said.contains("Change Instagram") && !said.contains("Change Email")
+    assert said.contains("On Instagram you post yourself, so nothing goes out there without you.")
+    assert said.contains("Email and Blog are not connected, so nothing goes out there.") && said.contains("Open Accounts")
+}
+
+test "the switch of a place, a limit and a place to connect are decisions like any other" {
+    let s = studio()
+    s.path = "/rules"
+    on(mut s, .SetRule { platform: "email", per_day: 2 }, mut ui.Cmds.new<Msg>())
+    let _ = s.typed.insert(limit_field("treg"), "five")
+    on(mut s, .Limit { source: "treg" }, mut ui.Cmds.new<Msg>())
+    assert s.told is .Some(_)
+    let _ = s.typed.insert(limit_field("treg"), "$$ 1,250")
+    on(mut s, .Limit { source: "treg" }, mut ui.Cmds.new<Msg>())
+    on(mut s, .Connect { place: "mastodon", how: .First }, mut ui.Cmds.new<Msg>())
+    on(mut s, .Disconnect { account: "bluesky:1" }, mut ui.Cmds.new<Msg>())
+    let all: Vec<Decision> = [
+        .Rule { platform: "email", per_day: 2 }, .Limit { source: "treg", most: 1_250.0 }
+        .Connect { place: "mastodon", how: .First }, .Disconnect { account: "bluesky:1" }
+    ]
+    assert [d.what.clone() for d in s.decided] == all
+    provide { OnItsPage } { s.hand_over() }
+    assert (if s.told is .Some(told) { told.is_bad && told.press is .Some(_) } else { false })
+    // It was not kept, so what they typed is still there.
+    assert s.typed.lookup(limit_field("treg")) == .Some("$$ 1,250")
+}
+
+test "an account says first what the person has to know" {
+    let clock = studio().clock
+    let mine = Account { id: "b", platform: "bluesky", name: "harbor.example", sign_in_until: .Some("2026-12-30T08:00:00Z"), sign_in_soon: false }
+    assert mine.lasting(clock) == "harbor.example. Signed in until 30 December"
+    assert Account { sign_in_soon: true, ..mine.clone() }.lasting(clock) == "Ends 30 December. harbor.example"
+    assert Account { sign_in_until: .Some("2026-12-20T08:00:00Z"), ..mine.clone() }.lasting(clock) == "Signed out. harbor.example"
+    assert Account { sign_in_until: .None, ..mine.clone() }.lasting(clock) == "harbor.example. Stays signed in"
+}
+
+test "the menu of an account asks before it takes the account away" {
+    let s = studio()
+    s.accounts = .Some(Accounts { accounts: [Account { id: "b", platform: "bluesky", name: "harbor.example", sign_in_until: .None, sign_in_soon: false }], platforms: [Way { id: "bluesky", sign_in: "browser", connect_with: "browser" }], warnings: [] })
+    on(mut s, .More { of: "b", at: ui.Id.none() }, mut ui.Cmds.new<Msg>())
+    assert s.menu is .Some(_)
+    let choices = s.choices_for(s.more_of)
+    assert [c.name.clone() for c in choices] == ["Sign in again", "Connect another", "Remove"]
+    on(mut s, choices[2].msg.clone(), mut ui.Cmds.new<Msg>())
+    assert s.menu is .None && !s.opened.contains(leaving("b")) && asked(mut s) == [.WouldDisconnect { account: "b" }]
+    assert s.choices_for("somebody else").len() == 0
+}
+
+test "the three pages draw for any answer and width" {
+    verify.property(seed: 41, trials: 150) { mut t =>
+        let s = studio()
+        s.path = ["/results", "/rules", "/accounts"][t.pick(3)].clone()
+        if t.pick(8) != 0 {
+            let odd = ODD[t.pick(16)].clone()
+            let much = [0.0f64, -4.0, 0.5, 41.0, 1e18, 1e300][t.pick(6)]
+            let when = MOMENTS[t.pick(6)].clone()
+            let moved: Vec<Moved> = []
+            for i in 0..t.pick(9) { moved.push(Moved { id: "$i", name: odd.clone(), value: .Str { value: odd.clone() }, before: .Null, at: when.clone(), area: odd.clone(), change: ["up", "down", "same", "first", ""][t.pick(5)].clone() }) }
+            s.results = .Some(Results {
+                say: odd.clone(), why: .Some(odd.clone()), moved, unknown: [Unmeasured { area: "seo", now: odd.clone() }]
+                posts: Best { metric: .Some(odd.clone()), rows: [Counted { post_id: 1, title: odd.clone(), value: much }] }
+                learned: [Lesson { id: "$i", text: odd.clone(), changes: [odd.clone()], at: when.clone() } for i in 0..t.pick(7)]
+                next: .Some(NextStep { ask: odd.clone(), why: odd.clone() })
+            })
+            let by: [Option<str>; 3] = [.None, .Some("direct"), .Some("typefully")]
+            s.home.rules = [Rule { mode: ["ask", "auto"][t.pick(2)].clone(), clean_approvals: 7, ..rule(id, by[t.pick(3)]) } for id in PLACES]
+            s.home.has_rules = true
+            s.sources = .Some([Source { id: "treg", name: odd.clone(), unit: ["usd", "credits"][t.pick(2)].clone(), ready: Readiness { ok: true }, limit: .Some(much), used: much }])
+            s.accounts = .Some(Accounts {
+                accounts: [Account { id: odd.clone(), platform: PLACES[t.pick(9)].clone(), name: odd.clone(), sign_in_until: .Some(when.clone()), sign_in_soon: t.pick(2) == 0 }]
+                platforms: [], warnings: [odd.clone()], connecting: .Some(UnderWay { id: "1", state: "waiting", place: "mastodon" })
+            })
+            for one in ["numbers", "lessons", "lesson-1", "source-treg", "by-hand"] { s.opened.insert(one.clone()) }
+            s.opened.insert(leaving(odd))
+        }
+        if t.pick(3) == 0 { for p in ["results", "accounts", "post-rules"] { let _ = s.misread.insert(p.clone(), ODD[t.pick(16)].clone()) } }
+        drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+test "a list of thousands of rows opens to a part of them, and the rest is a press away" {
+    let s = read_of("/results", .Results, 200, MOVED)
+    if s.results.clone() is .Some(now) {
+        s.results = .Some(Results {
+            moved: [Moved { id: "$i", ..now.moved[0].clone() } for i in 0..10_000u64]
+            learned: [Lesson { id: "$i", text: "Ask first", changes: [], at: "2026-12-23T08:00:00Z" } for i in 0..10_000u64]
+            ..now
+        })
+    }
+    for list in ["numbers", "lessons"] { let _ = s.opened.insert(list.clone()) }
+    let t = opened(s, 1280.0, 860.0)
+    assert t.slab.v.decl.len() < 4_000
+    let rows = under(ui.Id.root(), SHEET).child("results").child("middle").child("column").child("moved").child("numbers").child("rows")
+    assert t.rect_of(rows.child("results-59")) is .Some(_) && t.rect_of(rows.child("results-60")) is .None
+    on(mut s, .From { list: "numbers", row: 60 }, mut ui.Cmds.new<Msg>())
+    shows(mut t, s)
+    assert t.rect_of(rows.child("results-59")) is .None && t.rect_of(rows.child("results-60")) is .Some(_)
+}
+
+test "whatever can be pressed has a name, and says what is a name of its own instead of a sign" {
+    let s = studio()
+    s.home.posts = [post(1, .NeedsYou, [version("linkedin", "Beans"), version("x", "Beans")])]
+    s.home.has_posts = true
+    s.path = "/posts/needs-you"
+    s.arrive()
+    let t = opened(s, 1280.0, 860.0)
+    let said = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+    assert said.any { is => is.starts_with("button, LinkedIn, X Not opened yet Roast day") }
+    for page in ["/", "/posts/needs-you", "/calendar", "/calendar/2026-12", "/results", "/rules"] {
+        s.path = page.clone()
+        shows(mut t, s)
+        for n in t.a11y.curr.nodes { let is = t.a11y.speak(n.id); assert is != "button" && is != "button, selected" }
+    }
+}
+
+test "before an account goes, the person reads how many posts go with it" {
+    let s = studio()
+    s.path = "/accounts"
+    on(mut s, .WouldDisconnect { account: "x-1" }, mut ui.Cmds.new<Msg>())
+    on(mut s, .WouldDisconnect { account: "x-1" }, mut ui.Cmds.new<Msg>())
+    assert asked(mut s) == [.WouldDisconnect { account: "x-1" }] && !s.opened.contains(leaving("x-1"))
+    s.did(.WouldDisconnect { account: "x-1" }, .Data { body: "{\"removed\":false,\"waitingPosts\":2}" }, .None)
+    assert s.opened.contains(leaving("x-1")) && s.would_leave.lookup("x-1") == .Some(2)
+    s.did(.WouldDisconnect { account: "x-2" }, .No { why: "There is no such account" }, .None)
+    assert !s.opened.contains(leaving("x-2")) && (if s.told is .Some(t) { t.is_bad } else { false })
+}
+
+test "Accounts distinguishes a manual handoff from a connected YouTube upload at both widths" {
+    let s = studio()
+    s.path = "/accounts/youtube"
+    s.arrive()
+    let empty = Accounts { accounts: [], platforms: [], warnings: [] }
+    let channel = Account { id: "youtube:1", platform: "youtube", name: "Harbor Coffee", sign_in_until: .None, sign_in_soon: false }
+    let roads = all_roads()
+    assert roads.len() == core.places.PLACES.len()
+    for id in ["instagram", "youtube", "tiktok", "pinterest"] {
+        assert roads.any { r => r.id == id && r.lasts.is_empty() && r.handoff == "You paste the text and add a picture or video." }
+    }
+    for width in [420.0f32, 1280.0] {
+        s.accounts = .Some(empty.clone())
+        s.reveal = .None
+        s.meet_accounts()
+        let t = opened(s, width, 860.0)
+        let hand = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+        assert hand.any { line => line.contains("add a picture or video") }
+        assert hand.any { line => line.contains("Direct upload needs a connected channel and one MP4 or MOV video.") }
+        s.accounts = .Some(Accounts { accounts: [channel.clone()], ..empty.clone() })
+        shows(mut t, s)
+        let direct = [t.a11y.speak(n.id) for n in t.a11y.curr.nodes]
+        assert direct.any { line => line.contains("Direct upload after your yes. One MP4 or MOV video.") }
+        assert !direct.any { line => line.contains("Direct upload needs a connected channel") }
+    }
+}

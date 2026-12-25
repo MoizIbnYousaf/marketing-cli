@@ -1,0 +1,95 @@
+/// Where the site comes up for the searches the person follows, and how that changes. Only checks of the same source,
+/// country and site are compared.
+namespace core.seo
+
+const AT_ONCE: u64 = 4
+/// As many as the line of a search shows.
+const LINE: u64 = 12
+
+/// `missed`: searches that nobody answered this time. They keep what was known.
+@derive(std.Json)
+pub struct Looked { pub places: Vec<Followed>, pub missed: Vec<str> }
+
+priv fn change_of(now: Option<f64>, before: Option<f64>) -> str {
+    match (now, before) {
+        (.None, .None) => "same"
+        (.None, .Some(_)) => "out"
+        (.Some(_), .None) => "in"
+        (.Some(a), .Some(b)) => if a == b { "same" } else if a < b { "up" } else { "down" }
+    }
+}
+
+/// `history` has the newest first.
+pub fn followed(history: [Places], searches: [str]) -> Vec<Followed> {
+    let out: Vec<Followed> = []
+    if history.len() == 0 { return out }
+    let last = history[0].clone()
+    for words in searches {
+        let line: Vec<Point> = []
+        let now: Option<PlaceRow> = .None
+        for p in history {
+            if p.source != last.source || p.country != last.country || p.site != last.site { continue }
+            for r in p.rows { if r.words == words { if line.len() == 0 { now = .Some(r.clone()) }; line.push(Point { at: p.at.clone(), place: r.place }) } }
+        }
+        let .Some(row) = now else { continue }
+        let change = if line.len() == 1 { "first" } else { change_of(line[0].place, line[1].place) }
+        let at = line[0].at.clone()
+        line.truncate(LINE)
+        line.reverse()
+        out.push(Followed { words: words.clone(), place: row.place, page: row.page.clone(), sites: row.sites.clone(), at, change, line })
+    }
+    out
+}
+
+/// The site, or one below it such as blog.example.com.
+priv fn is_of(host: str, site: str) -> bool { host == site || host.ends_with(".$site") }
+
+priv fn row_of(words: str, results: [core.searches.Shown], mine: str) -> PlaceRow {
+    let row = PlaceRow { words: words.clone(), place: .None, page: .None, sites: [] }
+    for r in results {
+        let .Some(u) = core.site.address.read(r.url) else { continue }
+        let host = core.site.address.site_of(u.text)
+        if row.page is .None && is_of(host, mine) { row.place = .Some(r.place); row.page = .Some(r.url.clone()) }
+        if row.sites.len() < 10 && !row.sites.contains(host) { row.sites.push(host) }
+    }
+    row
+}
+
+struct Seen { priv source: str, priv row: PlaceRow }
+priv fn look_up(words: str, country: str, mine: str) -> Bought<Seen> needs { core.sources.Asks } fails { core.Refusal } {
+    match bought(core.sources.ask(results_for(words, country), FROM, 1, { v => core.searches.read_results(v) })?) {
+        .No(no) => .No(no)
+        .Got(got) => .Got(Seen { source: got.source.id(), row: row_of(words, got.value, mine) })
+    }
+}
+
+/// A few at once, because each can take seconds. When the source is gone or the limit is reached, nobody asks further.
+/// What was paid for before that is kept.
+pub fn check_places(root: str) -> Bought<Looked> needs { Buying, std.tasks.Tasks } fails { core.Refusal } {
+    let s = settings_for(root, .Places)?
+    let me = mine(root)?
+    let rows: Vec<PlaceRow> = []
+    let (source, no, broken): (Option<str>, Option<No>, Option<core.Refusal>) = (.None, .None, .None)
+    let i: u64 = 0
+    while i < s.searches.len() && broken is .None && !(no is .Some(why) && why.why is .Connect | .Limit) {
+        let some = s.searches[i..std.num.min(i + AT_ONCE, s.searches.len())]
+        let all = std.tasks.par_map(some, { words => try look_up(words, s.country, me.host) })
+        for n in 0..all.len() {
+            match all[n] {
+                .Err(r) => { if broken is .None { broken = .Some(r.clone()) } }
+                .Ok(.No(why)) => no = .Some(why.clone())
+                .Ok(.Got(one)) => { if source is .None { source = .Some(one.source.clone()) }; rows.push(one.row.clone()) }
+            }
+        }
+        i += AT_ONCE
+    }
+    let .Some(from) = source else {
+        if broken is .Some(r) { fail r }
+        return .No(no ?? No { why: .Failed, say: NO_SOURCE.clone(), fix: .None })
+    }
+    let missed = [w.clone() for w in s.searches if !rows.any({ r => r.words == w })]
+    let places = Places { at: core.now(), source: from, country: me.country.clone(), site: me.site.clone(), rows }
+    PLACES.put(root, places.at, ground.js.of(places))?
+    if broken is .Some(r) { fail r }
+    .Got(Looked { places: followed(PLACES.all<Places>(root)?, s.searches), missed })
+}

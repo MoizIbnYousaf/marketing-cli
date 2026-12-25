@@ -1,0 +1,232 @@
+/// Comprehensive unit tests for the Review Stage (/review): routing, deck state, triage,
+/// platform switching, media carousel, Excalidraw-style callout markup, spatial prompt generation,
+/// Superwhisper feedback flow, swipe gestures, keyboard shortcuts, and light/dark rendering.
+namespace studio
+
+priv fn review_fixture() -> Studio {
+    let p1 = post(1, .NeedsYou, [version("instagram", "Golden hour espresso pull"), version("linkedin", "Why we dial in every shot at 7am"), version("x", "Dialed in.")])
+    p1.title = "Morning espresso pull"
+    p1.why = .Some("Best visual hook for weekend traffic.")
+    p1.due_at = .Some("2026-12-25T09:00:00Z")
+    p1.media = [
+        Media { path: "marketing/espresso-1.png", kind: "image", alt: "Espresso shot" }
+        Media { path: "marketing/espresso-2.png", kind: "image", alt: "Latte pour" }
+    ]
+
+    let p2 = post(2, .NeedsYou, [version("linkedin", "Three lessons from roasting Kenya AA"), version("threads", "Kenya AA just landed.")])
+    p2.title = "Roasting Kenya AA"
+    p2.why = .Some("Founder story drives comments on LinkedIn.")
+    p2.due_at = .Some("2026-12-26T10:00:00Z")
+
+    let p3 = post(3, .NeedsYou, [version("x", "New cold brew ratio card is live.")])
+    p3.title = "Cold brew ratios"
+    p3.change_open = true
+    p3.due_at = .Some("2026-12-27T11:00:00Z")
+
+    let p4 = post(4, .NeedsYou, [version("threads", "Which pastry belongs on Saturday?")])
+    p4.title = "Pastry question"
+    p4.question = .Some("Croissant or cardamom bun?")
+    p4.choices = ["Croissant", "Cardamom bun"]
+    p4.due_at = .Some("2026-12-28T09:00:00Z")
+
+    let s = answered([p1, p2, p3, p4])
+    s.home.project.name = "Harbor Coffee"
+    s.home.rules = [
+        Rule { platform: "instagram", adapter: .Some("direct"), mode: "ask" }
+        Rule { platform: "linkedin", adapter: .Some("direct"), mode: "auto", per_day: .Some(2) }
+        Rule { platform: "x", adapter: .Some("direct"), mode: "ask" }
+    ]
+    s.path = "/review"
+    s.arrive()
+    s
+}
+
+test "review route opens Review page and asks for posts and active story" {
+    assert page_of("/review") == .Review
+    assert Here.Review.first() == .Some(.Posts)
+    let s = review_fixture()
+    assert s.here() == .Review
+    assert s.asks.contains(.Story { post: 1 })
+}
+
+test "to review and review pile partition waiting vs change_open and parked posts" {
+    let s = review_fixture()
+    assert s.to_review_ids() == [1, 2, 4]
+    assert s.review_pile_ids() == [3]
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Park post 1 left -> moves into Review pile and advances active post to 2.
+    on(mut s, .Review { what: .Park }, mut cmds)
+    assert s.to_review_ids() == [2, 4]
+    assert s.review_pile_ids() == [1, 3]
+    assert s.review.piled_count == 1
+    assert (if s.review_active_post() is .Some(p) { p.id == 2 } else { false })
+
+    // Switching deck to Review pile shows parked + change_open posts.
+    on(mut s, .Review { what: .Deck { which: .ReviewPile } }, mut cmds)
+    assert (if s.review_active_post() is .Some(p) { p.id == 1 } else { false })
+}
+
+test "approve advances deck and blocks posts with open questions or manual delivery" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Post 1 is clean -> approves and increments passed_count.
+    s.desk.is_settling = false
+    on(mut s, .Review { what: .Approve }, mut cmds)
+    assert s.review.passed_count == 1
+    assert s.home.posts[0].status == .Scheduled
+    assert (if s.review_active_post() is .Some(p) { p.id == 2 } else { false })
+
+    // Post 4 has an open question -> Approve is disabled with honest reason.
+    let q = s.post(4) ?? return
+    let (can_q, why_q) = s.review_can_approve(q)
+    assert !can_q && why_q.contains("question")
+
+    // Delivery requiring look or post blocks instant Approve.
+    let look_post = post(9, .Failed, [version("x", "Check live")])
+    look_post.delivery = [there("x", "failed", .Some("look"))]
+    let (can_l, why_l) = s.review_can_approve(look_post)
+    assert !can_l && why_l.contains("live")
+
+    let hand_post = post(10, .Scheduled, [version("instagram", "Post by hand")])
+    hand_post.delivery = [there("instagram", "waits", .Some("post"))]
+    let (can_h, why_h) = s.review_can_approve(hand_post)
+    assert !can_h && why_h.contains("hand")
+}
+
+test "platform switcher and media carousel step cleanly" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.review_platform(s.home.posts[0]) == "instagram"
+    on(mut s, .Review { what: .Platform { idx: 1 } }, mut cmds)
+    assert s.review_platform(s.home.posts[0]) == "linkedin"
+    on(mut s, .Review { what: .Platform { idx: 2 } }, mut cmds)
+    assert s.review_platform(s.home.posts[0]) == "x"
+
+    // Multi-media carousel wraps forward and backward.
+    assert s.media_at(s.home.posts[0]) == 0
+    on(mut s, .Review { what: .MediaStep { post: 1, by: 1 } }, mut cmds)
+    assert s.media_at(s.home.posts[0]) == 1
+    on(mut s, .Review { what: .MediaStep { post: 1, by: 1 } }, mut cmds)
+    assert s.media_at(s.home.posts[0]) == 0
+    on(mut s, .Review { what: .MediaStep { post: 1, by: -1 } }, mut cmds)
+    assert s.media_at(s.home.posts[0]) == 1
+}
+
+test "box, arrow, and pin markup build exact spatial coordinates and send with feedback" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Box 1: (18%, 24% to 46%, 38%)
+    on(mut s, .Review { what: .Tool { which: .Box } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 72.0, y: 120.0, w: 400.0, h: 500.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageMove { x: 184.0, y: 190.0, w: 400.0, h: 500.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageUp { x: 184.0, y: 190.0, w: 400.0, h: 500.0 } }, mut cmds)
+
+    // Arrow 2 -> (22%, 51%)
+    on(mut s, .Review { what: .Tool { which: .Arrow } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 40.0, y: 200.0, w: 400.0, h: 500.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageUp { x: 88.0, y: 255.0, w: 400.0, h: 500.0 } }, mut cmds)
+
+    // Pin 3 at (60%, 35%)
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 240.0, y: 175.0, w: 400.0, h: 500.0 } }, mut cmds)
+
+    let marks = s.marks_for(1, "instagram")
+    assert marks.len() == 3
+    let summary = format_markup_summary("instagram", marks)
+    assert summary == "[Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%); Pin 3 at (60%, 35%)]"
+
+    // Undo removes Pin 3, leaving Box 1 and Arrow 2.
+    on(mut s, .Review { what: .UndoMark }, mut cmds)
+    assert s.marks_for(1, "instagram").len() == 2
+
+    // Type Superwhisper feedback and send -> appends spatial markup, replies, parks, clears, advances.
+    on(mut s, .Typed { what: REVIEW_FIELD.clone(), text: "Warm up the highlights here." }, mut cmds)
+    s.desk.is_settling = false
+    on(mut s, .Review { what: .SendFeedback }, mut cmds)
+    let sent = asked(mut s)
+    assert sent.len() == 1
+    let .Reply { post, text } = sent[0] else { assert false; return }
+    assert post == 1
+    assert text.contains("Warm up the highlights here.")
+    assert text.contains("[Stage markup on Instagram: Box 1 (18%, 24% to 46%, 38%); Arrow 2 -> (22%, 51%)]")
+    assert s.review.left_pile.contains(1)
+    assert (s.typed.lookup(REVIEW_FIELD) ?? "").is_empty()
+    assert s.marks_for(1, "instagram").len() == 0
+    assert (if s.review_active_post() is .Some(p) { p.id == 2 } else { false })
+}
+
+test "select mode swipe right approves and swipe left parks in review pile" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.review.tool == .Select
+
+    // Drag right past threshold -> approves post 1.
+    s.desk.is_settling = false
+    on(mut s, .Review { what: .StageDown { x: 100.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageMove { x: 250.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    assert s.review.swipe_dx >= SWIPE_THRESHOLD
+    on(mut s, .Review { what: .StageUp { x: 250.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    assert s.home.posts[0].status == .Scheduled
+    assert s.review.passed_count == 1
+    assert s.review.swipe_dx == 0.0
+
+    // Drag left past threshold -> parks post 2.
+    on(mut s, .Review { what: .StageDown { x: 250.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    on(mut s, .Review { what: .StageMove { x: 80.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    assert s.review.swipe_dx <= -SWIPE_THRESHOLD
+    on(mut s, .Review { what: .StageUp { x: 80.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    assert s.review.left_pile.contains(2)
+}
+
+test "review stage renders cleanly in light and dark themes and shows all caught up state" {
+    for light in [Light.Day, Light.Night] {
+        let s = review_fixture()
+        s.look = look(light)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Review { what: .Tool { which: .Box } }, mut cmds)
+        on(mut s, .Review { what: .StageDown { x: 60.0, y: 80.0, w: 400.0, h: 500.0 } }, mut cmds)
+        on(mut s, .Review { what: .StageUp { x: 200.0, y: 200.0, w: 400.0, h: 500.0 } }, mut cmds)
+        on(mut s, .Review { what: .Tool { which: .Arrow } }, mut cmds)
+        on(mut s, .Review { what: .StageDown { x: 20.0, y: 240.0, w: 400.0, h: 500.0 } }, mut cmds)
+        on(mut s, .Review { what: .StageUp { x: 110.0, y: 260.0, w: 400.0, h: 500.0 } }, mut cmds)
+
+        for wide in [900.0f32, 1280.0, 1600.0] {
+            assert drawn(s, wide) == 1
+        }
+        let said = all_said(s, 1280.0)
+        assert said.contains("To review") && said.contains("Review pile")
+        assert said.contains("Morning espresso pull")
+        assert said.contains("Instagram") && said.contains("LinkedIn")
+        assert said.contains("2 callouts on Instagram preview")
+        assert said.contains("Send to CMO")
+
+        // Empty deck renders All caught up screen.
+        s.review.left_pile = [1, 2, 4]
+        assert drawn(s, 1280.0) == 1
+        let empty = all_said(s, 1280.0)
+        assert empty.contains("All caught up")
+    }
+}
+
+test "review keyboard shortcuts bind p to Pin instead of global PointAt" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    // Verify b, w, p, v switch tools cleanly without triggering pointing.
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    assert s.review.tool == .Pin && s.pointing is .None
+    on(mut s, .Review { what: .Tool { which: .Box } }, mut cmds)
+    assert s.review.tool == .Box
+    on(mut s, .Review { what: .Tool { which: .Arrow } }, mut cmds)
+    assert s.review.tool == .Arrow
+    on(mut s, .Review { what: .Tool { which: .Select } }, mut cmds)
+    assert s.review.tool == .Select
+    // Clear marks removes only current post+platform marks.
+    on(mut s, .Review { what: .Tool { which: .Pin } }, mut cmds)
+    on(mut s, .Review { what: .StageDown { x: 100.0, y: 100.0, w: 400.0, h: 500.0 } }, mut cmds)
+    assert s.marks_for(1, "instagram").len() == 1
+    on(mut s, .Review { what: .ClearMarks }, mut cmds)
+    assert s.marks_for(1, "instagram").len() == 0
+}

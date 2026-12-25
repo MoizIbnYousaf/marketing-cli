@@ -1,0 +1,358 @@
+/// One thing the brand files say, with where it comes from. Its words are changed right where they
+/// are read: Enter or leaving them saves, Escape puts them back.
+namespace studio
+
+/// A line of the card has a `field`, a line in a file has its `file`.
+@derive(Eq, std.Json)
+pub struct BrandLine {
+    field: str = ""
+    file: str = ""
+    name: str
+    /// Nothing: not said yet.
+    text: Option<str> = .None
+    from: Option<str> = .None
+    guess: bool
+    why: Option<str> = .None
+}
+
+/// Being typed, on its way, or neither: they left it or it was refused, and it stands there until they put it right.
+@derive(Copy, Eq)
+pub enum Wording { Open, Sent, Rests }
+
+/// The words of a line while the person changes them. `line` is that line as the files have it now, and `from` what it
+/// said when they began. `nth` of `lines` is its place among the lines of its name, for when its words change.
+pub struct Rewrite {
+    id: u64
+    line: BrandLine
+    text: str
+    from: Option<str>
+    nth: u64 = 0
+    lines: u64 = 0
+    stage: Wording = .Open
+    is_by_hand: bool = false
+    /// Refused with these words. Leaving the line does not try the same again.
+    refused: str = ""
+    sent: Option<BrandDecision> = .None
+}
+
+/// The CMO changed the same line meanwhile.
+pub fn Rewrite.is_behind(r: Rewrite) -> bool { r.from != r.line.text }
+/// Their words as a line has them.
+priv fn Rewrite.said(r: Rewrite) -> str { std.text.join(std.text.split_whitespace(r.text), " ") }
+
+/// What saying `text` in this line means. What the line says now goes with it, so nothing is written over unseen.
+pub fn BrandLine.put(l: BrandLine, text: str) -> BrandDecision {
+    if l.field.is_empty() { .Line { file: l.file.clone(), was: l.text.clone() ?? "", text: text.clone() } } else { .Change { field: l.field.clone(), text: text.clone(), was: l.text.clone() } }
+}
+
+priv fn BrandLine.is_kin(l: BrandLine, other: BrandLine) -> bool { l.field == other.field && l.file == other.file && l.name == other.name }
+priv fn BrandLine.is_same(l: BrandLine, other: BrandLine) -> bool { l.is_kin(other) && (!l.field.is_empty() || l.text == other.text) }
+
+pub fn Studio.edit_of(s: Studio, line: BrandLine) -> Option<Rewrite> {
+    for one in s.brand.edits { if one.line.is_same(line) { return .Some(one.clone()) } }
+    .None
+}
+
+/// The line that is being typed.
+pub fn Studio.open_line(s: Studio) -> Option<Rewrite> {
+    for one in s.brand.edits { if one.stage == .Open { return .Some(one.clone()) } }
+    .None
+}
+
+priv fn Studio.put_edit(mut s: Studio, of: Rewrite, edit: Option<Rewrite>) {
+    s.brand.edits = [one.clone() for one in s.brand.edits if one.id != of.id]
+    if edit is .Some(e) { s.brand.edits.push(e.clone()) }
+}
+
+/// One line is typed at a time, and the one before is left.
+pub fn Studio.edit_line(mut s: Studio, line: BrandLine, is_by_hand: bool) {
+    s.leave_line()
+    if s.edit_of(line) is .Some(was) {
+        if was.stage == .Rests { s.put_edit(was, .Some(Rewrite { stage: .Open, is_by_hand, ..was.clone() })) } else { return }
+    } else {
+        s.brand.begun += 1
+        let kin = s.kin_of(line)
+        let nth = kin.find_index({ l => l.is_same(line) }) ?? 0
+        s.brand.edits.push(Rewrite { id: s.brand.begun, line: line.clone(), text: line.text.clone() ?? "", from: line.text.clone(), nth, lines: kin.len(), is_by_hand })
+    }
+    s.wrote_from = s.had_focus ?? ui.Id.none()
+}
+
+/// The lines beside this one with the same name, and it.
+priv fn Studio.kin_of(s: Studio, line: BrandLine) -> Vec<BrandLine> {
+    let out: Vec<BrandLine> = []
+    if s.brand.now is .Some(now) {
+        for p in now.parts { for all in [p.card.clone(), p.lines.clone()] { for l in all { if l.is_kin(line) { out.push(l.clone()) } } } }
+        for l in now.colours { if l.is_kin(line) { out.push(l.clone()) } }
+    }
+    out
+}
+
+/// The files say something else now. What they write stays with its line: by its words, or by its place when those
+/// changed. A line that was taken out has no place any more, and the window says so once.
+pub fn Studio.stay_with_lines(mut s: Studio) {
+    let edits: Vec<Rewrite> = []
+    for one in s.brand.edits {
+        if one.stage == .Sent { edits.push(one.clone()); continue }
+        let kin = s.kin_of(one.line)
+        let at: Option<u64> = if kin.find_index({ l => l.is_same(one.line) }) is .Some(same) { .Some(same) } else if one.nth < kin.len() && kin.len() == one.lines { .Some(one.nth) } else { .None }
+        if at is .Some(i) { edits.push(Rewrite { line: kin[i].clone(), nth: i, lines: kin.len(), ..one.clone() }) }
+            else if one.said() != (one.from.clone() ?? "") { s.tell_long("The line you wrote on is gone, so yours was not saved: \"${one.said()}\"") }
+    }
+    s.brand.edits = edits
+}
+
+pub fn Studio.typed_line(mut s: Studio, text: str) { if s.open_line() is .Some(edit) { s.put_edit(edit, .Some(Rewrite { text: text.clone(), ..edit.clone() })) } }
+
+/// Enter, or a press on what saves: theirs goes over what stands there now.
+pub fn Studio.save_line(mut s: Studio, edit: Rewrite) {
+    let text = edit.said()
+    if text.is_empty() || edit.line.text == .Some(text.clone()) { s.put_edit(edit, .None); return }
+    let what = edit.line.put(text)
+    s.put_edit(edit, .Some(Rewrite { text, stage: .Sent, sent: .Some(what.clone()), ..edit.clone() }))
+    s.decide_brand(what)
+}
+
+/// Leaving a line saves it too, but neither over what the CMO wrote there meanwhile nor what was just refused.
+pub fn Studio.leave_line(mut s: Studio) {
+    let .Some(edit) = s.open_line() else { return }
+    if edit.is_behind() || (!edit.refused.is_empty() && edit.refused == edit.said()) { s.put_edit(edit, .Some(Rewrite { stage: .Rests, ..edit.clone() })) } else { s.save_line(edit) }
+}
+
+pub fn Studio.drop_line(mut s: Studio) { if s.open_line() is .Some(edit) { s.put_edit(edit, .None) } }
+
+/// `is_saved`: their words are to stand there. Otherwise those of the files do again.
+pub fn Studio.settle_line(mut s: Studio, line: BrandLine, is_saved: bool) {
+    let .Some(edit) = s.edit_of(line) else { return }
+    if edit.stage != .Sent { if is_saved { s.save_line(edit) } else { s.put_edit(edit, .None) } }
+}
+
+/// What was kept stands there before Studio has said it again.
+pub fn Studio.line_settled(mut s: Studio, what: BrandDecision, is_kept: bool) {
+    for e in s.brand.edits.clone() { if e.sent == .Some(what.clone()) { s.put_edit(e, if is_kept { .None } else { .Some(Rewrite { stage: .Rests, refused: e.text.clone(), sent: .None, ..e.clone() }) }) } }
+    if is_kept && s.brand.now.clone() is .Some(was) {
+        let parts: Vec<BrandPart> = []
+        for p in was.parts { parts.push(BrandPart { part: p.part.clone(), card: after(p.card, what), lines: after(p.lines, what) }) }
+        s.brand.now = .Some(Brand { parts, colours: after(was.colours, what), ..was.clone() })
+    }
+    s.stay_with_lines()
+}
+
+// --- What they change on the card is no news to them
+
+/// That is said first, so a closed window cannot come between, and again for how it was written down.
+pub fn Studio.decide_brand(mut s: Studio, what: BrandDecision) {
+    if what is .Change { field, text, .. } {
+        s.brand.next.push(what.clone())
+        s.decide(.Seen { of: "brand", only: .Some(field.clone()), text: .Some(text.clone()) }, .None)
+    } else { s.decide(.Brand { what: what.clone() }, .None) }
+}
+
+/// The change goes on its way once that was written down, and not without it.
+pub fn Studio.seen_settled(mut s: Studio, only: Option<str>, text: Option<str>, is_kept: bool) {
+    let (.Some(field), .Some(words)) = (only.clone(), text.clone()) else { return }
+    let .Some(at) = s.brand.next.find_index({ one => if one is .Change { field: f, text: t, .. } { f == field && t == words } else { false } }) else { return }
+    if (try s.brand.next.remove(at)).ok() is .Some(what) { if is_kept { s.decide(.Brand { what }, .None) } else { s.line_settled(what, false) } }
+}
+
+/// The lines once `what` is so.
+priv fn after(lines: Vec<BrandLine>, what: BrandDecision) -> Vec<BrandLine> {
+    let out: Vec<BrandLine> = []
+    for l in lines {
+        match what {
+            .Change { field, text, .. } => if l.field == field { out.push(BrandLine { text: .Some(text.clone()), guess: false, from: .Some("you"), why: .None, ..l.clone() }); continue }
+            .Line { file, was, text } => if l.field.is_empty() && l.file == file && l.text == .Some(was.clone()) {
+                if !text.is_empty() { out.push(BrandLine { text: .Some(text.clone()), guess: false, from: .Some("you"), why: .None, ..l.clone() }) }
+                continue
+            }
+            _ => ()
+        }
+        out.push(l.clone())
+    }
+    out
+}
+
+/// Said once at the top of Brand, and not under every line that names none.
+pub const NO_SOURCE: str = "Where a line names no source, none was written down."
+
+/// Where a line comes from, in words. "codex, 2026-12-22" names who and when. Empty when none was written down.
+pub fn BrandLine.whence(l: BrandLine, clock: Clock) -> str {
+    let said = l.from.clone() ?? l.why.clone() ?? ""
+    let (who, day) = signed(said)
+    if l.guess { return if !who.is_empty() { "A guess by $who, ${clock.said_day(day)}" } else if l.why is .Some(why) { "A guess: $why" } else { "A guess" } }
+    if who == "you" { return "You said so on ${clock.said_day(day)}" }
+    if l.from == .Some("you") { return "You said so" }
+    if l.from is .Some(from) { "From $from" } else { "" }
+}
+
+/// The name and the day at the end of "name, 2026-12-22", or nothing.
+priv fn signed(said: str) -> (str, str) {
+    let parts = said.split(", ")
+    let day = (try parts.pop()).ok() ?? ""
+    if parts.len() == 0 || (try std.time.parse_date(day)).ok() is .None { return ("", "") }
+    (std.text.join([p.clone() for p in parts], ", "), day.clone())
+}
+
+/// The names of a page of facts, and the room beside them.
+const SIDEWAYS: f32 = 122.0
+/// Words that can be changed have so much ground around them.
+const RIM: f32 = 4.0
+
+/// Lines of one kind stand together: everything never to say, all that bothers a buyer.
+pub fn brand_lines(s: Studio, mut v: ui.View<Msg>, part: BrandPart, room: f32) {
+    let list = "lines-${part.part}"
+    let (from, to) = s.part_of(list, part.lines.len())
+    let names: Vec<str> = []
+    for l in part.lines[from..to] { if !names.contains(l.name) { names.push(l.name.clone()) } }
+    // The ground around the words reaches into the room between the lines.
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 14.0 - RIM }) { mut v =>
+        for i in 0..part.card.len() { facts_row(s, mut v, "card-$i", part.card[i].name, [part.card[i].clone()], room) }
+        for i in 0..names.len() { facts_row(s, mut v, "lines-$i", names[i], [l.clone() for l in part.lines[from..to] if l.name == names[i]], room) }
+    }
+    if part.lines.len() > MANY { v.spacer("over-all", .Fill, .Fixed(14.0)) }
+    other_parts(s, mut v, list, part.lines.len())
+}
+
+priv fn facts_row(s: Studio, mut v: ui.View<Msg>, key: str, name: str, lines: Vec<BrandLine>, room: f32) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0 - RIM }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed(110.0), h: .Hug, pad: ui.Insets { left: 0.0, top: RIM, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "is", name, s.look.ink_3) }
+        v.col("lines", ui.Box { w: .Fixed(room - SIDEWAYS + 2.0 * RIM), h: .Hug, gap: 14.0 - RIM }) { mut v =>
+            for i in 0..lines.len() { said_here(s, mut v, "line-$i", lines[i], room - SIDEWAYS, true) }
+        }
+    }
+}
+
+/// The words, and under them where they come from. `room` is that of the words, without their rim.
+pub fn said_here(s: Studio, mut v: ui.View<Msg>, key: str, line: BrandLine, room: f32, can_go: bool) {
+    let look = s.look
+    let edit = s.edit_of(line)
+    let is_open = if edit is .Some(e) { e.stage == .Open } else { false }
+    let is_kept_here = if edit is .Some(e) { e.stage == .Rests } else { false }
+    let text = if edit is .Some(e) { e.text.clone() } else { line.text.clone() ?? "" }
+    let id = v.scope_id().child(key)
+    let high = if is_open && s.words_high > 0.0 { s.words_high } else { LINE }
+    // With nothing under it the lower rim is part of the room to the next line.
+    let is_bare = line.text is .None && (is_open || text.is_empty())
+    v.col(key, ui.Box { w: .Fixed(room + 2.0 * RIM), h: if is_bare { .Fixed(RIM + high) } else { .Hug } }) { mut v =>
+        let shape = v.style(ui.Style { radius: RIM + 4.0, bg: if is_open || is_kept_here { .Some(look.soft) } else { .None }, hover_bg: .Some(look.soft), border: if is_open { .Some(look.ink_3) } else { .None }, border_w: if is_open { 1.0 } else { 0.0 } })
+        v.col(line.name, ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets { left: RIM, top: RIM, right: RIM, bottom: RIM - 1.0 } }) { mut v =>
+            if is_open {
+                v.surface("words", WORDS, .Fill, .Fixed(high))
+            } else {
+                v.on_click(.Brand { what: .Edit { line: line.clone(), by_hand: true } })
+                v.describe(0u8, "${line.name}: ${if text.is_empty() { "not said yet" } else { text }}")
+                for press in [ui.KeyIn.Enter, ui.KeyIn.Space] { v.on_key(press, ui.Mods {}, .Brand { what: .Edit { line: line.clone(), by_hand: false } }) }
+                if text.is_empty() { paragraph(mut v, "none", "Not said yet", look.ink_3) } else { dotted(mut v, look, text, line.guess, room) }
+            }
+        }
+        if edit is .Some(e) { not_saved(s, mut v, e, room) }
+        if line.text is .None { return }
+        let is_near = is_open || v.hover_within(id)
+        v.col("legend", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(RIM, 0.0) }) { mut v => whence_line(s, mut v, line, room, can_go, is_near) }
+    }
+}
+
+/// Under words that are not saved: what the CMO wrote there meanwhile, and which of the two is to stand there.
+priv fn not_saved(s: Studio, mut v: ui.View<Msg>, edit: Rewrite, room: f32) {
+    let look = s.look
+    if edit.stage == .Sent || (edit.stage == .Open && !edit.is_behind()) { return }
+    v.col("not-saved", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: RIM, top: 3.0, right: RIM, bottom: 2.0 } }) { mut v =>
+        if edit.is_behind() { flow(mut v, "other", [Bit { text: "Your CMO changed this meanwhile: ", ink: look.ink_3 }, Bit { text: edit.line.text.clone() ?? "nothing is there now", ink: look.ink }], room, 13.0, LINE) }
+        // Beside a colour there is no room for all three in one line.
+        if !edit.is_behind() && room < 220.0 { words(mut v, "above", "Not saved yet", TEXT, 13.0, look.ink_3) }
+        v.row("which", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            if !edit.is_behind() && room >= 220.0 { words(mut v, "says", "Not saved yet", TEXT, 13.0, look.ink_3) }
+            let (one, other) = if edit.is_behind() { (("Take that one", false), ("Keep mine", true)) } else { (("Save it", true), ("Put it back", false)) }
+            for (name, is_saved) in [one, other] { link_of(mut v, name, name, TEXT, 13.0, look.ink_3, .Brand { what: .Settle { line: edit.line.clone(), is_saved } }) }
+        }
+    }
+}
+
+priv fn whence_line(s: Studio, mut v: ui.View<Msg>, line: BrandLine, room: f32, can_go: bool, is_near: bool) {
+    let look = s.look
+    let font = ui.Font.sized(13.0, TEXT)
+    let whence = line.whence(s.clock)
+    let text = line.text.clone() ?? ""
+    let right = Decision.Brand { what: line.put(text) }
+    let out = Decision.Brand { what: line.put("") }
+    let out_key = "out-${line.file}-${line.name}-$text"
+    let is_sure = s.is_sure(out_key)
+    let has_whence = !whence.is_empty()
+    let has_out = can_go && line.field.is_empty()
+    if !has_whence && !line.guess && !has_out { return }
+    let items: Vec<(u64, f32)> = []
+    if has_whence { items.push((0u64, std.f32.min(v.measure_text(whence, font), room))) }
+    if line.guess { items.push((1u64, v.measure_text(while_busy(s.is_on_its_way(right), "That is right"), font))) }
+    if has_out { items.push((2u64, v.measure_text(if is_sure { "Yes, take it out" } else { "Take it out" }, font))) }
+    let wides = [w for (_, w) in items]
+    wrapped(mut v, "in", wides, 16.0, 4.0, room) { mut v, i =>
+        let (kind, w) = items[i]
+        if kind == 0 { in_column(mut v, "whence", ui.Box { w: .Fixed(w + 0.5), h: .Hug }) { mut v => flow(mut v, "is", [Bit { text: whence.clone(), ink: look.ink_3 }], room, 13.0, LINE) }; return }
+        if kind == 1 { do_link(s, mut v, "right", "That is right", right); return }
+        // What takes a line out shows when somebody is at that line.
+        in_row(mut v, "out", ui.Box { w: .Hug, h: .Hug }) { mut v => sure_link(s, mut v, out_key, "Take it out", "Yes, take it out", is_near, out) }
+    }
+}
+
+/// Words with dots under them, for what is only a guess.
+priv fn dotted(mut v: ui.View<Msg>, look: Look, text: str, is_guess: bool, room: f32) {
+    if !is_guess { paragraph(mut v, "is", text, look.ink); return }
+    let font = ui.Font.sized(14.0, TEXT)
+    let lines = lay([Bit { text: text.clone(), ink: look.ink }], room) { t, _ => v.measure_text(t, font) }
+    for i in 0..lines.len() {
+        let line = std.text.join([part.text.clone() for part in lines[i]], "")
+        let wide = std.f32.min(v.measure_text(line, font), room)
+        v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed(LINE) }) { mut v =>
+            one_line(mut v, "words") { mut v => words(mut v, "is", line, TEXT, 14.0, look.ink) }
+            if wide > 0.0 {
+                v.canvas_static("dots", ui.Size { w: wide, h: LINE }) { mut c =>
+                    let y = LINE - 1.2
+                    c.line(ui.canvas.Pt { x: 0.0, y }, ui.canvas.Pt { x: wide, y }, ui.canvas.StrokeStyle { width: 2.0, ink: hex(WAIT), dash_period: 4.0, dash_duty: 0.5, caps: ui.CAP_DASH })
+                }
+            }
+        }
+    }
+}
+
+/// The colours, each to pick on the Mac's own panel or to write.
+pub fn colours(s: Studio, mut v: ui.View<Msg>, all: Vec<BrandLine>, room: f32) {
+    if all.len() == 0 { return }
+    let look = s.look
+    let fits = std.num.max<u64>(((room + 16.0) / 136.0).to_u64(), 1)
+    let n = std.num.min<u64>(fits, all.len())
+    let wide = (room - 16.0 * (n - 1).to_f32()) / n.to_f32()
+    v.col("colours", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left: 0.0, top: RIM - 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for row in 0..(all.len() + n - 1) / n {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                for i in row * n..std.num.min<u64>((row + 1) * n, all.len()) {
+                    let line = all[i].clone()
+                    in_column(mut v, line.name, ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                        let is = colour_in(line.text.clone() ?? "")
+                        let ground = if is is .Some(rgb) { hex(rgb) } else if look.light == .Night { hex(0x2D2D2F) } else { hex(0xEBEBEB) }
+                        // The line around it lies outside, and so does the rim of the words.
+                        in_row(mut v, "ground", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                            in_column(mut v, "Pick ${std.text.lower(line.name)}", ui.Box { style: v.style(ui.Style { bg: .Some(ground), radius: 9.0, border: .Some(look.line), border_w: 1.0 }), w: .Fixed(wide + 2.0), h: .Fixed(74.0) }) { mut v => v.on_click(.Brand { what: .Pick { line: line.clone() } }); v.describe(0u8, "Pick ${std.text.lower(line.name)}") }
+                        }
+                        v.spacer("a", .Fill, .Fixed(5.0))
+                        strong(mut v, "name", line.name, look.ink)
+                        in_row(mut v, "out", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => said_here(s, mut v, "said", line, wide, false) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "#0f766e" as a number, also "#fff". Nothing for anything else.
+pub fn colour_in(text: str) -> Option<u32> {
+    let said = std.text.ascii_lower_str(text.trim())
+    if !said.starts_with("#") || (said.len() != 4 && said.len() != 7) { return .None }
+    let n: u32 = 0
+    for i in 1..said.len() {
+        let b = said.byte(i).to_u32()
+        let digit = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else { return .None }
+        // One letter of three stands for two.
+        n = if said.len() == 4 { n * 256 + digit * 17 } else { n * 16 + digit }
+    }
+    .Some(n)
+}

@@ -1,0 +1,228 @@
+/// What can be said about a calendar of posts without asking any platform: `mktg lint campaign`.
+/// A calendar is what somebody plans. It is no evidence that anything went out.
+namespace core.campaign
+
+@derive(std.Json)
+pub struct Issue { pub row: Option<u64>, pub rule: str, pub severity: core.lint.Severity, pub message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Scheduled { pub first_date: Option<str> = .None, pub last_date: Option<str> = .None, pub active_days: u64 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    pub ok: bool = true
+    pub scope: str = "local-manifest"
+    pub total: u64
+    pub messages: u64 = 0
+    pub channels: Map<str, u64> = Map.new()
+    pub statuses: Map<str, u64> = Map.new()
+    pub timezone: str
+    pub scheduled: Scheduled = .{}
+    pub assets: u64 = 0
+    pub error_count: u64 = 0
+    pub warning_count: u64 = 0
+    pub issues: Vec<Issue> = []
+}
+
+/// The issues that `--strict` fails for.
+pub fn Report.failing(r: Report) -> Vec<Issue> { [i.clone() for i in r.issues if i.rule != core.lint.Rule.name(.StockPhrase)] }
+
+/// What a standard post takes, about. Accounts and servers differ, so more than this is only a warning.
+const CHANNELS: [(str, u64); 5] = [("x", 280), ("linkedin", 3000), ("threads", 500), ("bluesky", 300), ("mastodon", 500)]
+const STATUSES: [str; 6] = ["scheduled", "planned", "draft", "publishing", "published", "error"]
+/// Two texts are alike from here on, when both have this many words.
+const ALIKE: f64 = 0.78
+const ENOUGH_WORDS: u64 = 8
+const LONG_OPENING: u64 = 24
+
+/// The copy of an earlier row, as it is compared.
+struct Prior { row: u64, channel: str, text: str, words: std.BTreeSet<str>, opening: str }
+
+/// `calendar`: the posts, or an object that holds them with a zone and what is expected. What the owner
+/// ruled out counts here too.
+pub fn review(root: str, calendar: std.json.Value) -> Report needs { core.Stock, ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let rows = if calendar is .List { .. } { core.shape.items(calendar) } else { core.shape.list(calendar, "posts") }
+    if rows.len() == 0 { fail core.invalid("Expected a nonempty posts array.", []) }
+    let given = core.shape.child(calendar, "timezone")
+    let timezone = if given is .Null { "UTC" } else { said(given) ?? fail core.invalid("Provide an IANA timezone such as America/Toronto.", []) }
+    let zone = core.days.zone(timezone) ?? fail core.invalid("Unknown timezone. Use an IANA timezone such as America/Toronto.", [])
+    let expected = core.shape.child(calendar, "expected")
+    if !(expected is .Null | .Object { .. }) { fail core.invalid("expected must be an object.", []) }
+
+    let r = Report { total: rows.len(), timezone }
+    let (ids, slots): (ground.by_name.ByName<u64>, ground.by_name.ByName<u64>) = (ground.by_name.ByName.new(), ground.by_name.ByName.new())
+    let dates: Vec<str> = []
+    let assets: std.BTreeSet<str> = std.BTreeSet.new()
+    let priors: Vec<Prior> = []
+    let (lint, forbidden) = (core.lint.rules(), core.lint.forbidden(root)?)
+    let row: u64 = 0
+    for post in rows {
+        row += 1
+        if !core.shape.is_object(post) { r.wrong(row, "record", "Use a post object."); continue }
+        if post.get_view("id") is .Some(v) {
+            if id(v) is .Some(id) {
+                if ids.lookup(id) is .Some(first) { r.wrong(row, "duplicate-id", "Also present in row $first") }
+                ids.insert(id, row)
+            } else { r.wrong(row, "id", "Use a string or integer ID.") }
+        }
+        let channel = std.text.ascii_lower_str(field(post, "channel"))
+        let status = std.text.ascii_lower_str(field(post, "status"))
+        let most = for (name, n) in CHANNELS { if name == channel { break n } } else { 0 }
+        if most == 0 { r.wrong(row, "channel", "Use x, linkedin, mastodon, bluesky or threads.") } else { count(mut r.channels, channel) }
+        if !STATUSES.any({ s => s == status }) { r.wrong(row, "status", "Set draft, planned, scheduled, publishing, published or error.") } else { count(mut r.statuses, status) }
+        let account = profile(field(post, "account"))
+        if account == "" { r.wrong(row, "account", "Specify the connected account or profile URL.") }
+        if post.get_view("targetAccount") is .Some(v) && (said(v) is .None || profile(said(v) ?? "") != account) {
+            r.say(row, "account-mismatch", "Connected and intended accounts differ. Verify the profile before scheduling.", if status == "draft" { .Warn } else { .Error })
+        }
+        let time = core.shape.child(post, "scheduledAt")
+        if !(time is .Null) {
+            if status == "draft" { r.wrong(row, "draft-date", "A plain draft must have no scheduledAt. Use planned for an inert calendar date.") }
+            if moment(said(time) ?? "") is .Some(at) {
+                if status == "scheduled" {
+                    dates.push(zone.day(at))
+                    let slot = "$channel\n$account\n${std.i64.div_floor(at.ns, 1_000_000)}"
+                    if slots.lookup(slot) is .Some(first) { r.wrong(row, "duplicate-slot", "Same account and instant as row $first") }
+                    slots.insert(slot, row)
+                }
+            } else { r.wrong(row, "date", "Use a real ISO 8601 date and time with timezone.") }
+        } else if status is "scheduled" | "planned" { r.wrong(row, "missing-date", "A scheduled or planned entry needs scheduledAt.") }
+
+        let parts = copy(core.shape.child(post, "copy"))
+        if parts.len() == 0 { r.wrong(row, "copy", "Provide nonempty copy or an array of thread parts."); continue }
+        r.messages += parts.len()
+        for p in 0..parts.len() {
+            if most > 0 && size(parts[p], channel) > most { r.say(row, "length", "Part ${p + 1} exceeds the estimated standard limit of $most. Review in the composer.", .Warn) }
+            for f in lint.check("post", parts[p], forbidden, .{}) { r.say(row, f.rule.name(), "Part ${p + 1}, line ${f.line}. ${f.message}", f.severity) }
+        }
+        let p = prior(row, channel, parts)
+        r.compare(p, priors)
+        priors.push(p)
+
+        let media = core.shape.child(post, "media")
+        if media is .Null || media.as_str() == .Some("") { continue }
+        for m in each(media) { r.attached(row, root, m, mut assets) }
+    }
+    r.assets = assets.len()
+    dates.sort()
+    dates.dedup()
+    r.scheduled = Scheduled { first_date: dates.get_cloned(0), last_date: if dates.len() > 0 { .Some(dates[dates.len() - 1].clone()) } else { .None }, active_days: dates.len() }
+    r.against(expected)?
+    for i in r.issues { if i.severity == .Error { r.error_count += 1 } else { r.warning_count += 1 } }
+    r.ok = r.error_count == 0
+    r
+}
+
+/// `row`: 0 for the calendar itself.
+priv fn Report.say(mut r: Report, row: u64, rule: str, message: str, severity: core.lint.Severity) {
+    r.issues.push(.{ row: if row == 0 { .None } else { .Some(row) }, rule: rule.clone(), message: message.clone(), severity })
+}
+priv fn Report.wrong(mut r: Report, row: u64, rule: str, message: str) { r.say(row, rule, message, .Error) }
+
+/// A text with something in it that a person could have typed.
+priv fn said(v: std.json.Value) -> Option<str> {
+    let .Some(s) = v.as_str() else { return .None }
+    if ground.text.trim(s) == "" || (try core.say.refuse_control(s, "")).err() is .Some(_) { .None } else { .Some(s.clone()) }
+}
+priv fn field(post: std.json.Value, name: str) -> str { ground.text.trim(said(core.shape.child(post, name)) ?? "") }
+priv fn count(mut all: Map<str, u64>, name: str) { all.insert(name.clone(), (all.lookup(name) ?? 0) + 1) }
+priv fn profile(account: str) -> str { ground.rx.of(r"\/+$", "").replace_all(ground.text.trim(account), { _ => "" }) }
+
+/// A number that JavaScript counts exactly.
+priv fn whole(v: std.json.Value) -> Option<i64> {
+    let .Some(n) = v.as_f64() else { return .None }
+    if n != std.f64.round(n) || n > 9007199254740991.0 || n < -9007199254740991.0 { .None } else { .Some(n.to_i64()) }
+}
+priv fn id(v: std.json.Value) -> Option<str> { if whole(v) is .Some(n) { .Some("$n") } else { said(v) } }
+
+/// A real day and time with its zone. The seconds may be left out.
+priv fn moment(text: str) -> Option<std.time.Timestamp> {
+    let .Some(f) = ground.rx.of(r"^(\d{4}-\d\d-\d\d)T((?:[01]\d|2[0-3]):[0-5]\d)(:[0-5]\d(?:\.\d{1,9})?)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$", "").first(text, 0) else { return .None }
+    let seconds = f.text(text, 3)
+    core.days.moment("${f.text(text, 1)}T${f.text(text, 2)}${if seconds == "" { ":00" } else { seconds }}${f.text(text, 4)}")
+}
+
+priv fn each(v: std.json.Value) -> Vec<std.json.Value> { if v is .List { .. } { core.shape.items(v) } else { [v.clone()] } }
+
+/// The parts of a thread, or none when one of them is no text.
+priv fn copy(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in each(v) { out.push(said(part) ?? return []) }
+    out
+}
+
+priv fn size(text: str, channel: str) -> u64 needs { ground.text.Icu } {
+    if channel == "x" { return ground.text.x_size(text) }
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+/// Only its words, without addresses: the same post with another link is the same post.
+priv fn plain(text: str) -> str needs { ground.text.Icu } {
+    let lower = ground.text.lower(ground.text.normal(text, .Nfkc))
+    let bare = ground.rx.of(r"https?:\/\/\S+", "gi").replace_all(lower, { _ => " " })
+    ground.text.trim(ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(bare, { _ => " " }))
+}
+
+priv fn prior(row: u64, channel: str, parts: Vec<str>) -> Prior needs { ground.text.Icu } {
+    let all = std.text.join(parts, " ")
+    let text = if plain(all) == "" { ground.text.trim(all) } else { plain(all) }
+    let words: std.BTreeSet<str> = std.BTreeSet.new()
+    for w in text.split(" ") { words.insert(w.clone()) }
+    Prior { row, channel: channel.clone(), words, opening: plain(parts[0].split("\n")[0]), text }
+}
+
+priv fn Prior.is_like(p: Prior, other: Prior) -> bool {
+    if ground.text.units(p.opening) >= LONG_OPENING && p.opening == other.opening { return true }
+    if p.words.len() < ENOUGH_WORDS || other.words.len() < ENOUGH_WORDS { return false }
+    let both: u64 = 0
+    p.words.for_each({ w => if other.words.contains(w) { both += 1 } })
+    both.to_f64() / (p.words.len() + other.words.len() - both).to_f64() >= ALIKE
+}
+
+priv fn Report.compare(mut r: Report, p: Prior, priors: [Prior]) {
+    for o in priors { if o.channel == p.channel && o.text == p.text { r.wrong(p.row, "duplicate-copy", "Repeats copy from row ${o.row} on this channel."); return } }
+    for o in priors { if o.channel == p.channel && p.is_like(o) { r.say(p.row, "similar-copy", "Compare the opening or wording with row ${o.row}.", .Warn); return } }
+}
+
+/// A picture or a film must lie in the project, and have something in it.
+priv fn Report.attached(mut r: Report, row: u64, root: str, file: std.json.Value, mut assets: std.BTreeSet<str>) needs { std.sys.Fs } {
+    let .Some(name) = said(file) else { r.wrong(row, "media", "Use a project-relative file path."); return }
+    let path = core.project.inside(root, name) catch { x => { r.wrong(row, "media-path", x.message); return } }
+    if (core.disk.size(path) ?? 0) == 0 { r.wrong(row, "missing-media", "Attachment is missing, empty or not a regular file."); return }
+    let _ = assets.insert(path)
+}
+
+/// What the person expects of it, against what is there.
+priv fn Report.against(mut r: Report, expected: std.json.Value) fails { core.Refusal } {
+    for name in core.shape.names(expected) {
+        let v = core.shape.child(expected, name)
+        match name {
+            "channels" | "statuses" => {
+                if !core.shape.is_object(v) { fail core.invalid("Expected counts must be an object.", []) }
+                for key in core.shape.names(v) {
+                    let known = if name == "channels" { CHANNELS.any({ c => c.0 == key }) } else { STATUSES.any({ s => s == key }) }
+                    let n = whole(core.shape.child(v, key)) ?? -1
+                    if !known || n < 0 { fail core.invalid("Use known lowercase keys and non-negative integer counts.", []) }
+                    r.differs(key, n, (if name == "channels" { r.channels.lookup(key) } else { r.statuses.lookup(key) }) ?? 0)
+                }
+            }
+            "total" | "activeDays" | "messages" => {
+                let n = whole(v) ?? -1
+                if n < 0 { fail core.invalid("Expected a non-negative count.", []) }
+                r.differs(name, n, match name { "total" => r.total, "messages" => r.messages, _ => r.scheduled.active_days })
+            }
+            "firstDate" | "lastDate" => {
+                let day = said(v) ?? ""
+                if !core.days.is_day(day) { fail core.invalid("Use YYYY-MM-DD for expected schedule dates.", []) }
+                let is = (if name == "firstDate" { r.scheduled.first_date.clone() } else { r.scheduled.last_date.clone() }) ?? "null"
+                if is != day { r.wrong(0, "date-mismatch", "$name expected $day, found $is.") }
+            }
+            _ => fail core.invalid("Unexpected campaign expectation. See mktg lint campaign --help.", [])
+        }
+    }
+}
+priv fn Report.differs(mut r: Report, name: str, expected: i64, found: u64) { if expected != found.to_i64() { r.wrong(0, "count-mismatch", "$name expected $expected, found $found.") } }

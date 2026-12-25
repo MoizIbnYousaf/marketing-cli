@@ -1,0 +1,68 @@
+/// The numbers of a post when its platform cannot be reached: three tries twenty minutes apart, then not until the
+/// next of its four times. The clock is moved, so nobody waits an hour.
+namespace server.results
+
+/// Answers what stands in `says`, and counts how often it was asked.
+shareable service Platform {
+    fn says(code: str, message: str)
+    fn asked() -> u64
+}
+struct Line { asked: u64 = 0, code: str = "", message: str = "" }
+layer OnePlatform: Platform, server.command.Mktg {
+    let line: std.sync.Mutex<Line> = std.sync.Mutex.new<Line>(Line {})
+    fn says(code: str, message: str) { std.sync.Mutex.with(line, { mut l => l.code = code.clone(); l.message = message.clone() }) }
+    fn asked() -> u64 { std.sync.Mutex.with(line, { l => l.asked }) }
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said {
+        let now = std.sync.Mutex.with(line, { mut l => l.asked += 1; l.clone() })
+        if now.code != "" { return .No { code: now.code.clone(), message: now.message.clone(), fix: .None } }
+        .Data(ground.js.parse("{\"reading\":{\"likes\":7,\"views\":null,\"replies\":-1}}") ?? .Null)
+    }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "", fix: .None } }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "", fix: .None } }
+}
+
+const OUT: str = "2026-01-05T09:00:00.000Z"
+
+/// One post that went out at nine.
+priv fn a_post() needs { core.World } fails { core.Refusal } {
+    let _ = core.sql.run("INSERT INTO posts (id, title, status, agent, created_at, updated_at) VALUES (1, 'Winter hours', 'posted', 'cmo', '', '')", [])?
+    let _ = core.sql.run("INSERT INTO post_versions (post_id, platform, position, text, options, edited_by, delivery_state, delivery_adapter, delivery_at, delivery_ref, delivery_readings, leaves_as, updated_at) VALUES (1, 'bluesky', 0, 'Winter hours', '{}', 'agent', 'sent', 'direct', ?, '20260105-0123456789', 0, '', '')", [.Text(OUT.clone())])?
+}
+priv fn at(minutes: i64) needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    let nine = (try std.time.parse_rfc3339(OUT)).ok() ?? std.time.Timestamp { ns: 0 }
+    std.sys.Clock.TestControl.advance(std.time.millis(((nine.ns - std.sys.Clock.wall().ns) / 1_000_000 + minutes * 60_000)))
+}
+priv fn stored(sql: str) -> str needs { ground.db.Db } fails { core.Refusal } {
+    let r = core.sql.rows(sql, [])?
+    std.text.join([r.text(i, "said") for i in 0..r.rows.len()], "; ")
+}
+const NUMBERS: str = "SELECT metric || ' ' || CAST(value AS INTEGER) AS said FROM post_results ORDER BY metric"
+const BEHIND: str = "SELECT CAST(delivery_readings AS TEXT) AS said FROM post_versions"
+
+test "three tries twenty minutes apart, then not until a day after the post, and works again once it answers" {
+    provide { std.os.Libc, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Live.Nobody, OnePlatform, server.ways.Ways.Kept, server.ways.Looked, core.Stock.None, core.Leftovers.None, server.turns.Turns.Kept, server.send.Outside, std.sys.Clock.Test, std.sys.MemFs } {
+        core.tables.bring_up()?
+        a_post()?
+        let failed: Vec<Failed> = []
+        Platform.says("NO_RESULTS", "Bluesky could not be reached")
+        // When it is looked at, how often it was asked by then, and how many of the four times are behind it.
+        let looks: [(i64, u64, str); 7] = [(59, 0, "0"), (61, 1, "0"), (75, 1, "0"), (82, 2, "0"), (103, 3, "1"), (600, 3, "1"), (24 * 60 + 2, 4, "1")]
+        for (minutes, asked, behind) in looks {
+            at(minutes)
+            read(mut failed)?
+            read(mut failed)?
+            assert Platform.asked() == asked && stored(BEHIND)? == behind
+        }
+        Platform.says("", "")
+        at(24 * 60 + 23)
+        read(mut failed)?
+        assert Platform.asked() == 5 && stored(BEHIND)? == "2" && stored(NUMBERS)? == "likes 7" && failed.len() == 0
+        // It will not know this post later either.
+        Platform.says("NO_RESULTS", "Bluesky no longer has this post")
+        at(73 * 60)
+        read(mut failed)?
+        at(200 * 60)
+        read(mut failed)?
+        assert Platform.asked() == 6 && stored(BEHIND)? == "4" && stored(NUMBERS)? == "likes 7"
+    } }
+}

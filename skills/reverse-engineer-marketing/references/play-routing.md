@@ -13,7 +13,7 @@ Every play in a teardown names the skill that runs it and, for repeat work, the 
 
 | What the teardown found | Skill that runs it | Loop that keeps it going (marketing-loops) |
 |---|---|---|
-| A page family carrying non-brand traffic (templates, integrations, use cases, locations) | **seo-content** | The programmatic-SEO quality loop |
+| A page family carrying non-brand traffic (templates, integrations, use cases, locations) | **seo-machine** for many pages, **seo-content** for the first few | The programmatic-SEO quality loop |
 | Comparison or alternative pages ranking | **competitor-alternatives** | The keyword-gap loop |
 | Glossary, guides, or a blog driving traffic | **keyword-research**, then **direct-response-copy** | The content-calendar refill loop |
 | Named and cited first in AI answers | **ai-seo** | The AI-answer check loop |
@@ -40,7 +40,7 @@ Every play in a teardown names the skill that runs it and, for repeat work, the 
 | Save offers in the cancel flow (stage 3) | **churn-prevention** | The churn-signal loop |
 | A complaint theme in their reviews that the user solves | **competitor-alternatives** (alternative page), **positioning-angles** (positioning) | The keyword-gap loop |
 | Price pain after their price rise | **pricing-strategy** (switching offer) | (none; one-off offer) |
-| Objections their customers raise in reviews and switching posts | **audience-research** (the objections), **competitive-intel** (your answer to each) | (none; refresh with Watch mode) |
+| Objections their customers raise in reviews and switching posts | **audience-research** (each objection, and your answer to it) | (none; refresh with Watch mode) |
 | A fast, well-run sales process (stage 3) | None shipped: give the owner the steps you observed | (none; one-off build) |
 | A positioning shift that came before growth (stage 5) | **positioning-angles** for positioning, **direct-response-copy** for the homepage | The claim-drift loop |
 | Newsletter, podcast, or YouTube sponsorships (stage 5) | **launch-strategy** (borrowed channels) | The creator-scouting loop |

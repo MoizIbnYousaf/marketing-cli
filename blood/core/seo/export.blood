@@ -1,0 +1,121 @@
+/// What Google Search Console exports: the zip as it is, or the file with the searches out of it. These are the person's
+/// own real numbers.
+namespace core.seo
+
+const LARGEST: u64 = 20_000_000
+const HOW: str = "In Search Console open Performance, choose Export, then Download zip"
+
+struct Counted { priv words: str, priv clicks: f64, priv shown: f64, priv place: f64 }
+struct Export { priv searches: Vec<Counted>, priv days: Vec<Day> }
+
+priv fn read_export(file: [u8]) -> Export needs { ground.text.Icu } fails { core.Refusal } {
+    if file.len() > LARGEST { fail core.invalid("That file is too big for an export of Search Console", [HOW.clone()]) }
+    if file.len() < 2 || file[0] != 'P' || file[1] != 'K' {
+        let searches = searches_in(std.text.from_utf8_lossy(file))
+        if searches.len() == 0 || ground.rx.of("^https?:", "").test(searches[0].words) { fail core.invalid("That file has no searches in it. $HOW", []) }
+        return .{ searches, days: [] }
+    }
+    let files = unzip(file) catch { NoZip { .. } => fail core.invalid("That zip cannot be opened. $HOW", []) }
+    let days: Vec<Day> = []
+    let queries: Option<str> = .None
+    for (name, csv) in files {
+        if days.len() == 0 { days = days_in(csv) }
+        if queries is .None && std.text.ascii_lower_str(name) == "queries.csv" { queries = .Some(csv.clone()) }
+    }
+    let .Some(csv) = queries else { fail core.invalid("That zip has no Queries.csv in it. $HOW. With Google in another language, open the zip and give the file with the searches", []) }
+    .{ searches: searches_in(csv), days }
+}
+
+// --- The zip
+
+/// It is no zip, or a broken one.
+@derive(Copy)
+struct NoZip {}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 fails { NoZip } { if at + 2 > b.len() { fail NoZip {} }; std.bytes.load_u16_le(b, at).to_u64() }
+priv fn u32_at(b: [u8], at: u64) -> u64 fails { NoZip } { if at + 4 > b.len() { fail NoZip {} }; std.bytes.load_u32_le(b, at).to_u64() }
+
+/// The tables in a zip, by name. Only what Search Console makes: no password, and no more than fits. Every place in the
+/// file comes from the file itself, so each is looked at before it is used.
+priv fn unzip(zip: [u8]) -> Vec<(str, str)> fails { NoZip } {
+    let out: Vec<(str, str)> = []
+    if zip.len() < 22 { fail NoZip {} }
+    let end = zip.len() - 22
+    while u32_at(zip, end)? != 0x06054b50 { if end == 0 { fail NoZip {} }; end -= 1 }
+    let (at, left) = (u32_at(zip, end + 16)?, u16_at(zip, end + 10)?)
+    let room = LARGEST
+    while left > 0 {
+        if u32_at(zip, at)? != 0x02014b50 { fail NoZip {} }
+        let (packed, size, start) = (u16_at(zip, at + 10)?, u32_at(zip, at + 20)?, u32_at(zip, at + 42)?)
+        let name_len = u16_at(zip, at + 28)?
+        if at + 46 + name_len > zip.len() { fail NoZip {} }
+        let name = std.text.from_utf8_lossy(zip[at + 46..at + 46 + name_len])
+        let from = start + 30 + u16_at(zip, start + 26)? + u16_at(zip, start + 28)?
+        if from + size > zip.len() { fail NoZip {} }
+        if name.ends_with(".csv") {
+            let body = zip[from..from + size]
+            let bytes = if packed == 0 { std.slice.to_vec(body) } else { std.compress.deflate.inflate_raw(body, room) catch { _ => fail NoZip {} } }
+            if bytes.len() > room { fail NoZip {} }
+            room -= bytes.len()
+            let parts = name.split("/")
+            out.push((parts[parts.len() - 1].clone(), std.text.from_utf8_lossy(bytes)))
+        }
+        at += 46 + name_len + u16_at(zip, at + 30)? + u16_at(zip, at + 32)?
+        left -= 1
+    }
+    out
+}
+
+// --- The table
+
+priv fn rows_of(csv: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let (row, cell, inside): (Vec<str>, str, bool) = ([], "", false)
+    let text = ground.text.without_start(csv, "\u{feff}")
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        // Up to the next sign that means something, all at once.
+        let from = i
+        while i < text.len() && !(text.byte(i) is '"' | ',' | '\n' | '\r') { i += 1 }
+        if i > from { cell.push(text[from..i]); continue }
+        i += 1
+        if c == '"' {
+            if inside && i < text.len() && text.byte(i) == '"' { cell.push("\""); i += 1 } else { inside = !inside }
+        } else if inside { cell.push(text[i - 1..i]) } else if c == ',' { row.push(cell.clone()); cell = "" } else if c == '\n' {
+            row.push(cell.clone())
+            if row.len() > 1 { out.push(row.clone()) }
+            row = []
+            cell = ""
+        }
+    }
+    row.push(cell)
+    if row.len() > 1 { out.push(row) }
+    out
+}
+
+/// Thousands are written 1,240 and 1.240 and 1 240 and 1'240, whatever the language.
+priv fn count_in(text: str) -> f64 { number_in(ground.rx.of(r"[,'\u2019\s]|\.(?=\d{3}(?!\d))", "gu").replace_all(text, { _ => "" })) }
+/// Some languages write 12,5. A place has no thousands, so its comma is always that.
+priv fn place_in(text: str) -> f64 { number_in(ground.text.trim(text).replace(",", ".")) }
+priv fn number_in(text: str) -> f64 { if ground.text.number(text) is .Some(n) && std.f64.is_finite(n) { n } else { 0.0 } }
+
+/// The names of the columns are in the person's language, so their order says what they are: what, clicks, shown, rate
+/// and place.
+priv fn searches_in(csv: str) -> Vec<Counted> {
+    let out: Vec<Counted> = []
+    let rows = rows_of(csv)
+    for i in 1..rows.len() {
+        let r = rows[i]
+        if r.len() < 5 { continue }
+        let one = Counted { words: ground.text.trim(r[0]), clicks: count_in(r[1]), shown: count_in(r[2]), place: place_in(r[4]) }
+        if one.words != "" && one.place >= 1.0 { out.push(one) }
+    }
+    out
+}
+priv fn days_in(csv: str) -> Vec<Day> {
+    let out: Vec<Day> = []
+    for r in rows_of(csv) { if r.len() > 2 && r[0].len() == 10 && core.days.is_day(r[0]) { out.push(Day { on: r[0].clone(), clicks: count_in(r[1]), shown: count_in(r[2]) }) } }
+    out.sort_by({ a, b => std.text.cmp(a.on, b.on) })
+    out
+}

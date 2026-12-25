@@ -1,0 +1,92 @@
+namespace ground.by_name
+
+/// Every way of using it, beside a `Map` that gets the same.
+test "it is a Map, whatever is put in and in whatever order, and the same JSON" {
+    verify.property(seed: 11, trials: 400) { mut t =>
+        let (ours, theirs): (ByName<u64>, Map<str, u64>) = (ByName.new(), Map.new())
+        for _ in 0..t.pick(40) {
+            let name = if t.draw<bool>() { "k${t.pick(12)}" } else { t.draw<str>() }
+            let value = t.pick(1_000)
+            ours.insert(name.clone(), value)
+            theirs.insert(name.clone(), value)
+            let asked = if t.draw<bool>() { name } else { "k${t.pick(12)}" }
+            if t.pick(5) == 0 { ours.remove(asked); let _ = theirs.shift_remove(asked) }
+            assert ours.lookup(asked) == theirs.lookup(asked) && ours.contains(asked) == theirs.contains(asked)
+        }
+        assert ours.len() == theirs.len() && ours.keys_view() == theirs.keys_view() && ours.entries() == theirs.entries()
+        let text = std.json.encode(ours)
+        assert text == std.json.encode(theirs) && std.json.encode(ours.clone()) == text
+        std.json.encode(std.json.decode<ByName<u64>>(text) ?? ByName.new<u64>()) == text
+    }
+}
+
+test "what a Map does not read, it does not read either" {
+    let parts = ["{", "}", "[", "]", ":", ",", "\"a\"", "\"b\"", "1", "2", "null", " ", "\\", "\"", "\n", "true", "-", "."]
+    verify.property(seed: 12, trials: 3_000) { mut t =>
+        let text = "{"
+        for _ in 0..t.pick(9) { text.push(parts[t.pick(parts.len())]) }
+        if t.draw<bool>() { text.push("}") }
+        let (ours, theirs) = (try std.json.decode<ByName<u64>>(text), try std.json.decode<Map<str, u64>>(text))
+        (if ours is .Ok(o) { std.json.encode(o) } else { "" }) == (if theirs is .Ok(m) { std.json.encode(m) } else { "" })
+    }
+    assert (try std.json.decode<ByName<std.json.Value>>("{\"a\":${std.text.repeat("[", 300)}${std.text.repeat("]", 300)}}")).is_err()
+}
+
+/// So many names that `Map` puts in one place.
+fn together(n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let number: u64 = 0
+    while out.len() < n {
+        // Two words of eight letters, and a third that takes back what they did to the hash.
+        let (a, b): (u64, u64) = (0x3030_3030_3030_3030 + (number & 0x0f0f_0f0f), 0x3030_3030_3030_3030 + ((number >> 4) & 0x0f0f_0f0f))
+        number += 1
+        let c = folded(a, b) ^ 0x4142_4344_4546_4748
+        if c & 0x8080_8080_8080_8080 != 0 { continue }
+        let name: Vec<u8> = []
+        for word in [a, b, c] { for at in 0..8 { name.push(((word >> (at * 8)) & 0xff).to_u8()) } }
+        out.push(std.text.from_utf8_lossy(name))
+    }
+    out
+}
+priv fn folded(a: u64, b: u64) -> u64 {
+    let (x, y): (u64, u64) = (a ^ 0xa076_1d64_78bd_642f, b ^ 24 ^ 0xa076_1d64_78bd_642f)
+    x.mul_hi(y) ^ x.wrapping_mul(y)
+}
+
+/// The shortest of three rounds, in thousandths of a second.
+priv fn quickest(work: || -> ()) -> u64 needs { std.sys.Clock } {
+    let best: u64 = std.u64.MAX
+    for _ in 0..3 {
+        let from = std.sys.Clock.now()
+        work()
+        best = std.num.min(best, std.sys.Clock.now() - from)
+    }
+    best / 1_000_000 + 1
+}
+
+priv fn filling(all: Vec<str>) -> u64 needs { std.sys.Clock } {
+    quickest({ =>
+        let n = ByName.new<u64>()
+        for name in all { n.insert(name.clone(), 1) }
+        assert n.len() == all.len() && n.contains(all[9])
+    })
+}
+/// Reads an object with these names and writes it again.
+priv fn printing(all: Vec<str>) -> u64 needs { std.sys.Clock } {
+    let n = ByName.new<u64>()
+    for name in all { n.insert(name.clone(), 1) }
+    let text = std.json.encode(n)
+    quickest({ => assert ground.js.compact(ground.js.or_null(text)) == text })
+}
+
+test "50,000 names that were made to fall together take no longer than 50,000 others" {
+    let made = together(50_000)
+    // When this fails Blood has changed how it hashes a text, and the names have to be made for the new way.
+    let hash = std.Hash.hash(made[0])
+    assert made.all({ name => std.Hash.hash(name) == hash })
+    let plain: Vec<str> = ["${made[i][0..16]}${10_000_000 + i}" for i in 0..made.len()]
+    provide { std.sys.Host } {
+        assert filling(made) <= 5 * filling(plain)
+        assert printing(made) <= 5 * printing(plain)
+    }
+}

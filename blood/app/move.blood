@@ -1,0 +1,190 @@
+/// One move of the plan, and the person's yes, feedback or skip.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum MoveAnswer { Yes, Feedback, Skip }
+
+pub fn MoveAnswer.id(a: MoveAnswer) -> str { match a { .Yes => "yes", .Feedback => "feedback", .Skip => "skip" } }
+
+/// The plan as Studio said it, and what the person does on its page.
+pub struct Moves {
+    plan: Option<PlanAnswer> = .None
+    brands: Vec<Teardown> = []
+    canvas: Option<OnCanvas> = .None
+    /// The files of the pictures that were fetched for it, by their addresses. "": there is none, and its words stand there.
+    got: Map<str, str> = Map.new()
+    /// The piece that lies over the page, and how far the columns are moved to the left.
+    piece: Option<u64> = .None
+    slid: Map<str, f32> = Map.new()
+    /// The move with the keyboard, as each turn finds it. The letters are about this one.
+    has_keys: Option<str> = .None
+    /// The move of the address that was opened last.
+    was_at: str = ""
+}
+
+const STATES_SAY: [(str, str); 7] = [("shown", "Waits for you"), ("yes", "Agreed"), ("feedback", "Being changed"), ("skip", "Left out"), ("running", "Being made"), ("done", "Done"), ("dropped", "Stopped")]
+const SOURCES_SAY: [(str, str); 5] = [("teardown", "Worked for"), ("seo", "From search"), ("aeo", "From AI answers"), ("results", "From your results"), ("gap", "What I saw")]
+
+priv fn said_as(all: [(str, str)], word: str) -> str {
+    for (is, says) in all { if is == word { return says.clone() } }
+    word.clone()
+}
+
+/// The person can still change their mind: no work was done on it.
+priv fn Move.is_open(m: Move) -> bool { m.state is "shown" | "feedback" | "yes" | "skip" }
+
+/// What can be said to it now. A yes is not asked for twice.
+priv fn Move.takes_answer(m: Move, answer: MoveAnswer) -> bool { m.is_open() && (answer == .Feedback || m.state != answer.id()) }
+
+/// The name under which it is kept what should change in a move. While there is one, its field is open.
+priv fn change_of(id: str) -> str { "move-$id" }
+
+priv fn moves_id() -> ui.Id { under(under(ui.Id.root(), SHEET), ["plan", "middle", "column", "moves"]) }
+priv fn move_id(id: str) -> ui.Id { moves_id().child(change_of(id)) }
+
+pub fn move_card(s: Studio, mut v: ui.View<Msg>, of: Move, number: u64, is_picked: bool, on: Sheet) {
+    let waits = of.state == "shown"
+    let id = of.id
+    let card = Whole {
+        key: change_of(id), title: of.title.clone(), number: .Some(number), has_keys: s.moves.has_keys == .Some(id.clone()), is_open: waits || is_picked
+        side: if waits { "" } else { said_as(STATES_SAY, of.state) }
+        msg: if waits { .None } else { .Some(.Go { to: if is_picked { "/plan" } else { "/plan/$id" } }) }
+    }
+    whole_card(s, mut v, card, on.room) { mut v, room => move_says(s, mut v, of, room, on.is_narrow) }
+}
+
+priv fn move_says(s: Studio, mut v: ui.View<Msg>, of: Move, room: f32, is_narrow: bool) {
+    let look = s.look
+    if of.answer is .Some(a) && a.words is .Some(said) { said_back(mut v, look, "${a.by}: $said", room, LINE) }
+    lead(mut v, "ours", of.ours, room, look.ink)
+    v.spacer("under-ours", .Fill, .Fixed(18.0))
+    let names: Vec<str> = [said_as(SOURCES_SAY, of.source), "It takes", "It worked if", "We stop if"]
+    pairs(mut v, look, "says", names, Pairs { side: 104.0, gap: 10.0, high: LINE, inner: 2.0, between: 14.0 }, room, is_narrow) { mut v, i, beside =>
+        if i == 0 { found(s, mut v, "proof-${of.id}", of.from, beside) } else {
+            flow(mut v, "is", [Bit { text: match i { 1 => of.takes.clone(), 2 => of.sign.clone(), _ => of.stop.clone() }, ink: look.ink }], beside, 14.0, LINE)
+        }
+    }
+    doubt_notes(s, mut v, s.doubts_on_move(of.id), room, ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 })
+    if of.is_open() { v.spacer("over-do", .Fill, .Fixed(if s.typed.contains(change_of(of.id)) { 12.0 } else { 16.0 })); answers_to(s, mut v, of) }
+}
+
+/// The three answers, or the field for what should change.
+priv fn answers_to(s: Studio, mut v: ui.View<Msg>, of: Move) {
+    let id = of.id
+    if s.typed.lookup(change_of(id)) is .Some(text) {
+        say_line(s, mut v, "What to change in \"${of.title}\"", CHANGE, text, .AnswerMove { id: id.clone(), answer: .Feedback }, .CloseMove { id: id.clone() }) { move text => .Typed { what: change_of(id), text } }
+        return
+    }
+    v.row("do", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+        if of.takes_answer(.Skip) { button(mut v, s.look, Act { key: "skip", name: "Skip", before: studio.signs.CHECK, msg: .AnswerMove { id: id.clone(), answer: .Skip } }) }
+        button(mut v, s.look, Act { key: "feedback", name: "Feedback", before: studio.signs.PEN, msg: .WriteMove { id: id.clone() } })
+        if of.takes_answer(.Yes) { button(mut v, s.look, Act { key: "approve", name: "Approve", is_go: true, msg: .AnswerMove { id: id.clone(), answer: .Yes } }) }
+    }
+}
+
+/// What it rests on, each with the page to check it on.
+priv fn found(s: Studio, mut v: ui.View<Msg>, list: str, of: Origin, room: f32) {
+    let look = s.look
+    if of.brand is .Some(brand) { flow(mut v, "brand", [Bit { text: brand.clone(), ink: look.ink, face: STRONG }], room, 14.0, LINE); v.spacer("under-brand", .Fill, .Fixed(4.0)) }
+    v.col("proof", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => up_to_many(s, mut v, list, of.proof.len()) { mut v, i => evidence(s, mut v, "proof-$i", of.proof[i], room) } }
+}
+
+priv fn evidence(s: Studio, mut v: ui.View<Msg>, key: str, one: Evidence, room: f32) {
+    let look = s.look
+    let whose = if one.brand is .Some(brand) { "$brand · " } else { "" }
+    let small: Vec<Bit> = [Bit { text: "$whose${if one.seen { "Seen" } else { "Worked out" }}", ink: look.ink_3 }]
+    let url = one.url.clone() ?? ""
+    if site_of(url) is .Some(site) {
+        small.push(Bit { text: " · ", ink: look.ink_3 })
+        small.push(Bit { text: site, ink: look.ink_2, msg: .Some(.Browse { url }) })
+    }
+    small.push(Bit { text: " · ${s.clock.plain_day(one.at)}", ink: look.ink_3 })
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        flow(mut v, "is", [Bit { text: one.text.clone(), ink: look.ink }], room, 14.0, LINE)
+        flow(mut v, "from", small, room, 13.0, LINE)
+    }
+}
+
+fn Studio.move_of(s: Studio, id: str) -> Option<Move> {
+    if s.moves.plan is .Some(known) && known.data is .Some(plan) { if plan.moves.find_index({ m => m.id == id }) is .Some(at) { return .Some(plan.moves[at].clone()) } }
+    .None
+}
+
+/// Yes, or out of the plan, or what should change in it. Nothing changes on the page before Studio has kept it.
+pub fn Studio.answer_move(mut s: Studio, id: str, answer: MoveAnswer, mut cmds: ui.Cmds<Msg>) {
+    let .Some(move_now) = s.move_of(id) else { return }
+    let words: str = if answer == .Feedback { (s.typed.lookup(change_of(id)) ?? "").trim().clone() } else { "" }
+    if !move_now.takes_answer(answer) || (answer == .Feedback && words.is_empty()) || !s.settles(mut cmds) { return }
+    let _ = s.typed.remove(change_of(id))
+    // The buttons go, so the card has the keyboard.
+    s.takes = .Some(head_of_move(id))
+    s.decide(.AnswerMove { id: id.clone(), answer, words }, .None)
+}
+
+/// Words that were not kept stand in their field again, unless something else is being written there.
+pub fn Studio.move_refused(mut s: Studio, id: str, words: str) {
+    if !words.is_empty() && !s.typed.contains(change_of(id)) { let _ = s.typed.insert(change_of(id), words.clone()) }
+}
+
+pub fn Studio.write_move(mut s: Studio, id: str) {
+    if !s.typed.contains(change_of(id)) { let _ = s.typed.insert(change_of(id), "") }
+    s.reveal = .Some(under(move_id(id), ["in", "say", "field", "words"]))
+    s.takes = s.reveal
+}
+
+pub fn Studio.close_move(mut s: Studio, id: str) {
+    let _ = s.typed.remove(change_of(id))
+    s.takes = .Some(head_of_move(id))
+}
+
+/// The next open card after the one with the keyboard, or before it. The first press takes the first.
+pub fn Studio.step_move(mut s: Studio, step: i64) {
+    let .Plan { at } = s.here() else { return }
+    let .Some(known) = s.moves.plan else { return }
+    let .Some(plan) = known.data else { return }
+    let (from, end) = s.part_of("moves", plan.moves.len())
+    let open = [plan.moves[i].id.clone() for i in 0..plan.moves.len() if plan.moves[i].id == at || (plan.moves[i].state == "shown" && i >= from && i < end)]
+    let to = if s.moves.has_keys is .Some(id) { (if open.find_index({ o => o == id }) is .Some(i) { i.to_i64() } else { -1 }) + step } else { 0 }
+    if to >= 0 { if to.to_u64() < open.len() { s.go_to_move(open[to.to_u64()]) } }
+}
+
+/// A letter on the page answers the move with the keyboard, if its card is open.
+pub fn Studio.press_move(mut s: Studio, key: Key, mut cmds: ui.Cmds<Msg>) {
+    let .Plan { at } = s.here() else { return }
+    let .Some(id) = s.moves.has_keys.clone() else { return }
+    let .Some(it) = s.move_of(id) else { return }
+    if !it.is_open() || (it.state != "shown" && at != id) { return }
+    match key {
+        .Approve => s.answer_move(id, .Yes, mut cmds)
+        .Skip => s.answer_move(id, .Skip, mut cmds)
+        .Feedback => s.write_move(id)
+        _ => ()
+    }
+}
+
+/// The move an address names takes the keyboard, once for each address.
+pub fn Studio.meet_move(mut s: Studio) {
+    let at: str = if s.here() is .Plan { at } { at } else { "" }
+    if at == s.moves.was_at || (!at.is_empty() && s.moves.plan is .None) { return }
+    if s.move_of(at) is .Some(_) { s.go_to_move(at) }
+    s.moves.was_at = at
+}
+
+priv fn Studio.go_to_move(mut s: Studio, id: str) {
+    s.reveal = .Some(move_id(id))
+    s.takes = .Some(head_of_move(id))
+}
+
+/// Which move has the keyboard, as it was drawn.
+pub fn Studio.look_at_moves(mut s: Studio, scene: ui.Scene<Msg>) {
+    let card: Option<ui.Id> = if s.here() is .Plan { .. } { child_with(scene, scene.focused(), moves_id()) } else { .None }
+    let was: Option<ui.Id> = if s.moves.has_keys is .Some(id) { .Some(move_id(id)) } else { .None }
+    if card == was { return }
+    s.moves.has_keys = .None
+    s.news += 1
+    if s.moves.plan is .Some(known) && known.data is .Some(plan) && card is .Some(it) {
+        for m in plan.moves { if move_id(m.id) == it { s.moves.has_keys = .Some(m.id.clone()) } }
+    }
+}
+
+priv fn head_of_move(id: str) -> ui.Id { move_id(id).child("head") }

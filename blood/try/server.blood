@@ -1,0 +1,180 @@
+/// The Studio's kind of server: routes, bodies, files, an event stream and a long wait on
+/// 127.0.0.1. One thread answers; slow work goes to the workers.
+namespace learn.server
+
+/// What happened so far. The one thing all requests share.
+pub shareable service News {
+    fn count() -> u64
+    fn after(n: u64) -> Vec<str>
+    fn add(text: str) -> u64
+}
+
+pub layer News.Kept: News {
+    let all: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+
+    fn count() -> u64 { std.sync.Mutex.with(all, { v => v.len() }) }
+    fn after(n: u64) -> Vec<str> { std.sync.Mutex.with(all, { v => v.slice(std.num.min(n, v.len()), v.len()) }) }
+    fn add(text: str) -> u64 { std.sync.Mutex.with(all, { mut v => v.push(text.clone()); v.len() }) }
+}
+
+const EVENTS: str = "news"
+const MOST_BODY: u64 = 26_214_400
+
+pub layer Routes(folder: str): http.Exchange needs { News, http.SseHub, std.sys.Clock, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/health", 1)?
+        b.add_with_plan(.Post, "/api/news", 2, .Buffer { max_bytes: .Some(MOST_BODY) })?
+        b.add_stream(.Get, "/api/events", 3)?
+        b.add_stream(.Get, "/api/wait/{after}/{ms}", 4)?
+        b.add_with_plan(.Post, "/api/slow", 5, .Worker { max_bytes: .Some(MOST_BODY) })?
+        b.add(.Get, "/files/*path", 6)?
+        b.add_with_plan(.Post, "/api/echo", 7, .Buffer { max_bytes: .Some(MOST_BODY) })?
+        b.add_with_plan(.Put, "/api/echo", 8, .Buffer { max_bytes: .Some(MOST_BODY) })?
+    }
+
+    /// Runs before the body is read. A page on another site must not reach us by a name of its own.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let host = req.header("host") ?? ""
+        if host.starts_with("127.0.0.1:") || host.starts_with("localhost:") { .Proceed } else { .Reply(problem(403, "This Studio answers on 127.0.0.1 only.")) }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match meta.route_id {
+            1 => .Reply(json(200, "{\"ok\":true,\"news\":${News.count()}}"))
+            2 => .Reply(add(req))
+            3 => events(meta)
+            // `pull` gets nothing of the request but this number, so both values go into it.
+            4 => .Pull { head: json_head(), flight: http.FlightId.new((whole(req.param(0)) << 32) | std.num.min(whole(req.param(1)), 60_000)) }
+            6 => .Reply(file(folder, req.param(0) ?? ""))
+            7 | 8 => .Reply(echo(req))
+            _ => .Reply(problem(if meta.match_status == 0 { 404 } else { meta.match_status }, "Nothing here."))
+        }
+    }
+
+    /// The long wait: asked again at each turn of the loop until there is news or the time is over.
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let after = flight.raw() >> 32
+        let ms = flight.raw() & 0xffff_ffff
+        let late = std.sys.Clock.now() >= meta.start_ns + ms * 1_000_000
+        if News.count() <= after && !late { return .Wait }
+        out.push_str(news_json(after))
+        .Done
+    }
+}
+
+/// Work that takes long, on a thread of its own.
+pub layer Slow: http.WorkerHandler needs { std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let ms = whole((try std.bytes.to_str(req.body_bytes())).ok())
+        std.time.sleep(std.time.millis(std.num.min(ms, 10_000).to_i64()))
+        .Reply(json(200, "{\"slept\":$ms}"))
+    }
+}
+
+priv fn whole(text: Option<str>) -> u64 { (try std.num.parse_u64(text ?? "0")).ok() ?? 0 }
+
+priv fn json(status: u16, text: str) -> http.Response {
+    http.Response.text(status, text.clone()).with_content_type("application/json; charset=utf-8")
+}
+
+priv fn json_head() -> http.ResponseHead {
+    (try http.ResponseHead.ok().with_content_type("application/json; charset=utf-8")).ok() ?? http.ResponseHead.ok()
+}
+
+priv fn problem(status: u16, detail: str) -> http.Response {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"error\":")
+    std.json.push_str(mut out, detail)
+    out.push_str("}")
+    json(status, out.to_str() ?? "")
+}
+
+priv fn news_json(after: u64) -> str needs { News } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"news\":[")
+    let first = true
+    for text in News.after(after) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str(text)
+    }
+    out.push_str("],\"count\":${News.count()}}")
+    out.to_str() ?? ""
+}
+
+priv fn add(req: http.Request) -> http.Response needs { News, http.SseHub } {
+    let text = std.bytes.to_str(req.body_bytes()) catch { std.Malformed { .. } => return problem(400, "The body is not text.") }
+    let value = ground.js.parse(text) catch { std.json.Bad { .. } => return problem(400, "The body is not JSON.") }
+    let line = ground.js.compact(value)
+    let n = News.add(line)
+    let told = http.SseHub.publish(EVENTS, http.SseFrame.data(line.clone()))
+    json(201, "{\"count\":$n,\"told\":$told}")
+}
+
+/// What came, for a test of the one who sends: a line about its head, and the body as it was.
+priv fn echo(req: http.Request) -> http.Response {
+    let out: Vec<u8> = std.bytes.of_str("type=${req.header("content-type") ?? "none"} length=${req.header("content-length") ?? "none"} expect=${req.header("expect") ?? "none"}\n")
+    for b in req.body_bytes() { out.push(b) }
+    http.Response.bytes(200, move out)
+}
+
+priv fn events(meta: http.RequestMeta) -> http.Outcome needs { News, http.SseHub } {
+    if !http.SseHub.subscribe(meta.conn_id, EVENTS) { return .Reply(problem(503, "Too many listeners.")) }
+    let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data("{\"type\":\"connected\",\"count\":${News.count()}}"))
+    .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 15_000, write_timeout_ms: 10_000 } }
+}
+
+/// A file below `folder` and nothing else: no `..`, no link that leads out.
+priv fn file(folder: str, name: str) -> http.Response needs { std.sys.Fs } {
+    let path = try {
+        let real = std.sys.Fs.resolve(std.path.join(folder, name))?
+        let root = std.sys.Fs.resolve(folder)?
+        if !real.starts_with("$root/") { return problem(404, "Nothing here.") }
+        real
+    } catch { std.sys.IoError { .. } => return problem(404, "Nothing here.") }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return problem(404, "Nothing here.") }
+    http.Response.bytes(200, move bytes).with_content_type(kind(path)).with_header("Cache-Control", "no-store")
+}
+
+priv fn kind(path: str) -> str {
+    if path.ends_with(".html") { "text/html; charset=utf-8" }
+    else if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if path.ends_with(".json") { "application/json; charset=utf-8" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".png") { "image/png" }
+    else { "application/octet-stream" }
+}
+
+/// Why the server could not start or go on.
+pub struct Stopped { pub why: str }
+
+/// Serves until Ctrl+C or a `kill`. `ready` hears the port once the server listens.
+pub fn serve(port: u16, folder: str, ready: |u16| -> ())
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.tasks.Tasks }
+    fails { http.WorkerLimitExceeded, std.sys.IoError, Stopped } {
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 32 }, workers: 4 })?
+    defer pool.release()
+    provide { News.Kept, Slow, http.SseHub.Memory(http.SseHubConfig {}) } {
+        scope {
+            let workers = fork { pool.run() }
+            // Kept as a value, so that the workers are joined on every way out.
+            let fault = try {
+                let config = http.Config { max_body: MOST_BODY }
+                // The tick lets `pull` look at the clock. A wait ends at most this much late.
+                let (server, handle) = http.BoundServer.bind(http.ServerConfig { port, config, tick_ms: .Some(200), drain_ms: 1_000 })?
+                defer handle.release()
+                ready(server.port())
+                provide { http.WorkerLane.FromPool(pool), Routes(folder.clone()), http.Ticker.None, http.PipeLane.None } {
+                    server.run_on_signals(signals)?
+                }
+                ""
+            } catch { std.sys.IoError { kind, .. } => "$kind", other => "Routes: $other" }
+            pool.close()
+            workers.join_ok()
+            if fault != "" { fail Stopped { why: fault } }
+        }
+    }
+}

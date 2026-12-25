@@ -1,0 +1,282 @@
+/// Search: what Studio says about where the site comes up, and what the person decides there.
+/// The words are those of `studio/ui/screens/seo` and `src/core/seo/words.ts`.
+namespace studio
+
+@derive(std.Json)
+pub struct SeoAnswer { data: Seo }
+
+@derive(std.Json)
+pub struct Seo {
+    /// Nothing until the person has typed it.
+    @std.Json(rename_all: "camelCase") site: Option<str> = .None
+    country: str = ""
+    searches: Vec<str> = []
+    others: Vec<str> = []
+    weekly: bool = false
+    health: Option<Health> = .None
+    better: Better
+    found: Option<Found> = .None
+    /// The searches it almost comes first for.
+    near: Vec<FoundRow> = []
+    places: Vec<Followed> = []
+    ideas: Vec<Idea> = []
+    links: Option<LinksIn> = .None
+    links_before: Option<LinksBefore> = .None
+    sides: Option<Sides> = .None
+    prices: Prices
+    /// What of it is in the plan already, by "fault/", "near/" or "idea/" and its name.
+    in_plan: Map<str, str> = Map.new()
+    next: Option<SeoNext> = .None
+    planned: Option<Planned> = .None
+    checking: Option<Checking> = .None
+    trouble: Option<str> = .None
+    countries: Vec<str> = []
+    /// The searches that nobody has looked up yet. Counted once, when it comes.
+    waiting: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Better { say: str, why: str, days: Option<f64> }
+@derive(std.Json)
+pub struct Health {
+    at: str
+    read: f64
+    /// The pages with nothing that keeps people out or costs visitors.
+    fine: f64
+    faults: Vec<Fault>
+    before: Option<HealthBefore>
+    /// Why it ended early.
+    stopped: Option<str>
+    closed: f64
+}
+@derive(std.Json)
+pub struct HealthBefore { at: str, fixed: f64, fresh: f64 }
+/// `level` is "stops", "hurts" or "tidy".
+@derive(std.Json)
+pub struct Fault { id: str, level: str, what: str, why: str, fix: str, pages: Vec<FaultPage> }
+@derive(std.Json)
+pub struct FaultPage { address: str, more: Option<str> }
+@derive(std.Json)
+pub struct Found { at: str, source: str, counted: bool, total: f64, days: Vec<FoundDay>, rows: Vec<FoundRow> }
+@derive(std.Json)
+pub struct FoundDay { on: str, clicks: f64 }
+/// A search the site is found for. Google counts `shown` and `clicks`. Everybody else guesses the `volume`.
+@derive(std.Json)
+pub struct FoundRow { words: str, place: f64, shown: Option<f64>, clicks: Option<f64>, volume: Option<f64> }
+/// `change` is "first", "up", "down", "same", "in" or "out".
+@derive(std.Json)
+pub struct Followed { words: str, place: Option<f64>, page: Option<str>, sites: Vec<str>, line: Vec<PlaceThen>, change: str, at: str }
+@derive(Copy, std.Json)
+pub struct PlaceThen { place: Option<f64> }
+@derive(std.Json)
+pub struct Idea { words: str, volume: Option<f64>, difficulty: Option<f64>, intent: Option<str> = .None, cpc: Option<f64> = .None }
+@derive(std.Json)
+pub struct LinksIn { at: str, links: f64, sites: f64, broken: Option<f64>, rows: Vec<LinkIn> }
+@derive(std.Json)
+pub struct LinkIn { from: str, to: str, words: Option<str>, follow: Option<bool> }
+@derive(std.Json)
+pub struct LinksBefore { at: str, sites: f64 }
+@derive(std.Json)
+pub struct Sides { at: str, source: str, rows: Vec<SideRow> }
+/// Nothing: the source has nothing on that site, which is not the same as none.
+@derive(std.Json)
+pub struct SideRow { site: str, found: Option<f64>, visits: Option<f64>, links: Option<f64> }
+@derive(std.Json)
+pub struct Prices { places: Price, found: Price, ideas: Price, links: Price, others: Price }
+/// `do` is the action that does it. Nothing: it is in the plan already.
+@derive(std.Json)
+pub struct SeoNext { say: str, why: str, @std.Json(rename: "do") does: Option<str>, cost: Option<str> }
+/// What the plan holds of it. "shown": it waits for the person.
+@derive(std.Json)
+pub struct Planned { state: str }
+@derive(Copy, std.Json)
+pub struct Checking { read: f64, of: f64 }
+
+@derive(Copy, std.Json)
+priv struct NewsOfChecking { payload: HowFar }
+@derive(Copy, std.Json)
+priv struct HowFar { checking: Option<Checking> }
+
+@derive(Copy, std.Json)
+priv struct AddedSearches { searches: f64 }
+
+/// What a press here decides. A price was shown beside everything that has one.
+@derive(Eq)
+pub enum SeoDo {
+    Site { site: str }
+    Country { code: str }
+    Follow { words: str }
+    Unfollow { words: str }
+    Beside { site: str }
+    NotBeside { site: str }
+    CheckSite
+    Weekly { is_on: bool }
+    CheckPlaces
+    CheckFound
+    CheckLinks
+    CheckOthers
+    FindIdeas { words: str }
+    DropIdea { words: str }
+    /// The export of Search Console, in base64.
+    AddExport { data: str }
+}
+
+/// Counts once what every drawing needs.
+fn Seo.counted(now: Seo) -> Seo {
+    let out = now.clone()
+    let looked: std.BTreeSet<str> = std.BTreeSet.new()
+    for p in now.places { let _ = looked.insert(p.words.clone()) }
+    out.waiting = [words.clone() for words in now.searches if !looked.contains(words)]
+    if now.found is .Some(found) {
+        let close: std.BTreeSet<str> = std.BTreeSet.new()
+        for row in now.near { let _ = close.insert(row.words.clone()) }
+        let rest = found.clone()
+        rest.rows = [row.clone() for row in found.rows if !close.contains(row.words)]
+        out.found = .Some(rest)
+    }
+    out
+}
+
+pub fn Studio.know_seo(mut s: Studio, said: Said) -> bool {
+    let .Some(answer) = (try std.json.decode<SeoAnswer>(said.body)).ok() else { return false }
+    s.seo = .Some(answer.data.counted())
+    true
+}
+
+/// While the site is read, Studio says how far it is.
+pub fn Studio.is_checking(mut s: Studio, line: str) {
+    let .Some(news) = (try std.json.decode<NewsOfChecking>(line)).ok() else { return }
+    if s.seo is .Some(now) { s.seo = .Some(Seo { checking: news.payload.checking, ..now.clone() }) }
+}
+
+/// What became of it.
+pub fn Studio.seo_did(mut s: Studio, what: SeoDo, word: Word) {
+    if what is .AddExport { .. } && word is .Data { body } {
+        if (try std.json.decode<AddedSearches>(body)).ok() is .Some(added) { s.tell("${of_many(added.searches, "search", "searches")} added.", .None, false) }
+        return
+    }
+    if word is .Said { what: said } { s.tell(ended(said), .None, false) }
+    if !word.is_kept() { return }
+    match what {
+        .Site { .. } => {
+            let _ = s.typed.remove(SITE_FIELD)
+            // The first site a person types is read at once.
+            if s.seo is .Some(now) && now.site is .None { s.decide(.Seo { what: .CheckSite }, .None) }
+        }
+        .Follow { .. } => { let _ = s.typed.remove(FOLLOW_FIELD) }
+        .Beside { .. } => { let _ = s.typed.remove(BESIDE_FIELD) }
+        .FindIdeas { .. } => { let _ = s.typed.remove(IDEAS_FIELD) }
+        _ => ()
+    }
+}
+
+pub const SITE_FIELD: str = "seo-site"
+pub const FOLLOW_FIELD: str = "seo-follow"
+pub const BESIDE_FIELD: str = "seo-beside"
+pub const IDEAS_FIELD: str = "seo-ideas"
+
+/// What a line that is typed here asks for.
+pub fn seo_line(what: str, text: str) -> Option<SeoDo> {
+    if what == SITE_FIELD { return .Some(.Site { site: text.clone() }) }
+    if what == FOLLOW_FIELD { return .Some(.Follow { words: text.clone() }) }
+    if what == BESIDE_FIELD { return .Some(.Beside { site: text.clone() }) }
+    if what == IDEAS_FIELD { return .Some(.FindIdeas { words: text.clone() }) }
+    .None
+}
+
+/// "harbor.example, United States".
+pub fn Seo.about(now: Seo) -> str { "${host(now.site ?? "")}, ${country_name(now.country)}" }
+
+/// The faults that keep people or Google out, and that nobody has put aside.
+pub fn Seo.stops(now: Seo) -> u64 {
+    let n: u64 = 0
+    if now.health is .Some(h) { for f in h.faults { if f.level == "stops" && !(now.in_plan.lookup("fault/${f.id}") is .Some("skip")) { n += 1 } } }
+    n
+}
+
+/// "Place 7. 64 clicks, shown 2,140 times".
+pub fn FoundRow.seen(row: FoundRow) -> str {
+    let what = if row.shown is .Some(shown) { ". ${of_many(row.clicks ?? 0.0, "click", "clicks")}, shown ${of_many(shown, "time", "times")}" }
+        else if row.volume is .Some(volume) { ". About ${much(volume)} searches a month" } else { "" }
+    "Place ${rounded(row.place)}$what"
+}
+
+/// Where a search stands against the time before.
+pub fn Followed.moved(p: Followed) -> str {
+    let n = p.line.len()
+    let now = if n > 0 { p.line[n - 1].place ?? 0.0 } else { 0.0 }
+    let before = if n > 1 { p.line[n - 2].place ?? 0.0 } else { now }
+    match p.change {
+        "first" => "First look"
+        "in" => "New here"
+        "out" => "Dropped out"
+        "same" => "No change"
+        "up" => "Up ${much(std.f64.abs(before - now))}"
+        _ => "Down ${much(std.f64.abs(before - now))}"
+    }
+}
+
+/// The page that comes up, or who does instead.
+pub fn Followed.where_to(p: Followed) -> str {
+    if p.place is .Some(_) && p.page is .Some(page) { return path_of(page) }
+    let mine = if p.page is .Some(page) { host(page) } else { "" }
+    for site in p.sites { if p.page is .None || mine != site { return "First is $site" } }
+    ""
+}
+
+/// "About 5,400 a month. Hard". Sources count from 0, easy, to 100.
+pub fn Idea.worth(i: Idea) -> str {
+    let out = if i.volume is .Some(volume) { "About ${much(volume)} a month" } else { "Not known how many" }
+    if i.difficulty is .Some(d) { out.push(". ${if d < 30.0 { "Easy" } else if d < 60.0 { "Medium" } else { "Hard" }}") }
+    if i.intent is .Some(kind) && !kind.is_empty() { out.push(". ${capital(kind)}") }
+    if i.cpc is .Some(c) && c > 0.0 { out.push(". $$${std.text.fmt_f64_fixed(c, 2)} CPC") }
+    out
+}
+
+/// What each thing to do is called in the plan, so it is found there again.
+pub fn fix_fault(what: str) -> str {
+    if what.is_empty() { return "Repair the site: " }
+    let first = std.text.next_grapheme(what, 0)
+    "Repair the site: ${std.text.lower(what[0..first].clone())}${what[first..what.len()]}"
+}
+pub fn fix_near(words: str) -> str { "Improve the page for ${quoted(words)}" }
+pub fn fix_idea(words: str) -> str { "Write a page for ${quoted(words)}" }
+
+/// Words from outside on one short line, in marks.
+priv fn quoted(words: str) -> str { "\"${short_line(words, 60)}\"" }
+/// `most` counts letters as a browser counts them, so the name is the same as there.
+pub fn short_line(said: str, most: u64) -> str {
+    let line = std.text.join([w.clone() for w in said.replace("\n", " ").replace("\t", " ").replace("\r", " ").replace("\u{A0}", " ").split(" ") if !w.is_empty()], " ")
+    if units(line) <= most { return line }
+    let (n, end) = (0u64, 0u64)
+    for c in line.chars() {
+        let wide: u64 = if c > 0xFFFF { 2 } else { 1 }
+        if n + wide > most - 3 { break }
+        n += wide
+        end += std.text.from_scalar(c).len()
+    }
+    "${line[0..end].trim_end()}..."
+}
+/// How long a browser says a text is.
+pub fn units(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += if c > 0xFFFF { 2 } else { 1 } }
+    n
+}
+
+/// What the CMO is asked. The same find is about the same, so it is not asked twice.
+pub fn plan_text(name: str, from: str) -> ToAsk { ToAsk { text: "Put this into the plan, so ${if from == "seo" { "people find us in search" } else { "AI recommends us" }}. Its move is in mktg $from fixes", about: name.clone() } }
+
+/// How far the plan is with something.
+pub fn state_says(state: str) -> str {
+    match state {
+        "shown" => "Waits for you"
+        "yes" => "Agreed"
+        "feedback" => "Being changed"
+        "skip" => "Left out"
+        "running" => "Being made"
+        "done" => "Done"
+        "dropped" => "Stopped"
+        _ => capital(state)
+    }
+}

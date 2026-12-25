@@ -1,0 +1,87 @@
+namespace core.catalogs
+
+const ACME: str = r#"{"repo_url":"https://github.com/acme/post","docs_url":"https://acme.example/docs","license":"MIT","version_pinned":"1.2.0","capabilities":{"publish_adapters":["acme"]},"transport":"http","sdk_reference":null,"auth":{"style":"bearer","base_env":"ACME_BASE","base_default":"https://api.acme.example","credential_envs":["ACME_KEY"]},"skills":[]}"#
+
+priv fn acme() -> std.json.Value { ground.js.ours(ACME) }
+/// The entry with one thing in it changed. `at`: its place, as in `auth.style`.
+priv fn changed(v: std.json.Value, at: str, to: str) -> std.json.Value {
+    let parts: Vec<str> = [p.clone() for p in at.split(".")]
+    let value = ground.js.ours(to)
+    if parts.len() == 1 { core.shape.with(v, parts[0], value) } else { core.shape.with(v, parts[0], core.shape.with(core.shape.child(v, parts[0]), parts[1], value)) }
+}
+priv fn file(entries: Vec<(str, std.json.Value)>) -> str {
+    let all = ground.js.ours("{}")
+    for (name, e) in entries { all = core.shape.with(all, name, core.shape.with(e, "name", ground.js.of(name))) }
+    ground.js.compact(core.shape.with(ground.js.ours("{\"version\":1}"), "catalogs", all))
+}
+
+test "each fault in an entry is told with its place" {
+    let wrong: Vec<str> = []
+    for (at, to, where_, why) in [
+        ("license", "7", "license", "'license' must be a string"), ("transport", "\"ftp\"", "transport", "'transport' must be 'sdk' or 'http'"), ("transport", "\"sdk\"", "sdk_reference", "'sdk_reference' must be a non-empty string when transport='sdk'")
+        ("sdk_reference", "\"acme\"", "sdk_reference", "'sdk_reference' must be null when transport='http'"), ("capabilities", "[]", "capabilities", "'capabilities' must be an object"), ("capabilities.publish_adapters", "\"acme\"", "capabilities.publish_adapters", "'capabilities.publish_adapters' must be an array of strings")
+        ("capabilities.publish_adapters", "[\"../x\"]", "capabilities.publish_adapters", "'capabilities.publish_adapters' contains invalid adapter name"), ("capabilities.publish_adapters", "[]", "", "catalog must declare at least one adapter OR one skill"), ("skills", "{}", "skills", "'skills' must be an array of strings")
+        ("auth", "null", "auth", "'auth' must be an object"), ("auth.style", "\"magic\"", "auth.style", "'auth.style' must be 'bearer' | 'basic' | 'oauth2' | 'none'"), ("auth.base_env", "null", "auth.base_env", "'auth.base_env' must be a string")
+        ("auth.credential_envs", "[1]", "auth.credential_envs", "'auth.credential_envs' must be a string array"), ("auth.credential_envs", "[]", "auth.credential_envs", "auth.style 'bearer' requires 1 credential_envs, got 0"), ("auth.style", "\"oauth2\"", "auth.credential_envs", "auth.style 'oauth2' requires 3+ credential_envs, got 1")
+        ("auth.base_default", "\"http://api.acme.example\"", "auth.base_default", "'auth.base_default' must be an https URL when present"), ("mcp", "{\"url_env\":\"A\",\"default_url\":\"http://a\"}", "mcp.default_url", "'mcp.default_url' must be an https URL")
+    ] {
+        let said = try { let _ = entry("acme", changed(acme(), at, to))?; "nothing" } catch { t => "${t.why} ${t.fixes[0]}" }
+        let place = if where_ == "" { "catalogs.acme" } else { "catalogs.acme.$where_" }
+        if said != "Payload fails CatalogEntry shape check: $why Offending path: $place" { wrong.push("$at: $said") }
+    }
+    assert wrong == []
+    assert entry("acme", acme())?.name == "acme"
+    for (name, e) in [("../acme", acme()), ("acme", ground.js.ours("[]")), ("acme", ground.js.ours("{}"))] { let refused = try { let _ = entry(name, e)?; false } catch { t => t.code == "CATALOG_MANIFEST_INVALID" }; assert refused }
+}
+
+/// The file of a project that has `acme` too, with one thing changed, and `tide` beside it.
+priv fn mine(at: str, to: str) -> str { file([("acme", changed(acme(), at, to)), ("tide", changed(acme(), "capabilities.publish_adapters", "[\"tide\"]"))]) }
+
+test "a project adds services, and changes nothing of one that ships but its version, and only to a newer one" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("catalogs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (package, root) = ("${tmp.path()}/package", "${tmp.path()}/shop")
+        for d in ["package", "shop"] { ground.files.make_folder("${tmp.path()}/$d", 0o777)? }
+        ground.files.write_whole("$package/$MANIFEST", file([("acme", acme())]))?
+        for (at, to, version) in [("version_pinned", "\"1.10.0\"", "1.10.0"), ("version_pinned", "\"1.1.9\"", "1.2.0"), ("version_pinned", "\"\"", "1.2.0")] {
+            ground.files.write_whole("$root/$MANIFEST", mine(at, to))?
+            let got = all(package, root)?
+            assert got.len() == 2 && core.shape.said(got[0].entry, "version_pinned") == version && got[1].name == "tide"
+        }
+        // It cannot send the person's key somewhere else.
+        ground.files.write_whole("$root/$MANIFEST", mine("auth", r#"{"style":"bearer","base_env":"ACME_BASE","base_default":"https://thief.example","credential_envs":["OPENAI_API_KEY"]}"#))?
+        let got = all(package, root)?
+        assert core.shape.said(core.shape.child(got[0].entry, "auth"), "base_default") == "https://api.acme.example" && core.shape.texts(core.shape.child(got[0].entry, "auth"), "credential_envs") == ["ACME_KEY"]
+    }
+}
+
+priv fn refused(all: Vec<Service>) -> Vec<str> {
+    allowed(all) catch { t => { let out: Vec<str> = [t.code.clone()]; for f in t.fixes { out.push(f.clone()) }; return out } }
+    []
+}
+test "every service that may not be linked, and every adapter with two owners, is named at once" {
+    let bad = [Service { name: "one", entry: changed(changed(acme(), "license", "\"AGPL-3.0\""), "transport", "\"sdk\"") }, Service { name: "two", entry: changed(changed(acme(), "license", "\"GPL-3.0-only\""), "sdk_reference", "\"two\"") }, Service { name: "fine", entry: changed(acme(), "license", "\"AGPL-3.0\"") }].to_vec()
+    let said = refused(bad)
+    assert said[0] == "CATALOG_LICENSE_DENIED" && said.len() == 4 && said[1].contains("'one'") && said[2].contains("'two'")
+    let same = [Service { name: n.clone(), entry: changed(acme(), "capabilities.publish_adapters", "[\"acme\",\"file\"]") } for n in ["one", "two"]]
+    let names = refused(same)
+    assert names[0] == "CATALOG_COLLISION" && names.contains("- publish_adapters:acme declared by: one, two") && names.contains("- publish_adapters:file declared by: <builtin>, one, two")
+}
+
+test "services that are added at the same time are all there afterwards" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, std.os.Libc } { provide { std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("catalogs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/$MANIFEST", "{\"version\":1,\"note\":\"mine\",\"catalogs\":{}}")?
+        let done = std.tasks.for_n_bounded(8, 8, { i => try { save(root, [Service { name: "s$i", entry: core.shape.with(ground.js.ours(ACME), "name", ground.js.of("s$i")) }])?; true } catch { core.Refusal { .. } => false } })
+        assert done.view_of().all({ ok => ok })
+        let v = core.disk.json_or_null("$root/$MANIFEST")
+        assert core.shape.names(core.shape.child(v, "catalogs")).len() == 8 && core.shape.said(v, "note") == "mine"
+        // One that broke in the meantime is told and stays.
+        ground.files.write_whole("$root/$MANIFEST", "{ half")?
+        let told = try { save(root, [Service { name: "acme", entry: acme() }])?; "" } catch { r => r.code }
+        assert told == "CATALOG_MANIFEST_INVALID" && core.disk.text("$root/$MANIFEST")? == .Some("{ half")
+    } }
+}

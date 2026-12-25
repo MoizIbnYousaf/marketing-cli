@@ -1,0 +1,204 @@
+/// The page AI answers: `GET /api/aeo` and the actions behind its buttons. The rules are in [[core.aeo]], the same ones as
+/// for `mktg aeo` in a terminal.
+namespace server.aeo
+
+const FIX: str = "GET /api/actions says what it takes. All of it is right, or nothing is saved"
+
+// --- What goes on after the answer to a press
+
+@derive(std.Copy, std.Eq, std.Json)
+pub enum Doing {
+    @std.Json(rename: "asking") Asking
+    @std.Json(rename: "looking") Looking
+}
+pub enum Job { Ask { plan: core.aeo.Plan, setup: core.aeo.Setup }, Look }
+fn Job.doing(j: Job) -> Doing { if j is .Look { .Looking } else { .Asking } }
+
+/// `stopped`: which engines were left out the last time, and why. `trouble`: what broke it off.
+@derive(std.Json)
+pub struct State { pub busy: Option<Doing> = .None, pub stopped: Vec<core.aeo.Stop> = [], pub trouble: Option<str> = .None }
+
+/// Only one at a time. It takes minutes, so the answer does not wait for it and [[work]] does it.
+pub shareable service Round {
+    /// `false`: one goes on already.
+    fn begin(j: Job) -> bool
+    /// What was begun and nobody does yet.
+    fn take() -> Option<Job>
+    fn over(stopped: Vec<core.aeo.Stop>, trouble: Option<str>)
+    fn state() -> State
+}
+struct Going { job: Option<Job>, state: State }
+pub layer Round.One: Round {
+    let one: std.sync.Mutex<Going> = std.sync.Mutex.new<Going>(.{ job: .None, state: .{} })
+    fn begin(j: Job) -> bool {
+        std.sync.Mutex.with(one, { mut g =>
+            if g.state.busy is .Some(_) { return false }
+            g = Going { job: .Some(j.clone()), state: .{ busy: .Some(j.doing()) } }
+            true
+        })
+    }
+    fn take() -> Option<Job> { std.sync.Mutex.with(one, { mut g => let j = g.job.clone(); g.job = .None; j }) }
+    fn over(stopped: Vec<core.aeo.Stop>, trouble: Option<str>) { std.sync.Mutex.with(one, { mut g => g = Going { job: .None, state: .{ stopped: stopped.clone(), trouble: trouble.clone() } } }) }
+    fn state() -> State { std.sync.Mutex.with(one, { g => g.state.clone() }) }
+}
+
+bundle Works = { Round, core.site.visit.Web, core.sources.Asks, server.live.Shows, server.turns.Turns, std.sys.Stdio, std.tasks.Tasks }
+const MINUTE: i64 = 60_000_000_000
+const DAY: i64 = 86_400_000_000_000
+
+/// Until Studio stops: what was begun, and once a day whether the person's week is over.
+pub fn work() needs { Works } {
+    let next = std.sys.Clock.wall().ns + MINUTE
+    while !std.tasks.scope_cancelled() {
+        if Round.take() is .Some(j) { goes_on(j) }
+        if std.sys.Clock.wall().ns >= next {
+            next = std.sys.Clock.wall().ns + DAY
+            weekly() catch { r => server.sending.say("The weekly questions to the AI engines", r) }
+        }
+        std.time.sleep(std.time.millis(100))
+    }
+}
+
+/// The page follows each answer that comes in.
+priv layer OnPage: core.aeo.Watched needs { server.live.Shows } { fn done(_n: u64, _of: u64) { changed() } }
+
+fn goes_on(j: Job) needs { Works } {
+    let from = std.sys.Clock.wall().ns
+    let did = try did_it(j)
+    server.turns.Turns.wrote(from)
+    match did {
+        .Ok(stopped) => Round.over(stopped, .None)
+        .Err(r) => Round.over([], .Some(core.project.reason(r)))
+    }
+    changed()
+}
+/// Which engines were left out, and why.
+fn did_it(j: Job) -> Vec<core.aeo.Stop> needs { Works } fails { core.Refusal } {
+    let root = core.Place.root()
+    match j {
+        .Ask { plan, setup } => provide { OnPage } { core.aeo.ask_all(root, plan, setup)?.stopped }
+        .Look => { let _ = core.aeo.look(root)?; [] }
+    } catch { core.growth.NotNow { why } => fail core.invalid(why, []), r => fail r }
+}
+
+/// The same questions again, when the person turned that on and a week has passed. It stays under their monthly limit.
+fn weekly() needs { Works } fails { core.Refusal } {
+    let n = core.aeo.now(core.Place.root())?
+    if !n.is_due() { return }
+    let .Some(setup) = n.program.agreed.clone() else { return }
+    let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, .None)?
+    if !plan.can_ask() { std.sys.Stdio.eprintln("The AI engines were not asked this week: ${plan.list.say}"); return }
+    if Round.begin(.Ask { plan, setup }) { changed() }
+}
+
+// --- What the page shows
+
+priv fn changed() needs { server.live.Shows } { server.live.show("aeo-changed", server.live.Nothing {}) }
+priv fn not_yet(why: str) -> core.Refusal { core.Refusal { code: "CONFLICT", exit: 2, message: why.clone(), fixes: ["GET /api/aeo says what comes next, in next"] } }
+priv fn is_going(d: Doing) -> core.Refusal { not_yet(if d == .Asking { "The engines are being asked already" } else { "The pages are being read already" }) }
+priv fn here() -> core.aeo.Now needs { core.aeo.Reads, core.Place } fails { core.Refusal } {
+    core.aeo.now(core.Place.root()) catch { r => fail server.answer.broken(r, "Fix the file it names, or delete it to start that part again") }
+}
+
+pub fn show(a: server.asked.Asked) -> http.Response needs { Round, core.aeo.Reads, core.Place } fails { core.Refusal } {
+    let n = here()?
+    let s = Round.state()
+    // Somebody may be asking from a terminal.
+    if s.busy is .None && core.aeo.is_asking(core.Place.root()) { s.busy = .Some(.Asking) }
+    a.shown(ground.js.compact(core.shape.merged(ground.js.of(n.view()), ground.js.of(s))))?
+}
+
+@derive(std.Json)
+struct Answers { question: str, answers: Vec<core.aeo.Said> }
+pub fn answers(a: server.asked.Asked) -> http.Response needs { core.aeo.Reads, core.Place } fails { core.Refusal } {
+    let n = here()?
+    let text: Option<str> = if n.last is .Some(run) { run.questions.lookup(a.name) } else { .None }
+    if text is .None && n.program.agreed is .Some(s) { for q in s.questions { if q.id == a.name { text = .Some(q.text.clone()) } } }
+    let .Some(question) = text else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "There is no question ${ground.text.first_units(a.name, 80)}", fixes: ["GET /api/aeo lists the questions, in program.agreed"] }
+    }
+    a.shown(std.json.encode(Answers { question, answers: if n.last is .Some(run) { core.aeo.said_about(core.Place.root(), run, a.name) } else { [] } }))?
+}
+
+// --- What saves something
+
+bundle Keeps = { core.Place, core.aeo.Reads, server.live.Shows, std.sys.Env }
+@derive(std.Json)
+struct Made { said: str, next: core.aeo.Next }
+
+enum Step { Questions, Agree { first: Option<str> }, Follow, Save, Read, Weekly { on: bool } }
+/// One step of `mktg aeo`.
+priv fn made(a: server.asked.Asked, step: Step) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let _ = here()?
+    let root = core.Place.root()
+    let m = match step {
+        .Questions => core.aeo.propose(root, a.input(), a.dry)?
+        .Agree { first } => core.aeo.agree(root, ground.js.of(Yes { by: first.clone() ?? "The person, in Studio", without: a.texts("without") ?? [] }), a.dry)?
+        .Follow => core.aeo.track(root, a.input(), a.dry)?
+        .Save => core.aeo.save_by_hand(root, a.input(), a.dry)?
+        .Read => core.aeo.read(root, a.input(), a.dry)?
+        .Weekly { on } => core.aeo.set_weekly(root, if on { .On } else { .Off }, a.dry)?
+    } catch {
+        core.growth.NotNow { why } => fail not_yet(why)
+        r => fail core.invalid(core.project.reason(r), [FIX.clone()])
+    }
+    if !a.dry { changed() }
+    a.shown(std.json.encode(Made { said: m.said.clone(), next: m.now.next() }))?
+}
+@derive(std.Json)
+struct Yes { by: str, without: Vec<str> }
+
+pub fn questions(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } { made(a, .Questions)? }
+/// `first`: how the person is called here.
+pub fn agree(a: server.asked.Asked, first: Option<str>) -> http.Response needs { Keeps } fails { core.Refusal } {
+    a.only_the_person("say yes to the questions", "Show the person every question. After their yes: mktg aeo agree --input '${core.aeo.AGREE_INPUT}'")?
+    made(a, .Agree { first: first.clone() })?
+}
+pub fn follow(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } { made(a, .Follow)? }
+pub fn save(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } { made(a, .Save)? }
+pub fn read(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } { made(a, .Read)? }
+/// Off is for everybody. It costs something each week, so on is the person's.
+pub fn weekly_ask(a: server.asked.Asked) -> http.Response needs { Keeps } fails { core.Refusal } {
+    let on = core.shape.yes(a.body, "on")
+    if on { a.only_the_person("turn on the weekly questions", "Ask the person to turn it on in Studio, in AI answers")? }
+    made(a, .Weekly { on })?
+}
+
+// --- What asks others
+
+/// Asks the engines what is not asked yet. A dry run says the price, looked up now.
+pub fn ask(a: server.asked.Asked) -> http.Response needs { Round, core.Place, core.sources.Asks, server.live.Shows } fails { core.Refusal } {
+    let n = here()?
+    let .Some(setup) = n.program.agreed.clone() else { fail not_yet("Agree the questions first") }
+    if Round.state().busy is .Some(d) { fail is_going(d) }
+    if core.aeo.is_asking(core.Place.root()) { fail is_going(.Asking) }
+    let only: Option<core.sources.Engine> = if a.maybe("engine") is .Some(name) { core.aeo.engine_called(name) } else { .None }
+    let plan = core.aeo.plan_ask(n.program, setup, n.runs, n.today, only) catch { r => fail server.answer.broken(r, "GET /api/sources says which sources can be asked") }
+    let list = std.json.encode(plan.list)
+    if a.dry { return a.shown(list)? }
+    if !plan.can_ask() {
+        let first = plan.list.prices.get_cloned(0)
+        fail core.Refusal {
+            code: "CONFLICT", exit: 2, message: if first is .Some(p) { p.say.clone() } else { "Everything is asked" }
+            fixes: [if first is .Some(p) && p.fix is .Some(fix) { fix.clone() } else { "Save answers that came another way with aeo.save" }]
+        }
+    }
+    if !Round.begin(.Ask { plan, setup }) { fail is_going(.Asking) }
+    changed()
+    a.shown(list)?
+}
+
+@derive(std.Json)
+struct Site { site: str }
+/// Reads the site as the engines do, and the pages behind the answers. Free.
+pub fn look(a: server.asked.Asked) -> http.Response needs { Round, core.aeo.Reads, core.Place, server.live.Shows } fails { core.Refusal } {
+    if Round.state().busy is .Some(d) { fail is_going(d) }
+    let n = here()?
+    let .Some(s) = n.program.agreed else { fail not_yet("There are no answers yet") }
+    if n.last is .None || n.score is .None { fail not_yet("There are no answers yet") }
+    if !a.dry {
+        if !Round.begin(.Look) { fail is_going(.Looking) }
+        changed()
+    }
+    a.shown(std.json.encode(Site { site: s.brand.domain.clone() }))?
+}

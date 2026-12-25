@@ -1,0 +1,26 @@
+namespace core.disk
+
+test "what is not there is nothing, and what cannot be read is said instead of being taken for nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("disk")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        assert text("$root/none.md")? is .None && names("$root/none")?.len() == 0 && core.runs.all(root)?.len() == 0
+        // A folder in the place of a file cannot be read, and neither can a file as a folder.
+        std.sys.Fs.make_dir_all("$root/${core.runs.FILE}")?
+        std.sys.Fs.write("$root/file", std.bytes.of_str("x"))?
+        assert (try text("$root/${core.runs.FILE}")) is .Err(core.Refusal { .. }) && (try names("$root/file")) is .Err(core.Refusal { .. }) && (try core.runs.all(root)) is .Err(core.Refusal { .. })
+        assert text_or_none("$root/${core.runs.FILE}") is .None && names_or_none("$root/file").len() == 0
+    }
+}
+
+test "what is in the way of a folder is named by its nearest part that is there" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("disk")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        std.sys.Fs.write("$root/.mktg", std.bytes.of_str("x"))?
+        assert in_the_way("$root/.mktg/.runtime", .NotDir) == "$root/.mktg is a file, and a folder has to be there. Give the file another name"
+        assert in_the_way("$root/none/deeper", .Denied) == "$root is not open to you. Allow yourself to read and write there"
+    }
+}

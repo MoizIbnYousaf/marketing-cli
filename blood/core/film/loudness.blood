@@ -1,0 +1,68 @@
+/// How loud a film or a sound is (EBU R128), and making it as loud as the places it goes to want it.
+namespace core.loudness
+
+/// In LUFS, dBTP and LU. What X, LinkedIn and YouTube play without changing it.
+@derive(std.Copy)
+pub struct Target { pub lufs: f64 = -14.0, pub peak: f64 = -1.0, pub range: f64 = 11.0 }
+
+/// What FFmpeg said about it: its own names, and numbers as text ("-14.02", "-inf").
+pub struct Loud { pub said: std.json.Value }
+pub enum Heard { NotAsked, No, Is(Loud) }
+
+priv fn n(x: f64) -> str { ground.js.float_text(x) }
+priv fn Target.filter(t: Target) -> str { "loudnorm=I=${n(t.lufs)}:TP=${n(t.peak)}:LRA=${n(t.range)}" }
+
+/// What FFmpeg is asked to find out how loud `path` is.
+pub fn Target.listening(t: Target, path: str) -> Vec<str> { ["-hide_banner", "-i", path.clone(), "-af", "${t.filter()}:print_format=json", "-f", "null", "-"] }
+
+/// `.None` when it has no sound, or one that cannot be read.
+pub fn measured(path: str, t: Target) -> Option<Loud> needs { core.media.Tools } {
+    let ran = ground.programs.heard("ffmpeg", t.listening(path), core.media.LISTEN_MS, { _ => () })
+    if ran.code != .Some(0) { return .None }
+    found(ran.err)
+}
+
+/// The JSON at the end of what FFmpeg says.
+pub fn found(words: str) -> Option<Loud> {
+    let p = ground.rx.of(r#"\{\s*"input_i"[\s\S]*?\}"#, "")
+    let .Some(f) = p.first(words, 0) else { return .None }
+    .Some(Loud { said: ground.js.or_none(f.text(words, 0)) ?? return .None })
+}
+
+pub fn Loud.text(l: Loud, key: str) -> str { core.shape.said(l.said, key) }
+/// `.None` for "-inf", which is what silence has.
+priv fn Loud.number(l: Loud, key: str) -> Option<f64> {
+    let n = ground.text.number(l.text(key)) ?? return .None
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+pub fn Loud.is_heard(l: Loud) -> bool { l.number("input_i") is .Some(_) && l.number("input_tp") is .Some(_) }
+pub fn Loud.is_right(l: Loud) -> bool { l.number("input_i") is .Some(i) && i >= -18.0 && i <= -11.0 && l.number("input_tp") is .Some(peak) && peak <= -0.5 }
+
+/// What [[Target.evened]] is asked for, to be shown before it is done.
+pub fn Target.second(t: Target, path: str, before: Option<Loud>, to: str) -> Vec<str> {
+    let how = if before is .Some(b) {
+        ":measured_I=${b.text("input_i")}:measured_TP=${b.text("input_tp")}:measured_LRA=${b.text("input_lra")}:measured_thresh=${b.text("input_thresh")}:offset=${b.text("target_offset")}:linear=true:print_format=json"
+    } else { ":linear=true:..." }
+    ["-y", "-i", path.clone(), "-c:v", "copy", "-af", "${t.filter()}$how", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-movflags", "+faststart", to.clone()]
+}
+
+/// A copy of `path` at `out` that is as loud as `t`; the picture stays as it is. It is made beside `out` and put in its
+/// place when it is whole, so an older one there stays when this fails.
+pub fn Target.evened(t: Target, path: str, out: str) -> (Loud, Loud) needs { core.media.Tools } fails { core.Refusal } {
+    let before = measured(path, t) ?? fail broken("Pass 1 loudnorm measurement failed (does the input have an audio stream?)", "Verify audio track with: mktg media probe")
+    ground.files.folder_for(std.path.parent(out) ?? "/", ".mktg-loud-", { folder =>
+        let made = std.path.join(folder, std.path.file_name(out) ?? "out.mp4")
+        let ran = ground.programs.heard("ffmpeg", t.second(path, .Some(before.clone()), made), core.media.PASS_MS, { _ => () })
+        if ran.code != .Some(0) { fail broken("Pass 2 loudnorm failed: ${ground.programs.last_of(ground.text.trim(ran.err), 300)}", "Verify audio stream") }
+        std.sys.Fs.rename(made, out)?
+    }) catch {
+        std.sys.IoError { kind, .. } => fail core.io(out, core.disk.why(kind))
+        _ => ?
+    }
+    let after = measured(out, t) ?? fail broken("${std.path.file_name(out) ?? out} was written, but its loudness cannot be measured.", "Listen to the file before you use it.")
+    (before, after)
+}
+
+priv fn broken(message: str, fix: str) -> core.Refusal { core.Refusal { code: "FFMPEG_ERROR", exit: 1, message: message.clone(), fixes: [fix.clone()] } }
+
+pub fn heard(path: str) -> Heard needs { core.media.Tools } { if measured(path, Target {}) is .Some(l) { .Is(l) } else { .No } }

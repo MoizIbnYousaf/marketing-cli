@@ -1,0 +1,4 @@
+#!/usr/bin/env bun
+// In the place of Studio: whatever it is asked, it answers {}.
+if (process.argv.includes("--version") || process.argv.includes("--help")) console.log("{}");
+else Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.STUDIO_PORT), fetch: () => Response.json({}) });

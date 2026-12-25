@@ -1,0 +1,315 @@
+/// What the person does: approve, change the words, answer, pick another time, take back, delete.
+///
+/// `ask.who` says who asks. An agent may move a post, under its own name, and take back what it did itself. What is
+/// the person's alone, as [[approve]], [[again]] and [[found]], takes `.PassedOn` from it and nothing less. An answer to
+/// a post is [[reply]], which first takes the post back from whoever has it.
+namespace core.posts
+
+const NOT_AN_AGENTS: str = "Tell the person with /ready or /ask. They answer in Studio"
+
+/// `.None` is the person. An agent must say who it is, and be the one that has the role.
+fn signer(ask: core.Ask) -> Option<str> needs { core.World } fails { core.Refusal } {
+    match ask.who {
+        .Person => .None
+        .Agent { name: .Some(name) } => { core.agents.may_sign(name)?; .Some(name.clone()) }
+        .Agent { name: .None } => fail core.invalid("agent is required", ["Send the name of the agent that does this"])
+        .PassedOn { agent, .. } => { core.agents.may_sign(agent)?; .Some(agent.clone()) }
+    }
+}
+
+/// The name in the history.
+fn by_name(agent: Option<str>) -> str { if agent is .Some(name) { name.clone() } else { YOU } }
+
+fn Saved.set_undo(mut p: Saved, u: Undo) { p.undo = .Some(std.json.encode(u)) }
+
+// --- Written by the person
+
+/// A new post written directly by the person in Marketing Studio. Starts in `NeedsYou` so they can
+/// edit, pick a date, or approve it without needing an agent.
+pub fn create_by_person(title: str, versions: Vec<Draft>, due_at: Option<str>, dry: bool) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(dry) { mut told => write_by_person(title, versions, due_at, mut told)? }?
+}
+
+priv fn write_by_person(title: str, versions: Vec<Draft>, due_at: Option<str>, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let name = ground.text.trim(title)
+    if name.is_empty() { fail core.invalid("title is required", ["Give the post a short title"]) }
+    if versions.is_empty() { fail core.invalid("At least one version is required", ["Choose a platform and write the post"]) }
+    let at = core.now()
+    let saved_versions: Vec<SavedVersion> = []
+    for d in versions {
+        let p = ground.text.trim(d.platform)
+        let t = ground.text.trim(d.text)
+        if p.is_empty() { fail core.invalid("platform is required", ["Choose where the post goes"]) }
+        if t.is_empty() { fail core.invalid("text is required", ["Write the words of the post"]) }
+        saved_versions.push(SavedVersion {
+            platform: p, text: d.text.clone(), options: std.json.object().finish(), edited_by: YOU
+            updated_at: at.clone(), leaves_as: .None, delivery: NOT_SENT
+        })
+    }
+    let due: Option<str> = if due_at is .Some(d) { .Some(utc(d)?) } else { .None }
+    let new = Saved {
+        id: 0, title: name, status: .NeedsYou, due_at: due, rev: 1, agent: YOU
+        skill: .None, doing: .None, why: .None, say: .None, question: .None, choices: [], checks: [], media: []
+        approved_at: .None, approved_rev: .None, leaves_at: .None, undo: .None, seal: .None
+        created_at: at.clone(), updated_at: at.clone(), versions: saved_versions
+    }
+    let id = insert(new)?
+    let _ = tell(id, YOU, "created", "wrote the post", .None, at, mut told)?
+    load(id)?.shown(at)?
+}
+
+// --- The yes
+
+/// The person's, or their yes passed on.
+pub fn approve(id: i64, yes: Yes, ask: core.Ask) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(ask.dry) { mut told => say_yes(id, yes, ask, mut told)? }?
+}
+
+priv fn say_yes(id: i64, yes: Yes, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    if ask.who is .Agent { .. } { fail core.only_the_person("approve a post", "Mark it ready with POST /api/posts/$id/ready. ${core.pass_on("post.approve")}") }
+    let agent = signer(ask)?
+    let p = load(id)?
+    p.same_rev(yes.rev)?
+    p.not_perhaps_out(p.versions, [])?
+    if p.all_left() || p.versions.any({ v => v.is_leaving() }) {
+        if agent is .Some(_) { fail p.left_for_agent(core.now()) }
+        p.still_here(.Whole, .None, core.now())?
+    }
+    if p.already_approved()? { return p.shown(core.now())? }
+    for v in p.versions {
+        if v.has_left() { continue }
+        let now = v.goes_out()?
+        // Who named no line did not say what they saw. Then the words are what the yes is about.
+        if yes.goes_out.any({ g => { let (platform, seen) = g; platform == v.platform && seen != now } }) {
+            fail core.conflict("This changed since you looked. ${called(v.platform)}: ${now ?? "nothing sends it"}", "Load GET /api/posts/$id, look again, and send goesOut as it is now")
+        }
+    }
+    let .Some(due) = p.due_at.clone() else { fail core.conflict("This post has no date yet", "Pick one with POST /api/posts/:id/move, then approve it") }
+    let late = in_the_past(due)
+    if late {
+        // What this computer could not send is sent again at once, so its time does not matter any more.
+        for v in p.versions {
+            if v.has_left() || (v.delivery.needs == .Some(.Retry) && core.rules.standing(v.platform)?.adapter == .Some("direct")) { continue }
+            fail core.conflict("The time for this post has passed (${date_text(due)})", "Pick a new time with POST /api/posts/:id/move, then approve it")
+        }
+    }
+    let open = core.requests.change_open(id)?
+    if open { may_leave_it_open(id, ask, yes.as_it_is)? }
+    let undo = remember(p, "the yes", .None)
+    p.give_approval(core.now())?
+    if open { undo.settled = core.requests.settle(id, mut told)? }
+    p.set_undo(undo)
+    if agent is .Some(name) && ask.in_their_words() is .Some(words) {
+        let _ = tell(id, name, "approved", words, .None, core.now(), mut told)?
+        core.agents.works(name, "Passed on your yes to \"${p.title}\"", .Some(id), mut told)?
+    } else {
+        let _ = tell(id, YOU, "approved", if late { "said to try again now" } else { "approved it for ${date_text(due)}${if open { ", as it was" } else { "" }}" }, .None, core.now(), mut told)?
+    }
+    p.kept(mut told)?
+}
+
+/// They asked for a change, and nobody has handed it in. Only the person lets the post go without it, and an agent that
+/// passes on their yes cannot say so for them.
+fn may_leave_it_open(id: i64, ask: core.Ask, as_it_is: bool) fails { core.Refusal } {
+    if ask.who != .Person {
+        fail core.Refusal {
+            code: "CHANGE_OPEN", exit: 2, message: "They asked for a change to this post, and it is not handed in yet"
+            fixes: ["Make the change and mark it ready with POST /api/posts/$id/ready. Only they can approve it without the change, in Studio"]
+        }
+    }
+    if !as_it_is { fail core.requests.change_is_open() }
+}
+
+// --- The words
+
+/// The words are kept in any case. Then [[misfit]] says why they could not go out like this, when
+/// [[can_misfit]].
+pub fn edit(id: i64, platform: str, text: str, rev: i64, ask: core.Ask) -> Post needs { core.World } fails { core.Refusal } {
+    if ask.who != .Person { fail core.only_the_person("use edit", "An agent changes the words with PATCH /api/posts/:id") }
+    core.change<Post, core.Refusal>(ask.dry) { mut told => write_words(id, platform, text, rev, mut told)? }?
+}
+
+/// Whether there is somebody to ask about these words: only what this computer posts is checked beforehand.
+pub fn can_misfit(id: i64, platform: str) -> bool needs { core.World } fails { core.Refusal } { load(id)?.checked_here(platform)?.len() > 0 }
+/// Why the words of this version cannot go out. A check that did not work says nothing against them: the same
+/// one is made again before the post leaves.
+pub fn misfit(id: i64, platform: str) -> Option<str> needs { core.Asks } fails { core.Refusal } {
+    let p = load(id)?
+    let problems = p.problems(p.checked_here(platform)?) catch { core.Refusal { .. } => [] }
+    problems.get_cloned(0)
+}
+priv fn Saved.checked_here(p: Saved, platform: str) -> Vec<SavedVersion> needs { core.World } fails { core.Refusal } {
+    let out: Vec<SavedVersion> = []
+    for v in p.versions { if v.platform == platform && !v.has_left() && core.rules.standing(v.platform)?.adapter == .Some("direct") { out.push(v.clone()) } }
+    out
+}
+
+priv fn write_words(id: i64, platform: str, text: str, rev: i64, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let .Some(i) = p.at(platform) else { fail p.no_version(platform) }
+    p.still_here(.Words, .Some(platform.clone()), core.now())?
+    p.same_rev(rev)?
+    let before = p.versions[i].text.clone()
+    if before == text { return p.shown(core.now())? }
+    let undo = remember(p, "your change to the ${called(platform)} words", .None)
+    let held = p.holds()
+    p.versions[i].text = text.clone()
+    p.versions[i].edited_by = YOU
+    p.versions[i].updated_at = core.now()
+    p.changed_by_person(held)?
+    p.set_undo(undo)
+    let _ = tell(id, YOU, "edited", "changed the ${called(platform)} words", .Some(WordChange { platform: platform.clone(), before, after: text.clone() }), core.now(), mut told)?
+    p.kept(mut told)?
+}
+
+// --- An answer
+
+/// Feedback, or an answer. The agent has work to do, so the old yes ends: see [[reply]].
+fn send_message(id: i64, text: str, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let _ = load(id)?
+    let passed_on_by: Option<str> = match ask.who { .Person => .None, .Agent { name } => .Some(name.clone() ?? "an agent"), .PassedOn { agent, .. } => .Some(agent.clone()) }
+    let request = core.requests.ask(.{ text: text.clone(), post: .Some(id), passed_on_by }, mut told)?
+    work_on(id, request, text, ask, mut told)?
+}
+
+/// The agent has work to do on what they said about the post, in the line `request`. `say` stays until the agent speaks
+/// again. `text`: "" when they only showed a picture.
+fn work_on(id: i64, request: i64, text: str, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    // What is already at the service keeps its true status. The request still reaches the agent.
+    let here = !p.any_left()
+    // An agent's message is not taken back but finished, like any request.
+    let undo: Option<Undo> = if here && !(ask.who is .Agent { name: .Some(_) } | .PassedOn { .. }) { .Some(Undo { request_id: .Some(request), ..remember(p, "your message", .None) }) } else { .None }
+    if here { p.clear_approval() } else { let _ = p.stop_waiting() }
+    if here || p.status == .NeedsYou { p.status = .Working; p.doing = .None }
+    p.question = .None
+    p.choices = []
+    p.undo = .None
+    if undo is .Some(u) { p.set_undo(u) }
+    let _ = tell(id, messenger(ask), if text == "" { "action" } else { "message" }, if text == "" { "showed your CMO a picture of what should change" } else { text }, .None, core.now(), mut told)?
+    p.kept(mut told)?
+}
+
+/// Any program may leave a message, also one that does not say who it is.
+fn messenger(ask: core.Ask) -> str { match ask.who { .Person => YOU, .Agent { name } => name.clone() ?? "agent", .PassedOn { agent, .. } => agent.clone() } }
+
+// --- The date
+
+fn move_to(id: i64, to: str, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    let agent = signer(ask)?
+    let p = load(id)?
+    if p.any_left() {
+        if agent is .Some(_) { fail p.left_for_agent(core.now()) }
+        p.still_here(.Date, .None, core.now())?
+    }
+    if agent is .Some(_) { core.requests.not_settled(id)? }
+    let due = utc(to)?
+    if in_the_past(due) { fail core.invalid("That time has already passed", ["Pick a time in the future"]) }
+    if p.due_at == .Some(due.clone()) { return p.shown(core.now())? }
+    let when = "moved it to ${date_text(due)}"
+    if agent is .Some(name) {
+        let approved = p.approved_at is .Some(_)
+        p.due_at = .Some(due)
+        p.rev = next(p.rev)?
+        p.undo = .None
+        if approved { p.clear_approval(); p.status = .NeedsYou }
+        let _ = tell(id, name, "moved", "$when${if approved { ", so it needs your yes again" } else { "" }}", .None, core.now(), mut told)?
+        core.agents.works(name, "Moved \"${p.title}\"", .Some(id), mut told)?
+        return p.kept(mut told)?
+    }
+    let undo = remember(p, "the new time", .None)
+    let held = p.holds()
+    p.due_at = .Some(due)
+    p.changed_by_person(held)?
+    p.set_undo(undo)
+    let _ = tell(id, YOU, "moved", when, .None, core.now(), mut told)?
+    p.kept(mut told)?
+}
+
+// --- Taking back
+
+/// The person takes back the last change, whoever made it. An agent takes back only its own, and never
+/// gets a yes back with it.
+pub fn undo(id: i64, ask: core.Ask) -> Post needs { core.World } fails { core.Refusal } {
+    core.change<Post, core.Refusal>(ask.dry) { mut told => take_back(id, ask, mut told)? }?
+}
+
+priv fn take_back(id: i64, ask: core.Ask, mut told: core.Told) -> Post needs { core.World } fails { core.Refusal } {
+    if ask.who is .Agent { name: .None } { fail core.only_the_person("take back their own change", NOT_AN_AGENTS) }
+    let agent = signer(ask)?
+    let p = load(id)?
+    p.still_here(.Whole, .None, core.now())?
+    let .Some(u) = p.last_change() else {
+        fail core.conflict("There is nothing to take back", "Only your last change can be taken back, and only until an agent works on the post again")
+    }
+    if agent is .Some(_) && u.by != agent {
+        fail core.Refusal {
+            code: "ONLY_THE_PERSON", exit: 2, message: "This was not your change, so it is not yours to take back"
+            fixes: ["Tell the person with /ready or /ask. They take it back in the dashboard"]
+        }
+    }
+    if u.request_id is .Some(request) && !core.requests.withdraw(request, mut told)? {
+        fail core.conflict("An agent is already working on your message", "Send another message to say what you want instead")
+    }
+    let was = p.words()
+    let newer = p.rev
+    p.put_back(u.before)
+    // The yes counts only when it is the person who brings it back, and its seal covers what is back.
+    let held = agent is .None && p.holds()
+    p.rev = if p.words() == was { newer } else { next(newer)? }
+    p.undo = .None
+    if held { p.keep_approval()? } else {
+        p.clear_approval()
+        if p.status == .Scheduled { p.status = .NeedsYou }
+    }
+    core.requests.unsettle(u.settled, mut told)?
+    let _ = tell(id, by_name(agent), "undone", "took back ${u.what}", .None, core.now(), mut told)?
+    p.kept(mut told)?
+}
+
+/// What a yes is about, in one text.
+priv fn Saved.words(p: Saved) -> str {
+    let all: Vec<str> = [std.json.encode(p.due_at)]
+    for v in p.versions { all.push(std.json.encode(v.platform)); all.push(std.json.encode(v.text)) }
+    std.text.join(all, ",")
+}
+
+priv fn Saved.put_back(mut p: Saved, b: Before) {
+    p.status = b.status
+    p.due_at = b.due_at.clone()
+    p.say = b.say.clone()
+    p.question = b.question.clone()
+    p.choices = b.choices.clone()
+    p.doing = b.doing.clone()
+    p.rev = b.rev
+    p.approved_at = b.approved_at.clone()
+    p.approved_rev = b.approved_rev
+    p.seal = b.seal.clone()
+    p.versions = b.versions.clone()
+}
+
+// --- Gone
+
+pub fn remove(id: i64, ask: core.Ask) needs { core.World } fails { core.Refusal } {
+    if !(ask.who is .Agent { name: .None }) { let _ = signer(ask)? }
+    let over = core.change<Vec<str>, core.Refusal>(ask.dry) { mut told => take_away(id, mut told)? }?
+    if !ask.dry { let_go_of(over) }
+}
+
+priv fn take_away(id: i64, mut told: core.Told) -> Vec<str> needs { core.World } fails { core.Refusal } {
+    let p = load(id)?
+    let now = core.now()
+    p.not_perhaps_out(p.versions, [])?
+    // The outbox of this computer sends late too. A service had its time.
+    let still_due = p.due_at is .Some(due) && !in_the_past(due)
+    if p.versions.any({ v => v.is_leaving() || (v.delivery.state == .HandedOver && (v.delivery.adapter == .Some("direct") || still_due)) }) {
+        fail core.conflict("This post is with the service and would still go out"
+            if p.only_cancellable(now) { "Leave it out first, which cancels it there, then delete it here" } else { "Take it back at the service first, then delete it here" })
+    }
+    let over: Vec<str> = []
+    for v in p.versions { if v.over() is .Some(r) { over.push(r) } }
+    core.requests.go_with(id, mut told)?
+    let _ = core.sql.run("DELETE FROM posts WHERE id = ?", [.Int(id)])?
+    told.tell(.PostChanged { id })
+    over
+}

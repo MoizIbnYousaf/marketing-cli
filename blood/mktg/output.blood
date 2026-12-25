@@ -1,0 +1,112 @@
+/// What a command answers, and how it is printed. A command never prints.
+namespace mktg.output
+
+/// `json`: the whole answer, as `std.json.encode` or [[ground.js.compact]] made it.
+pub struct Done {
+    pub json: str
+    /// The same for a person at a screen. Without it they see the JSON.
+    pub display: Option<str> = .None
+    /// What to run next.
+    pub help: Vec<str> = []
+    /// 0, or 4 when the command ran and its answer is that something failed.
+    pub exit: u8 = 0
+    /// The lines of `--ndjson`, which come before it.
+    pub lines: Vec<str> = []
+}
+
+pub struct Printed { pub text: str, pub warning: Option<str> = .None, pub exit: u8 }
+
+/// What goes beside the answer while the command works: a warning, or a line for a program that reads along.
+pub fn aside(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// The same on the way of the answer itself, before it: what is done is told at once, also when this program is stopped
+/// before it can answer. When nobody reads any more the work goes on, and its record stands on the disk.
+pub fn ahead(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+/// One line of `--ndjson`, for a program that reads along.
+pub fn event<T: std.Json>(kind: str, move data: T) needs { std.sys.Stdio } { aside(std.json.encode(Event { kind: kind.clone(), data })) }
+@derive(std.Json)
+struct Event<T: std.Json> { @std.Json(rename: "type") kind: str, data: T }
+
+const LARGE: u64 = 10_240
+
+pub fn done(d: Done, s: mktg.call.Shared) -> Printed fails { core.Refusal } {
+    let p = answer(d, s)?
+    if d.lines.len() > 0 { p.text = "${std.text.join(d.lines, "\n")}\n${p.text}" }
+    p
+}
+
+priv fn answer(d: Done, s: mktg.call.Shared) -> Printed fails { core.Refusal } {
+    if s.fields.len() > 0 {
+        let whole = ground.js.parse(with_help(d.json, d.help)) catch { std.json.Bad { .. } => fail broken() }
+        // Whoever asks for a field gets the field, on a screen too.
+        return shown(ground.js.compact(mktg.fields.pick(whole, s.fields)?), .None, [], s, d.exit)?
+    }
+    // On a screen the next commands stand below, once.
+    shown(if s.json || s.format == .Toon { with_help(d.json, d.help) } else { d.json.clone() }, d.display, d.help, s, d.exit)?
+}
+
+priv fn shown(json: str, display: Option<str>, help: Vec<str>, s: mktg.call.Shared, exit: u8) -> Printed fails { core.Refusal } {
+    if s.format == .Toon {
+        let v = ground.js.parse(json) catch { std.json.Bad { .. } => fail broken() }
+        return Printed { text: mktg.toon.text(v, help), exit }
+    }
+    if s.json {
+        let text = pretty(json, s)
+        let units = ground.text.units(text)
+        let warning: Option<str> = if units > LARGE {
+            .Some("warning: response is ${(units + 512) / 1024}KB \u{2014} consider using --fields to reduce output size")
+        } else { .None }
+        return Printed { text, warning, exit }
+    }
+    let text: str = if display is .Some(d) && d != "" { d.clone() } else { for_a_person(json) }
+    if help.len() > 0 {
+        text.push("\n\n${s.dim("Next:")}")
+        for h in help { text.push("\n  $h") }
+    }
+    Printed { text, exit }
+}
+
+priv fn broken() -> core.Refusal { core.Refusal { code: "UNHANDLED_ERROR", exit: 1, message: "The answer is no JSON", fixes: ["Report this bug"] } }
+
+pub fn pretty(json: str, s: mktg.call.Shared) -> str {
+    if !s.pretty { return json.clone() }
+    ground.js.pretty(ground.js.parse(json) catch { std.json.Bad { .. } => return json.clone() })
+}
+
+/// `help` as the last field, unless the answer has one of its own.
+priv fn with_help(json: str, help: Vec<str>) -> str {
+    if help.len() == 0 || !json.starts_with("{") { return json.clone() }
+    if ground.js.or_none(json) is .Some(v) && v.get_view("help") is .Some(_) { return json.clone() }
+    let rest = json[0..json.len() - 1]
+    "$rest${if rest == "{" { "" } else { "," }}\"help\":${std.json.encode(help)}}"
+}
+
+priv fn for_a_person(json: str) -> str {
+    let v = ground.js.parse(json) catch { std.json.Bad { .. } => return json.clone() }
+    match v {
+        .Str { value } => value.clone()
+        .List { items } => { let all: Vec<str> = []; for i in items.view_of() { all.push(for_a_person(ground.js.compact(i))) }; std.text.join(all, "\n") }
+        _ => ground.js.pretty(v)
+    }
+}
+
+@derive(std.Json)
+struct Said { code: str, message: str, suggestions: Vec<str>, @std.Json(omit_empty) docs: Option<str>, @std.Json(omit_empty) yes: Option<core.gate.Needed> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Failed { error: Said, exit_code: u8, @std.Json(omit_empty) next: Option<core.next.Step> }
+
+pub fn refused(r: core.Refusal, s: mktg.call.Shared) -> Printed {
+    if !s.json {
+        let text = "Error [${r.code}]: ${r.message}"
+        if r.yes is .Some(y) { text = "${y.shown()}\n\n$text" }
+        for f in r.fixes { text.push("\n  \u{2192} $f") }
+        if r.docs is .Some(d) { text.push("\n  Docs: $d") }
+        return Printed { text, exit: r.exit }
+    }
+    let json = std.json.encode(Failed {
+        error: Said { code: r.code.clone(), message: r.message.clone(), suggestions: r.fixes.clone(), docs: r.docs.clone(), yes: r.yes.clone() }, exit_code: r.exit, next: r.next.clone()
+    })
+    Printed { text: pretty(json, s), exit: r.exit }
+}

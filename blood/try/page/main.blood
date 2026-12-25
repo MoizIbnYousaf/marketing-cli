@@ -1,0 +1,53 @@
+/// The check of a page, asked from outside. `mktg show` does not need this: Studio asks for the check itself.
+///
+/// One question as JSON on the standard input, one answer as JSON. `bridge.ts` puts it in the place of today's check, so
+/// that its own tests judge this one.
+namespace page
+
+@derive(std.Json)
+struct Size { width: u64, height: u64 }
+@derive(std.Json)
+struct Question {
+    address: str = ""
+    /// Where the bridge has what lies at an address: this, and the address behind it.
+    from: str = ""
+    ms: u64 = 8_000
+    /// Which browser. With it the answer is what each tab saw, without it the list for the agent.
+    bin: Option<str> = .None
+    sizes: Vec<Size> = []
+    /// What two tabs saw, to be put into words.
+    saw: Vec<core.page_says.Sight> = []
+}
+
+priv fn got(q: Question, url: str) -> core.page_check.Got needs { ground.cmem.CMemory, ground.web.Curl, ground.web.MemoryFile } {
+    let at = ""
+    std.url.push_with_query(mut at, q.from, "url", url)
+    provide { std.mem.Arena } {
+        let a = ground.web.ask(.{ url: at, timeout_ms: q.ms, max_bytes: core.page_check.LARGEST }) catch {
+            ground.web.Error.TooLarge => return .TooLarge
+            ground.web.Error.Refused { .. } => return .Nothing
+            ground.web.Error.NotSent { .. } => return .Nothing
+            ground.web.Error.NoAnswer { .. } => return .Nothing
+        }
+        .Served { status: a.status, headers: a.headers.clone(), body: a.body.clone() }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.web.Curl, ground.web.MemoryFile, core.page_check.Scripts } {
+        let asked = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut asked) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+        let .Some(q) = ground.js.decoded<Question>(std.text.from_utf8_lossy(asked.view_of())) else {
+            std.sys.Stdio.eprintln("That is no question.")
+            return 2
+        }
+        let said = if q.saw.len() == 2 { ground.js.of(core.page_says.look(q.saw[0], q.saw[1])) }
+        else if q.bin is .Some(bin) {
+            let sizes: Vec<(u64, u64)> = [(s.width, s.height) for s in q.sizes]
+            let seen = core.page_check.sights(bin, q.address, sizes.view_of(), q.ms, { url => got(q, url) }) catch { b => { std.sys.Stdio.eprintln(b.why); return 1 } }
+            ground.js.of(seen)
+        } else { ground.js.of(core.page_check.look(q.address, q.ms, { url => got(q, url) })) }
+        std.sys.Stdio.write_out("${ground.js.compact(said)}\n") catch { std.sys.IoError { .. } => return 1 }
+        0
+    }
+}

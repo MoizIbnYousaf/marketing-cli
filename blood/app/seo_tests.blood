@@ -1,0 +1,355 @@
+/// Search: what it reads, what it says about it, and what a press there decides. A decision is only
+/// what the store says afterwards.
+namespace studio
+
+const FOUND: str = """
+{"ok":true,"data":{"site":"https://www.harbor.example/","country":"US","searches":["coffee beans","decaf beans"],"others":["bigroaster.example"],"weekly":false,
+"health":{"at":"2026-12-22T10:43:32.265Z","read":24,"fine":21,"faults":[
+{"id":"dead-link","level":"stops","what":"Links that lead nowhere","why":"Somebody gets an error.","fix":"Point each link to the right address.","pages":[{"address":"https://harbor.example/blog/old-menu","more":"from /blog"}]},
+{"id":"no-description","level":"hurts","what":"Pages without a description","why":"Search shows a loose piece.","fix":"Write one.","pages":[{"address":"https://harbor.example/beans","more":null}]}],
+"before":{"at":"2026-12-15T10:43:32.265Z","fixed":4,"fresh":1},"stopped":null,"closed":1},
+"found":{"at":"2026-12-22T10:43:32.264Z","source":"Search Console","counted":true,"total":42,"days":[{"on":"2026-10-27","clicks":6},{"on":"2026-10-28","clicks":9}],
+"rows":[{"words":"harbor coffee","place":1.2,"shown":480,"clicks":210,"volume":null},{"words":"coffee beans","place":6.8,"shown":2140,"clicks":64,"volume":null}]},
+"near":[{"words":"coffee beans","place":6.8,"shown":2140,"clicks":64,"volume":null}],
+"ideas":[{"words":"cold brew","volume":5400,"difficulty":62}],"planned":null,
+"places":[{"words":"coffee beans","place":7,"page":"https://harbor.example/beans","sites":["bigroaster.example"],"at":"2026-12-22T10:43:32.265Z","change":"up","line":[{"place":9},{"place":7}]}],
+"links":{"at":"2026-12-21T10:43:32.265Z","links":48,"sites":12,"broken":2,"rows":[{"from":"https://www.localpaper.example/food","to":"https://harbor.example/beans","words":"Harbor","follow":true}]},
+"linksBefore":{"at":"2026-11-21T10:43:32.265Z","sites":9},"sides":null,"inPlan":{"fault/no-description":"running"},
+"better":{"say":"Better than before","why":"404 clicks","days":1},"next":{"say":"Repair the site","why":"Somebody gets an error","do":"plan.propose","cost":null},
+"prices":{"found":{"can":true,"say":"Up to 2 cents"},"ideas":{"can":true,"say":"Up to 2 cents"},"places":{"can":true,"say":"Up to 3 cents"},"links":{"can":false,"say":"Connect treg to see this"},"others":{"can":true,"say":"Up to 14 cents"}},
+"checking":null,"trouble":null,"countries":["US","DE"]}}
+"""
+
+/// Search with everything on it, or one of its sections.
+priv fn search(path: str) -> Studio {
+    let s = read_of(path, .Seo, 200, FOUND)
+    s.home.has_posts = true
+    s
+}
+/// Where the column of a section of Search is.
+priv fn seo_column(at: str) -> ui.Id { under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "seo", "search-$at", "middle", "column"]) }
+
+/// A press on what stands there, as a hand does it.
+priv fn press_on(mut t: ui.Scene<Msg>, mut s: Studio, id: ui.Id) fails { std.NotFound } {
+    let (x, y) = middle(t, id)?
+    hand_to(mut t, mut s, .Move { x, y })
+    hand_to(mut t, mut s, .Down { x, y })
+    hand_to(mut t, mut s, .Up { x, y })
+}
+/// The menu that was asked for, drawn at its button as the main loop does it.
+priv fn opens_menu(mut t: ui.Scene<Msg>, mut s: Studio) {
+    let .Some(open) = s.menu else { return }
+    s.menu = .Some(Opened { by: t.rect_of(open.button(0, false)), ..open })
+    shows(mut t, s)
+}
+priv fn opened(s: Studio, wide: f32, high: f32) -> ui.Scene<Msg> {
+    let t = ui.Scene.open<Msg>(8_000, wide, high)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    t
+}
+/// What a screen reader says of everything in the window, in its order.
+priv fn spoken(s: Studio, wide: f32, high: f32) -> Vec<str> {
+    let t = opened(s, wide, high)
+    [t.a11y.speak(n.id) for n in t.a11y.update.nodes]
+}
+
+/// What the person decided about Search and the questions for AI, as a Studio keeps it.
+pub struct OnShelf { searches: Vec<str> = [], others: Vec<str> = [], site: str = "", country: str = "US", weekly: bool = false, dropped: Vec<str> = [], checks: u64 = 0, asked: Vec<ToAsk> = [], agreed: Option<Vec<str>> = .None, rivals: Vec<(str, str)> = [], saved: Vec<(str, str, str)> = [], paid: Vec<str> = [], looks: u64 = 0, refusing: Option<str> = .None }
+
+pub service Shelf {
+    fn has() -> OnShelf
+    /// From now on every change is refused with this, or taken again.
+    fn refuse(why: Option<str>)
+}
+
+pub layer OnTheShelf: Shelf, Hand {
+    let kept: std.sync.Shared<std.sync.Mutex<OnShelf>> = std.sync.Shared.new_mutex<OnShelf>(OnShelf {})
+    fn has() -> OnShelf { std.sync.Shared.with_mutex<OnShelf, OnShelf>(kept, |mut k: OnShelf| -> OnShelf { k.clone() }) }
+    fn refuse(why: Option<str>) { std.sync.Shared.with_mutex<OnShelf, ()>(kept, |mut k: OnShelf| { k.refusing = why.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        std.sync.Shared.with_mutex<OnShelf, Option<Word>>(kept, |mut k: OnShelf| -> Option<Word> {
+            if k.refusing is .Some(why) { return .Some(.No { why: why.clone() }) }
+            match what {
+                .Ask { what: w } => k.asked.push(w.clone())
+                .Seo { what: does } => match does {
+                    .Site { site } => k.site = site.clone()
+                    .Country { code } => k.country = code.clone()
+                    .Follow { words } => k.searches.push(words.clone())
+                    .Unfollow { words } => k.searches = [w.clone() for w in k.searches if w != words]
+                    .Beside { site } => k.others.push(site.clone())
+                    .NotBeside { site } => k.others = [w.clone() for w in k.others if w != site]
+                    .Weekly { is_on } => k.weekly = is_on
+                    .DropIdea { words } => k.dropped.push(words.clone())
+                    .CheckSite => k.checks += 1
+                    _ => return .Some(.No { why: "Nobody can look that up here" })
+                }
+                .Aeo { what: does } => match does {
+                    .Agree { without } => k.agreed = .Some(without.clone())
+                    .Price => return .Some(.Priced { list: PriceList { say: "Up to 87 cents", engines: [EnginePrice { name: "ChatGPT", answers: 29.0, can: true, say: "" }] } })
+                    .Ask { price } => k.paid.push(price.clone())
+                    .Look => k.looks += 1
+                    .Save { engine, question, text } => k.saved.push((engine.clone(), question.clone(), text.clone()))
+                    .Weekly { is_on } => k.weekly = is_on
+                    .Follow { name, domain } => k.rivals.push((name.clone(), domain.clone()))
+                }
+                _ => return .Some(.No { why: "That is not for this page" })
+            }
+            .Some(.Kept { problem: .None })
+        })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+test "what Studio says about a search is read and said as on the web page" {
+    let s = search("/seo")
+    let .Some(now) = s.seo else { assert false; return }
+    assert now.about() == "harbor.example, United States" && now.stops() == 1 && now.waiting == ["decaf beans"]
+    // What it almost comes first for stands above, so it is not said twice.
+    let .Some(found) = now.found else { assert false; return }
+    assert [r.words.clone() for r in found.rows] == ["harbor coffee"]
+    assert found.rows[0].seen() == "Place 1. 210 clicks, shown 480 times" && now.near[0].seen() == "Place 7. 64 clicks, shown 2,140 times"
+    assert now.places[0].moved() == "Up 2" && now.places[0].where_to() == "/beans"
+    assert now.ideas[0].worth() == "About 5,400 a month. Hard"
+    assert Idea { words: "coffee club", volume: .Some(1200.0), difficulty: .Some(20.0), intent: .Some("commercial"), cpc: .Some(2.45) }.worth() == "About 1,200 a month. Easy. Commercial. $2.45 CPC"
+    assert plan_text(fix_fault("Links that lead nowhere"), "seo") == ToAsk { text: "Put this into the plan, so people find us in search. Its move is in mktg seo fixes", about: "Repair the site: links that lead nowhere" }
+}
+
+test "a place says how it moved, and who is there instead" {
+    let at = "2026-12-22T10:43:32.265Z"
+    let p = Followed { words: "a", place: .None, page: .None, sites: ["b.example"], line: [PlaceThen { place: .Some(8.0) }, PlaceThen { place: .None }], change: "out", at }
+    assert p.moved() == "Dropped out" && p.where_to() == "First is b.example"
+    assert Followed { change: "first", ..p.clone() }.moved() == "First look" && Followed { change: "same", ..p.clone() }.moved() == "No change"
+    assert Followed { change: "down", line: [PlaceThen { place: .Some(8.0) }, PlaceThen { place: .Some(11.0) }], ..p.clone() }.moved() == "Down 3"
+    assert Followed { line: [], sites: [], change: "in", ..p.clone() }.moved() == "New here" && Followed { line: [], sites: [], ..p.clone() }.where_to() == ""
+}
+
+test "words from outside are cut as a browser cuts them" {
+    assert short_line("  a\n b\tc ", 60) == "a b c"
+    assert short_line("1234567890", 10) == "1234567890" && short_line("12345678901", 10) == "1234567..."
+    // A letter that a browser counts as two is never cut in half.
+    assert short_line("👩👩👩👩👩👩", 10) == "👩👩👩..." && units("a👩é") == 4
+}
+
+test "half an answer changes nothing, and the page says why it cannot be read" {
+    let s = search("/seo")
+    for at in 0..FOUND.len() / 97 { s.take_in(Said { ask: .Seo, status: 200, body: std.text.from_utf8_lossy(std.bytes.of_str(FOUND).view_of()[0..at * 97]) }) }
+    assert s.seo is .Some(_) && s.misread.lookup("seo") is .Some(_)
+    s.take_in(Said { ask: .Seo, status: 200, body: FOUND })
+    assert s.misread.lookup("seo") is .None
+    let gone = read_of("/seo", .Seo, 500, "{\"error\":{\"message\":\"The database is locked\"}}")
+    assert gone.missing() == .Some(.Seo) && spoken(gone, 1280.0, 800.0).any({ said => said.starts_with("The database is locked.") })
+}
+
+test "the first site is kept, and then read at once" {
+    provide { OnTheShelf } {
+        let s = read_of("/seo", .Seo, 200, "{\"data\":{\"better\":{\"say\":\"\",\"why\":\"\",\"days\":null},\"prices\":{\"found\":{\"can\":false,\"say\":\"\"},\"ideas\":{\"can\":false,\"say\":\"\"},\"places\":{\"can\":false,\"say\":\"\"},\"links\":{\"can\":false,\"say\":\"\"},\"others\":{\"can\":false,\"say\":\"\"}}}}")
+        let t = opened(s, 1280.0, 800.0)
+        let line = under(seo_column(""), ["welcome", "$SITE_FIELD-line"])
+        // With nothing in the line the press only takes the keyboard there.
+        press_on(mut t, mut s, line.child("do"))?
+        assert s.decided.len() == 0
+        on(mut s, .Typed { what: SITE_FIELD, text: " harbor.example " }, mut ui.Cmds.new<Msg>())
+        shows(mut t, s)
+        press_on(mut t, mut s, line.child("do"))?
+        s.hand_over()
+        assert Shelf.has().site == "harbor.example" && Shelf.has().checks == 1 && s.typed.lookup(SITE_FIELD) is .None
+    }
+}
+
+test "a search that is followed is kept, and one that is refused stays in the line" {
+    provide { OnTheShelf } {
+        let s = search("/seo")
+        let t = opened(s, 1280.0, 3_000.0)
+        let follow = under(seo_column(""), ["places", "$FOLLOW_FIELD-line", "do"])
+        let _ = s.typed.insert(FOLLOW_FIELD.clone(), "fresh coffee")
+        Shelf.refuse(.Some("There are 50 already"))
+        press_on(mut t, mut s, follow)?
+        s.hand_over()
+        assert Shelf.has().searches.len() == 0 && s.typed.lookup(FOLLOW_FIELD) == .Some("fresh coffee")
+        assert (if s.told is .Some(told) { told.is_bad && told.text.starts_with("There are 50 already") } else { false })
+        Shelf.refuse(.None)
+        shows(mut t, s)
+        press_on(mut t, mut s, follow)?
+        // It is on its way, so a second press does not send it twice.
+        press_on(mut t, mut s, under(seo_column(""), ["places", "$FOLLOW_FIELD-line", "do"])) ?? ()
+        s.hand_over()
+        assert Shelf.has().searches == ["fresh coffee"] && s.typed.lookup(FOLLOW_FIELD) is .None && s.asks.contains(.Posts)
+    }
+}
+
+test "what stands behind the last button of a row is done to that row" {
+    provide { OnTheShelf } {
+        let s = search("/seo")
+        for (of, name, at) in [("place/coffee beans", "Stop following", 0u64), ("found/harbor coffee", "Follow it", 0), ("idea/cold brew", "Follow it", 0), ("idea/cold brew", "Not for us", 1)] {
+            on(mut s, .More { of: of.clone(), at: ui.Id.none() }, mut ui.Cmds.new<Msg>())
+            let choices = s.seo_choices(s.more_of)
+            assert choices[at].name == name
+            on(mut s, choices[at].msg.clone(), mut ui.Cmds.new<Msg>())
+            assert s.menu is .None
+            s.hand_over()
+        }
+        assert Shelf.has().searches == ["harbor coffee", "cold brew"] && Shelf.has().dropped == ["cold brew"]
+        assert s.seo_choices("place").len() == 0 && s.seo_choices("somewhere/else").len() == 0 && s.seo_choices("").len() == 0
+    }
+}
+
+test "the list of countries opens at its field, begins with the one that holds, and keeps the one chosen" {
+    provide { OnTheShelf } {
+        let s = search("/seo/setup")
+        let t = opened(s, 1280.0, 900.0)
+        press_on(mut t, mut s, under(seo_column("setup"), ["country", "Country"]))?
+        assert [c.name.clone() for c in s.seo_choices(s.more_of)] == ["United States", "Germany"] && s.menu is .Some(_)
+        opens_menu(mut t, mut s)
+        hand_to(mut t, mut s, .Key { key: .Escape })
+        assert s.menu is .None && Shelf.has().country == "US"
+        press_on(mut t, mut s, under(seo_column("setup"), ["country", "Country"]))?
+        opens_menu(mut t, mut s)
+        press_on(mut t, mut s, under(ui.Id.root(), ["all", "menu", "place", "panel", "list", "Germany"]))?
+        s.hand_over()
+        assert Shelf.has().country == "DE"
+    }
+}
+
+test "the switch, the health of the site and the plan are decisions too" {
+    provide { OnTheShelf } {
+        let s = search("/seo/setup")
+        let t = opened(s, 1280.0, 900.0)
+        press_on(mut t, mut s, under(seo_column("setup"), ["weekly", "head", "Look again each week"]))?
+        s.hand_over()
+        assert Shelf.has().weekly
+        on(mut s, .Go { to: "/seo/site" }, mut ui.Cmds.new<Msg>())
+        shows(mut t, s)
+        let fault = under(seo_column("site"), ["faults", "stops", "fault-dead-link"])
+        press_on(mut t, mut s, fault.child("head"))?
+        press_on(mut t, mut s, under(fault, ["in", "ask"]))?
+        s.hand_over()
+        assert Shelf.has().asked == [ToAsk { page: "seo/site", ..plan_text("Repair the site: links that lead nowhere", "seo") }]
+    }
+}
+
+test "beside the Studio of today nothing is kept, what is typed stays, and the way to its page is there" {
+    provide { OnItsPage } {
+        let s = search("/seo")
+        let _ = s.typed.insert(FOLLOW_FIELD.clone(), "fresh coffee")
+        s.send_words(FOLLOW_FIELD, "", ui.Id.none(), mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert s.typed.lookup(FOLLOW_FIELD) == .Some("fresh coffee")
+        assert (if s.told is .Some(told) { told.is_bad && told.press is .Some(_) } else { false })
+    }
+}
+
+test "while the site is read the page says how far it is" {
+    let s = search("/seo")
+    s.take_in(Said { ask: .Hear, status: 200, body: "{\"type\":\"seo-checking\",\"payload\":{\"checking\":{\"read\":7,\"of\":24}}}" })
+    assert (if s.seo is .Some(now) && now.checking is .Some(far) { far.read == 7.0 && far.of == 24.0 } else { false })
+    assert spoken(s, 1280.0, 900.0).any({ said => said.contains("7 of 24") })
+    s.asks = []
+    s.take_in(Said { ask: .Hear, status: 200, body: "{\"type\":\"seo-changed\"}" })
+    assert s.asks.contains(.Seo)
+}
+
+test "a screen reader hears the numbers, the graphs and whose buttons they are" {
+    let said = spoken(search("/seo"), 1280.0, 3_000.0)
+    for part in ["button, More for coffee beans", "Clicks from Google each day, from 2026-10-27 to 2026-10-28", "Places so far: 9, 7"] {
+        assert said.any({ one => one.contains(part) })
+    }
+    let setup = spoken(search("/seo/setup"), 1280.0, 900.0)
+    assert setup.contains("Look again each week, switch") && setup.contains("Country, button, United States") && setup.contains("button, Setup, selected")
+}
+
+test "the keyboard goes through a page from its top to its end, and presses what it stands on" {
+    let s = search("/seo/setup")
+    s.home.has_posts = false
+    let t = opened(s, 1280.0, 900.0)
+    let way: Vec<str> = []
+    for _ in 0..60 {
+        hand_to(mut t, mut s, .Key { key: .Tab })
+        way.push(t.a11y.speak(t.focused()))
+    }
+    let last: u64 = 0
+    for part in ["button, Searches", "button, Setup", "example.com, text field", "button, Change", "Country, button", "Look again each week", "button, Open Sources"] {
+        let at = way.find_index({ one => one.starts_with(part) }) ?? 0
+        assert at > last
+        last = at
+    }
+    let u = search("/seo/setup")
+    let k = opened(u, 1280.0, 900.0)
+    for _ in 0..60 {
+        hand_to(mut k, mut u, .Key { key: .Tab })
+        if k.a11y.speak(k.focused()).starts_with("Look again each week") { hand_to(mut k, mut u, .Key { key: .Space }); break }
+    }
+    assert [d.what.clone() for d in u.decided] == [.Seo { what: .Weekly { is_on: true } }]
+}
+
+/// Search with so many rows in each of its lists.
+priv fn crowded(n: u64) -> Studio {
+    let s = search("/seo")
+    let .Some(now) = s.seo else { return s }
+    let all = now.clone()
+    all.places = [Followed { words: "search $i", ..now.places[0].clone() } for i in 0..n]
+    all.waiting = ["waiting $i" for i in 0..n]
+    all.near = [FoundRow { words: "near $i", ..now.near[0].clone() } for i in 0..n]
+    all.found = .Some(Found { at: "", source: "x", counted: true, total: 1e9, days: [], rows: [FoundRow { words: "found $i", ..now.near[0].clone() } for i in 0..n] })
+    all.ideas = [Idea { words: "idea $i", volume: .None, difficulty: .None } for i in 0..n]
+    s.seo = .Some(all)
+    for list in ["seo-places", "seo-waiting", "seo-near", "seo-found", "seo-ideas-list"] { s.opened.insert(list.clone()) }
+    s
+}
+
+test "ten thousand rows in every list cost no more than those in sight, and each can be reached" {
+    let s = crowded(10_000)
+    let t = opened(s, 1280.0, 860.0)
+    assert t.node_count() < 6_000
+    let rows = under(seo_column(""), ["places", "seo-places", "rows"])
+    assert t.rect_of(under(rows, ["at-5000"])) is .None
+    // Down to the middle of the first list.
+    hand_to(mut t, mut s, .Wheel { x: 700.0, y: 500.0, dy: 5_000.0 * TWO_LINES })
+    s.look_along(t)
+    shows(mut t, s)
+    let .Some(seen) = t.rect_of(under(rows, ["at-5000"])) else { assert false; return }
+    assert seen.y > 0.0 - 800.0 && seen.y < 1_660.0 && t.node_count() < 6_000
+    // No row stands anywhere else than it would with all of them drawn.
+    let .Some(all) = t.rect_of(rows) else { assert false; return }
+    assert std.f32.abs(seen.y - all.y - 1.0 - 5_000.0 * TWO_LINES) < 2.0
+}
+
+test "Search draws for any answer, section and width" {
+    verify.property(seed: 53, trials: 160) { mut t =>
+        let s = search(["/seo", "/seo/site", "/seo/links", "/seo/others", "/seo/setup", "/seo/x"][t.pick(6)])
+        let odd = ODD[t.pick(16)].clone()
+        let much = [0.0f64, -4.0, 0.5, 41.0, 1e18, 1e300, 1.0 / 0.0, 0.0 / 0.0][t.pick(8)]
+        let when = MOMENTS[t.pick(6)].clone()
+        let some: Option<f64> = if t.pick(3) == 0 { .None } else { .Some(much) }
+        let level = ["stops", "hurts", "tidy", ""][t.pick(4)].clone()
+        let what = ["plan.propose", "seo.add-export", "seo.check-places", "seo.check-site", ""][t.pick(5)].clone()
+        if s.seo is .Some(now) {
+            let all = now.clone()
+            all.country = odd.clone()
+            all.searches = [odd.clone() for _ in 0..t.pick(4)]
+            all.waiting = all.searches.clone()
+            all.others = [odd.clone() for _ in 0..t.pick(4)]
+            if t.pick(4) == 0 { all.site = .None } else { all.site = .Some(odd.clone()) }
+            all.health = if t.pick(4) == 0 { .None } else { .Some(Health { at: when.clone(), read: much, fine: much, faults: [Fault { id: odd.clone(), level, what: odd.clone(), why: odd.clone(), fix: odd.clone(), pages: [FaultPage { address: odd.clone(), more: .Some(odd.clone()) } for _ in 0..t.pick(80)] }], before: .Some(HealthBefore { at: when.clone(), fixed: much, fresh: much }), stopped: .Some(odd.clone()), closed: much }) }
+            all.better = Better { say: odd.clone(), why: odd.clone(), days: some }
+            all.found = if t.pick(4) == 0 { .None } else { .Some(Found { at: when.clone(), source: odd.clone(), counted: t.pick(2) == 0, total: much, days: [FoundDay { on: when.clone(), clicks: much } for _ in 0..t.pick(5)], rows: [FoundRow { words: odd.clone(), place: much, shown: some, clicks: some, volume: some } for _ in 0..t.pick(5)] }) }
+            all.places = [Followed { words: odd.clone(), place: some, page: .Some(odd.clone()), sites: [odd.clone()], line: [PlaceThen { place: some } for _ in 0..t.pick(5)], change: odd.clone(), at: when.clone() } for _ in 0..t.pick(4)]
+            all.ideas = [Idea { words: odd.clone(), volume: some, difficulty: some } for _ in 0..t.pick(4)]
+            all.links = if t.pick(4) == 0 { .None } else { .Some(LinksIn { at: when.clone(), links: much, sites: much, broken: some, rows: [LinkIn { from: odd.clone(), to: odd.clone(), words: .Some(odd.clone()), follow: .Some(t.pick(2) == 0) } for _ in 0..t.pick(4)] }) }
+            all.sides = if t.pick(3) == 0 { .None } else { .Some(Sides { at: when.clone(), source: odd.clone(), rows: [SideRow { site: odd.clone(), found: some, visits: some, links: some }] }) }
+            all.next = if t.pick(4) == 0 { .None } else { .Some(SeoNext { say: odd.clone(), why: odd.clone(), does: .Some(what), cost: .Some(odd.clone()) }) }
+            all.planned = .Some(Planned { state: odd.clone() })
+            all.checking = if t.pick(3) == 0 { .Some(Checking { read: much, of: much }) } else { .None }
+            all.trouble = .Some(odd.clone())
+            all.countries = [odd.clone(), "US"]
+            let _ = all.in_plan.insert("near/$odd", odd.clone())
+            all.prices = Prices { places: Price { can: t.pick(2) == 0, say: odd.clone() }, ..now.prices.clone() }
+            s.seo = .Some(all)
+        }
+        s.opened.insert("fault-$odd")
+        s.opened.insert("pages-$odd")
+        for field in [SITE_FIELD, FOLLOW_FIELD, BESIDE_FIELD, IDEAS_FIELD] { let _ = s.typed.insert(field.clone(), ODD[t.pick(16)].clone()) }
+        if t.pick(3) == 0 { on(mut s, .More { of: "country", at: ui.Id.none() }, mut ui.Cmds.new<Msg>()) }
+        drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
+    }
+}

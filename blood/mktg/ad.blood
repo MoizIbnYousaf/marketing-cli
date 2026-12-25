@@ -1,0 +1,65 @@
+/// `mktg ad`: ideas for ads, their pictures and what can be checked of them. The rules are [[core.ads]].
+namespace mktg.ad
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { campaign: str, concept_id: str, max_jaccard: f64, warnings: Vec<str>, concept: core.ads.Concept, dry_run: bool }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let what = c.words.get_cloned(0) ?? ""
+    c.no_more_than(if what == "concept" || what == "render" { 3 } else { 2 })?
+    let (root, dry) = (c.shared.cwd.clone(), c.shared.dry)
+    match what {
+        "init" => init(c)?
+        "concept" => {
+            if c.words.get_cloned(1) != .Some("add") { fail usage() }
+            let campaign = c.words.get_cloned(2) ?? fail core.invalid("Usage: mktg ad concept add <campaign> --id c1 --title <t> --angle-type proof --premise <p> --json", [])
+            let _ = core.ads.need(root, campaign)?
+            let given = concept(c)?
+            let (made, alike) = core.ads.in_turn(root, campaign, dry, { => core.ads.add(root, campaign, given, dry)? })?
+            .{ json: ground.js.compact(ground.js.of(Added { campaign, concept_id: made.id.clone(), max_jaccard: alike, warnings: made.warnings.clone(), concept: made, dry_run: dry })) }
+        }
+        "render" => {
+            let jobs = core.ads.jobs(root, campaign(c, "render <campaign> [conceptId] [--backend gemini|higgsfield|html|figma] [--dry-run]")?, .{ only: c.words.get_cloned(2) ?? "", backend: c.text("--backend"), anyway: c.has("--force") }, dry)?
+            .{ json: std.json.encode(jobs), exit: if jobs.rendered.is_empty() { 4 } else { 0 } }
+        }
+        "check" => {
+            let name = campaign(c, "check <campaign> [--strict]")?
+            let r = core.ads.check(root, name, c.has("--strict"))?
+            if !r.ok {
+                let all = r.errors.clone()
+                for w in r.warnings { all.push(w.clone()) }
+                fail core.Refusal { code: "AD_CHECK_FAILED", exit: 1, message: "Ad check failed for '$name'", fixes: all }
+            }
+            .{ json: std.json.encode(r) }
+        }
+        "pack" => .{ json: ground.js.compact(core.ads.handoff(root, campaign(c, "pack <campaign> [--out <dir>]")?, if c.text("--out") is .Some(dir) { .Some(c.at(dir)) } else { .None }, dry)?) }
+        _ => fail usage()
+    }
+}
+priv fn usage() -> core.Refusal { core.invalid("Usage: mktg ad <init|concept add|render|check|pack> [args] [--json]", []) }
+priv fn campaign(c: mktg.call.Call, how: str) -> str fails { core.Refusal } { c.words.get_cloned(1) ?? fail core.invalid("Usage: mktg ad $how --json", []) }
+
+priv fn init(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let given = c.input()? ?? .Null
+    let campaign = c.words.get_cloned(1) ?? (core.shape.text(given, "campaign") ?? "")
+    if campaign == "" { fail core.invalid("Usage: mktg ad init <campaign> --direction <text> [--backend gemini|higgsfield|html|figma] [--confirm-direction] --json", []) }
+    let asked = core.ads.Asked {
+        direction: or_text(c.text("--direction"), given, "direction"), backend: or_text(c.text("--backend"), given, "backend"), placements: listed(c, "--placement"), refs: listed(c, "--refs"), assets: listed(c, "--brand-assets")
+        is_confirmed: c.has("--confirm-direction") || core.shape.yes(given, "confirmDirection")
+    }
+    let _ = core.ads.find(c.shared.cwd, campaign)?
+    let set = core.ads.in_turn(c.shared.cwd, campaign, c.shared.dry, { => core.ads.set(c.shared.cwd, campaign, asked, c.shared.dry)? })?
+    .{ json: std.json.encode(set) }
+}
+priv fn or_text(flag: Option<str>, given: std.json.Value, name: str) -> Option<str> { if flag is .Some(f) { .Some(f.clone()) } else { core.shape.text(given, name) } }
+priv fn listed(c: mktg.call.Call, flag: str) -> Option<Vec<str>> { if c.text(flag) is .Some(all) { .Some([ground.text.trim(one) for one in all.split(",") if ground.text.trim(one) != ""]) } else { .None } }
+
+priv fn concept(c: mktg.call.Call) -> core.ads.Concept fails { core.Refusal } {
+    let v = c.input()? ?? .Null
+    .{
+        id: of(c, v, "--id", "id"), title: of(c, v, "--title", "title"), angle_type: or_text(c.text("--angle-type"), v, "angleType") ?? "proof", premise: of(c, v, "--premise", "premise"), motivation: of(c, v, "--motivation", "motivation")
+        visual_idea: of(c, v, "--visual-idea", "visualIdea"), headline: of(c, v, "--headline", "headline"), body: of(c, v, "--body", "body"), cta: of(c, v, "--cta", "cta"), caption: of(c, v, "--caption", "caption"), warnings: []
+    }
+}
+priv fn of(c: mktg.call.Call, v: std.json.Value, flag: str, name: str) -> str { c.text(flag) ?? (core.calls.field(v, [name.clone()]) ?? "") }

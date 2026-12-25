@@ -1,6 +1,6 @@
 ---
 name: lead-magnet
-description: "Create high-converting opt-in assets (ebooks, checklists, templates, toolkits, quizzes) with landing page, thank-you page, and follow-up sequence. Answers: will this incentive attract buyers or freebie hunters? For interactive calculators/widgets, see free-tool-strategy. For outbound prospect CSVs, see lead-generation."
+description: "Make something small and free that the right people gladly give their email address for: a checklist, a template, a price guide, a first lesson. Chooses the idea, makes the file itself, the sign-up page, the thank-you page and the first emails. Answers: what would our next customers want today, that others would not? For a calculator or a small tool, see free-tool-strategy. For companies to write to, see lead-generation."
 category: copy-content
 tier: must-have
 reads:
@@ -15,377 +15,93 @@ writes:
 depends-on:
   - brand-voice
   - audience-research
-triggers:
-  - lead magnet
-  - freebie
-  - opt-in
-  - email capture
-  - free download
-  - checklist
-  - template
-  - swipe file
-  - ebook
-  - gated content
-  - grow email list
 allowed-tools: []
 ---
 
-# Lead Magnet Creation
+# Lead Magnet
 
-You create free resources so valuable that people gladly trade their email for them. Not thin PDFs that get deleted immediately — genuinely useful tools, templates, and guides that build trust and warm up buyers.
+A free thing works when it helps with the step just before somebody buys from this business. Then the people who want it are the people who buy. It works badly when anybody would like it: a prize draw fills the list with people who like prizes.
 
 ## On Activation
 
-1. Read `brand/audience.md` — identify the sharpest pain point worth solving for free
-2. Read `brand/voice-profile.md` — match tone across all deliverables
-3. Read `brand/keyword-plan.md` — align lead magnet topic with SEO strategy
-4. If brand files don't exist, ask: Who's the audience? What do you sell? What's their biggest frustration?
+`mktg run lead-magnet --with-context --json` gives the voice, the audience, the searches people make, and a `brief` when this is a move the person agreed to. Ask, in one message, only what you cannot find:
 
----
+- What do you sell, and what do people do or ask in the week before they buy it?
+- What do you already show, write or explain to them again and again?
+- Which service sends your emails? Without one there is nowhere for an address to go, and that comes first.
 
-## The Lead Magnet Test
+**Do you need the address at all?** When nobody visits the site yet, or people buy on the first visit, an open page that everybody can read brings more (`seo-content`). Say so before you build.
 
-Before building anything, the concept must pass all four:
+## 1. Choose what to give
 
-1. **Specific** — Solves ONE well-defined problem, not "everything you need to know about X"
-2. **Quick win** — Delivers a result in under 15 minutes of consumption
-3. **High perceived value** — Looks like something worth paying for
-4. **Buyer-adjacent** — Attracts people who could become customers, not freebie seekers
+**Trigger:** "give people something for their email address", "something free for people who sign up", "a freebie so that people join our list"
 
-If it fails any test, pick a different angle.
+The best one usually exists already, as something the owner explains three times a week. Look there first.
 
----
+| The business | What people need just before they buy |
+|---|---|
+| Trades and services | What it costs and what makes it cost more. Questions to ask any company before you sign |
+| Consultant, agency | The sheet they use themselves in the first hour with a customer |
+| Software | The template, the list or the file that people fill in by hand today |
+| Shop, food, craft | How to choose the right one, or how to get it right at home |
+| Course, coach | The first lesson, whole, with a result at the end |
+| Events, places | The plan for the day: what to bring, when to be where |
 
-## Brand Integration
+Write three ideas and put each to these four questions:
 
-- **voice-profile.md** → Match voice tone in headlines, opening paragraphs, and CTAs. A casual brand's checklist reads differently from a corporate brand's whitepaper — same structure, different personality.
-- **audience.md** → The #1 pain point from the audience profile becomes the lead magnet topic. Don't guess — use the persona's exact language for the headline.
-- **keyword-plan.md** → If a keyword cluster maps to a high-intent topic, the lead magnet should target that cluster for organic discovery.
+1. **Who wants this and would never buy?** When you can name many, take another.
+2. **Can they use it today, within a quarter of an hour?** A checklist is used. A book of 40 pages is saved.
+3. **Could they get the same from a search?** Then it needs something only this owner has: their prices, their form, their mistakes.
+4. **What do they need after it?** The answer should be what you sell.
 
----
+Tell the person which one you would make and why, in a few lines. Go on when they agree. It is their name on it.
 
-## Step 1: Identify the Pain Point
+## 2. Make the thing itself
 
-Map audience pain points to lead magnet opportunities:
+An outline is not a thing. Make the file that people open:
 
-| Pain Point Type | Best Format | Example |
-|----------------|-------------|---------|
-| "I don't know how" | Step-by-step guide | "The 7-Step SEO Audit Checklist" |
-| "I don't have time" | Template / swipe file | "50 Email Subject Lines That Get Opens" |
-| "I keep making mistakes" | Checklist | "Pre-Launch Checklist: 23 Things to Verify" |
-| "I need a system" | Toolkit / framework | "The Content Calendar Template + SOPs" |
-| "I need proof it works" | Case study / data | "How We Got 10K Users in 30 Days (Full Breakdown)" |
-| "I can't decide" | Comparison / scorecard | "Framework Comparison: Which Stack Fits Your SaaS?" |
+- **To print or read on a phone:** one HTML file, styled for paper too, saved as PDF from the browser. One or two pages.
+- **To fill in:** a spreadsheet or a document that opens without an account, with one row filled in as an example.
+- **To follow over days:** three to five short emails. `email-sequences` writes those.
 
----
+Say on the first lines what they will have at the end. Number the steps. Leave out what they know. At the end, one sentence on what comes next and where they get it.
 
-## Step 2: Choose Format
+**Every price, rule and example comes from the owner** or a page you name. Mark an invented example as one: `Example, not a real order`. What is missing stands as `[NEED: ...]`, and with one of those in it the file does not go out.
 
-### Format Specs
+Then use it yourself, as somebody who has never done this. Where did you have to guess? Print it, or look at every page as a picture. Open it on a small screen.
 
-| Format | Length | Production Time | Best For |
-|--------|--------|----------------|----------|
-| **Checklist** | 1-3 pages | Low | Process-oriented audiences, quick wins |
-| **Template** | 1-5 pages | Low | Practitioners who need a starting point |
-| **Swipe file** | 5-20 pages | Medium | Copy, design, or strategy examples |
-| **Guide/Ebook** | 10-30 pages | High | Complex topics, establishing authority |
-| **Toolkit** | 3-10 assets | High | Comprehensive solution bundles |
-| **Mini-course** | 3-5 emails | Medium | Nurture-heavy funnels |
+## 3. The page
 
-**Default to the shortest format that solves the problem.** A killer checklist beats a mediocre ebook every time.
+Short, because it asks for little: what it is and what they can do with it, a picture of the real file, three things that are in it, who made it and why they know. One field, for the address. The button says what happens: `Send me the card`.
 
----
+Below it, in plain words, what they agree to: `We send you the card and four short emails about coffee at home. Stop with one press.` When they also get the newsletter, it says so here, and in many countries they tick that themselves.
 
-## Step 3: Write the Content
+No invented number of people who have it already. On the first day it is nobody, and nobody minds.
 
-### Content Structure (All Formats)
+## 4. After they sign up
 
-```markdown
----
-title: "Lead Magnet Title"
-format: checklist | template | guide | toolkit | swipe-file
-audience: "Target segment"
-pain_point: "Specific problem this solves"
-quick_win: "What they'll achieve after consuming"
-related_product: "What this naturally leads to buying"
-date: 2026-03-12
----
-```
+- **The thank-you page** says that it is in their mailbox and what to do when it is not there. Then one thing at most: the next step for somebody in a hurry, such as a call or the shop.
+- **The first email** comes within minutes and holds the thing itself. One tip to use it today. An answer is welcome.
+- **Two or three more**, each on the question that comes up next. The last one says what you sell, for whom, and the price. `email-sequences` has the days and the rule that stops them when somebody buys.
 
-### Writing Rules
+[references/example.md](references/example.md) has all of it for one small business: the idea, the card, the page and the thank-you page.
 
-- **Open with the outcome**: "After using this, you'll have [specific result]"
-- **No filler**: Every sentence teaches, provides a template, or gives an example
-- **Use numbered steps**: People want sequence, not theory
-- **Include real examples**: Fill in templates with actual data so they see how it works
-- **End with the bridge**: Natural transition to your paid product/service
-- **Brand voice throughout**: Match `voice-profile.md` — this is their first impression
+## 5. Check and hand over
 
-### Checklist Format
+1. `mktg lint copy <file> --json` for each text.
+2. Go through it once as a stranger: page, sign-up, mailbox, file, on a phone. The owner tests the real form with their own address.
+3. Does the file say who made it and where to find them? It gets passed on without the page.
 
-```markdown
-## [Phase/Section Name]
+Save in `marketing/lead-magnets/<name>/`: `content.md` and the finished file next to it, `landing-page.md`, `thank-you.md`, `follow-up-emails.md`. **The page goes out and the emails are switched on after the owner's yes.**
 
-- [ ] Action item with specific detail
-  - Why: One sentence on why this matters
-  - How: Specific instruction or tool recommendation
-- [ ] Next action item
-  ...
-```
+**After four weeks,** or a hundred sign-ups, look at three numbers: how many who saw the page signed up, how many used it (they clicked or answered), how many bought. Many sign up and nobody buys: it was the wrong thing, so go back to question 1. Few sign up: first ask whether the right people saw the page, then change the headline.
 
-### Template Format
-
-```markdown
-## [Template Name]
-
-**Instructions**: How to fill this out (2-3 sentences)
-
-### Section 1: [Name]
-[Template with placeholder text in brackets]
-
-**Example** (filled in):
-[Same template completed with real data]
-```
-
----
-
-## Step 4: Landing Page Copy
-
-Write a complete landing page for the lead magnet:
-
-### Structure
-
-```markdown
-# Headline: [Specific outcome] + [Format type]
-## Subheadline: Who it's for + what changes after they use it
-
-### The Problem (2-3 sentences)
-[Agitate the pain point — make them feel it]
-
-### What You'll Get (bullet list)
-- Specific deliverable 1 — what it does for them
-- Specific deliverable 2 — what it does for them
-- Specific deliverable 3 — what it does for them
-
-### Who This Is For
-- Perfect for: [specific description]
-- Not for: [who should skip this]
-
-### Social Proof (if available)
-"Quote from someone who used it" — Name, Title
-
-### CTA
-[Button: Get the Free {Format}]
-[Subtext: No spam. Unsubscribe anytime.]
-```
-
-### Landing Page Rules
-
-- One CTA only — get the email
-- No navigation links — no escape routes
-- Headline = outcome, not description ("Write Emails That Get Replies" not "Email Writing Guide")
-- Bullet points sell specific deliverables, not vague promises
-- Keep above the fold: headline, subheadline, 3 bullets, email field, button
-
----
-
-## Step 5: Thank-You Page
-
-The thank-you page is the highest-attention moment. Use it.
-
-```markdown
-# You're in! Check your email for [Lead Magnet Name].
-
-## While you're here...
-
-[One of these plays:]
-
-**Option A — Tripwire**: Offer a low-cost product ($7-$27) at a discount
-**Option B — Next step**: Invite to book a call, join a community, or start a trial
-**Option C — Share**: Ask them to share with a colleague for bonus content
-
-[Keep it to ONE ask. Don't overwhelm.]
-```
-
----
-
-## Step 6: Follow-Up Email Sequence
-
-3-email sequence delivered over 5 days:
-
-### Email 1: Delivery (Immediate)
-
-```
-Subject: Here's your [Lead Magnet Name]
-Preview: Plus one tip to get the most out of it
-
-Body:
-- Deliver the asset (download link)
-- One quick-start tip (the single most important thing to do first)
-- Set expectation: "I'll send you [X] over the next few days"
-- Sign off warm and personal
-```
-
-### Email 2: Value Add (Day 2-3)
-
-```
-Subject: The mistake most people make with [topic]
-Preview: [Specific detail that creates curiosity]
-
-Body:
-- Share an insight related to the lead magnet topic
-- Story or example that demonstrates the insight
-- Bridge to your product/service naturally
-- Soft CTA: "If you want help with this, [link]"
-```
-
-### Email 3: Bridge to Product (Day 4-5)
-
-```
-Subject: Quick question about [their goal]
-Preview: [Question that implies you can help]
-
-Body:
-- Ask a question about their situation
-- Share a brief case study or result
-- Direct CTA to your product/service
-- PS: Restate the value prop in one line
-```
-
-**Integration**: Output emails compatible with `gws` CLI for sending.
-
----
-
-## Output Structure
-
-```
-marketing/lead-magnets/{name}/
-├── content.md          # The actual lead magnet content
-├── landing-page.md     # Landing page copy
-├── thank-you.md        # Thank-you page copy
-└── follow-up-emails.md # 3-email delivery + nurture sequence
-```
-
-Every output file includes this frontmatter:
-
-```yaml
----
-lead_magnet: "{name}"
-type: content | landing-page | thank-you | follow-up-emails
-format: checklist | template | guide | toolkit | swipe-file | mini-course
-audience: "{target segment}"
-pain_point: "{specific problem}"
-bridge_product: "{what this leads to buying}"
-date: 2026-03-20
-status: draft
----
-```
-
----
-
-## Quality Checklist
-
-Before shipping, verify the complete lead magnet passes all checks:
-
-**Content:**
-- [ ] Solves ONE specific problem (not a topic overview)
-- [ ] Delivers a result in under 15 minutes of consumption
-- [ ] Opens with the outcome, not the process
-- [ ] Every sentence teaches, templates, or examples — no filler
-- [ ] Includes real examples with actual data filled in
-- [ ] Ends with a natural bridge to the paid product
-- [ ] Voice matches brand (if voice-profile.md exists)
-
-**Landing Page:**
-- [ ] Headline states the outcome, not the format
-- [ ] 3+ specific bullet points (deliverables, not promises)
-- [ ] "Who This Is For" and "Not For" sections present
-- [ ] Single CTA — no navigation, no escape routes
-- [ ] No spam language in form area
-- [ ] Social proof if available
-
-**Follow-Up Emails:**
-- [ ] Email 1 delivers immediately with a quick-start tip
-- [ ] Each email has ONE purpose and ONE CTA
-- [ ] Bridge to paid product feels natural, not forced
-- [ ] Under 300 words per email
-
----
+Next: `content-atomizer` tells people about it, `newsletter` keeps them, `page-cro` looks at a page that many see and few use.
 
 ## Anti-Patterns
 
-**Common lead magnet mistakes (and why they fail):**
-- **Too broad:** "Everything You Need to Know About Marketing" attracts everyone, converts no one. Broad topics attract browsers, not buyers. Specificity signals "this was made for ME."
-- **Too long:** 50-page ebooks don't get read. The lead magnet's job is to deliver a quick win and build trust — not to be comprehensive. If they don't finish it, the follow-up sequence lands on someone who feels guilty, not grateful.
-- **No bridge:** Lead magnet topic is unrelated to what you sell. If your lead magnet teaches cooking but you sell marketing software, you've captured the wrong audience. The magnet must make buying the logical next step.
-- **Generic title:** "Marketing Guide" vs "The 7-Step SEO Audit Checklist for SaaS Founders" — specificity wins because it passes the "is this for me?" test in 2 seconds. Generic titles get ignored in crowded inboxes.
-- **Filler content:** Padding to reach a page count destroys trust. Readers feel cheated when they traded their email for fluff. Every page must earn its place.
-- **No quick win:** If they can't get value in the first 5 minutes, they'll never finish it — and an unfinished lead magnet creates negative association with your brand, not positive.
-- **Freebie-seeker magnet:** Discount codes and "free stuff" lists attract people who want free stuff, not people who would pay for your product. Design the magnet to attract your ideal buyer, not maximise downloads.
-
-**AI tells to avoid in lead magnet content:**
-- "In today's fast-paced world..." / "It's important to note..."
-- Every section same length, same structure
-- Hedging: "may help," "could potentially," "it's worth considering"
-- Overuse of: comprehensive, robust, leverage, streamline, crucial, delve
-- No personality, no opinions, no specific examples from experience
-
----
-
-## Worked Example
-
-**Lead Magnet: "The Pre-Launch Checklist: 23 Things to Verify Before You Ship"**
-
-**Audience:** Indie hackers and solo founders about to launch a SaaS product
-**Pain point:** Fear of missing something critical at launch
-**Format:** Checklist (2 pages)
-**Bridge:** Checklist reveals how much marketing work is needed → mktg skills pack handles it
-
-**Landing Page Headline:** Ship your product without the 3 AM panic attacks.
-**Subheadline:** 23 things to verify before launch day — the checklist I wish I had before my first product flopped.
-
-**What You'll Get:**
-- The exact 23-item checklist covering technical, marketing, and legal readiness
-- Priority labels (must-have vs nice-to-have) so you focus on what matters
-- One-line explanations for WHY each item matters — not just what to do
-
-**CTA:** Get the Free Checklist →
-**Subtext:** No spam. Just the checklist and one follow-up tip.
-
-**Thank-You Page:** "Your checklist is in your inbox. While you wait — the #1 thing founders skip on this list is marketing prep. Want to fix that in 15 minutes?" → Link to product/trial
-
-**Follow-Up Email 1 (Immediate):**
-Subject: Your pre-launch checklist is inside
-Body: Download link + "Start with items 1-5. They take 10 minutes and catch 80% of launch-day problems." + "I'll send you the biggest mistake I see founders make on this list in 2 days."
-
----
-
-## Lead Magnet Ideas by Business Type
-
-| Business | High-Converting Formats |
-|----------|------------------------|
-| SaaS | Free tool, ROI calculator, comparison template |
-| Agency | Audit checklist, swipe file, case study |
-| Course/Info | Mini-course, chapter 1, cheat sheet |
-| E-commerce | Buying guide, discount code, style quiz |
-| B2B | Industry report, benchmark data, decision matrix |
-
----
-
-## References
-
-- [format-examples.md](references/format-examples.md): Best-in-class examples by format type (quizzes, PDFs, checklists, calculators, challenges, video series, audits, swipe files) with conversion rates and implementation notes
-- [psychology.md](references/psychology.md): 7 psychological triggers (reciprocity, specificity bias, loss aversion, social proof, authority, scarcity, curiosity gap) + commitment ladder + quick win effect + trust equation
-- [saas-magnets.md](references/saas-magnets.md): SaaS-specific lead magnet strategies (free tools, ROI calculators, freemium, templates)
-- [services-magnets.md](references/services-magnets.md): Service business strategies (audits, whitepapers, case studies, consultations)
-- [info-product-magnets.md](references/info-product-magnets.md): Info product strategies (Brunson, Porterfield, Flynn, Levesque, Forleo, Robbins)
-
----
-
-## Related Skills
-
-- **audience-research**: Identify pain points before choosing a lead magnet topic
-- **brand-voice**: Establish voice before writing
-- **email-sequences**: Build longer nurture sequences after the initial follow-up
-- **direct-response-copy**: Write the landing page with conversion copy principles
-- **content-atomizer**: Promote the lead magnet across social channels
+- **"The ultimate guide."** Wants to help everybody with everything, and is read by nobody.
+- **A discount as the thing.** It brings those who would have bought anyway, for less money.
+- **Advertising in disguise.** Who opens a checklist and finds a brochure does not open the next email.
+- **Hiding what comes after.** Somebody who did not know about the emails calls them spam.
+- **A second one before the first is used.** One that is on every page beats five in a list.

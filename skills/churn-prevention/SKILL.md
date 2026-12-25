@@ -1,305 +1,192 @@
 ---
 name: churn-prevention
-description: "Design cancel flow UX, dunning email sequences, win-back campaigns, and retention triggers from early warning signals to 90-day win-back. Answers: why are subscribers cancelling, and which save offer avoids discount churn? For pricing tiers or offer design, see pricing-strategy. For general email flows, see email-sequences."
+description: "Keep paying customers: find out who leaves and why, spot the ones about to go, build a fair cancel page, write the emails for failed payments, and ask old customers back. Answers: why do people stop paying, what do we show when someone cancels, what happens when a card is declined, how do we win them back? For changing the price or the plans, see pricing-strategy. For welcome and other email series, see email-sequences."
 allowed-tools: []
 ---
 
 # Churn Prevention
 
-## Purpose
+Customers leave for three reasons, and each has another cure: the payment failed, they never got to the point where it helps, or it no longer fits. Find out first which one it is. Most of the work people do here, such as discounts on the cancel page, treats a reason nobody checked.
 
-Reduce churn across three stages: before they want to leave (health scoring + proactive outreach), while they're leaving (cancel flow + save offers), and after they've left (win-back campaigns). Plus dunning sequences for involuntary churn from failed payments.
+## On Activation
 
-## Reads
+1. Read `marketing/retention/plan.md` if present: what was found, tried and measured.
+2. Read `brand/audience.md`, `brand/positioning.md` and `brand/voice-profile.md` if present.
+3. Is it urgent and narrow, such as "cards are declined" or "write the cancel page"? Go to that step. Otherwise begin with step 1.
 
-- `brand/audience.md` — Personas, pain points, what they value most
-- `brand/positioning.md` — Value props for reinforcement in save offers and win-back copy
-- `brand/voice-profile.md` — Brand voice for all cancel flow and email copy
+## Step 1: Analyze Churn Triggers
 
-## Brand Integration
+**Trigger:** "customers keep leaving", "why do people stop paying"
 
-- **audience.md** — Churn signals vary by persona. Power users churn from missing features; casual users churn from confusion. Tailor intervention messaging to the persona's primary motivation.
-- **positioning.md** — Save offers and win-back copy should reinforce the brand's core value proposition, not just offer discounts. Remind users of the specific value they're losing.
-- **voice-profile.md** — Cancel flow copy must match brand voice. A playful brand says 'We'll miss you! Here's what you'll lose...' A professional brand says 'Before you go, here's a summary of your account value.' Win-back emails must sound like the brand, not like a desperate ex.
-
-## Workflow
-
-### Step 1: Analyze Churn Triggers
-
-Identify and categorize churn drivers:
-
-**Voluntary Churn (they chose to leave):**
-
-| Trigger | Signal | Intervention Window |
-|---------|--------|-------------------|
-| Not using core feature | <2 logins/week for 2 weeks | Early — usage prompt |
-| Price sensitivity | Viewed pricing page after billing | Pre-renewal — value reinforcement |
-| Missing feature | Feature request + competitor mention | Medium — roadmap update |
-| Poor onboarding | Never completed setup | Immediate — guided help |
-| Support frustration | Multiple tickets, low CSAT | Immediate — escalation |
-| Outgrew the product | Hitting limits frequently | Pre-churn — upgrade path |
-| Champion left | Key user deactivated | Immediate — new champion onboarding |
-
-**Involuntary Churn (payment failed):**
-
-| Trigger | Signal | Intervention |
-|---------|--------|-------------|
-| Card expired | Payment decline code | Dunning sequence |
-| Insufficient funds | Soft decline | Retry schedule |
-| Card replaced | Hard decline | Update payment prompt |
-| Bank block | Fraud decline | Direct outreach |
-
-### Step 2: Design Health Score
-
-Define a customer health score (0-100) based on:
+**Count.** For each customer who left in the last three months: since when, which plan, last time they used it, payment failed or cancelled, and what they said. From the payment service (an export, or `mktg tool paddle subscriptions list` and `transactions list` when Paddle is connected; both only read) and from the owner. Then one line:
 
 ```
-Health Score Components:
-- Usage frequency (0-25): Logins, feature usage, API calls
-- Feature adoption (0-25): % of key features used
-- Engagement depth (0-20): Session duration, actions per session
-- Support sentiment (0-15): Ticket volume (inverse), CSAT scores
-- Account growth (0-15): Seats added, plan upgrades, expansion
+Customers at the start of the month: 84. Left: 7 = 8.3%.
+Of the 7: 3 failed payments, 3 never got past the set-up, 1 went to a competitor.
 ```
 
-Health score thresholds:
-- **80-100:** Healthy — nurture and expand
-- **60-79:** Monitor — proactive check-in
-- **40-59:** At risk — intervention needed
-- **0-39:** Critical — immediate outreach
+**Talk.** Write to the last five who left, from the owner's own address. One question: "What did you hope it would do, and what happened?" No offer in the same mail. You draft, the owner sends. Under 100 customers these five answers tell you more than any number.
 
-### Step 3: Design Cancel Flow
+**Then take the largest group first:**
 
-The cancel flow is not a wall — it's a conversation. Goal: understand why and offer a genuine solution.
+| What you see | What is behind it | Go to |
+|---|---|---|
+| Payment failed, they still used it | Nothing. A card ran out | Step 4. Quickest to repair |
+| Gone within 30 days, hardly used it | They never got the first result | The first week: set-up, a call, the welcome series in email-sequences |
+| Used it less and less | It lost its place in their week | Step 2 |
+| Used it until the end | Price, a missing thing, a competitor | Step 3, and pricing-strategy or positioning-angles |
+| It was for one project | It did its job | A break instead of an end, and step 5 |
+
+Is one in ten or more leaving every month? Say so plainly. New customers will not make up for that, and it comes before any advertising.
+
+## Step 2: Design Health Score
+
+Find those who are about to go, while there is still something to do.
+
+**Under about 100 customers: a list.** Every Monday: who has not used it for two weeks, who never finished the set-up, who had a problem that is still open. The owner writes to three of them by name. No score.
+
+**More:** look at the customers who left and at those who stayed, and take the two or three things in which they differ. Usually that is the last use, whether the main thing was done at least once, and how many people of a company use it. Make three groups out of it:
+
+| Group | For example | Do |
+|---|---|---|
+| Good | Used the main thing this week | Leave them alone. Ask for a recommendation now and then |
+| Look | Half as much as a month ago | Something helpful about what they use, from a person |
+| Now | Two weeks nothing, or an open problem | The owner writes or calls today |
+
+Check it on last quarter: would it have shown the ones who left, and how many who stayed? When it cannot tell them apart, it is no use, however fine the number looks. Points from 0 to 100 only when that worked and there are too many to look at.
+
+Use only what your privacy notice covers. "We saw you did not sign in on Tuesday" frightens people. Offer the help and leave the watching out.
+
+## Step 3: Design Cancel Flow
+
+**Trigger:** "people cancel their subscription", "what to show when someone cancels"
+
+Whoever wants to leave can do it alone, in under a minute, the same way they signed up. That is the law in many places, and it is what they tell others about. You get one question and one honest offer:
 
 ```
-Screen 1: "Before you go..."
-|- "What's the main reason you're canceling?"
-|   |- Too expensive -> Screen 2A
-|   |- Missing features I need -> Screen 2B
-|   |- Not using it enough -> Screen 2C
-|   |- Switching to another tool -> Screen 2D
-|   |- Just need a break -> Screen 2E
-|   |- Other -> Screen 2F
+1. WHY          "What is the main reason?"  (one press, may be skipped)
+                [Cancel now] is on this page already
 
-Screen 2A (Too expensive):
-|- Show usage stats: "You've [achievement] with [Product] this month"
-|- Offer: Downgrade to lower plan / Annual discount / Pause billing
-|- CTA: "Switch to [cheaper plan] — keep [key features]"
-|- Skip: "No thanks, continue canceling"
+2. ONE OFFER    that fits the reason, see the table
+                [Take the offer]   [Cancel my plan]     same size, same colour strength
 
-Screen 2B (Missing features):
-|- "Which features would keep you?"
-|- Show roadmap items if relevant: "[Feature] ships in [timeframe]"
-|- Offer: "We'll notify you when [feature] launches"
-|- Skip: "Continue canceling"
-
-Screen 2C (Not using it enough):
-|- Show quick wins: "Here are 3 things you haven't tried yet"
-|- Offer: Pause for 1-3 months instead of canceling
-|- Offer: Free onboarding call
-|- Skip: "Continue canceling"
-
-Screen 2D (Switching to competitor):
-|- "Which tool are you switching to?" (optional)
-|- Show comparison: "Here's how [Product] compares on [key features]"
-|- Offer: Match competitor pricing / free migration assistance
-|- Skip: "Continue canceling"
-
-Screen 2E (Need a break):
-|- "We get it. Pause your account instead?"
-|- Options: Pause 1 month / 2 months / 3 months
-|- "Your data and settings stay exactly as they are"
-|- Skip: "Cancel instead"
-
-Screen 2F (Other):
-|- Open text feedback
-|- "Thanks for sharing. Is there anything we can do?"
-|- Skip: "Continue canceling"
-
-Screen 3 (Final confirmation):
-|- Summary of what they'll lose (specific to their usage)
-|- "Your [X] projects and [Y] data will be deleted after 30 days"
-|- Final CTA: "Keep my account" (primary) / "Cancel" (secondary, muted)
-|- Post-cancel: "Account canceled. You have access until [date]."
+3. DONE         "Cancelled. You can use it until 31 March, then nothing is charged.
+                Your data stays until 29 June. Export it here."
+                The same by email, at once
 ```
 
-### Step 4: Build Dunning Sequence
+| Reason | Offer | Leave out |
+|---|---|---|
+| Too expensive | The smaller plan, with what they keep and lose. No smaller one: a lower price for three months, once | A discount for everybody. It teaches people to cancel |
+| I don't use it | A break of one to three months, with a mail before it starts again | A tour of the features |
+| Something is missing | It exists: show where. It is coming, with a date you will keep: offer to tell them | "It is on our list" |
+| Something is broken | A person, today | An offer of money |
+| I use something else now | "Which one?", and thank them | A list of why you are better |
+| Just for a project | A break, or a cheap plan that keeps their data | |
 
-For involuntary churn (failed payments):
+- Say what changes, in facts. No "you will lose everything", no "are you sure?" twice.
+- Large customers may get a call offered. The button to cancel stays for them too.
+- A pause or a discount that starts to cost again gets a mail a week before.
+- When the page breaks, the cancelling still goes through.
 
-**Day 0 — Payment Failed (Immediate)**
+Texts for special cases (teams, yearly plans, free plans) and what the law asks: [references/cancel-flow-patterns.md](references/cancel-flow-patterns.md). Read it before anything goes live.
+
+## Step 4: Build Dunning Sequence
+
+**Trigger:** "payments fail and we lose the customer", "a card was declined"
+
+They did not want to leave. So: help, no threats, and one button.
+
+1. **Look at what the payment service does already.** Stripe, Paddle and others try again by themselves and can send mails. Turn that on first, and never have two systems write about the same payment.
+2. **Before it fails:** a mail 30 and 7 days before a card runs out.
+3. **After it failed**, until it is paid. The first payment that works stops all the rest:
+
+| Day | Mail | Access |
+|---|---|---|
+| 0 | It did not go through. Here is the button | Everything |
+| 3 | We tried again. Another card works too | Everything |
+| 7 | On [date] it becomes read-only | Everything, with a line in the product |
+| 10 | Last mail. What happens tomorrow, and that nothing is deleted | Everything |
+| 11 | None | Read-only |
+
 ```
-Subject: Action needed — your payment didn't go through
+Subject: Your payment for Harbor Notes didn't go through
 
-Your latest payment for [Product] didn't process.
-This usually happens when a card expires or has insufficient funds.
+Hi Mara,
 
-[Update Payment Method] <- primary CTA
+We could not charge the card ending in 4242 for $29. Mostly it has
+simply run out.
 
-Your account is still active. We'll retry in 3 days.
-```
+Update your card: [link, signed in, one page]
 
-**Day 3 — First Retry Failed**
-```
-Subject: Your [Product] payment still needs attention
-
-We tried charging your card again but it didn't work.
-
-Quick fixes:
-- Update your card: [link]
-- Try a different payment method: [link]
-
-Your account stays active for now, but features will be
-limited on [date + 7 days] if we can't process payment.
-```
-
-**Day 7 — Warning**
-```
-Subject: Your [Product] account will be limited tomorrow
-
-We haven't been able to process your payment.
-
-Tomorrow your account will switch to limited mode:
-- [Feature 1] will be paused
-- [Feature 2] will be read-only
-- Your data is safe — nothing is deleted
-
-Takes 30 seconds to fix: [Update Payment]
-```
-
-**Day 10 — Last Chance**
-```
-Subject: Last call — update your payment to keep [Product]
-
-Your account is now in limited mode.
-
-You've built [specific: X projects / Y workflows / Z data points]
-in [Product]. Update your payment to pick up where you left off.
-
-[Reactivate Now]
-
-If we don't hear from you by [date + 14], your account
-will be suspended. Your data is preserved for 60 days.
+Nothing changes for now. We try again on 6 March.
+Questions? Reply, and Jo reads it.
 ```
 
-**Day 14 — Account Suspended**
-```
-Subject: Your [Product] account has been suspended
+The other three mails, which declines are worth another try, and settings for each service: [references/dunning-playbook.md](references/dunning-playbook.md).
 
-Your account is suspended due to non-payment.
-Your data is safe and preserved for 60 days.
+## Step 5: Create Win-Back Campaign
 
-Ready to come back? [Reactivate — takes 30 seconds]
+**Trigger:** "get old customers back", "regulars stopped coming", "customers do not come back"
 
-If you meant to cancel, no action needed.
-We'll delete your data after [date + 60] for privacy.
-```
+Only to people who may be written to: they agreed to get mail and have not unsubscribed. A receipt is a different thing from an advertisement, and this is one.
 
-### Step 5: Create Win-Back Campaign
+1. **Sort them by why they left.** Without that you can only offer money.
+2. **Write when the reason is gone:** the missing thing is there, the smaller plan exists, their season begins. "You left because there was no export. There is one now" is the best mail of this kind.
+3. **Two mails, at most three**, over three months. Then leave them in peace.
+4. **A lower price** only for those who left because of it, for a set time, with the normal price next to it.
 
-For users who completed cancellation:
-
-**Day 7 Post-Cancel — Soft Check-In**
-```
-Subject: How's it going without [Product]?
-
-No pitch — just curious how things are going.
-
-If you switched to something else, we'd genuinely love
-to know what they do better. Reply to this email anytime.
-
-— [Founder name]
-```
-
-**Day 30 Post-Cancel — Value Reminder**
-```
-Subject: Here's what shipped since you left
-
-A few things we've built since you canceled:
-- [Feature 1]: [one-line benefit]
-- [Feature 2]: [one-line benefit]
-- [Improvement]: [one-line benefit]
-
-[See what's new] — your data is still here if you want to come back.
-```
-
-**Day 60 Post-Cancel — Win-Back Offer**
-```
-Subject: Come back to [Product] — [X]% off for 3 months
-
-We'd love to have you back.
-
-Here's a [X]% discount for your first 3 months back.
-Your previous [projects/data/settings] are still saved.
-
-[Reactivate with [X]% off]
-
-Offer expires [date + 14 days].
-```
-
-**Day 90 Post-Cancel — Final Reach**
-```
-Subject: Your [Product] data will be deleted on [date]
-
-Per our privacy policy, we delete account data 90 days
-after cancellation.
-
-Want to keep your data? [Reactivate] or [Download your data]
-
-After [date], it's permanently removed.
-```
-
-## Retention Metric Frameworks
-
-Track these to measure churn prevention effectiveness:
-
-| Metric | Formula | Target |
-|--------|---------|--------|
-| Gross churn rate | Lost MRR / Starting MRR | <5% monthly |
-| Net churn rate | (Lost MRR - Expansion MRR) / Starting MRR | <0% (net negative) |
-| Save rate | Saved cancellations / Total cancel attempts | 15-30% |
-| Dunning recovery rate | Recovered payments / Failed payments | 50-70% |
-| Win-back rate | Reactivated / Total churned | 5-15% |
-| Time to churn | Days from first risk signal to cancellation | Track trend |
+By hand for the twenty best, from the owner. The rest through email-sequences and send-email, after a yes to the exact text and list.
 
 ## Output
 
-Each churn prevention build produces:
-- Health score model with component weights
-- Cancel flow wireframe with copy for every screen and branch
-- Dunning email sequence (5 emails with timing)
-- Win-back campaign (4 emails with timing)
-- Retention metrics dashboard spec
-- Proactive intervention playbook per risk signal
+`marketing/retention/plan.md`, and in the chat the first three lines:
+
+```markdown
+# Keeping customers: Harbor Notes, March
+
+**Found:** 7 of 84 left in February. 3 because of a card, 3 in the first week.
+**First:** mails for failed payments. Two hours of work, about $87 a month at stake.
+**You decide:** the four mails below, and read-only after 11 days.
+
+## Who left
+[since when, plan, reason, source. No names, when others read this file]
+## What we do
+[one thing at a time: what, who does it, by when]
+## Texts
+[every mail and page, ready to use, in the voice of the brand]
+## Did it work?
+[the count today, the day we look, and what we expect]
+```
+
+One thing goes into the plan at a time, with `mktg grow move`. Settings in the payment service, the cancel page and all mails are for the owner to turn on or to say yes to.
+
+## Did It Work?
+
+| Count | How |
+|---|---|
+| Customers left | Left ÷ customers at the start of the month |
+| Money left | Their monthly payments ÷ all monthly payments |
+| Payments saved | Paid after all ÷ failed |
+| Stayed after an offer | Still paying three months later ÷ all who took it. Not on the day itself |
+| First month | New customers who did the main thing within a week |
+
+Compare with your own months before. What is normal differs so much by price and customer that other people's averages lead you astray. With a few dozen customers one person changes the percentage: write the number of people next to it.
 
 ## Anti-Patterns
 
-- Never hide the cancel button or make it hard to find — this is a dark pattern and may violate FTC rules
-- Never guilt-trip users ("You'll lose EVERYTHING!") — state facts about what changes, not emotional manipulation
-- Never use threatening language in dunning emails ("Your account will be TERMINATED") — keep the tone helpful
-- Never offer discounts to every canceller — this trains users to cancel for discounts; segment by reason and value
-- Never skip the cancel confirmation — users must see what they'll lose and confirm intentionally
-- Never send win-back emails more than 4 times in 90 days — respect the user's decision
+| Anti-pattern | Why it fails | Instead |
+|---|---|---|
+| A discount for everybody who cancels | People learn to cancel, and the reason stays | One offer that fits the reason |
+| Making it hard to leave | Chargebacks, bad reviews, and in many places it is against the law | Out in a minute |
+| A score for sixty customers | Weeks of work for something you see in a list | Three letters every Monday |
+| Threats in payment mails | The card ran out, and now they are angry too | What happened, one button, what comes next |
+| Mails every week to those who left | They mark it as spam, and your other mail suffers | Two or three, with news that concerns them |
 
-## Edge Cases
+## Related Skills
 
-- **Freemium products:** No payment to fail, so dunning doesn't apply. Focus on voluntary churn: cancel flow becomes "downgrade to free" flow. Lead with what they keep on free tier.
-- **Annual billing:** Cancel flow should show prorated refund options. Longer save window since they've already paid. Route to customer success more aggressively (higher LTV at stake).
-- **Regulated industries:** Healthcare and finance may have specific data retention and notification requirements. Flag for legal review before implementing data deletion timelines.
-- **Team/enterprise accounts:** Show team impact ("Your 8 team members will lose access"). Require admin role to cancel. Route high-MRR accounts to customer success.
-
-See `references/cancel-flow-patterns.md` for business-type segmentation and compliance details. See `references/dunning-playbook.md` for provider-specific setup and smart retry strategies.
-
-## Quality Checks
-
-- [ ] Cancel flow offers genuine alternatives, not guilt trips
-- [ ] Dunning emails are helpful, not threatening
-- [ ] Win-back offers have real value, not desperation discounts
-- [ ] Health score covers usage, engagement, sentiment, and growth
-- [ ] All emails have clear single CTA
-- [ ] Data deletion timeline is clearly communicated
-- [ ] Pause option available as cancel alternative
-- [ ] Cancel path is always completable — no dead ends or hidden buttons
-- [ ] Copy matches brand voice (if voice-profile.md exists)
-- [ ] Compliance considerations noted (ROSCA 15 U.S.C. § 8403, applicable state automatic renewal laws (ARLs), GDPR data retention; note that the FTC 2024 Click-to-Cancel rule was vacated in July 2025 and withdrawn Feb 2026)
+- **email-sequences**: the first week, and sending these mails.
+- **conversion-flow-cro**: new customers who get stuck before the first result.
+- **pricing-strategy**: a smaller plan, or a price that does not fit.
+- **referral-program**: customers who stay and tell others.
+- **conversion-tracking**: counting who does what in the product.

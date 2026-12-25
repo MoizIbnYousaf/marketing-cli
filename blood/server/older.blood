@@ -1,0 +1,109 @@
+/// Addresses of 0.10.0 that the screens no longer read. A program may, so they go on answering as they did.
+namespace server.older
+
+/// What nothing has made since 0.10.0: always an empty list.
+@derive(std.Json, Copy)
+struct Never {}
+
+pub fn opportunities() -> http.Response needs { core.World } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT skill, reason, priority FROM opportunities WHERE status = 'pending' ORDER BY priority DESC LIMIT 20", [])?
+    let out: Vec<Hook> = []
+    for i in 0..r.rows.len() {
+        let n = r.int(i, "priority")
+        out.push(Hook { hook: r.text(i, "reason"), archetype: r.text(i, "skill"), urgency: if n >= 80 { "now" } else if n >= 50 { "soon" } else { "watch" } })
+    }
+    server.answer.of(200, Hooks { opportunities: out, fetched_at: core.now() })
+}
+@derive(std.Json)
+struct Hook { hook: str, archetype: str, urgency: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Hooks { opportunities: Vec<Hook>, watch_items: Vec<Never> = [], actions: Vec<Never> = [], fetched_at: str }
+
+// --- How the project stands, on one page (`GET /api/pulse/snapshot`)
+
+const LINES: [(str, str, str); 4] = [
+    ("signals", "Signals", "SELECT created_at AS at FROM signals"), ("briefs", "Briefs", "SELECT created_at AS at FROM briefs")
+    ("drafts", "Drafts", "SELECT created_at AS at FROM skill_runs UNION ALL SELECT created_at FROM posts WHERE status <> 'idea'")
+    // A post counts once, on the day its first version went out.
+    ("publishes", "Publishes", "SELECT created_at AS at FROM publish_log UNION ALL SELECT MIN(delivery_at) FROM post_versions WHERE delivery_state = 'sent' GROUP BY post_id")
+]
+
+@derive(std.Json)
+struct Step { id: str, title: str, detail: str, href: str, icon: str, tone: str }
+
+pub fn snapshot(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let nodes: Vec<Node> = []
+    for (key, label, from) in LINES { nodes.push(funnel(key, label, from)?) }
+    let files = server.brand_files.standing()?
+    let sent = core.sql.rows("SELECT id, adapter, providers, content_preview, items_published, items_failed, created_at FROM publish_log ORDER BY created_at DESC LIMIT 3", [])?
+    let score = std.num.min(100u64, (files.fresh * 70 + files.there * 30 + files.total / 2) / files.total)
+    let posts = core.sql.rows("SELECT COUNT(CASE WHEN status = 'needs_you' THEN 1 END) AS waiting, COUNT(CASE WHEN status IN ('scheduled', 'posted') OR id IN (SELECT post_id FROM post_versions WHERE delivery_state = 'sent') THEN 1 END) AS going FROM posts", [])?
+    let steps = next(files.total - files.fresh, posts.int(0, "waiting"), sent.rows.len() == 0 && posts.int(0, "going") == 0)
+    a.shown(std.json.encode(Snapshot {
+        funnel: Funnel { nodes, window_end: core.now() }, brand_health: Health { score, files: files.files, ready_count: files.fresh }, actions: steps
+        activity: core.activity.list("", "", 6, 0)?, recent_publish: publishes(sent), generated_at: core.now()
+    }))?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Snapshot {
+    funnel: Funnel, brand_health: Health, actions: Vec<Step>, activity: Vec<core.activity.Line>, recent_media: Vec<Never> = [], recent_publish: Vec<Sent>
+    generated_at: str, stale_sections: Vec<Never> = []
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Funnel { nodes: Vec<Node>, window_end: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Node { key: str, label: str, series: Vec<i64>, total: i64, delta_pct: std.json.Value }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Health { score: u64, files: Vec<server.brand_files.Slot>, ready_count: u64, total_slots: u64 = 10 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Sent { id: i64, adapter: str, providers: Vec<str>, content_preview: str, items_published: i64, items_failed: i64, created_at: str }
+
+/// Seven days, and how they compare with the seven before.
+priv fn funnel(key: str, label: str, from: str) -> Node needs { core.World } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT date(at) AS day, COUNT(*) AS n FROM ($from) WHERE at >= date('now', '-14 days') GROUP BY day", [])?
+    let counts: Vec<i64> = []
+    for back in 0..14 {
+        let day = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns - (13 - back.to_i64()) * 86_400_000_000_000 })[0..10]
+        let n: i64 = 0
+        for i in 0..r.rows.len() { if r.text(i, "day") == day { n = r.int(i, "n") } }
+        counts.push(n)
+    }
+    let (before, now): (i64, i64) = (0, 0)
+    for i in 0..14 { if i < 7 { before += counts[i] } else { now += counts[i] } }
+    Node {
+        key: key.clone(), label: label.clone(), series: counts[7..14].to_vec(), total: now
+        delta_pct: if before == 0 { .Null } else { ground.js.number((now - before).to_f64() / before.to_f64() * 100.0) }
+    }
+}
+
+priv fn publishes(r: ground.db.Rows) -> Vec<Sent> {
+    let out: Vec<Sent> = []
+    for i in 0..r.rows.len() {
+        let two: Vec<str> = []
+        for p in ground.js.decoded<Vec<str>>(r.maybe(i, "providers") ?? "[]") ?? [] { if two.len() < 2 { two.push(p.clone()) } }
+        out.push(Sent {
+            id: r.int(i, "id"), adapter: r.text(i, "adapter"), providers: two, content_preview: r.text(i, "content_preview"), items_published: r.int(i, "items_published")
+            items_failed: r.int(i, "items_failed"), created_at: r.text(i, "created_at")
+        })
+    }
+    out
+}
+
+priv fn next(old: u64, waiting: i64, is_first: bool) -> Vec<Step> {
+    let out: Vec<Step> = []
+    if old > 0 { out.push(Step { id: "brand-bootstrap", title: "Finish your brand files", detail: "$old ${if old == 1 { "is" } else { "are" }} missing or old.", href: "/brand", icon: "BookOpen", tone: "green" }) }
+    if is_first {
+        out.push(Step {
+            id: "stage-first-launch", title: "Get your first post out", href: if waiting == 0 { "/posts" } else { "/" }, icon: "Send", tone: "amber"
+            detail: if waiting == 0 { "Nothing has gone out yet. Ask your agent for a draft." } else { "$waiting ${if waiting == 1 { "is" } else { "are" }} waiting for your yes." }
+        })
+    }
+    if out.len() == 0 { out.push(Step { id: "system-calm", title: "Nothing needs you today", detail: "When your agent finds something, it shows up here.", href: "/activity", icon: "CheckCircle2", tone: "green" }) }
+    out
+}

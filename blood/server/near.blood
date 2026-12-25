@@ -1,0 +1,244 @@
+/// The window that runs in this same program: what it asks for and what the person decides in it come in here, and
+/// what Studio says goes back. Nothing of it is HTTP. There is no token and no origin that somebody could make up:
+/// whoever presses in this program is the person, and an agent has no way in here.
+///
+/// The window never waits. It leaves a call and draws on, and workers do the call with the functions that the
+/// addresses have, see [[server.addresses]]. What needs nobody else has a worker of its own, so a yes is written
+/// down at once while a slow program holds the others.
+namespace server.near
+
+/// The first picture needs this, and a browser finds it in the page: see [[server.screens.facts]].
+pub const FRONT: str = "front"
+
+pub enum Wish {
+    /// What `GET /api/<address>` answers.
+    See { address: str }
+    /// The same for a picture. It is laid into a file of its own, and the answer is the path of that.
+    Lay { address: str }
+    /// A page, from the same closed frame as its preflight. Local calls only.
+    Preview { frame: str, phone: bool }
+    /// An entry of the action list, with its input as JSON. `dry`: only what would come of it, such as a price.
+    Do { action: str, input: str, dry: bool }
+    /// What `POST /api/<address>` does with this JSON. Only the person has these: a key they type is in no list for agents.
+    Send { address: str, input: str }
+}
+pub fn Wish.is_change(w: Wish) -> bool { !(w is .See { .. } | .Lay { .. } | .Preview { .. }) }
+pub fn Wish.mutates(w: Wish) -> bool {
+    match w {
+        .See { .. } | .Lay { .. } | .Preview { .. } => false
+        .Do { dry, .. } => !dry
+        .Send { .. } => true
+    }
+}
+/// `number`: how whoever asked knows the answer.
+pub struct Call { pub number: u64, pub wish: Wish }
+
+pub enum Word {
+    /// `status` and `body` are those that the address would have.
+    Answer { number: u64, status: u16, body: str }
+    Previewed { number: u64, phone: bool, page: Option<core.page_check.Plate> }
+    /// The same for something that was decided.
+    Done { number: u64, status: u16, body: str }
+    /// One live event, as `/api/events` tells it.
+    News { line: str }
+    /// Studio is open, and programs find it at this port.
+    Open { port: u16 }
+    /// It is not, or not any more.
+    Over { why: str }
+}
+
+pub shareable service Near {
+    /// Whether there is a window at all.
+    fn is_there() -> bool
+    fn ask(c: Call)
+    /// The next call for a worker, who waits for it. `.None`: the window is closed.
+    fn next(slow: bool) -> Option<Call>
+    /// It needs others, so a slow worker does it.
+    fn pass_on(c: Call)
+    fn say(w: Word)
+    /// What was said since the last look, without what is `Done`.
+    fn heard() -> Vec<Word>
+    /// And that.
+    fn done() -> Vec<Word>
+    /// The window is closed. What was decided is still done.
+    fn close()
+    fn is_closed() -> bool
+    /// How many calls nobody has answered yet.
+    fn open_calls() -> u64
+    /// What stands in front of the person in the native window right now, as JSON (`WindowInWords`).
+    fn set_screen(json: str)
+    fn screen() -> Option<str>
+}
+
+/// Studio is a server and nothing else.
+pub layer Near.Nobody: Near {
+    fn is_there() -> bool { false }
+    fn ask(_c: Call) {}
+    fn next(_slow: bool) -> Option<Call> { .None }
+    fn pass_on(_c: Call) {}
+    fn say(_w: Word) {}
+    fn heard() -> Vec<Word> { [] }
+    fn done() -> Vec<Word> { [] }
+    fn close() {}
+    fn is_closed() -> bool { true }
+    fn open_calls() -> u64 { 0 }
+    fn set_screen(_json: str) {}
+    fn screen() -> Option<str> { .None }
+}
+
+/// Wakes the window, from any thread.
+pub shareable service Knock { fn knock() }
+/// For tests, which look by themselves.
+pub layer Knock.Silent: Knock { fn knock() {} }
+
+/// So often a worker without work looks whether the window is closed.
+const LOOK: std.time.Duration = std.time.Duration { ns: 200_000_000 }
+
+pub layer Near.Kept: Near needs { Knock } {
+    let quick: std.sync.Mutex<Vec<Call>> = std.sync.Mutex.new<Vec<Call>>([])
+    let slow_ones: std.sync.Mutex<Vec<Call>> = std.sync.Mutex.new<Vec<Call>>([])
+    let said: std.sync.Mutex<Vec<Word>> = std.sync.Mutex.new<Vec<Word>>([])
+    let settled: std.sync.Mutex<Vec<Word>> = std.sync.Mutex.new<Vec<Word>>([])
+    let has_quick: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let has_slow: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let closed: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let open: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    // A write may already be visible in SQLite before the window takes its
+    // answer. A screen reader waits only for the decisions made before its
+    // read, never for image loads or subsequent input.
+    let decisions: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let consumed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let painted: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    let fresh: std.sync.WaitFlag = std.sync.WaitFlag.new()
+    let shown: std.sync.Mutex<Option<str>> = std.sync.Mutex.new<Option<str>>(.None)
+
+    fn is_there() -> bool { true }
+    fn ask(c: Call) {
+        if c.wish.is_change() { let _ = decisions.fetch_add(1, .AcqRel) }
+        let _ = open.fetch_add(1, .AcqRel)
+        std.sync.Mutex.with(quick, { mut v => v.push(c.clone()) })
+        has_quick.release(1)
+    }
+    fn next(slow: bool) -> Option<Call> {
+        loop {
+            if slow { if has_slow.acquire_timeout(1, LOOK) { return std.sync.Mutex.with(slow_ones, { mut v => first(mut v) }) } }
+            else if has_quick.acquire_timeout(1, LOOK) { return std.sync.Mutex.with(quick, { mut v => first(mut v) }) }
+            if closed.load(.Acquire) && open.load(.Acquire) == 0 { return .None }
+        }
+    }
+    fn pass_on(c: Call) {
+        std.sync.Mutex.with(slow_ones, { mut v => v.push(c.clone()) })
+        has_slow.release(1)
+    }
+    fn say(w: Word) {
+        let is_done = w is .Done { .. }
+        if is_done { std.sync.Mutex.with(settled, { mut v => v.push(w.clone()) }) } else { std.sync.Mutex.with(said, { mut v => v.push(w.clone()) }) }
+        if is_done || w is .Answer { .. } | .Previewed { .. } { let _ = open.fetch_sub(1, .AcqRel) }
+        Knock.knock()
+    }
+    fn heard() -> Vec<Word> { std.sync.Mutex.with(said, { mut v => std.mem.take(mut v) }) }
+    fn done() -> Vec<Word> {
+        let words = std.sync.Mutex.with(settled, { mut v => std.mem.take(mut v) })
+        if !words.is_empty() { let _ = consumed.fetch_add(words.len(), .AcqRel) }
+        words
+    }
+    fn close() { closed.store(true, .Release) }
+    fn is_closed() -> bool { closed.load(.Acquire) }
+    fn open_calls() -> u64 { open.load(.Acquire) }
+    fn set_screen(json: str) {
+        std.sync.Mutex.with(shown, { mut s => s = .Some(json.clone()) })
+        let n = consumed.load(.Acquire)
+        if n != painted.load(.Acquire) { painted.store(n, .Release); fresh.notify_all() }
+    }
+    fn screen() -> Option<str> {
+        let n = decisions.load(.Acquire)
+        if painted.load(.Acquire) < n { Knock.knock() }
+        // This read runs on a worker. A slow external action must not
+        // prevent the agent from seeing the latest available screen.
+        for _ in 0..12 {
+            if painted.load(.Acquire) >= n || closed.load(.Acquire) { break }
+            let _ = fresh.wait_timeout(10_000_000)
+        }
+        std.sync.Mutex.with(shown, { s => s.clone() })
+    }
+}
+
+priv fn first(mut v: Vec<Call>) -> Option<Call> { (try v.remove(0)).ok() }
+
+/// The window counts as one more screen that is open, and hears what they hear.
+pub layer Listens: http.SseHub needs { http.SseHub, Near, server.live.Audience } {
+    fn subscribe(conn: http.ConnId, topic: str) -> bool { http.SseHub.subscribe(conn, topic) }
+    fn unsubscribe(conn: http.ConnId, topic: str) { http.SseHub.unsubscribe(conn, topic) }
+    fn unsubscribe_all(conn: http.ConnId) { http.SseHub.unsubscribe_all(conn) }
+    fn publish(topic: str, frame: http.SseFrame) -> u64 {
+        if topic == server.live.ALL { Near.say(.News { line: frame.data.clone() }) }
+        http.SseHub.publish(topic, frame)
+    }
+    fn push_to(conn: http.ConnId, frame: http.SseFrame) -> bool { http.SseHub.push_to(conn, frame) }
+    /// The server would write them into a stream of its own kind, see [[server.live.next]].
+    fn drain_pending() -> Vec<http.SseDelivery> { server.live.Audience.bring(http.SseHub.drain_pending()); [] }
+    fn subscriber_count(topic: str) -> u64 { http.SseHub.subscriber_count(topic) + (if Near.is_there() && !Near.is_closed() { 1 } else { 0 }) }
+    fn claim_reactor(reactor_id: u64) -> bool { http.SseHub.claim_reactor(reactor_id) }
+    fn release_reactor(reactor_id: u64) { http.SseHub.release_reactor(reactor_id) }
+}
+
+/// Whoever closes the window waits so long for what they decided last.
+pub const PATIENCE_MS: u64 = 8_000
+const STEP_MS: u64 = 20
+
+/// One of the threads that do the calls.
+pub fn work(app: server.routes.App, slow: bool) needs { Near, server.routes.Beside } {
+    provide { core.tables.Kept(app.database.clone()), server.live.Screens, std.sys.Env.Fixed(server.settings.around()) } {
+        while Near.next(slow) is .Some(c) {
+            if c.wish is .Preview { frame, phone } {
+                if !slow { Near.pass_on(c); continue }
+                let page: Option<core.page_check.Plate> = if Near.is_closed() { .None } else { server.made.Eye.plate(frame, phone) }
+                Near.say(.Previewed { number: c.number, phone, page })
+                continue
+            }
+            // A key that was saved a moment ago counts at once.
+            let answer = provide { std.sys.Env.Fixed(server.settings.around()) } { done(app, c, slow) }
+            let .Some(r) = answer else { Near.pass_on(c); continue }
+            if c.wish is .Lay { .. } {
+                let file = if r.status == 200 { laid(r.body.as_bytes()) } else { "" }
+                Near.say(.Answer { number: c.number, status: if file.is_empty() { 404 } else { 200 }, body: file })
+                continue
+            }
+            let body = std.text.from_utf8_lossy(r.body.as_bytes())
+            Near.say(if c.wish.is_change() { .Done { number: c.number, status: r.status, body } } else { .Answer { number: c.number, status: r.status, body } })
+        }
+    }
+}
+
+/// Where these bytes lie now, or "" when the disk took none. The same picture always has the same file.
+priv fn laid(bytes: [u8]) -> str needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } {
+    let file = std.path.join(std.sys.temp_dir(), "mktg-piece-${ground.hash.sha256(bytes)[0..32]}")
+    if std.sys.Fs.exists(file) ?? false { return file }
+    if (try ground.files.write_whole_bytes(file, bytes)).ok() is .Some(_) { file } else { "" }
+}
+
+/// Comes back when the window is closed and what was decided in it is done, or takes too long.
+pub fn wait_until_closed() needs { Near, std.sys.Clock } {
+    while !Near.is_closed() { std.time.sleep(std.time.millis(STEP_MS.to_i64())) }
+    let waited: u64 = 0
+    while Near.open_calls() > 0 && waited < PATIENCE_MS { std.time.sleep(std.time.millis(STEP_MS.to_i64())); waited += STEP_MS }
+}
+
+/// One call. `.None`: it needs others, and `slow` is false.
+pub fn done(app: server.routes.App, c: Call, slow: bool) -> Option<http.Response> needs { server.addresses.Others, server.setup.Last, server.turns.Turns } {
+    if c.wish is .See { address } && address == FRONT {
+        return .Some(try { server.answer.json(200, server.screens.facts(app)?) } catch { r => server.answer.refused(r) })
+    }
+    server.turns.changing(c.wish.mutates()) { =>
+        try {
+            let t = server.routes.near(app, c.wish)?
+            let runs = t.runs
+            match runs {
+                .Yes => t.ends(server.addresses.yes(t.call)?)?
+                .Stops if !slow => t.ends(server.addresses.first(t.call)?)?
+                .Folders | .Outside | .Stops => if !slow { .None } else { t.ends(if runs is .Folders { server.addresses.folders(t.call, app)? } else { server.addresses.outside(t.call, app)? })? }
+                _ => t.ends(server.addresses.here(t.call, app)?)?
+            }
+        } catch { r => .Some(server.answer.refused(r)) }
+    }
+}

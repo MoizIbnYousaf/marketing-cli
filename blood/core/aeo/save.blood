@@ -1,0 +1,44 @@
+/// Answers that came another way: pasted by the person, read in OpenSEO, or given by the agent's own engine from an
+/// empty folder.
+namespace core.aeo
+
+pub const SAVE_INPUT: str = r#"{"answers":[{"engine":"<claude>","question":"<q1>","text":"<the whole answer, with its links>","sources":[{"url":"<https://...>","title":"<its title>"}],"searched":<true or false, or leave out>,"way":"<own-engine|openseo|pasted>"}]}"#
+const HAND_WAYS: [str; 3] = ["own-engine", "openseo", "pasted"]
+const LONGEST: u64 = 40_000
+
+/// They go into the check that is open, or begin one. All of them are good, or none is saved.
+priv fn save_answers(root: str, p: Program, s: Setup, runs: [Run], input: std.json.Value, today: str, dry: bool) -> (Run, u64) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    if core.shape.list(input, "answers").is_empty() { fail core.invalid("answers must be a list with at least one answer", []) }
+    let f = core.fields.of(input)
+    let (at, answers): (str, Vec<(str, str, NewAnswer)>) = (core.now(), [])
+    for i in 0..rows(mut f, "answers") {
+        f.item("answers", i)
+        let none = f.optional_text("none")
+        let text = ground.text.trim(f.take("text").as_str() ?? "")
+        if text == "" && none is .None { f.wrong("text", "is missing: the whole answer, or \"none\" with why there was none") }
+        if ground.text.units(text) > LONGEST { f.wrong("text", "is longer than $LONGEST letters") }
+        let sources: Vec<core.ai_answers.Page> = [.{ url: core.shape.said(one, "url"), title: core.shape.text(one, "title") } for one in core.shape.items(f.take("sources"))]
+        let (engine, question) = (f.text("engine", engine_names()), f.text("question", "the id of the question"))
+        let way = HAND_WAYS[f.choice("way", HAND_WAYS)].clone()
+        if engine != "" && engine_called(engine) is .None { f.wrong("engine", "must be one of: ${engine_names()}") }
+        answers.push((engine, question, .{ at: at.clone(), way, state: if text == "" { .None } else { .Answered }, say: if text == "" { none } else { .None }, searched: f.take("searched").as_bool(), sources, text }))
+        f.leave()
+    }
+    let run = open_run(runs, p.version, today) ?? new_run(s, p.version, runs, today)
+    let unread = f.problems()
+    let kept = keep(root, run, s, dry, { now => places_for(now, answers, unread)? })?
+    (kept, answers.len())
+}
+/// Two answers to one question in the same call take two places.
+priv fn places_for(now: Run, answers: Vec<(str, str, NewAnswer)>, unread: Vec<str>) -> Vec<Placed> fails { core.Refusal } {
+    let (found, taken, out): (Vec<str>, Run, Vec<Placed>) = (unread.clone(), now.clone(), [])
+    for (called, question, answer) in answers {
+        let .Some(engine) = engine_called(called) else { continue }
+        if !now.questions.contains(question) { found.push("there is no question $question in this check"); continue }
+        let .Some(key) = taken.free_key(engine, question) else { found.push("${name_of(engine)} has answered $question already in this check"); continue }
+        taken.answers.insert(key.clone(), .{ at: answer.at.clone(), way: answer.way.clone(), state: answer.state, say: .None, searched: .None, sources: [], names: [], judged: .None })
+        out.push(.{ key, answer: answer.clone() })
+    }
+    if !found.is_empty() { fail core.invalid(std.text.join(found, "; "), []) }
+    out
+}

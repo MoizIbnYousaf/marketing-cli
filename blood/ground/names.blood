@@ -1,0 +1,91 @@
+/// What the name service says of a domain besides its addresses: who takes its mail, and the lines of text it keeps
+/// there. Asked through the system's own resolver, so with the servers this computer uses.
+namespace ground.names
+
+shareable extern service Resolver {
+    fn query(name: std.ffi.CStr, class: i32, kind: i32, @ptr mut answer: [u8], most: i32) -> i32 = "ground_dns_query"
+}
+
+/// Nobody answered, so nothing is known.
+@derive(Copy)
+pub struct NoAnswer {}
+
+const TEXT: i32 = 16
+const MAIL: i32 = 15
+const MOST: u64 = 16_384
+
+pub shareable service Names {
+    /// Every line of text at this name. None is an answer too.
+    fn texts(name: str) -> Vec<str> fails { NoAnswer }
+    /// Whether somebody takes mail for this domain.
+    fn takes_mail(domain: str) -> bool fails { NoAnswer }
+}
+pub layer System: Names needs { Resolver } {
+    fn texts(name: str) -> Vec<str> fails { NoAnswer } {
+        let answer = asked(name, TEXT)?
+        [std.text.from_utf8_lossy(text_in(answer[at..end])) for (at, end) in records(answer, TEXT)]
+    }
+    /// A dot in the place of a name says that nobody does (RFC 7505).
+    fn takes_mail(domain: str) -> bool fails { NoAnswer } {
+        let answer = asked(domain, MAIL)?
+        records(answer, MAIL).view_of().any({ r => r.1 - r.0 > 3 })
+    }
+}
+/// For tests and for a computer without a line: nobody answers.
+pub layer Cut: Names {
+    fn texts(_: str) -> Vec<str> fails { NoAnswer } { fail NoAnswer {} }
+    fn takes_mail(_: str) -> bool fails { NoAnswer } { fail NoAnswer {} }
+}
+
+priv fn asked(name: str, kind: i32) -> Vec<u8> needs { Resolver } fails { NoAnswer } {
+    let answer = Vec.zeroed_u8(MOST)
+    let n = provide { std.mem.Arena } {
+        Resolver.query(std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => fail NoAnswer {} }, 1, kind, mut answer, MOST.to_i32())
+    }
+    if n == -2 { fail NoAnswer {} }
+    if n >= 0 { return answer.slice(0, std.num.min(n.to_u64(), MOST)) }
+    // It also says no where the name or the kind is not there. Then the answer itself has arrived.
+    let has_arrived = answer[2] & 0x80 != 0 && answer[3] & 0x0f is 0 | 3
+    if has_arrived { [] } else { fail NoAnswer {} }
+}
+
+/// Where the records of this kind stand in an answer, their first byte and the one after their last (RFC 1035, 4.1).
+/// An answer comes from outside, so nothing in it is taken for true: what does not add up ends the list.
+fn records(answer: [u8], kind: i32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if answer.len() < 12 { return out }
+    let at: u64 = 12
+    for _ in 0..two(answer, 4) { at = (after_name(answer, at) ?? return out) + 4 }
+    for _ in 0..two(answer, 6) {
+        let head = after_name(answer, at) ?? return out
+        if head + 10 > answer.len() { return out }
+        let end = head + 10 + two(answer, head + 8)
+        if end > answer.len() { return out }
+        if two(answer, head) == kind.to_u64() { out.push((head + 10, end)) }
+        at = end
+    }
+    out
+}
+priv fn two(bytes: [u8], at: u64) -> u64 { bytes[at].to_u64() * 256 + bytes[at + 1].to_u64() }
+/// A name is parts with their length before them, up to an empty one or to a place where the rest was written before.
+priv fn after_name(bytes: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at < bytes.len() {
+        let long = bytes[at].to_u64()
+        if long == 0 { return .Some(at + 1) }
+        if long >= 0xc0 { return .Some(at + 2) }
+        at += long + 1
+    }
+    .None
+}
+/// A line of text comes in pieces of at most 255 bytes, each with its length before it.
+fn text_in(record: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < record.len() {
+        let end = std.num.min(at + 1 + record[at].to_u64(), record.len())
+        for b in record[at + 1..end] { out.push(b) }
+        at = end
+    }
+    out
+}

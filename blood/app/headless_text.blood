@@ -1,0 +1,98 @@
+/// FreeType supplies advances once, while layout and line breaking stay
+/// pure Blood. Both measurement and painting walk the same UTF-8 boundaries.
+namespace studio
+
+struct CairoText { widths: Vec<f32> }
+
+fn CairoText.read(host: u64) -> CairoText needs { HeadlessUi } {
+    let widths = Vec.filled<f32>(256 * 26, 0.0)
+    HeadlessUi.advances(host, mut widths)
+    CairoText { widths }
+}
+
+fn CairoText.advance(t: CairoText, face: u8, text: [u8], at: u64) -> f32 {
+    let c = text[at]
+    if c >= 128 && c < 192 { return 0.0 }
+    let slot = if face <= HIDDEN { face.to_u64() } else { TEXT.to_u64() }
+    let cp = if (c == 194 || c == 195) && at + 1 < text.len() {
+        (c.to_u64() - 194) * 64 + text[at+1].to_u64()
+    } else if c >= 194 {
+        // Combining marks have no advance. CJK and emoji usually occupy a full em.
+        if c == 204 || c == 205 { return 0.0 }
+        return if c >= 227 { 1.0 } else { 0.57 }
+    } else { c.to_u64() }
+    let w = t.widths[slot * 256 + cp]
+    if w > 0.0 { w } else { 0.57 }
+}
+
+@derive(Copy)
+struct RowEnd { width: f32, end: u64, next: u64 }
+
+fn CairoText.row_end(t: CairoText, text: [u8], start: u64, face: u8, pt: f32, limit: f32) -> RowEnd {
+    let width: f32 = 0.0
+    let space = RowEnd { width, end: start, next: start }
+    for i in start..text.len() {
+        if limit > 0.0 && text[i] == '\n' { return RowEnd { width, end: i, next: i + 1 } }
+        if text[i] == ' ' { space = RowEnd { width, end: i, next: i + 1 } }
+        let more = t.advance(face, text, i) * pt
+        // The layout engine rounds the two edges of a hugged label independently.
+        // Keep a single line when that consumes less than one logical pixel.
+        if limit > 0.0 && width + more > limit + 0.99 && i > start && more > 0.0 {
+            if space.end > start { return space }
+            return RowEnd { width, end: i, next: i }
+        }
+        width += more
+    }
+    RowEnd { width, end: text.len(), next: text.len() }
+}
+
+fn CairoText.metrics(t: CairoText, font: ui.Font, text: [u8], limit: f32) -> ui.engine.GlyphMetrics {
+    let pt = font.effective_scale() * 13.0
+    let widest: f32 = 0.0
+    let rows: u64 = 0
+    let start: u64 = 0
+    loop {
+        let line = t.row_end(text, start, font.face, pt, limit)
+        widest = std.f32.max(widest, line.width)
+        rows += 1
+        if line.next >= text.len() { break }
+        start = line.next
+    }
+    ui.engine.GlyphMetrics { w: widest, h: rows.to_f32() * pt * 1.28, base: pt * 0.98, cap: pt * 0.74 }
+}
+
+impl ui.engine.TextSystem for CairoText {
+    fn line(t: CairoText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        t.metrics(font, bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()], 0.0)
+    }
+    fn wrap(t: CairoText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        t.metrics(font, bytes.view_of()[at.to_u64()..at.to_u64() + len.to_u64()], std.f32.max(1.0, width))
+    }
+    fn empty(t: CairoText, font: ui.Font) -> ui.engine.GlyphMetrics { t.metrics(font, [], 0.0) }
+}
+
+fn CairoText.split(t: CairoText, run: ui.engine.TextRun, bytes: [u8], mut lines: Vec<ui.engine.TextRun>) {
+    let r = std.simd.f32x4.to_array(run.rect)
+    let pt = run.size_milli.to_f32() / 16.0
+    if pt <= 0.0 || r[3] <= pt * 2.2 || run.align & ui.engine.RUN_TRIM_CAP != 0 {
+        lines.push(run)
+        return
+    }
+    let off = run.byte_off.to_u64()
+    if off + run.byte_len.to_u64() > bytes.len() { return }
+    let text = bytes[off..off + run.byte_len.to_u64()]
+    let from: u64 = 0
+    let y = r[1]
+    let high = pt * 1.28
+    while from < text.len() && y + pt <= r[1] + r[3] + 0.1 {
+        let row = t.row_end(text, from, run.face, pt, std.f32.max(1.0, r[2]))
+        if row.end > from {
+            lines.push(ui.engine.TextRun {
+                rect: std.simd.f32x4.from_array([r[0], y, r[2], high])
+                byte_off: (off + from).to_u32(), byte_len: (row.end - from).to_u32(), ..run
+            })
+        }
+        from = row.next
+        y += high
+    }
+}

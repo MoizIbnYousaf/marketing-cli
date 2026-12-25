@@ -1,0 +1,204 @@
+/// Tags and plain text out of a page that somebody else wrote. The page is data: nothing in it runs, and nothing in it
+/// is followed as an instruction.
+namespace core.html
+
+const SIGNS: [(str, str); 18] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("rsquo", "\u{2019}"), ("lsquo", "\u{2018}"), ("ldquo", "\u{201c}"), ("rdquo", "\u{201d}")
+    ("ndash", "\u{2013}"), ("mdash", "\u{2014}"), ("hellip", "\u{2026}"), ("middot", "\u{b7}"), ("copy", "\u{a9}"), ("euro", "\u{20ac}"), ("pound", "\u{a3}"), ("times", "\u{d7}")
+]
+
+const SIGN: str = "&(?:#x([\\da-f]{1,6})|#(\\d{1,7})|([a-z]+));"
+/// `&amp;`, `&#38;` and `&#x26;` as the sign that they stand for.
+pub fn decode(text: str) -> str { if text.contains("&") { decoded(text, ground.rx.of(SIGN, "gi")) } else { text.clone() } }
+priv fn decoded(text: str, sign: ground.rx.Pattern) -> str {
+    if !text.contains("&") { return text.clone() }
+    sign.replace_all(text, { f =>
+        let name = std.text.ascii_lower_str(f.text(text, 3))
+        if name != "" { for (n, ch) in SIGNS { if n == name { break ch.clone() } } else { f.text(text, 0) } } else {
+            let (hex, dec) = (f.text(text, 1), f.text(text, 2))
+            let code = if hex != "" { std.num.parse_u64_radix(hex, 16) ?? 0 } else { std.num.parse_u64(dec) ?? 0 }
+            if code > 31 && code < 0x110000 && !(code >= 0xd800 && code < 0xe000) { let out = ""; out.push_scalar(code.to_u32()); out } else { " " }
+        }
+    })
+}
+
+/// A `<` that no `>` follows any more is a sign like any other.
+pub fn without_tags(text: str, instead: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while ground.text.place_from(text, "<", at) is .Some(from) {
+        let .Some(to) = ground.text.place_from(text, ">", from) else { break }
+        out.push(text[at..from])
+        out.push(instead)
+        at = to + 1
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// Ends before the word that does not fit any more, or where it is full when there are no spaces to go by.
+pub fn clip(text: str, most: u64) -> str {
+    if ground.text.units(text) <= most { return text.clone() }
+    let cut = ground.text.first_units(text, most)
+    "${ground.rx.of("\\s+[^\\s${core.edges.UNSPACED}]*$", "u").replace_all(cut, { _ => "" })}\u{2026}"
+}
+
+/// One line, nothing invisible in it, and no longer than `most`.
+pub fn plain(text: str, most: u64) -> str { cleaner().line(text, most) }
+
+/// What makes a line plain, made once for a page of many lines.
+pub struct Cleaner { priv sign: ground.rx.Pattern, priv unseen: ground.rx.Pattern, priv spaces: ground.rx.Pattern, priv before: ground.rx.Pattern }
+pub fn cleaner() -> Cleaner { .{ sign: ground.rx.of(SIGN, "gi"), unseen: ground.rx.of(r"[\p{Cc}\p{Cf}]", "gu"), spaces: ground.rx.of(r"\s+", "g"), before: ground.rx.of(" ([.,!?;:])", "g") } }
+pub fn Cleaner.line(c: Cleaner, text: str, most: u64) -> str {
+    let bare = c.unseen.replace_all(decoded(without_tags(text, " "), c.sign), { _ => " " })
+    let line = c.spaces.replace_all(bare, { _ => " " })
+    clip(ground.text.trim(c.before.replace_all(line, { f => f.text(line, 1) })), most)
+}
+
+/// From `end` to `close` stands what is in it. They are the same where it is never closed.
+pub struct Tag { pub name: str, pub at: u64, pub end: u64, pub close: u64, pub attributes: Vec<(str, str)> }
+
+pub fn Tag.get(t: Tag, name: str) -> Option<str> {
+    for (n, v) in t.attributes { if n == name { return .Some(v.clone()) } }
+    .None
+}
+pub fn Tag.said(t: Tag, name: str) -> str { t.get(name) ?? "" }
+/// What stands between a tag and the next closing tag of its name.
+pub fn Tag.inside(t: Tag, html: str) -> str { html[t.end..t.close].clone() }
+
+const MOST_TAGS: u64 = 5_000
+
+/// Every opening tag, in order, read in one go. `names` keeps a large page cheap; without any it is all of them.
+pub fn tags(html: str, names: [str]) -> Vec<Tag> {
+    let tag = ground.rx.of(r#"<(\/?)([a-z][\w:-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>`]+))?)*)\s*\/?>"#, "gi")
+    let attribute = ground.rx.of(r#"([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?"#, "g")
+    let out: Vec<Tag> = []
+    // Those of each name that wait for their end.
+    let open: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new<str, Vec<u64>>()
+    let at: u64 = 0
+    // A tag starts at a "<", so only there is it looked for.
+    while ground.text.place_from(html, "<", at) is .Some(from) {
+        at = from + 1
+        if at == html.len() { break }
+        let next = std.text.ascii_lower(html.byte(at))
+        if !(next == '/' || (next >= 'a' && next <= 'z')) { continue }
+        let to = tag_end(html, from) ?? continue
+        let whole = html[from..to].clone()
+        let f = tag.first(whole, 0) ?? continue
+        if f.at(0) is .Some(span) && span.lo > 0 { continue }
+        let name = std.text.ascii_lower_str(f.text(whole, 2))
+        let end = from + f.text(whole, 0).len()
+        at = end
+        if names.len() > 0 && !names.any({ n => n == name }) { continue }
+        let closes = f.text(whole, 1) != ""
+        let waiting: Vec<u64> = open.get_cloned(name) ?? []
+        // The next one of these ends the one before, as in a browser.
+        if closes || name is "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" { for i in waiting { out[i].close = from }; waiting = [] }
+        // Up to its end everything in one of these is text, also what looks like a tag.
+        if !closes && out.len() < MOST_TAGS && !(name is "script" | "style" | "title" && waiting.len() > 0) {
+            let attributes: Vec<(str, str)> = []
+            let given = f.text(whole, 3)
+            for a in attribute.all(given) {
+                let key = std.text.ascii_lower_str(a.text(given, 1))
+                if !attributes.view_of().any({ x => x.0 == key }) { attributes.push((key, ground.text.trim(decode("${a.text(given, 2)}${a.text(given, 3)}${a.text(given, 4)}")))) }
+            }
+            waiting.push(out.len())
+            out.push(.{ name: name.clone(), at: from, end, close: end, attributes })
+        }
+        open.insert(name, waiting)
+    }
+    out
+}
+
+/// Behind the ">" that ends a tag, past those in quotes, or `.None` where there is no more.
+priv fn tag_end(html: str, from: u64) -> Option<u64> {
+    let quote: u8 = 0
+    for i in from + 1..html.len() {
+        let c = html.byte(i)
+        if quote != 0 { if c == quote { quote = 0 }; continue }
+        if c == '"' || c == '\'' { quote = c }
+        if c == '>' { return .Some(i + 1) }
+        if c == '<' { return .None }
+    }
+    .None
+}
+
+pub fn title(html: str) -> str { if tags(html, ["title"]).get_cloned(0) is .Some(t) { plain(t.inside(html), 300) } else { "" } }
+
+/// A page without its scripts, styles, drawings and remarks.
+pub fn without_code(html: str) -> str { without(html, ["!--", "script", "style", "noscript", "template", "svg"]) }
+
+/// `html` without every whole part that one of `names` begins. What never ends stays, and is looked for once, not from
+/// every place it could begin.
+pub fn without(html: str, names: [str]) -> str {
+    let low = std.text.ascii_lower_str(html)
+    let out = ""
+    let endless: Vec<str> = []
+    let (kept, at): (u64, u64) = (0, 0)
+    while ground.text.place_from(low, "<", at) is .Some(from) {
+        at = from + 1
+        for name in names {
+            let begins = at + name.len()
+            if !low[at..low.len()].starts_with(name) || (name != "!--" && begins < low.len() && is_word(low.byte(begins))) || endless.contains(name) { continue }
+            let end = part_end(low, name, begins) ?? { endless.push(name.clone()); continue }
+            out.push(html[kept..from])
+            out.push(" ")
+            kept = end
+            at = end
+            break
+        }
+    }
+    out.push(html[kept..html.len()])
+    out
+}
+priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Behind the end of a part that began before `from`.
+priv fn part_end(low: str, name: str, from: u64) -> Option<u64> {
+    if name == "!--" { return if ground.text.place_from(low, "-->", from) is .Some(at) { .Some(at + 3) } else { .None } }
+    let at = from
+    while ground.text.place_from(low, "</$name", at) is .Some(found) {
+        at = found + name.len() + 2
+        let i = at
+        while i < low.len() && (low.byte(i) == ' ' || (low.byte(i) >= 9 && low.byte(i) <= 13)) { i += 1 }
+        if i < low.len() && low.byte(i) == '>' { return .Some(i + 1) }
+    }
+    .None
+}
+
+/// A word is what stands between two spaces, or what a reader of such a script takes for one.
+pub fn count_words(text: str) -> u64 needs { ground.cmem.CMemory, ground.text.Icu } {
+    let (unspaced, letter) = (ground.rx.of("[${core.edges.UNSPACED}]", "u"), ground.rx.of(r"[\p{L}\p{N}]", "u"))
+    let n: u64 = 0
+    for part in ground.rx.of(r"\s+", "").split(text) { n += if unspaced.test(part) { ground.text.words(part).len() } else if letter.test(part) { 1u64 } else { 0u64 } }
+    n
+}
+/// As many as the spaces say, and more where the script has none between its words.
+pub fn words_in(text: str) -> u64 needs { ground.cmem.CMemory, ground.text.Icu } { std.num.max(ground.rx.of(r"\s+", "").split(ground.text.trim(text)).len(), count_words(text)) }
+
+/// The words of a page, one block or row per line, for an agent to read as source material.
+pub fn words(html: str, most: u64) -> str {
+    let seen: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    words_after(html, most, mut seen)
+}
+/// The same without what was said on a page before. A menu says the same on every page.
+pub fn words_after(html: str, most: u64, mut seen: std.BTreeMap<str, bool>) -> str {
+    let block = ground.rx.of(r"<(?:\/?(?:p|div|li|h[1-6]|section|article|header|footer|main|nav|ul|ol|tr|br|button|blockquote|figcaption|summary|details)|dt)\b[^>]*(?:>|$)", "gi")
+    let lines: Vec<str> = []
+    let size: u64 = 0
+    let is_new = false
+    let clean = cleaner()
+    for part in block.split(without(without_code(html), ["head"])) {
+        let line = clean.line(part, 1_000)
+        if ground.text.units(line) < 2 { continue }
+        // "Closed" right behind another day is said again.
+        let was_new = is_new
+        is_new = !seen.contains(line)
+        if !is_new && !was_new { continue }
+        seen.insert(line.clone(), true)
+        size += ground.text.units(line) + 1
+        if size > most { break }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,199 @@
+/// The services mktg can call, each with the keys it needs: `catalogs-manifest.json` of the package, and
+/// those a project adds in a file of the same name.
+namespace core.catalogs
+
+pub const MANIFEST: str = "catalogs-manifest.json"
+
+pub struct Service { pub name: str, pub entry: std.json.Value }
+
+/// Why a file cannot be used, and what to do about it.
+@derive(std.Show)
+pub struct Trouble { pub why: str, pub code: str = "CATALOG_MANIFEST_INVALID", pub fixes: Vec<str> = [] }
+pub fn Trouble.refusal(t: Trouble) -> core.Refusal { .{ code: t.code.clone(), exit: 2, message: t.why.clone(), fixes: t.fixes.clone() } }
+
+pub fn shipped(package: str) -> Vec<Service> needs { std.sys.Fs } { services(core.disk.json_or_null("$package/$MANIFEST")) }
+
+/// Ours, and those the project adds. A project can come from somebody else, so it never changes where one of ours
+/// sends a person's key: of one of ours it can only take a newer version.
+pub fn all(package: str, root: str) -> Vec<Service> needs { std.sys.Fs } fails { Trouble } {
+    let out = shipped(package)
+    if out.is_empty() { fail Trouble { why: "$MANIFEST not found at $package/$MANIFEST", fixes: ["The file is part of mktg. Install marketing-cli again"] } }
+    for s in services(own(root)?) {
+        let i = for i in 0..out.len() { if out[i].name == s.name { break i } } else { out.len() }
+        if i == out.len() { out.push(s.clone()); continue }
+        let version = core.shape.said(s.entry, "version_pinned")
+        if core.semver.compare(version, core.shape.said(out[i].entry, "version_pinned")) == .Greater { out[i].entry = core.shape.with(out[i].entry, "version_pinned", ground.js.of(version)) }
+    }
+    allowed(out)?
+    out
+}
+
+/// The project's own file, or an empty one.
+priv fn own(root: str) -> std.json.Value needs { std.sys.Fs } fails { Trouble } {
+    let file = "$root/$MANIFEST"
+    let read = core.project.read_json(root, MANIFEST) catch { r => fail Trouble { why: "$file is malformed: ${core.project.reason(r)}", fixes: [MANIFEST_HAS] } }
+    let v = read ?? return ground.js.ours("{\"version\":1,\"catalogs\":{}}")
+    shape(v) catch { Wrong { at, why } => fail Trouble { why: "$file is malformed: $why", fixes: with_place(at, MANIFEST_HAS) } }
+    v
+}
+const MANIFEST_HAS: str = "Manifest must include `name`, `version`, `capabilities`, `auth`, `transport`, `license`."
+const ENTRY_HAS: str = "Entry must include `name`, `version`, `capabilities`, `auth`, `transport`, `license`."
+priv fn with_place(at: str, has: str) -> Vec<str> { if at == "" { [has.clone()] } else { ["Offending path: $at", has.clone()] } }
+
+/// Nothing under a copyleft licence is linked into mktg, it is only called over HTTP. And each adapter has one owner.
+pub fn allowed(all: Vec<Service>) fails { Trouble } {
+    let linked: Vec<str> = []
+    for s in all {
+        let licence = core.shape.said(s.entry, "license")
+        let reference = core.shape.text(s.entry, "sdk_reference")
+        let transport = core.shape.said(s.entry, "transport")
+        if !COPYLEFT.any({ l => l == licence }) || (transport == "http" && reference is .None) { continue }
+        linked.push("- '${s.name}' (license: $licence) declares transport: '$transport'${if reference is .Some(r) { ", sdk_reference: '$r'" } else { "" }}")
+    }
+    if linked.len() > 0 {
+        linked.push("Copyleft catalogs must use transport: 'http' AND sdk_reference: null (raw-fetch path)")
+        fail Trouble { code: "CATALOG_LICENSE_DENIED", why: "Copyleft-licensed catalog cannot declare transport: 'sdk' or a non-null sdk_reference", fixes: linked }
+    }
+    let owned: Vec<(str, str)> = [("publish_adapters:$a", "<builtin>") for a in BUILT_IN]
+    let twice: Vec<str> = []
+    for s in all {
+        for kind in KINDS {
+            for a in core.shape.texts(core.shape.child(s.entry, "capabilities"), kind) {
+                let name = "$kind:$a"
+                if owned.view_of().any({ o => o.0 == name }) && !twice.contains(name) { twice.push(name.clone()) }
+                owned.push((name, s.name.clone()))
+            }
+        }
+    }
+    if twice.is_empty() { return }
+    let fixes = ["Adapter names must be globally unique across all catalogs + built-in adapters:"].to_vec()
+    for name in twice { fixes.push("- $name declared by: ${std.text.join([o.1.clone() for o in owned if o.0 == name], ", ")}") }
+    fixes.push("Rename one or remove the duplicate")
+    fail Trouble { code: "CATALOG_COLLISION", why: "Two or more catalogs declare the same adapter name", fixes }
+}
+
+/// `given` as the entry `name`, when it has the shape of one.
+pub fn entry(name: str, given: std.json.Value) -> Service fails { Trouble } {
+    let e = if core.shape.is_object(given) { core.shape.with(given, "name", ground.js.of(name)) } else { given.clone() }
+    let s = Service { name: name.clone(), entry: e }
+    s.shape() catch { Wrong { at, why } => fail Trouble { why: "Payload fails CatalogEntry shape check: ${if core.shape.is_object(given) { why } else { "entry must be an object" }}", fixes: with_place(if core.shape.is_object(given) { at } else { "" }, ENTRY_HAS) } }
+    s
+}
+
+/// Puts these in the project's own file, beside the ones it has. A file that broke in the meantime is told and stays.
+pub fn save(root: str, entries: Vec<Service>) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, MANIFEST, false, { =>
+        let v = own(root) catch { t => fail t.refusal() }
+        let all = core.shape.child(v, "catalogs")
+        for s in entries { all = core.shape.with(all, s.name, s.entry.clone()) }
+        core.project.write_json(root, MANIFEST, ground.js.compact(core.shape.with(v, "catalogs", all)))?
+    })?
+}
+
+/// Whether `key` is the address of this service, and there is one to use when nobody set it.
+pub fn Service.has_default(s: Service, key: str) -> bool {
+    let auth = core.shape.child(s.entry, "auth")
+    core.shape.text(auth, "base_default") is .Some(_) && (core.shape.said(auth, "base_env")) == key
+}
+
+/// The keys and addresses that are not set. An address with a default needs none.
+pub fn Service.missing(s: Service) -> Vec<str> needs { std.sys.Env } {
+    let auth = core.shape.child(s.entry, "auth")
+    let needed: Vec<str> = []
+    if core.shape.text(auth, "base_default") is .None { needed.push(core.shape.said(auth, "base_env")) }
+    for key in core.shape.texts(auth, "credential_envs") { needed.push(key.clone()) }
+    [key.clone() for key in needed if (std.sys.Env.var(key) ?? "") == ""]
+}
+
+/// Where it is called: the address that is set, else its own.
+pub fn Service.base(s: Service) -> Option<str> needs { std.sys.Env } {
+    let auth = core.shape.child(s.entry, "auth")
+    if std.sys.Env.var(core.shape.said(auth, "base_env")) is .Some(set) && set != "" { .Some(set) } else { core.shape.text(auth, "base_default") }
+}
+
+pub fn is_set(all: [Service], name: str) -> bool needs { std.sys.Env } {
+    for s in all { if s.name == name { return s.missing().len() == 0 } }
+    false
+}
+
+priv fn services(v: std.json.Value) -> Vec<Service> {
+    let all = core.shape.child(v, "catalogs")
+    [Service { name: n.clone(), entry: core.shape.child(all, n) } for n in core.shape.names(all)]
+}
+
+// --- The shape of a file that a person wrote
+
+const KINDS: [str; 4] = ["publish_adapters", "scheduling_adapters", "email_adapters", "research_adapters"]
+/// The adapters that mktg has without a service.
+const BUILT_IN: [str; 5] = ["direct", "mktg-native", "typefully", "resend", "file"]
+const COPYLEFT: [str; 9] = [
+    "AGPL-3.0", "AGPL-3.0-or-later", "AGPL-3.0-only", "GPL-3.0", "GPL-3.0-or-later", "GPL-3.0-only", "LGPL-3.0", "LGPL-3.0-or-later", "LGPL-3.0-only"
+]
+/// How many keys each way to sign in takes, at least and at most.
+const STYLES: [(str, u64, u64); 4] = [("bearer", 1, 1), ("basic", 2, 2), ("oauth2", 3, 1000), ("none", 0, 0)]
+const NEEDED: [str; 9] = ["name", "repo_url", "docs_url", "license", "version_pinned", "capabilities", "transport", "auth", "skills"]
+
+/// The first thing that is wrong, and where.
+struct Wrong { at: str, why: str }
+
+priv fn shape(v: std.json.Value) fails { Wrong } {
+    if !core.shape.is_object(v) { fail Wrong { at: "", why: "manifest must be a JSON object" } }
+    if core.shape.number(v, "version") is .None { fail Wrong { at: "version", why: "missing or non-number 'version' field" } }
+    if !core.shape.is_object(core.shape.child(v, "catalogs")) { fail Wrong { at: "catalogs", why: "'catalogs' must be an object" } }
+    for s in services(v) { s.shape()? }
+}
+
+priv fn is_name(s: str) -> bool { ground.rx.of("^[a-z0-9][a-z0-9._-]*$", "").test(s) }
+priv fn is_there(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(_) }
+priv fn is_list_of_names(v: std.json.Value) -> bool { core.shape.items(v).view_of().all({ i => is_name(i.as_str() ?? "") }) }
+
+fn Service.shape(s: Service) fails { Wrong } {
+    let e = s.entry
+    let at = "catalogs.${s.name}"
+    if !is_name(s.name) { fail Wrong { at, why: "catalog key '${s.name}' is not a valid resource id" } }
+    if !core.shape.is_object(e) { fail Wrong { at, why: "catalog entry must be an object" } }
+    for key in NEEDED { if !is_there(e, key) { fail Wrong { at: "$at.$key", why: "missing required field '$key'" } } }
+    if core.shape.said(e, "name") != s.name { fail Wrong { at: "$at.name", why: "entry 'name' must equal the object key" } }
+    for key in ["repo_url", "docs_url", "license", "version_pinned"] { if core.shape.text(e, key) is .None { fail Wrong { at: "$at.$key", why: "'$key' must be a string" } } }
+    match core.shape.said(e, "transport") {
+        "sdk" => if core.shape.said(e, "sdk_reference") == "" { fail Wrong { at: "$at.sdk_reference", why: "'sdk_reference' must be a non-empty string when transport='sdk'" } }
+        "http" => if !(e.get_view("sdk_reference") is .Some(.Null)) { fail Wrong { at: "$at.sdk_reference", why: "'sdk_reference' must be null when transport='http'" } }
+        _ => fail Wrong { at: "$at.transport", why: "'transport' must be 'sdk' or 'http'" }
+    }
+    let can = core.shape.child(e, "capabilities")
+    if !core.shape.is_object(can) { fail Wrong { at: "$at.capabilities", why: "'capabilities' must be an object" } }
+    let some = false
+    for kind in KINDS {
+        if !is_there(can, kind) { continue }
+        let list = core.shape.child(can, kind)
+        if !(list is .List { .. }) { fail Wrong { at: "$at.capabilities.$kind", why: "'capabilities.$kind' must be an array of strings" } }
+        if !is_list_of_names(list) { fail Wrong { at: "$at.capabilities.$kind", why: "'capabilities.$kind' contains invalid adapter name" } }
+        some = some || core.shape.items(list).len() > 0
+    }
+    let skills = core.shape.child(e, "skills")
+    if !(skills is .List { .. }) { fail Wrong { at: "$at.skills", why: "'skills' must be an array of strings" } }
+    if !is_list_of_names(skills) { fail Wrong { at: "$at.skills", why: "'skills' contains invalid skill name" } }
+    if !some && core.shape.items(skills).is_empty() { fail Wrong { at, why: "catalog must declare at least one adapter OR one skill" } }
+    keys_shape(core.shape.child(e, "auth"), "$at.auth")?
+    if is_there(e, "mcp") { mcp_shape(core.shape.child(e, "mcp"), "$at.mcp")? }
+}
+
+priv fn keys_shape(auth: std.json.Value, at: str) fails { Wrong } {
+    if !core.shape.is_object(auth) { fail Wrong { at: at.clone(), why: "'auth' must be an object" } }
+    let style = core.shape.said(auth, "style")
+    let (least, most) = for (name, least, most) in STYLES { if name == style { break (least, most) } } else { fail Wrong { at: "$at.style", why: "'auth.style' must be 'bearer' | 'basic' | 'oauth2' | 'none'" } }
+    if core.shape.text(auth, "base_env") is .None { fail Wrong { at: "$at.base_env", why: "'auth.base_env' must be a string" } }
+    let keys = core.shape.texts(auth, "credential_envs")
+    if !(core.shape.child(auth, "credential_envs") is .List { .. }) || keys.len() != core.shape.list(auth, "credential_envs").len() { fail Wrong { at: "$at.credential_envs", why: "'auth.credential_envs' must be a string array" } }
+    if keys.len() < least || keys.len() > most {
+        fail Wrong { at: "$at.credential_envs", why: "auth.style '$style' requires $least${if least == most { "" } else { "+" }} credential_envs, got ${keys.len()}" }
+    }
+    if is_there(auth, "header_format") && !(core.shape.said(auth, "header_format") is "bearer" | "bare") { fail Wrong { at: "$at.header_format", why: "'auth.header_format' must be 'bearer' or 'bare' when present" } }
+    if is_there(auth, "base_default") && !core.shape.said(auth, "base_default").starts_with("https://") { fail Wrong { at: "$at.base_default", why: "'auth.base_default' must be an https URL when present" } }
+}
+
+priv fn mcp_shape(mcp: std.json.Value, at: str) fails { Wrong } {
+    if !core.shape.is_object(mcp) { fail Wrong { at: at.clone(), why: "'mcp' must be an object" } }
+    if core.shape.said(mcp, "url_env") == "" { fail Wrong { at: "$at.url_env", why: "'mcp.url_env' must be a non-empty string" } }
+    if !core.shape.said(mcp, "default_url").starts_with("https://") { fail Wrong { at: "$at.default_url", why: "'mcp.default_url' must be an https URL" } }
+}

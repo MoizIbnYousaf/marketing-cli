@@ -1,0 +1,29 @@
+namespace ground.p256
+
+test "a key is made, read again as the text it was, and never the same twice" {
+    provide { Security, ground.cmem.CMemory } {
+        let key = made()
+        let .Some(p) = public_of(key) else { fail std.NotFound {} }
+        assert p.x.len() == 43 && p.y.len() == 43 && p.x != p.y
+        assert public_of(made()) != .Some(p)
+        let words = std.bytes.of_str("Two new teas")
+        let .Some(mark) = signed(key, words) else { fail std.NotFound {} }
+        assert mark.len() == 64
+        // Each signature has chance in it.
+        assert signed(key, words) != .Some(mark)
+        // The names in it stand as `node:crypto` writes them, so today's program reads it too.
+        assert ground.rx.of(r#"^\{"kty":"EC","x":"[\w-]{43}","y":"[\w-]{43}","crv":"P-256","d":"[\w-]{43}"\}$"#, "").test(key.expose())
+    }
+}
+
+test "what is no key of this curve signs nothing" {
+    provide { Security, ground.cmem.CMemory } {
+        let key = made().expose().to_owned()
+        for bad in ["", "{}", "[]", key.replace("P-256", "P-384"), key.replace("\"EC\"", "\"RSA\""), key.replace("\"x\":\"", "\"x\":\"A"), "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\",\"y\":\"AA\",\"d\":\"AA\"}"] {
+            assert signed(std.Redacted.new<str>(bad.clone()), std.bytes.of_str("a")) is .None
+        }
+        // A point that is not on the curve.
+        let nowhere = "A".repeat(43)
+        assert signed(std.Redacted.new<str>("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"$nowhere\",\"y\":\"$nowhere\",\"d\":\"$nowhere\"}"), std.bytes.of_str("a")) is .None
+    }
+}

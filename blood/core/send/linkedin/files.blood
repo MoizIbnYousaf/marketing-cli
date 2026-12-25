@@ -1,0 +1,110 @@
+/// How LinkedIn answers, and a picture, document or video on its way there. Nothing here can publish: a post with the
+/// file in it is made in `post.blood`.
+///
+/// Facts, all under learn.microsoft.com/en-us/linkedin/marketing: versioning, error-responses, and
+/// community-management/shares/{images-api, documents-api, videos-api} (the steps, the ranges, the marks of the parts,
+/// the statuses).
+namespace core.linkedin
+
+/// LinkedIn keeps a version alive for about a year. This one works until November 16, 2027.
+const VERSION: str = "202611"
+const PART_MS: u64 = 180_000
+const READY_MS: i64 = 1_800_000
+
+fn words(came: core.calls.Came) -> str {
+    let .Reply { reply } = came else { return "" }
+    core.shape.text(reply.json, "message") ?? core.shape.text(reply.json, "error_description") ?? core.shape.said(reply.json, "error")
+}
+/// What went wrong, in words. A retired version is ours to fix, not the person's.
+fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } {
+    if came is .Reply { reply } && reply.status == 426 { return core.platforms.no("$NAME no longer works with this version of mktg. Update mktg, then try again.") }
+    core.calls.failure(NAME, came, .Some(words(came)), harmless)
+}
+priv fn stopped(came: core.calls.Came) -> core.steps.Stopped needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } { .{ sent: failed(came, true) } }
+priv fn done(came: core.calls.Came) -> core.calls.Reply needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } fails { core.steps.Stopped } { came.done() ?? fail stopped(came) }
+
+fn headers(a: core.accounts.Account) -> Vec<(str, str)> { [("Authorization", "Bearer ${a.key("token")}"), ("Linkedin-Version", VERSION), ("X-Restli-Protocol-Version", "2.0.0")] }
+
+@derive(std.Json)
+struct Owner { owner: str }
+@derive(std.Json)
+struct AskRoom { @std.Json(rename: "initializeUploadRequest") ask: Owner }
+
+/// Asks for a place, then puts the file there. `kind`: "image" or "document".
+fn file(a: core.accounts.Account, owner: str, m: core.sending.Media, kind: str) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let place = core.calls.Ask { url: "${api()}/rest/${kind}s?action=initializeUpload", headers: headers(a), send: .Json { value: ground.js.of(AskRoom { ask: Owner { owner: owner.clone() } }) } }.go()
+    let there = core.shape.child(done(place)?.json, "value")
+    let (to, urn) = (core.shape.said(there, "uploadUrl"), core.shape.said(there, kind))
+    if urn == "" || !core.calls.is_safe(to) { fail stopped(place) }
+    done(core.calls.Ask { method: "PUT", url: to, headers: [("Authorization", "Bearer ${a.key("token")}"), ("Content-Type", "application/octet-stream")], send: .File { path: m.path.clone(), at: 0, len: m.bytes }, timeout_ms: PART_MS }.go())?
+    urn
+}
+
+struct Part { to: str, from: u64, len: u64 }
+/// LinkedIn says which bytes go where. `None` unless the parts are the whole file, in order.
+fn parts_in(there: std.json.Value, total: u64) -> Option<Vec<Part>> {
+    let (parts, next): (Vec<Part>, u64) = ([], 0)
+    for i in core.shape.list(there, "uploadInstructions") {
+        if next >= total { break }
+        let (to, .Some(first), .Some(last)) = (core.shape.said(i, "uploadUrl"), core.shape.number(i, "firstByte"), core.shape.number(i, "lastByte")) else { return .None }
+        if !core.calls.is_safe(to) || first != next.to_f64() || !(last >= first && last < 1.0e15) { return .None }
+        // The range of the last part can go past the end of the file.
+        let end = last.to_u64() + 1
+        parts.push(Part { to, from: next, len: std.num.min(end, total) - next })
+        next = end
+    }
+    if next < total { .None } else { .Some(parts) }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Film { owner: str, file_size_bytes: u64, upload_captions: bool = false, upload_thumbnail: bool = false }
+@derive(std.Json)
+struct AskFilmRoom { @std.Json(rename: "initializeUploadRequest") ask: Film }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Whole { video: str, upload_token: str, uploaded_part_ids: Vec<str> }
+@derive(std.Json)
+struct AskWhole { @std.Json(rename: "finalizeUploadRequest") ask: Whole }
+
+priv fn often(a: core.calls.Ask) -> core.calls.Came needs { core.calls.Calls, std.sys.Clock } { core.steps.try_again({ || a.go() }) }
+
+/// The pieces in order, the end with the mark of each piece, and then LinkedIn's own work on it.
+fn video(a: core.accounts.Account, owner: str, m: core.sending.Media) -> str needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let videos = "${api()}/rest/videos"
+    let place = often(core.calls.Ask { url: "$videos?action=initializeUpload", headers: headers(a), send: .Json { value: ground.js.of(AskFilmRoom { ask: Film { owner: owner.clone(), file_size_bytes: m.bytes } }) } })
+    let there = core.shape.child(done(place)?.json, "value")
+    let id = core.shape.said(there, "video")
+    let .Some(parts) = parts_in(there, m.bytes) else { fail stopped(place) }
+    if id == "" { fail stopped(place) }
+    let marks: Vec<str> = []
+    for p in parts {
+        if core.disk.size(m.path) != .Some(m.bytes) { fail core.steps.no("$NAME: the file ${core.parts.file_name(m.path)} could not be read to its end, so nothing was posted.") }
+        // The address itself is the permission, so the sign-in stays out of this call.
+        let put = often(core.calls.Ask { method: "PUT", url: p.to.clone(), headers: [("Content-Type", "application/octet-stream")], send: .File { path: m.path.clone(), at: p.from, len: p.len }, timeout_ms: PART_MS })
+        if put is .Reply { reply } && (reply.status == 401 || reply.status == 403) { fail core.steps.no_yet("$NAME no longer takes this upload. Nothing was posted.", 300_000) }
+        let mark = ground.rx.of("^\"|\"$", "g").replace_all(done(put)?.header("etag") ?? "", { _ => "" })
+        if mark == "" { fail stopped(put) }
+        marks.push(mark)
+    }
+    done(often(core.calls.Ask { url: "$videos?action=finalizeUpload", headers: headers(a), send: .Json { value: ground.js.of(AskWhole { ask: Whole { video: id.clone(), upload_token: core.shape.said(there, "uploadToken"), uploaded_part_ids: marks } }) } }))?
+    ready(a, id)?
+    id
+}
+
+/// LinkedIn does not say how often to look, so this looks at once and then less and less often.
+priv fn ready(a: core.accounts.Account, id: str) needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let (wait, until): (u64, i64) = (2000, core.steps.now_ms() + READY_MS)
+    while core.steps.now_ms() < until {
+        let look = done(often(core.calls.Ask { method: "GET", url: "${api()}/rest/videos/${core.calls.escaped(id)}", headers: headers(a) }))?
+        let status = core.shape.said(look.json, "status")
+        if status == "AVAILABLE" { return }
+        if status == "PROCESSING_FAILED" {
+            let own = core.calls.said(core.shape.said(look.json, "processingFailureReason"))
+            fail core.steps.no("$NAME could not use this video: ${if own == "" { "no reason given" } else { ground.text.without_end(own, ".") }}. Nothing was posted.")
+        }
+        core.steps.pause(wait)
+        wait = std.num.min(wait * 2, 30_000)
+    }
+    fail core.steps.no_yet("$NAME is still working on this video. Nothing was posted.", READY_MS)
+}

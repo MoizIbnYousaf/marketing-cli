@@ -1,0 +1,209 @@
+/// Where the things stand that were made for the person: pages, pictures and videos. And what a page may load. Every path
+/// goes through [[core.inside]], by its name first and then by where it really leads.
+namespace core.made
+
+@derive(Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Page, Picture, Video }
+
+/// By the name of the file.
+pub fn kind_of(path: str) -> Option<Kind> {
+    if is_named(path, ["html", "htm"]) { return .Some(.Page) }
+    match core.content.kind_of(path) { .Some("image") => .Some(.Picture), .Some("video") => .Some(.Video), _ => .None }
+}
+priv fn is_named(path: str, endings: [str]) -> bool { let e = (std.path.extension(path) ?? "").lower(); endings.any({ n => n == e }) }
+
+pub const FOLDERS: [str; 6] = ["brand", "content", "assets", "marketing", "public", "teardowns"]
+/// What Studio keeps of each one it opened: `<id>/state.json`, with its path.
+const KEPT: str = ".mktg/made"
+/// The pictures in these are not made for the person: those of their own site, what the set-up kept of it, and those of
+/// other brands.
+const NOT_MADE: [str; 4] = ["assets/", "public/", "marketing/brand/", "teardowns/"]
+priv fn is_theirs(path: str) -> bool { NOT_MADE.any({ folder => path.starts_with(folder) }) }
+/// The page of the plan has a place of its own in Studio.
+const NOT_HERE: str = "marketing/plan.html"
+const DEEPEST: u64 = 6
+/// Somebody's whole archive may stand there. Nobody looks on after so many files and folders.
+const MOST: u64 = 20_000
+
+/// Gives each of them to `f` once, as its path in the project, until that answers `false`. In the project's own folder only
+/// pages count, and not index.html: that is often the shell of an app.
+/// What was shown before counts wherever it stands. No hidden folder is opened, and none with the code of others.
+priv fn each(root: str, f: |str| -> bool) needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let given: Set<str> = Set.new()
+    for e in entries(root) {
+        if e.kind == .Dir || e.name.starts_with(".") || kind_of(e.name) != .Some(.Page) || e.name.lower() == "index.html" { continue }
+        let _ = given.insert(e.name.clone())
+        if !f(e.name) { return }
+    }
+    let level: Vec<str> = [folder.clone() for folder in FOLDERS]
+    let left = MOST
+    for _ in 0..DEEPEST {
+        let below: Vec<str> = []
+        for folder in level {
+            for e in entries("$root/$folder") {
+                if left == 0 { return }
+                left -= 1
+                if e.name.starts_with(".") || e.name.lower() == "node_modules" { continue }
+                let path = "$folder/${e.name}"
+                if e.kind == .Dir { below.push(path); continue }
+                let .Some(kind) = kind_of(path) else { continue }
+                if path == NOT_HERE || (kind != .Page && is_theirs(path)) { continue }
+                let _ = given.insert(path.clone())
+                if !f(path) { return }
+            }
+        }
+        level = below
+    }
+    for id in core.disk.names_or_none("$root/$KEPT") {
+        let .Some(kept) = kept(root, id) else { continue }
+        if given.contains(kept.path) || locate(root, kept.path) is .None { continue }
+        if !f(kept.path) { return }
+    }
+}
+/// A folder that is not there has nothing in it, and one that nobody may read shows nothing.
+priv fn entries(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => [] } }
+
+pub fn any(root: str) -> bool needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let is_there = false
+    each(root, { _ => is_there = true; false })
+    is_there
+}
+
+/// `real`: where it lies when every link is followed.
+pub struct Located { pub path: str, pub real: str, pub kind: Kind, pub there: std.sys.Stat }
+
+/// A page, picture or video by its name and by where it really is, so that a link called x.html shows no other file.
+/// Anything that stands in the way is a no as well.
+pub fn locate(root: str, path: str) -> Option<Located> needs { std.sys.Fs } {
+    let kind = kind_of(path)?
+    let at = place(root, path)?
+    if kind_of(at.real) != .Some(kind) { return .None }
+    let there = std.sys.Fs.stat(at.real) catch { std.sys.IoError { .. } => return .None }
+    if there.kind is .File { .Some(Located { path: at.rel, real: at.real, kind, there }) } else { .None }
+}
+priv fn place(root: str, path: str) -> Option<core.inside.At> needs { std.sys.Fs } { .Some(core.inside.find(root, path) catch { core.inside.No { .. } => return .None }) }
+
+/// Changes when somebody saves the file.
+pub fn stamp(there: std.sys.Stat) -> str { "${there.len}-${core.content.mtime(there)}" }
+
+// --- What a page may load
+
+const SCRIPT: str = "text/javascript; charset=utf-8"
+const TYPES: [(str, str); 14] = [
+    ("css", "text/css; charset=utf-8"), ("js", SCRIPT), ("mjs", SCRIPT), ("ico", "image/x-icon"), ("woff2", "font/woff2"), ("woff", "font/woff"), ("ttf", "font/ttf"), ("otf", "font/otf")
+    ("mp3", "audio/mpeg"), ("m4a", "audio/mp4"), ("wav", "audio/wav"), ("ogg", "audio/ogg"), ("aac", "audio/aac"), ("flac", "audio/flac")
+]
+/// Of the files a page may load, and of nothing else: no page, no text, no data.
+pub fn type_of(path: str) -> Option<str> {
+    if kind_of(path) is .Some(kind) && kind != .Page { return .Some(core.content.mime(path)) }
+    for (ending, kind) in TYPES { if is_named(path, [ending.clone()]) { return .Some(kind.clone()) } }
+    .None
+}
+
+/// `folder`: the page's own in the project. `written`: the files that its text names.
+pub struct Loads { pub folder: str, pub written: Vec<str> }
+
+/// A file the page may load: one beside the page or below it, or one its text names anywhere in the project. The
+/// project's own folder is no page's folder: everything is below that. A script elsewhere stays out also when it is
+/// named, because running it would tell the page what is in it.
+pub fn loadable(root: str, path: str, l: Loads) -> Option<core.inside.At> needs { std.sys.Fs } {
+    let named = type_of(path)?
+    let at = place(root, path)?
+    let kind = type_of(at.real)?
+    if l.written.contains(at.rel) && kind != SCRIPT && named != SCRIPT { return .Some(at) }
+    if l.folder == "" || !at.rel.starts_with("${l.folder}/") { return .None }
+    let own = place(root, l.folder)?
+    let top = place(root, ".")?
+    if own.real != top.real && at.real.starts_with("${own.real}/") { .Some(at) } else { .None }
+}
+
+/// The first `most` bytes of a file that lies in the project. `.None`: it is gone, or it leads somewhere else by now.
+priv fn read(root: str, at: core.inside.At, most: u64) -> Option<(Vec<u8>, std.sys.Stat)> needs { std.os.Libc, std.sys.Fs } {
+    let .Some(o) = core.inside.open(root, at) catch { core.inside.No { .. } => return .None, std.sys.IoError { .. } => return .None } else { return .None }
+    defer o.close()
+    if !(o.there.kind is .File) { return .None }
+    .Some((o.part(0, std.num.min(most, o.there.len)) catch { std.sys.IoError { .. } => return .None }, o.there))
+}
+fn Located.at(f: Located) -> core.inside.At { core.inside.At { full: f.real.clone(), real: f.real.clone(), rel: f.path.clone() } }
+/// As a browser reads it: a mark at its start that says it is Unicode is no part of it.
+priv fn text_of(bytes: [u8]) -> str { ground.text.without_start(std.text.from_utf8_lossy(bytes), "\u{feff}") }
+
+/// A short mark of anything.
+priv fn mark(what: [u8]) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(what)[0..16].clone() }
+const MOST_MARKED: u64 = 16_000_000
+/// Changes with what is in the file. One that is only saved again keeps its mark: programs that build a site write every
+/// file each time. A large one goes by its time.
+priv fn mark_of(root: str, at: core.inside.At) -> Option<str> needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let (bytes, there) = read(root, at, MOST_MARKED)?
+    .Some(if there.len > MOST_MARKED { stamp(there) } else { mark(bytes) })
+}
+
+/// "day-4-winter-hours" is "Day 4 winter hours".
+priv fn in_words(name: str) -> str needs { ground.text.Icu } {
+    let plain = ground.text.trim(ground.rx.of(r"[-_\s]+", "g").replace_all(name, { _ => " " }))
+    if plain == "" { return name.clone() }
+    core.growth.big_first(plain)
+}
+/// What mktg adds to the name of a picture it draws.
+const SHAPE: str = "-(?:square|wide|tall)$$"
+
+/// A page has the name of its title. An index.html without one has that of its folder.
+priv fn name_of(root: str, f: Located) -> str needs { ground.text.Icu, std.os.Libc, std.sys.Fs } {
+    let file = ground.rx.of("\\.[^.]+$$", "").replace_all(std.path.file_name(f.path) ?? "", { _ => "" })
+    if f.kind != .Page { return in_words(if f.path.starts_with("${core.picture.FOLDER}/") { ground.rx.of(SHAPE, "").replace_all(file, { _ => "" }) } else { file }) }
+    if read(root, f.at(), 4_096) is .Some((bytes, _)) && core.page_text.title(text_of(bytes)) is .Some(title) { return title }
+    in_words(if file.lower() == "index" { std.path.file_name(std.path.parent(f.real) ?? "") ?? file } else { file })
+}
+
+// --- All of them
+
+/// One of them as a list shows it. `look`: what the last check of this very file said.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Made { pub id: str, pub path: str, pub kind: Kind, pub name: str, pub changed_at: str, pub bytes: u64, pub look: core.page_says.State }
+/// `more`: so many are not in the list.
+@derive(std.Eq, std.Json, std.Show)
+pub struct List { pub made: Vec<Made>, pub more: u64 }
+const MOST_LISTED: u64 = 500
+
+/// What the check of this very file said, which Studio knows before it is kept.
+pub struct Stood { pub id: str, pub stamp: str, pub state: core.page_says.State }
+
+/// Newest first.
+pub fn list(root: str, stood: Vec<Stood>) -> List needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Fs } {
+    let paths: Vec<str> = []
+    each(root, { path => paths.push(path.clone()); true })
+    ground.text.sort_names(mut paths)
+    let found: Vec<Located> = []
+    for path in paths { if locate(root, path) is .Some(one) { found.push(one) } }
+    let order: Vec<u64> = [i for i in 0..found.len()]
+    order.sort_by_key({ i => (-found[i].there.modified.ns, i) })
+    let titles = core.shape.child(core.content.notes(root), "assets")
+    let made: Vec<Made> = []
+    for i in order[0..std.num.min(MOST_LISTED, order.len())] {
+        let one = found[i].clone()
+        let id = core.content.id_of(one.path)
+        let stamp = stamp(one.there)
+        let look = kept_look(root, id, stamp)
+        for s in stood { if s.id == id && s.stamp == stamp { look = s.state } }
+        made.push(one.made(core.shape.text(core.shape.child(titles, id), "title") ?? name_of(root, one), look))
+    }
+    List { made, more: found.len() - made.len() }
+}
+priv fn kept_look(root: str, id: str, stamp: str) -> core.page_says.State needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let look = (kept(root, id) ?? return .Unchecked).look ?? return .Unchecked
+    if look.stamp == stamp { look.state } else { .Unchecked }
+}
+pub fn Located.made(f: Located, name: str, look: core.page_says.State) -> Made needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    Made { id: core.content.id_of(f.path), path: f.path.clone(), kind: f.kind, name: name.clone(), changed_at: ground.dates.iso(f.there.modified), bytes: f.there.len, look }
+}
+
+/// The file with this id: one that was shown before, or one of the list.
+pub fn path_of(root: str, id: str) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    if !is_id(id) { return .None }
+    if kept(root, id) is .Some(k) { return .Some(k.path) }
+    let found: Option<str> = .None
+    each(root, { path => if core.content.id_of(path) == id { found = .Some(path.clone()) }; found is .None })
+    found
+}

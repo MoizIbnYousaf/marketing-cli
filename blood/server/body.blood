@@ -1,0 +1,245 @@
+/// The body of a request, against the JSON schema that `GET /api/schema` shows for the address.
+///
+/// Closed: a field the schema does not name is refused, at every depth. The sentences are the ones agents
+/// have read from the first version on.
+namespace server.body
+
+const USUAL: u64 = 65_536
+
+/// The checked body, with what the schema fills in. Of a name that stands twice the last one counts.
+/// `most`: how long it may be.
+pub fn read(bytes: [u8], schema: std.json.Value, most: u64 = USUAL) -> std.json.Value fails { core.Refusal } {
+    if bytes.len() > most { fail no("PAYLOAD_TOO_LARGE", "JSON input exceeds ${(most + 512) / 1_024}KB limit", if most == USUAL { "Keep the JSON body under 64 KB" } else { "Send a smaller file" }) }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail not_json() }
+    let given = ground.js.parse(text) catch { std.json.Bad { .. } => fail not_json() }
+    // JavaScript makes something else of these two than a field.
+    let same = ground.js.compact(given)
+    if (given is .Object { .. } || given is .List { .. }) && (same.contains("\"__proto__\"") || same.contains("\"constructor\"")) {
+        fail no("UNSAFE_JSON_KEYS", "Unsafe JSON keys detected", "Remove __proto__ or constructor keys from the payload")
+    }
+    let wrong: Vec<Wrong> = []
+    let out = checked(schema, given, "", mut wrong)
+    if wrong.len() > 0 { fail told(wrong) }
+    if control_chars(out, "body") is .Some(field) { fail strange(field) }
+    out
+}
+
+/// For a rule that no schema can say.
+pub fn wrong(path: str, why: str) -> core.Refusal { told([Wrong { path: path.clone(), why: why.clone(), is_kind: false }]) }
+pub fn strange(field: str) -> core.Refusal {
+    no("CONTROL_CHARS", "$field contains control characters. Tabs and new lines are the only ones allowed", "Remove the control characters. Tabs and new lines are fine")
+}
+
+priv fn told(wrong: Vec<Wrong>) -> core.Refusal {
+    let names: Vec<str> = []
+    for w in wrong {
+        let name = if w.path == "" { "(root)" } else { w.path.clone() }
+        if !names.contains(name) { names.push(name) }
+    }
+    no("INVALID_ARGS", std.text.join(wrong.map({ w => "${w.path}: ${w.why}" }), "; "), "Check field(s): ${std.text.join(names, ", ")}")
+}
+
+priv fn no(code: str, message: str, fix: str) -> core.Refusal { core.Refusal { code: code.clone(), exit: 2, message: message.clone(), fixes: [fix.clone()] } }
+priv fn not_json() -> core.Refusal { no("INVALID_ARGS", "Invalid JSON", "Send a valid JSON object as the request body") }
+
+/// The field that holds a control character other than tab and line end.
+pub fn control_chars(v: std.json.Value, field: str) -> Option<str> {
+    match v {
+        .Str { value } => {
+            for c in value.chars() { if (c < 32 && c != 9 && c != 10 && c != 13) || (c >= 127 && c < 160) { return .Some(field.clone()) } }
+            .None
+        }
+        .List { items } => {
+            for i in items.view_of() { if control_chars(i, field) is .Some(f) { return .Some(f) } }
+            .None
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if control_chars(values[i], keys[i]) is .Some(f) { return .Some(f) } }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// `is_kind`: the value is of another kind altogether, and not only too long or too small.
+priv struct Wrong { path: str, why: str, is_kind: bool }
+
+priv fn checked(schema: std.json.Value, v: std.json.Value, path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
+    for either in ["anyOf", "oneOf"] { if schema.get_view(either) is .Some(.List { items }) { return one_of(items.view_of(), v, path, mut wrong) } }
+    let kind = word(schema, "type")
+    // A schema that names no kind takes anything, whatever names it has: the rules that read it say what is wrong.
+    if kind == "" && v is .Object { .. } { return v.clone() }
+    if kind != "" && !is_kind(kind, v) {
+        let expected = match kind { "object" => if schema.get_view("propertyNames") is .Some(_) { "record" } else { "object" }, "integer" => "number", _ => kind.clone() }
+        let choices = options(schema)
+        wrong.push(Wrong {
+            path: path.clone(), is_kind: true
+            why: if choices != "" { "Invalid option: expected one of $choices" } else { "Invalid input: expected $expected, received ${name_of(v)}" }
+        })
+        return v.clone()
+    }
+    match v {
+        .Str { value } => { if text_problem(schema, value) is .Some(why) { wrong.push(Wrong { path: path.clone(), why, is_kind: false }) } }
+        .Number { .. } => { if number_problem(schema, v, kind == "integer") is .Some(why) { wrong.push(Wrong { path: path.clone(), why, is_kind: false }) } }
+        .List { items } => return list(schema, items.view_of(), path, mut wrong)
+        .Object { keys, values } => return object(schema, keys.view_of(), values.view_of(), path, mut wrong)
+        _ => ()
+    }
+    v.clone()
+}
+
+/// The first that fits. When only one is of the right kind, what it says is the answer.
+priv fn one_of(schemas: [std.json.Value], v: std.json.Value, path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
+    let near: Vec<Vec<Wrong>> = []
+    for s in schemas {
+        let mine: Vec<Wrong> = []
+        let out = checked(s, v, path, mut mine)
+        if mine.len() == 0 { return out }
+        // `x or nothing` is not a choice to a reader, so what is wrong with `x` is said.
+        if !mine.any({ w => w.is_kind }) || (schemas.len() == 2 && word(s, "type") != "null" && schemas.any({ o => word(o, "type") == "null" })) { near.push(move mine) }
+    }
+    if near.len() == 1 { for w in near[0] { wrong.push(Wrong { path: w.path.clone(), why: w.why.clone(), is_kind: w.is_kind }) } }
+    else { wrong.push(Wrong { path: path.clone(), why: "Invalid input", is_kind: true }) }
+    v.clone()
+}
+
+priv fn list(schema: std.json.Value, items: [std.json.Value], path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
+    if size_problem(schema, "Items", items.len(), "array", "items") is .Some(why) { wrong.push(Wrong { path: path.clone(), why, is_kind: false }) }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        out.push(match schema.get_view("items") { .Some(s) => checked(s, items[i], below(path, "$i"), mut wrong), .None => items[i].clone() })
+    }
+    ground.js.list(out)
+}
+
+priv fn object(schema: std.json.Value, keys: [str], values: [std.json.Value], path: str, mut wrong: Vec<Wrong>) -> std.json.Value {
+    let out = std.json.object()
+    let known: Vec<str> = []
+    if schema.get_view("properties") is .Some(.Object { keys: names, values: schemas }) {
+        for p in 0..names.len() {
+            let name = names[p].clone()
+            let s = schemas[p]
+            known.push(name.clone())
+            match last(keys, values, name) {
+                .Some(v) => out.push(name, checked(s, v, below(path, name), mut wrong))
+                .None => match s.get_view("default") {
+                    .Some(d) => out.push(name, d.to_owned())
+                    .None => if required(schema, name) {
+                        let choices = options(s)
+                        let kind = word(s, "type")
+                        let why = if choices != "" { "Invalid option: expected one of $choices" } else { "Invalid input: expected ${if kind == "integer" { "number" } else { kind }}, received undefined" }
+                        wrong.push(Wrong { path: below(path, name), why, is_kind: true })
+                    }
+                }
+            }
+        }
+    }
+    let strange: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if known.contains(key) || later(keys, i) { continue }
+        if schema.get_view("propertyNames") is .Some(s) && text_problem(s, key) is .Some(_) {
+            wrong.push(Wrong { path: below(path, key), why: "Invalid key in record", is_kind: true })
+            continue
+        }
+        match schema.get_view("additionalProperties") {
+            .Some(.Object { keys: a, values: b }) => {
+                let rest = std.json.object()
+                for k in 0..a.len() { rest.push(a[k], b[k]) }
+                out.push(key, checked(rest.finish(), values[i], below(path, key), mut wrong))
+            }
+            .Some(.Bool { value: true }) => out.push(key, values[i])
+            _ => strange.push(std.json.encode(key))
+        }
+    }
+    if strange.len() > 0 { wrong.push(Wrong { path: path.clone(), why: "Unrecognized key${if strange.len() > 1 { "s" } else { "" }}: ${std.text.join(strange, ", ")}", is_kind: false }) }
+    out.finish()
+}
+
+priv fn last(keys: [str], values: [std.json.Value], name: str) -> Option<std.json.Value> {
+    let out: Option<std.json.Value> = .None
+    for i in 0..keys.len() { if keys[i] == name { out = .Some(values[i].clone()) } }
+    out
+}
+priv fn later(keys: [str], at: u64) -> bool { keys[at + 1..keys.len()].any({ k => k == keys[at] }) }
+priv fn below(path: str, name: str) -> str { if path == "" { name.clone() } else { "$path.$name" } }
+priv fn word(schema: std.json.Value, key: str) -> str { if schema.get_view(key) is .Some(t) { t.as_str() ?? "" } else { "" } }
+priv fn size(schema: std.json.Value, key: str) -> Option<u64> { if schema.get_view(key) is .Some(n) { n.as_u64() } else { .None } }
+priv fn required(schema: std.json.Value, name: str) -> bool {
+    schema.get_view("required") is .Some(.List { items }) && items.view_of().any({ n => (n.as_str() ?? "") == name })
+}
+
+/// `"idea"|"working"`, or nothing when every text is fine.
+priv fn options(schema: std.json.Value) -> str {
+    if schema.get_view("const") is .Some(only) { return ground.js.compact(only) }
+    let .Some(.List { items }) = schema.get_view("enum") else { return "" }
+    let out: Vec<str> = []
+    for i in items.view_of() { out.push(ground.js.compact(i)) }
+    std.text.join(out, "|")
+}
+
+priv fn is_kind(kind: str, v: std.json.Value) -> bool {
+    match v {
+        .Null => kind == "null"
+        .Bool { .. } => kind == "boolean"
+        .Number { .. } => kind == "number" || kind == "integer"
+        .Str { .. } => kind == "string"
+        .List { .. } => kind == "array"
+        .Object { .. } => kind == "object"
+    }
+}
+priv fn name_of(v: std.json.Value) -> str {
+    match v { .Null => "null", .Bool { .. } => "boolean", .Number { .. } => "number", .Str { .. } => "string", .List { .. } => "array", .Object { .. } => "object" }
+}
+
+priv fn size_problem(schema: std.json.Value, end: str, n: u64, what: str, unit: str) -> Option<str> {
+    if size(schema, "min$end") is .Some(least) && n < least { return .Some("Too small: expected $what to have >=$least $unit") }
+    if size(schema, "max$end") is .Some(most) && n > most { return .Some("Too big: expected $what to have <=$most $unit") }
+    .None
+}
+
+/// What a pattern of the TypeScript's schemas means. The schema that a caller reads has only the pattern.
+const MEANS: [(str, str); 7] = [
+    ("^[^<>]*$$", "Put your own name there, for example claude"), ("^[a-z0-9][a-z0-9._-]{0,63}$$", "lowercase platform id, for example linkedin")
+    ("^\\d{8}-[0-9a-f]{10}$$", "an id from the outbox"), ("^cn_[a-z0-9]{4,12}$$", "connect, from place.connect"), ("^(brand\\/)?[a-z0-9][a-z0-9._-]*\\.md$$", "must be a .md file under brand/")
+    ("^[a-z0-9][^\\s\\p{C}]{0,299}$$", "an id from GET /api/accounts"), ("^[a-z0-9][a-z0-9._-]{0,127}$$", "an id from GET /api/plan")
+]
+
+priv fn text_problem(schema: std.json.Value, s: str) -> Option<str> {
+    let choices = options(schema)
+    if choices != "" {
+        let given = ground.js.compact(.Str { value: s.clone() })
+        return if choices.split("|").any({ c => c == given }) { .None } else { .Some("Invalid option: expected one of $choices") }
+    }
+    if size_problem(schema, "Length", ground.text.units(s), "string", "characters") is .Some(why) { return .Some(why) }
+    let format = word(schema, "format")
+    if format == "uri" { return if is_web_address(s) { .None } else { .Some("Invalid URL") } }
+    let pattern = word(schema, "pattern")
+    if pattern == "" { return .None }
+    // A pattern that cannot be read lets nothing through.
+    let fits = try { ground.rx.given(pattern, "u")?.test(s) } catch { regex.Refused { .. } => false }
+    if fits { .None }
+    else if format == "date-time" { .Some("Invalid ISO datetime") }
+    else if format == "date" { .Some("Invalid ISO date") }
+    else {
+        for (written, means) in MEANS { if written == pattern { return .Some(means.clone()) } }
+        .Some("Invalid string: must match pattern /$pattern/")
+    }
+}
+
+pub fn is_web_address(s: str) -> bool {
+    let fits = try { ground.rx.given("^https?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?::[0-9]{1,5})?(?:[/?#][^\\s\"<>\\\\]*)?$$", "iu")?.test(s) } catch { regex.Refused { .. } => false }
+    fits
+}
+
+priv fn number_problem(schema: std.json.Value, given: std.json.Value, whole: bool) -> Option<str> {
+    let n = given.as_f64() ?? std.f64.INFINITY
+    // `1e999` is JSON, and no number that anybody could write down again.
+    if n - n != 0.0 { return .Some("Invalid input: expected number, received Infinity") }
+    if whole && n != std.f64.floor(n) { return .Some("Invalid input: expected int, received number") }
+    let what = if whole && n > 9_007_199_254_740_991.0 { "int" } else { "number" }
+    if schema.get_view("minimum") is .Some(m) && n < (m.as_f64() ?? 0.0) { return .Some("Too small: expected number to be >=${ground.js.compact(m)}") }
+    if schema.get_view("exclusiveMinimum") is .Some(m) && n <= (m.as_f64() ?? 0.0) { return .Some("Too small: expected number to be >${ground.js.compact(m)}") }
+    if schema.get_view("maximum") is .Some(m) && n > (m.as_f64() ?? 0.0) { return .Some("Too big: expected $what to be <=${ground.js.compact(m)}") }
+    .None
+}

@@ -1,0 +1,91 @@
+/// One short message for one company, written from its row. The person sends it from their own mail, so nothing here can
+/// send. Every message says who writes, why, and how to say no. As `src/core/leads/messages.ts`.
+namespace core.leads
+
+const MOST_WORDS: u64 = 130
+const LEAST_WORDS: u64 = 15
+const FOLLOW_UP_DAYS: i64 = 7
+const MOST_SENT: u64 = 2
+
+const LIKE_A_MASS_MAIL: str = r"\b(?:hope this (?:e-?mail|finds you)|quick question|just checking in|touch(?:ing)? base|circle back|game.?chang\w+|revolutioni[sz]\w+)\b"
+priv fn problems_of(subject: str, text: str) -> Vec<str> {
+    let words = ground.rx.of(r"\S+", "g").all(text).len()
+    let both = "$subject$text"
+    let out: Vec<str> = []
+    if words > MOST_WORDS { out.push("It is $words words. Keep it under $MOST_WORDS") }
+    if words < LEAST_WORDS { out.push("It is too short to say why you write") }
+    if ground.text.units(subject) > 80 { out.push("The subject is too long. Keep it under 80 characters") }
+    if ground.rx.of(r"^(?:re|fwd?):", "i").test(subject) { out.push("The subject pretends to answer a message. Say what it is about") }
+    if both.contains("\u{2013}") || both.contains("\u{2014}") { out.push("Take out the long dashes") }
+    if ground.rx.of(r"\{[^}]*\}|\[(?:name|company|first)[^\]]*\]", "i").test(both) { out.push("A gap is not filled in") }
+    if ground.rx.of(LIKE_A_MASS_MAIL, "i").test(both) { out.push("It sounds like a mass mail. Say what you saw at their company") }
+    out
+}
+
+/// The lines under every message. The law asks for them in many places, and people deserve them everywhere.
+pub fn Sender.footer(s: Sender) -> str { "${s.name}, ${s.business}\n${s.address}\nNot for you? Answer \"no\" and I will not write again." }
+pub fn Message.whole(m: Message, sender: Sender) -> str { "${ground.text.trim(m.text)}\n\n${sender.footer()}\n" }
+
+pub fn Leads.set_sender(mut l: Leads, input: std.json.Value, now: str) -> Sender needs { ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let name = f.person("name", "who writes")
+    let sender = Sender {
+        name: name.clone(), business: f.text("business", "the business they write for"), address: f.text("address", "a postal address. A post box is fine")
+        reason: f.text("reason", "why you may write to these companies, such as: they published this address for business, and what I sell fits their work")
+        agreed: Yes { by: name, on: core.days.of(now) }
+    }
+    finish(f)?
+    l.sender = .Some(sender.clone())
+    sender
+}
+
+pub fn Leads.write(mut l: Leads, input: std.json.Value, by: str, now: str) -> Row needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let (id, subject, why) = (f.text("id", "the company's id"), f.text("subject", "a few words"), f.text("why", "why now, in one line. The person reads this first"))
+    let text = ground.text.trim((f.take("text").as_str() ?? "").replace("\r\n", "\n"))
+    if ground.text.units(text) > 2_000 { f.wrong("text", "is too long") }
+    finish(f)?
+    let wrong = problems_of(subject, text)
+    if !wrong.is_empty() { fail core.invalid(std.text.join(wrong, ". "), []) }
+    let at = l.must(id)?
+    let row = l.rows[at].clone()
+    if row.state is .No | .Out | .Customer || l.forgotten.knows(row.named()) { fail core.invalid("Nobody writes to ${row.name}: ${if row.state is .Customer { "they are a customer already" } else { "it is left out" }}", []) }
+    if row.sent.len() >= MOST_SENT { fail core.invalid("${row.name} got $MOST_SENT messages and did not answer. That is enough", []) }
+    if row.sent.get_cloned(row.sent.len() - std.num.min(row.sent.len(), 1)) is .Some(last) {
+        let again = core.days.add(last.on, FOLLOW_UP_DAYS)
+        if core.days.of(now) < again { fail not_now("${row.name} was written to on ${last.on}. Give them until $again") }
+    }
+    row.draft = .Some(Message { subject, text, why, by: by.clone(), at: now.clone() })
+    row.touched = now.clone()
+    l.rows[at] = row.clone()
+    row
+}
+
+/// What still stands in the way of writing to them.
+pub fn Leads.in_the_way(l: Leads, row: Row) -> Option<str> {
+    if l.sender is .None { return .Some("Say once who writes and why you may") }
+    if row.contact is .Some(c) && c.address is .Some(_) { return .None }
+    .Some(if row.checked(l.columns).is == "not the same" { "Look at what its own site says first" } else { "Nobody has their address yet. Use the form on their site, or their own post" })
+}
+
+/// The person sent it. Only they can.
+pub fn Leads.mark_sent(mut l: Leads, input: std.json.Value, now: str) -> Row needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let (id, on, by) = (f.text("id", "the company's id"), f.date_or("on", .Some(core.days.of(now))), f.person("sentBy", "the person who sent it"))
+    finish(f)?
+    let at = l.must(id)?
+    let row = l.rows[at].clone()
+    let .Some(draft) = row.draft.clone() else { fail core.invalid("There is no message for ${row.name} yet", []) }
+    if row.state is .No | .Out || l.forgotten.knows(row.named()) { fail core.invalid("Nobody writes to ${row.name}: it is left out", []) }
+    if l.sender is .None { fail not_now("Say who writes and why you may first: mktg leads sender") }
+    row.draft = .None
+    row.state = .Written
+    row.sent.push(Sent { on, subject: draft.subject, why: draft.why, by })
+    row.touched = now.clone()
+    l.rows[at] = row.clone()
+    row
+}
+
+pub fn Row.is_follow_up_due(r: Row, today: str) -> bool {
+    r.state is .Written && r.sent.len() > 0 && r.sent.len() < MOST_SENT && today >= core.days.add(r.sent[r.sent.len() - 1].on, FOLLOW_UP_DAYS)
+}

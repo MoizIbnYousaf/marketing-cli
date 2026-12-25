@@ -1,0 +1,216 @@
+/// Signing in to Bluesky on its own page, with nothing to copy.
+///
+/// Facts, read on 2026-12-22: atproto.com/specs/oauth (this program is a "native" public client: its details stand at
+/// an https address, every sign-in is pushed first, and PKCE, DPoP and the check of who signed in where are required),
+/// atproto.com/specs/permission (what is asked for), atproto.com/specs/did, and github.com/bluesky-social/atproto
+/// packages/oauth (a public client stays signed in for two weeks, and one renewal key used twice ends the sign-in).
+///
+/// The specification lets a native client come back only to its own app scheme or to an https address of its own site.
+/// So Bluesky sends the browser to a still page at www.marketing-cli.com, and that page sends it on to this computer.
+/// The one-time code travels behind the #, which no browser sends to a website. It is worth nothing without the
+/// verifier and the DPoP key, which never leave here.
+namespace core.bluesky
+
+const CLIENT_ID: str = "https://www.marketing-cli.com/sign-in/bluesky-client.json"
+const RETURN_PAGE: str = "https://www.marketing-cli.com/sign-in/bluesky"
+/// Its public reader. It knows every account, also on other servers.
+const READER: str = "https://public.api.bsky.app"
+const DIRECTORY: str = "https://plc.directory"
+
+/// Posts, their pictures and videos, and nothing else: no messages, no follows, no settings.
+fn needed() -> Vec<str> { ["atproto", "repo:app.bsky.feed.post", "blob:image/*"] }
+/// Bluesky's video service wants two passes. Without them a sign-in still posts text and pictures.
+fn for_video() -> Vec<str> { ["blob:video/*", "rpc:app.bsky.video.getUploadLimits?aud=*", "rpc:com.atproto.repo.uploadBlob?aud=*"] }
+
+const SIGNED_IN_FOR: i64 = 14 * core.steps.DAY
+/// Renewed this long before it ends, so it cannot end between two uploads.
+const SPARE_MS: i64 = 300_000
+const OTHER_WAY: str = "An app password works too: open \"Use an app password\" on the card, or run mktg accounts add bluesky --with-key."
+
+fn reader() -> str needs { std.sys.Env } { core.calls.base("bluesky", READER) }
+
+/// These addresses come from other people's records, so only the open web counts. A test's stand-in is the one exception.
+priv fn is_place(url: str) -> bool needs { std.sys.Env } {
+    let stand_in = core.calls.base("bluesky", "")
+    if stand_in == "" { core.address.is_public(url) } else { url == stand_in || url.starts_with("$stand_in/") }
+}
+
+priv fn get(url: str) -> core.calls.Came needs { core.calls.Calls } { core.calls.Ask { method: "GET", url: url.clone(), timeout_ms: 15_000 }.go() }
+
+/// A sign-in server: where a sign-in is pushed, where the person goes, and where keys are given and ended.
+struct Issuer { issuer: str, push: str, page: str, keys: str, revoke: str }
+enum NoIssuer { Down { detail: str }, Never { detail: str } }
+priv fn NoIssuer.why(n: NoIssuer) -> str { match n { .Down { detail } => detail.clone(), .Never { detail } => detail.clone() } }
+priv fn host(url: str) -> str { if (try std.url.parse(url)).ok() is .Some(u) { u.host.clone() } else { url.clone() } }
+
+priv fn names(about: std.json.Value, list: str, value: str) -> bool { core.shape.texts(about, list).any({ v => v == value }) }
+
+/// What a sign-in server says about itself. Everything the specification requires has to be there.
+priv fn issuer_at(url: str) -> Issuer needs { core.steps.Sends } fails { NoIssuer } {
+    let came = get("$url/.well-known/oauth-authorization-server")
+    let .Reply { reply } = came else { fail .Down { detail: "$NAME's sign-in at ${host(url)}: ${core.calls.reason(came)}" } }
+    if reply.status >= 500 { fail .Down { detail: "$NAME's sign-in at ${host(url)}: ${core.calls.reason(came)}" } }
+    let j = reply.json
+    let there = Issuer {
+        issuer: url.clone(), push: core.shape.said(j, "pushed_authorization_request_endpoint"), page: core.shape.said(j, "authorization_endpoint")
+        keys: core.shape.said(j, "token_endpoint"), revoke: core.shape.said(j, "revocation_endpoint")
+    }
+    let whole = reply.status == 200 && core.shape.said(j, "issuer") == url && is_place(there.push) && is_place(there.page) && is_place(there.keys)
+        && core.shape.yes(j, "client_id_metadata_document_supported") && core.shape.yes(j, "authorization_response_iss_parameter_supported")
+        && names(j, "code_challenge_methods_supported", "S256") && names(j, "dpop_signing_alg_values_supported", "ES256") && names(j, "scopes_supported", "atproto")
+    if !whole { fail .Never { detail: "The server ${host(url)} does not offer the sign-in page that $NAME accounts use. $OTHER_WAY" } }
+    there
+}
+
+/// An account's own server names the one place where its owner signs in. "" when it does not.
+priv fn issuer_for(server: str) -> str needs { core.calls.Calls, std.sys.Env } {
+    let .Some(r) = get("$server/.well-known/oauth-protected-resource").done() else { return "" }
+    let named = core.shape.texts(r.json, "authorization_servers")
+    if named.is_empty() || !is_place(named[0]) || core.address.origin(named[0]) != named[0] { "" } else { named[0].clone() }
+}
+
+priv fn is_did(v: str) -> bool { ground.rx.of("^did:(?:plc:[a-z0-9]+|web:[a-z0-9.-]+)$", "").test(v) }
+
+/// Where an account lives and what it calls itself ("" when it says nothing), from its public record.
+struct Home { server: str, handle: str }
+priv fn home_of(did: str) -> Option<Home> needs { core.calls.Calls, std.sys.Env } {
+    let web = ground.text.after(did, "did:web:")
+    let at = if web is .Some(name) { "${core.calls.base("bluesky", "https://$name")}/.well-known/did.json" } else { "${core.calls.base("bluesky", DIRECTORY)}/$did" }
+    if !is_place(at) { return .None }
+    let .Some(r) = get(at).done() else { return .None }
+    let server = service_in(r.json, did)
+    if core.shape.said(r.json, "id") != did || !is_place(server) { return .None }
+    for name in core.shape.texts(r.json, "alsoKnownAs") { if ground.text.after(name, "at://") is .Some(handle) { return .Some(Home { server, handle: std.text.ascii_lower_str(handle) }) } }
+    .Some(Home { server, handle: "" })
+}
+priv fn did_for(handle: str) -> Option<str> needs { core.calls.Calls, std.sys.Env } {
+    if did_in(get(resolve(reader(), handle))) is .Some(did) && is_did(did) { .Some(did.clone()) } else { .None }
+}
+
+/// Who signs in where. `did`: known when the person typed a handle, and then nobody else may come back.
+struct Start { issuer: str, did: str }
+priv fn start_from(handle: str, server: str) -> Start needs { core.calls.Calls, std.sys.Env } fails { core.accounts.No } {
+    if handle == "" {
+        let at = ground.rx.of(r"\/+$", "").replace_all(core.calls.base("bluesky", if server == "" { HOME } else { server }), { _ => "" })
+        if !is_place(at) || core.address.origin(at) != at { fail core.signins.no("The server address looks like https://bsky.social.") }
+        let named = issuer_for(at)
+        return Start { issuer: if named == "" { at } else { named }, did: "" }
+    }
+    if !ground.rx.of(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$", "").test(handle) { fail core.signins.no("That is not a handle. It looks like harbor.bsky.social.") }
+    if did_for(handle) is .Some(did) && home_of(did) is .Some(home) && home.handle == handle {
+        let issuer = issuer_for(home.server)
+        if issuer == "" { fail core.signins.no("The server of $handle does not say where its people sign in. $OTHER_WAY") }
+        return Start { issuer, did: did.clone() }
+    }
+    fail core.signins.no("$NAME knows no account called $handle. Check the spelling, or leave it empty.")
+}
+
+/// What a sign-in or its renewal gives. The keys come out of the answer once.
+struct Given { token: str, refresh: str, until: str, did: str, scope: str }
+priv fn given(came: core.calls.Came) -> Option<Given> needs { core.calls.Keys, std.sys.Clock } {
+    let .Some(r) = came.done() else { return .None }
+    let .Some(token) = r.key_at(["access_token"]) else { return .None }
+    let .Some(refresh) = r.key_at(["refresh_token"]) else { return .None }
+    let did = core.shape.said(r.json, "sub")
+    if !is_did(did) || std.text.ascii_lower_str(core.shape.said(r.json, "token_type")) != "dpop" { return .None }
+    let seconds = ground.text.number(core.calls.field(r.json, ["expires_in"]) ?? "") ?? 0.0
+    let ms = if seconds >= 1.0 && seconds < 1.0e9 { (seconds * 1000.0).to_i64() } else { 300_000 }
+    .Some(Given { token: token.expose().to_owned(), refresh: refresh.expose().to_owned(), until: core.steps.from_now(ms), did, scope: core.shape.said(r.json, "scope") })
+}
+/// These rights were asked for and not given.
+priv fn missing(scope: str, wanted: [str]) -> Vec<str> { let there = scope.split(" "); [w.clone() for w in wanted if !there.contains(w)] }
+
+// --- The page
+
+pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page needs { core.steps.Sends } {
+    if core.calls.base("bluesky", "") == "" && back != core.signins.address(core.signins.PORT) {
+        return core.signins.shut("$NAME's sign-in always comes back to port ${core.signins.PORT}, and MKTG_SIGN_IN_PORT names another one. Take that setting away for this sign-in. $OTHER_WAY")
+    }
+    let asked = ground.text.without_start(core.signins.typed(values, "handle"), "@")
+    let start = start_from(std.text.ascii_lower_str(asked), core.signins.typed(values, "server")) catch { n => return core.signins.shut(n.why) }
+    let there = issuer_at(start.issuer) catch {
+        NoIssuer.Down { detail } => return .Shut { detail, down: true, asks: .None }
+        NoIssuer.Never { detail } => return core.signins.shut(detail)
+    }
+    let (key, proof) = (ground.p256.made(), core.steps.proof())
+    let fields: Vec<(str, str)> = [
+        ("client_id", CLIENT_ID), ("redirect_uri", RETURN_PAGE), ("response_type", "code"), ("scope", "${std.text.join(needed(), " ")} ${std.text.join(for_video(), " ")}")
+        ("state", state.clone()), ("response_mode", "fragment"), ("code_challenge", proof.challenge.clone()), ("code_challenge_method", "S256")
+    ]
+    if asked != "" { fields.push(("login_hint", asked.clone())) }
+    let nonces = core.dpop.Nonces {}
+    let came = core.dpop.go(mut nonces, key, core.calls.Ask { url: there.push.clone(), send: .Fields { fields } }, "")
+    let .Reply { reply } = came else { return .Shut { detail: "$NAME: ${core.calls.reason(came)}", down: true, asks: .None } }
+    // The website cannot be read, or does not say who this program is. Nobody can sign in then, and it is nobody's fault here.
+    if core.shape.said(reply.json, "error").starts_with("invalid_client") { return core.signins.shut("$NAME cannot check who I am right now.") }
+    let ticket = if came.done() is .Some(r) { core.shape.said(r.json, "request_uri") } else { "" }
+    if ticket == "" { return core.signins.shut("$NAME did not open a sign-in: ${core.calls.reason(came)} $OTHER_WAY") }
+    if (reply.header("dpop-nonce") ?? "") == "" { return core.signins.shut("The server ${host(there.issuer)} leaves out a protection that $NAME sign-ins need, so nothing was opened. $OTHER_WAY") }
+    .Open {
+        url: core.steps.with_query(there.page, [("client_id", CLIENT_ID), ("request_uri", ticket)])
+        kept: core.signins.keys([("key", key.expose().to_owned()), ("verifier", proof.verifier.expose().to_owned()), ("issuer", there.issuer.clone()), ("keys", there.keys.clone()), ("did", start.did.clone()), ("handle", asked)])
+    }
+}
+
+pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (issuer, did) = (core.signins.held(kept, "issuer"), core.signins.held(kept, "did"))
+    if issuer == "" || came.iss != issuer { fail core.signins.no("The answer came from another server than the one that was asked, so nothing was connected.") }
+    let (key, nonces) = (std.Redacted.new<str>(core.signins.held_key(kept, "key")), core.dpop.Nonces {})
+    let answer = core.dpop.go(mut nonces, key, core.calls.Ask { url: core.signins.held(kept, "keys"), send: .Fields { fields: [("grant_type", "authorization_code"), ("code", came.code.clone()), ("redirect_uri", RETURN_PAGE), ("client_id", CLIENT_ID), ("code_verifier", core.signins.held_key(kept, "verifier"))] } }, "")
+    let .Some(g) = given(answer) else {
+        fail core.signins.no(if answer.done() is .Some(_) { "$NAME signed in without everything a sign-in needs. Try again." } else { "$NAME did not finish the sign-in: ${core.calls.reason(answer)}" })
+    }
+    if did != "" && g.did != did { fail core.signins.no("You signed in as another account than ${core.signins.held(kept, "handle")}, so nothing was connected. Switch the account on $NAME's page and try again.") }
+    // The account's own record has to name the server that just vouched for it. Otherwise any server could speak for anybody.
+    let not_theirs = core.signins.no("This server may not speak for that account, so nothing was connected.")
+    let .Some(home) = home_of(g.did) else { fail not_theirs }
+    if issuer_for(home.server) != issuer { fail not_theirs }
+    let gone = missing(g.scope, needed())
+    if !gone.is_empty() { fail core.signins.no("This account's server does not let a sign-in post (${std.text.join(gone, ", ")}). $OTHER_WAY") }
+    // A record can claim any handle. It counts when the handle leads back to the account.
+    let handle = if home.handle != "" && did_for(home.handle) == .Some(g.did.clone()) { home.handle.clone() } else { "" }
+    let facts: Vec<(str, str)> = [("server", home.server.clone()), ("did", g.did.clone()), ("handle", if handle == "" { g.did.clone() } else { handle.clone() }), ("signedIn", "browser"), ("issuer", issuer), ("tokenUntil", g.until.clone())]
+    if !missing(g.scope, for_video()).is_empty() { facts.push(("without", "video")) }
+    .{
+        id: "bluesky:${g.did}", name: if handle == "" { g.did.clone() } else { "@$handle" }, sign_in_until: .Some(core.steps.from_now(SIGNED_IN_FOR))
+        facts: core.senders.facts(facts), keys: core.signins.keys([("token", g.token.clone()), ("refresh", g.refresh.clone()), ("dpop", core.signins.held_key(kept, "key"))])
+    }
+}
+
+// --- The keys
+
+fn key_of(a: core.accounts.Account) -> std.Redacted<str> { std.Redacted.new<str>(a.key("dpop")) }
+fn is_alive(a: core.accounts.Account) -> bool needs { std.sys.Clock } { core.steps.left(a.fact("tokenUntil")) > SPARE_MS }
+
+priv fn ended(why: str) -> core.steps.Stopped { .{ sent: core.platforms.signed_out("$NAME no longer accepts this sign-in: ${ground.text.without_end(why, ".")}. Sign in to $NAME again.") } }
+
+fn renewed(start: core.accounts.Account, force: bool) -> core.accounts.Account needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let later: i64 = 60_000
+    core.steps.renewed(start, force, { a => is_alive(a) }, { a =>
+        if !is_from_browser(a) { fail core.steps.no_yet("$NAME: this account signs in another way now. The next try uses that.", later) }
+        let there = issuer_at(if a.fact("issuer") == "" { HOME } else { a.fact("issuer") }) catch { n => fail core.steps.no_yet("$NAME: ${n.why()}", later) }
+        let nonces = core.dpop.Nonces {}
+        let came = core.dpop.go(mut nonces, key_of(a), core.calls.Ask { url: there.keys.clone(), send: .Fields { fields: [("grant_type", "refresh_token"), ("refresh_token", a.key("refresh")), ("client_id", CLIENT_ID)] } }, "")
+        if given(came) is .Some(g) && g.did == a.fact("did") {
+            let next = a.clone()
+            next.facts.insert("tokenUntil", g.until.clone())
+            next.keys.insert("token", std.Redacted.new<str>(g.token.clone()))
+            next.keys.insert("refresh", std.Redacted.new<str>(g.refresh.clone()))
+            return next
+        }
+        if came is .Reply { reply } && (reply.status == 400 || reply.status == 401) { fail ended(core.calls.reason(came)) }
+        if came.done() is .Some(_) { fail ended("The answer was for another account") }
+        fail core.steps.no_yet("$NAME: ${core.calls.reason(came)}", later)
+    })?
+}
+
+/// Ends the sign-in on Bluesky's side too.
+pub fn sign_out(a: core.accounts.Account) needs { core.steps.Sends } {
+    if !is_from_browser(a) { return }
+    // A server that cannot be asked now cannot end it either. The key ends by itself then, and is gone from here.
+    let there = issuer_at(if a.fact("issuer") == "" { HOME } else { a.fact("issuer") }) catch { NoIssuer.Down { .. } | NoIssuer.Never { .. } => return }
+    if !is_place(there.revoke) { return }
+    let nonces = core.dpop.Nonces {}
+    // It ends by itself when this does not work, so nobody is told.
+    let _ = core.dpop.go(mut nonces, key_of(a), core.calls.Ask { url: there.revoke.clone(), send: .Fields { fields: [("token", a.key("refresh")), ("client_id", CLIENT_ID)] } }, "")
+}

@@ -1,0 +1,184 @@
+/// What the person can press, and what it decides.
+namespace studio
+
+priv fn there(platform: str, state: str, needs: Option<str>) -> Delivery {
+    Delivery { platform: platform.clone(), state: state.clone(), needs: needs.clone(), adapter: .None, detail: .None, can_cancel: false, at: .Some("2026-12-23T08:00:00Z") }
+}
+
+/// A Studio with one post in the feed.
+priv fn with(post: Post) -> Studio { answered([post.clone()]) }
+
+/// The names on the buttons of the only post.
+priv fn names(s: Studio) -> str { std.text.join([a.name.clone() for a in s.acts(s.home.posts[0])], ", ") }
+
+/// Presses a button of the only post by its name, a while after the last one.
+priv fn push(mut s: Studio, name: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    s.desk.is_settling = false
+    for a in s.acts(s.home.posts[0]) { if a.name == name { on(mut s, a.msg.clone(), mut cmds) } }
+    let _ = cmds.len()
+}
+
+/// What was decided, and forgets it.
+priv fn asked(mut s: Studio) -> Vec<Decision> { [one.what.clone() for one in std.mem.replace(mut s.decided, [])] }
+
+priv fn kept() -> Word { .Kept { problem: .None } }
+
+test "a failed direct delivery offers a browser action just for its current outbox id" {
+    let failed = post(1, .Failed, [version("x", "Hello")])
+    let id = "20261224-ab01234567"
+    let d = Delivery { adapter: .Some("direct"), outbox: .Some(id.clone()), ..there("x", "failed", .Some("retry")) }
+    failed.delivery = [d.clone()]
+    let s = with(failed)
+    let (_, buttons) = s.in_the_way(failed)
+    assert buttons.len() == 1 && buttons[0].name == "Open X in browser"
+    let cmds = ui.Cmds.new<Msg>()
+    s.browser_it(1, "x", "20261225-ab01234567", mut cmds)
+    assert asked(mut s).is_empty()
+    on(mut s, buttons[0].msg.clone(), mut cmds)
+    let chosen = Decision.Browser { post: 1, platform: "x", outbox: id }
+    assert asked(mut s) == [chosen.clone()]
+    s.did(chosen, .Opened { words: "Check the account.", link: .None, is_open: true }, .None)
+    assert s.desk.sending.contains(1) && !s.desk.busy.contains(1)
+    for bad in [Delivery { needs: .Some("look"), ..d.clone() }, Delivery { adapter: .Some("postiz"), ..d.clone() }, Delivery { url: .Some("https://x.example/1"), ..d.clone() }, Delivery { outbox: .None, ..d.clone() }] {
+        failed.delivery = [bad.clone()]
+        assert s.in_the_way(failed).1.is_empty()
+    }
+    failed.delivery = [d]
+    failed.change_open = true
+    assert s.in_the_way(failed).1.is_empty()
+}
+
+test "a post that may be out is never sent again unasked" {
+    let failed = post(1, .Failed, [version("x", "Hello"), version("threads", "Hello")])
+    failed.delivery = [there("x", "failed", .Some("look")), there("threads", "failed", .Some("look"))]
+    let s = with(failed)
+    assert names(s) == "Not there, It is there"
+    let cmds = ui.Cmds.new<Msg>()
+    s.approve(1, mut cmds)
+    assert asked(mut s).len() == 0
+    push(mut s, "Not there")
+    assert s.in_the_way(s.home.posts[0]).0 == .Some("This may be out. Look on Threads, then say if it is there.")
+    push(mut s, "Not there")
+    assert names(s) == "Back, Leave it out, Send it"
+    push(mut s, "Send it")
+    // One platform after the other.
+    let x = Decision.Retry { post: 1, platform: "x", not_out: .Some("2026-12-23T08:00:00Z"), as_it_is: false }
+    assert asked(mut s) == [x.clone()]
+    s.did(x, kept(), .None)
+    let threads = Decision.Retry { post: 1, platform: "threads", not_out: .Some("2026-12-23T08:00:00Z"), as_it_is: false }
+    assert asked(mut s) == [threads.clone()]
+    assert s.desk.busy.contains(1)
+    s.did(threads, kept(), .None)
+    assert !s.desk.busy.contains(1)
+}
+
+test "a no ends the sending, and the person has to look again" {
+    let failed = post(1, .Failed, [version("x", "Hello"), version("threads", "Hello")])
+    failed.delivery = [there("x", "failed", .Some("look")), there("threads", "failed", .Some("look"))]
+    let s = with(failed)
+    push(mut s, "Not there")
+    push(mut s, "Not there")
+    push(mut s, "Send it")
+    assert asked(mut s).len() == 1
+    s.did(.Retry { post: 1, platform: "x", not_out: .None, as_it_is: false }, .Changed, .None)
+    assert asked(mut s).is_empty() && !s.desk.busy.contains(1)
+    assert names(s) == "Not there, It is there"
+    assert s.desk.troubles.lookup(1) == .Some("Nothing was changed. Look there first.")
+}
+
+test "a delivery that ran again since they looked is asked about again" {
+    let failed = post(1, .Failed, [version("x", "Hello")])
+    failed.delivery = [there("x", "failed", .Some("look"))]
+    let s = with(failed)
+    push(mut s, "Not there")
+    assert names(s) == "Back, Leave it out, Send it"
+    s.home.posts[0].delivery[0].at = .Some("2026-12-23T09:00:00Z")
+    assert names(s) == "Not there, It is there"
+}
+
+test "leaving a post out is asked once more" {
+    let own = post(1, .Scheduled, [version("reddit", "Hello"), version("x", "Hello")])
+    own.delivery = [there("reddit", "waits", .Some("post")), there("x", "handed_over", .None)]
+    own.delivery[1].can_cancel = true
+    own.delivery[1].adapter = .Some("x")
+    let s = with(own)
+    assert names(s) == "Leave it out, Feedback, Open in Reddit"
+    push(mut s, "Leave it out")
+    assert names(s) == "Keep it, Leave it out" && asked(mut s).len() == 0
+    assert s.in_the_way(s.home.posts[0]).0 == .Some("This cancels it on X. You can't undo it.")
+    push(mut s, "Leave it out")
+    assert asked(mut s) == [Decision.Skip { post: 1, not_out: [] }]
+    s.did(.Skip { post: 1, not_out: [] }, kept(), .None)
+    assert s.desk.leaving is .None
+}
+
+test "the second of two quick presses falls on nothing" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    s.home.posts.push(post(2, .NeedsYou, [version("x", "Hello")]))
+    s.lay_out()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Step { by: 1 }, mut cmds)
+    on(mut s, .Approve { post: 1 }, mut cmds)
+    assert s.desk.has_keys == .Some(2)
+    on(mut s, .Approve { post: 2 }, mut cmds)
+    assert s.home.posts[1].status == .NeedsYou && asked(mut s).len() == 1
+}
+
+test "words that are refused stay, and are compared with the newest post" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Edit { post: 1, by_hand: false }, mut cmds)
+    assert names(s) == "Skip, Feedback, Approve"
+    s.desk.draft = .Some(Draft { post: 1, platform: "x", text: " Hello you ", rev: 1 })
+    assert names(s) == "Cancel, Save"
+    push(mut s, "Save")
+    assert asked(mut s) == [Decision.Edit { post: 1, platform: "x", text: "Hello you", rev: 1 }]
+    s.did(.Edit { post: 1, platform: "x", text: "Hello you", rev: 1 }, .Changed, .None)
+    s.home.posts[0].rev = 4
+    s.lay_out()
+    push(mut s, "Save")
+    assert asked(mut s) == [Decision.Edit { post: 1, platform: "x", text: "Hello you", rev: 4 }]
+    s.did(.Edit { post: 1, platform: "x", text: "Hello you", rev: 4 }, .Kept { problem: .Some("It is too long.") }, .None)
+    assert s.desk.draft is .None && s.home.posts[0].versions[0].text == "Hello you"
+    assert s.desk.troubles.lookup(1) == .Some("Your words are saved, but they cannot go out like this. It is too long.")
+}
+
+test "a letter does what the button with that letter does" {
+    let question = post(1, .NeedsYou, [version("x", "Hello")])
+    question.question = .Some("Which one?")
+    let s = with(question)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Step { by: 1 }, mut cmds)
+    let after = ui.Cmds.new<Msg>()
+    // A question has no "Approve", so A does nothing.
+    on(mut s, .Press { key: .Approve }, mut after)
+    assert after.is_empty() && asked(mut s).len() == 0 && s.home.posts[0].status == .NeedsYou
+}
+
+test "a letter is for the card with the keyboard, however it came there" {
+    let s = with(post(1, .NeedsYou, [version("x", "Hello")]))
+    s.home.posts.push(post(2, .NeedsYou, [version("x", "Hello")]))
+    s.lay_out()
+    s.wide = 1_280.0
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    on(mut s, .Step { by: 1 }, mut ui.Cmds.new<Msg>())
+    turns(mut s, mut t)
+    s.look_at_cards(t)
+    assert s.desk.has_keys == .Some(1)
+    for _ in 0..80 {
+        if t.eph.focus == head_of(2) { break }
+        s.do_by_hand(mut t, .Key { key: .Tab })
+        s.keep_over(mut t)
+        shows(mut t, s)
+    }
+    s.look_at_cards(t)
+    assert s.desk.has_keys == .Some(2)
+    s.do_by_hand(mut t, .Key { key: .Char { ch: 'f' } })
+    assert s.desk.writing.contains(2) && !s.desk.writing.contains(1)
+    s.takes = .Some(ui.Id.none())
+    turns(mut s, mut t)
+    s.look_at_cards(t)
+    assert s.desk.has_keys is .None
+}

@@ -1,0 +1,237 @@
+/// Bluesky, straight to the account's own server.
+///
+/// Facts: docs.bsky.app/docs/advanced-guides/posts, atproto.com/specs/tid and the lexicons in
+/// github.com/bluesky-social/atproto (packages/api/lexicons). An app password signs in anew for every post. A sign-in
+/// from the browser carries its own keys: see `door.blood`. A video goes another way: see `video.blood`.
+namespace core.bluesky
+
+const NAME: str = "Bluesky"
+const POST: str = "app.bsky.feed.post"
+const LETTERS: u64 = 300
+const BYTES: u64 = 3000
+const PICTURE_BYTES: u64 = 2_000_000
+const HOME: str = "https://bsky.social"
+const LANGUAGE: str = "^[a-z]{2,3}(-[A-Za-z0-9]+)*$"
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "bluesky", name: NAME, sign_in: .Browser, takes: "300 letters, with up to 4 pictures, or one video of up to 10 minutes and 300 MB"
+        fields: [
+            .{ name: "handle", label: "Handle", help: "For example harbor.bsky.social. Needed with an app password, or when your account is not on Bluesky's own server.", usual: .Some("") }
+            .{ name: "password", label: "App password", help: "Four groups of four letters. Not your normal password.", secret: true, usual: .Some(""), with_key: true }
+            .{ name: "server", label: "Server", help: "Only if your account is not on Bluesky's own server.", usual: .Some(HOME), with_key: true }
+        ]
+        steps: [
+            .{ does: "Press Sign in. Bluesky's own page opens in your browser" }
+            .{ does: "Sign in there and allow it. It may post for you and nothing else" }
+            .{ does: "It lasts two weeks. Then press Sign in again, or use an app password, which lasts until you remove it" }
+        ]
+        key_steps: [
+            .{ does: "In Bluesky, open Settings, then Privacy and security, then App passwords, and add one", page: .Some("https://bsky.app/settings/app-passwords") }
+            .{ does: "Paste it here, with your handle. Never your normal password" }
+        ]
+        options: [("languages", "up to three, such as [\"en\"]")]
+    }
+}
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: std.text.grapheme_count(text), most: .Some(LETTERS) } }
+
+pub fn problem(d: core.sending.Draft) -> Option<str> needs { ground.text.Icu, std.os.Libc, std.sys.Fs } {
+    if about().odd_option(d.options, []) is .Some(wrong) { return .Some(wrong) }
+    if d.options.get_view("languages") is .Some(l) {
+        let all = core.shape.texts(d.options, "languages")
+        if l is .List { items } && all.len() == items.len() && all.len() <= 3 && all.all({ x => ground.rx.of(LANGUAGE, "").test(x) }) {} else { return .Some("$NAME takes up to three languages, such as [\"en\"].") }
+    }
+    let letters = size(d.text).letters
+    if letters > LETTERS { return .Some("$NAME takes $LETTERS letters, and this has $letters.") }
+    if d.text.len() > BYTES { return .Some("$NAME takes $BYTES bytes, and this has ${d.text.len()}. A plain letter is one byte, an emoji four or more.") }
+    if ground.text.trim(d.text) == "" && d.media.is_empty() { return .Some("This post has no text and no picture.") }
+    if core.parts.has_video(d.media) { return core.parts.video_problem(NAME, d.media, VIDEO) }
+    core.parts.picture_problem(NAME, d.media, core.parts.Pictures { most: 4, types: ["image/jpeg", "image/png", "image/webp", "image/gif"], bytes: PICTURE_BYTES })
+}
+
+// --- Who asks
+
+/// One sign-in for as long as a post and its files take. `password`: what an app password was traded for, "" when the
+/// account carries keys of its own.
+struct Session { server: str, did: str, handle: str, password: std.Redacted<str>, account: core.accounts.Account, nonces: core.dpop.Nonces = .{} }
+
+fn is_from_browser(a: core.accounts.Account) -> bool { a.fact("signedIn") == "browser" }
+fn server_of(a: core.accounts.Account) -> str { if a.fact("server") == "" { HOME } else { a.fact("server") } }
+
+fn session(a: core.accounts.Account) -> Session needs { core.steps.Sends } fails { core.steps.Stopped } {
+    if is_from_browser(a) { return Session { server: server_of(a), did: a.fact("did"), handle: a.fact("handle"), password: std.Redacted.new<str>(""), account: a.clone() } }
+    let s = with_password(server_of(a), a.fact("did"), a.key("password"))?
+    s.account = a.clone()
+    s
+}
+
+@derive(std.Json)
+struct Login { identifier: str, password: str }
+priv fn with_password(server: str, name: str, password: str) -> Session needs { core.steps.Sends } fails { core.steps.Stopped } {
+    core.calls.Keys.remember(password)
+    let came = core.calls.Ask { url: "$server/xrpc/com.atproto.server.createSession", send: .Json { value: ground.js.of(Login { identifier: name.clone(), password: password.clone() }) } }.go()
+    let r = done(came)?
+    let .Some(token) = r.key_at(["accessJwt"]) else { fail core.steps.no("$NAME signed in without saying as whom.") }
+    let (did, handle) = (core.shape.said(r.json, "did"), core.shape.said(r.json, "handle"))
+    if did == "" || handle == "" { fail core.steps.no("$NAME signed in without saying as whom.") }
+    // The account may live on another server than the one it signs in at.
+    let own = service_in(core.shape.child(r.json, "didDoc"), "")
+    let there = if core.calls.is_safe(own) { own } else { server.clone() }
+    Session { server: there, did, handle, password: token.clone(), account: nobody() }
+}
+fn nobody() -> core.accounts.Account { .{ id: "", platform: "bluesky", name: "", connected_at: "", sign_in_until: .None, facts: Map.new(), keys: Map.new() } }
+
+/// The server that keeps an account, as its public record names it.
+fn service_in(record: std.json.Value, did: str) -> str {
+    for s in core.shape.list(record, "service") {
+        let id = core.shape.said(s, "id")
+        if id == "#atproto_pds" || (did != "" && id == "$did#atproto_pds") { return ground.rx.of(r"\/+$", "").replace_all(core.shape.said(s, "serviceEndpoint"), { _ => "" }) }
+    }
+    ""
+}
+
+/// The account's own server, asked as the person. Refused for the sign-in: nothing happened, so it is renewed and asked
+/// once more.
+fn Session.ask(mut s: Session, a: core.calls.Ask) -> core.calls.Came needs { core.steps.Sends } fails { core.steps.Stopped } {
+    if s.password.expose() != "" {
+        return a.with([("Authorization", "Bearer ${s.password.expose()}")]).go()
+    }
+    s.account = renewed(s.account, false)?
+    let first = core.dpop.go(mut s.nonces, key_of(s.account), a, s.account.key("token"))
+    if !(first is .Reply { reply } && reply.status == 401) { return first }
+    s.account = renewed(s.account, true)?
+    core.dpop.go(mut s.nonces, key_of(s.account), a, s.account.key("token"))
+}
+
+fn words(came: core.calls.Came) -> Option<str> { if came is .Reply { reply } { .Some(core.shape.text(reply.json, "message") ?? core.shape.said(reply.json, "error")) } else { .None } }
+/// The answer, when it did what it was asked. Only for a call that publishes nothing.
+fn done(came: core.calls.Came) -> core.calls.Reply needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } fails { core.steps.Stopped } { came.done() ?? fail core.steps.failed(NAME, came, words(came)) }
+
+// --- A post
+
+@derive(std.Json)
+struct Picture { alt: str, image: std.json.Value }
+@derive(std.Json)
+struct Pictures { @std.Json(rename: "$$type") kind: str = "app.bsky.embed.images", images: Vec<Picture> }
+@derive(std.Json)
+struct Record {
+    @std.Json(rename: "$$type")
+    kind: str = POST
+    text: str
+    @std.Json(rename: "createdAt")
+    created_at: str
+    @std.Json(omit_empty)
+    facets: Option<Vec<Facet>>
+    @std.Json(omit_empty)
+    embed: Option<std.json.Value>
+    @std.Json(omit_empty)
+    langs: Option<std.json.Value>
+}
+@derive(std.Json)
+struct Put { repo: str, collection: str = POST, rkey: str, record: Record }
+@derive(std.Json)
+struct Delete { repo: str, collection: str = POST, rkey: str }
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> needs { core.steps.Sends } {
+    let s = session(job.account) catch { stopped => return .{ answer: stopped.sent.clone() } }
+    let answer = put(mut s, job) catch { stopped => stopped.sent.clone() }
+    .{ answer, renewed: core.steps.changed(job.account, s.account) }
+}
+priv fn put(mut s: Session, job: core.platforms.Job) -> core.platforms.Sent needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let d = job.draft
+    if core.parts.unready(NAME, d.media) is .Some(sent) { fail core.steps.Stopped { sent: sent.clone() } }
+    let embed: Option<std.json.Value> = .None
+    if core.parts.has_video(d.media) {
+        if job.account.fact("without") == "video" { fail core.steps.no("This account's server does not let a browser sign-in send a video. Connect it with an app password: mktg accounts add bluesky --with-key") }
+        embed = .Some(video(mut s, d.media[0])?)
+        // A video can take half an hour. An app password's session ends "after a few minutes" (docs.bsky.app/docs/get-started).
+        if s.password.expose() != "" { s = session(job.account)? }
+    } else if !d.media.is_empty() {
+        let images: Vec<Picture> = []
+        for m in d.media { images.push(Picture { alt: m.alt.clone(), image: blob(mut s, m)? }) }
+        embed = .Some(ground.js.of(Pictures { images }))
+    }
+    let marked = facets(d.text, s.server)
+    let rkey = record_key(job.key, job.created_at)
+    let langs = core.shape.child(d.options, "languages")
+    let record = Record { text: d.text.clone(), created_at: core.now(), facets: if marked.is_empty() { .None } else { .Some(marked) }, embed, langs: if core.shape.items(langs).is_empty() { .None } else { .Some(langs) } }
+    let came = s.ask(core.calls.Ask { url: "${s.server}/xrpc/com.atproto.repo.putRecord", send: .Json { value: ground.js.of(Put { repo: s.did.clone(), rkey: rkey.clone(), record }) } })?
+    let uri = if came.done() is .Some(r) { core.shape.said(r.json, "uri") } else { "" }
+    if uri == "" { return core.calls.failure(NAME, came, words(came), false) }
+    .Out { id: uri, url: .Some(page(s.handle, rkey)) }
+}
+fn page(handle: str, rkey: str) -> str { "https://bsky.app/profile/$handle/post/$rkey" }
+
+priv fn blob(mut s: Session, m: core.sending.Media) -> std.json.Value needs { core.steps.Sends } fails { core.steps.Stopped } {
+    let came = s.ask(core.calls.Ask { url: "${s.server}/xrpc/com.atproto.repo.uploadBlob", headers: [("Content-Type", m.mime.clone())], send: .File { path: m.path.clone(), at: 0, len: m.bytes }, timeout_ms: 120_000 })?
+    let there = core.shape.child(done(came)?.json, "blob")
+    if !core.shape.is_object(there) { fail core.steps.failed(NAME, came, words(came)) }
+    there
+}
+
+// --- A post that is out
+
+/// The record has the same name on every try, so the server knows for sure. Anybody may ask it.
+pub fn look_up(job: core.platforms.Job) -> core.platforms.Found needs { core.steps.Sends } {
+    let a = job.account
+    let rkey = record_key(job.key, job.created_at)
+    let came = core.calls.Ask { method: "GET", url: core.steps.with_query("${server_of(a)}/xrpc/com.atproto.repo.getRecord", [("repo", a.fact("did")), ("collection", POST), ("rkey", rkey.clone())]) }.go()
+    if came.done() is .Some(r) && core.shape.text(r.json, "uri") is .Some(uri) { return .There { id: uri.clone(), url: .Some(page(a.fact("handle"), rkey)) } }
+    if came is .Reply { reply } && core.shape.said(reply.json, "error") == "RecordNotFound" { return .NotThere }
+    .NobodyKnows { detail: core.steps.failed(NAME, came, words(came)).sent.why() }
+}
+
+pub fn take_down(a: core.accounts.Account, id: str) -> core.platforms.Told<Option<core.platforms.Cannot>> needs { core.steps.Sends } {
+    let s = session(a) catch { stopped => return .{ answer: .Some(stopped.cannot()) } }
+    let parts = id.split("/")
+    let ask = core.calls.Ask { url: "${s.server}/xrpc/com.atproto.repo.deleteRecord", send: .Json { value: ground.js.of(Delete { repo: s.did.clone(), rkey: parts[parts.len() - 1].clone() }) } }
+    let answer: Option<core.platforms.Cannot> = try {
+        let came = s.ask(ask)?
+        done(came)?
+        .None
+    } catch { stopped => .Some(stopped.cannot()) }
+    .{ answer, renewed: core.steps.changed(a, s.account) }
+}
+
+/// Anybody can read a public post, so a sign-in from the browser is not asked for a right to read.
+pub fn results(a: core.accounts.Account, id: str) -> core.platforms.Told<core.platforms.Reading> needs { core.steps.Sends } fails { core.platforms.Cannot } {
+    let reading = try {
+        if is_from_browser(a) { reading_in(posts_at(reader(), id).go())? } else {
+            let s = session(a)?
+            let ask = posts_at(s.server, id)
+            reading_in(s.ask(ask)?)?
+        }
+    } catch { stopped => fail stopped.cannot() }
+    .{ answer: reading }
+}
+priv fn posts_at(server: str, id: str) -> core.calls.Ask { .{ method: "GET", url: core.steps.with_query("$server/xrpc/app.bsky.feed.getPosts", [("uris", id.clone())]) } }
+priv fn reading_in(came: core.calls.Came) -> core.platforms.Reading needs { core.calls.Keys, ground.text.Icu, std.sys.Clock } fails { core.steps.Stopped } {
+    let posts = core.shape.list(done(came)?.json, "posts")
+    if posts.is_empty() { fail core.steps.no("$NAME no longer has this post.") }
+    let p = posts[0]
+    .{ likes: .Some(core.shape.count(p, "likeCount")), replies: .Some(core.shape.count(p, "replyCount")), reposts: .Some(core.shape.count(p, "repostCount") + core.shape.count(p, "quoteCount")) }
+}
+
+// --- The sign-in
+
+/// Posts nothing. One from the browser is asked by renewing it: a sign-in that is over is refused there, and nothing
+/// else is needed from the server.
+pub fn check(a: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> needs { core.steps.Sends } {
+    try {
+        if !is_from_browser(a) { session(a)?; return .{ answer: .Works } }
+        .{ answer: .Works, renewed: core.steps.changed(a, renewed(a, true)?) }
+    } catch { stopped => .{ answer: stopped.sent.as_sign_in() } }
+}
+
+/// With an app password. Never with the password of the account.
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let asked = core.signins.typed(values, "server")
+    let server = ground.rx.of(r"\/+$", "").replace_all(core.calls.base("bluesky", if asked == "" { HOME } else { asked }), { _ => "" })
+    if !core.calls.is_safe(server) { fail core.signins.no("The server address must start with https://.") }
+    let password = core.signins.typed(values, "password")
+    core.calls.Keys.remember(password)
+    if !ground.rx.of("^[a-z0-9]{4}(-[a-z0-9]{4}){3}$", "i").test(password) { fail core.signins.no("That is not an app password. It looks like abcd-efgh-ijkl-mnop. Never give your normal password.") }
+    let s = with_password(server, ground.text.without_start(core.signins.typed(values, "handle"), "@"), password) catch { stopped => fail core.signins.no(stopped.sent.why()) }
+    .{ id: "bluesky:${s.did}", name: "@${s.handle}", facts: core.senders.facts([("server", server), ("did", s.did.clone()), ("handle", s.handle.clone())]), keys: core.signins.keys([("password", password)]) }
+}

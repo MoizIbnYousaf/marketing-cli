@@ -1,0 +1,203 @@
+/// The PTY can split a keystroke, an RGB reply or a pasted character at
+/// any byte. Decode complete events only. Never replay an unknown control
+/// sequence or a pasted string as a list of Studio shortcuts.
+namespace studio
+
+@derive(Copy, Eq)
+pub enum RexPart { Text, Scalar, Esc, Csi, Ss3, Osc, Apc, Ignore, Paste }
+
+pub struct RexDecoder {
+    part: RexPart = .Text
+    data: Vec<u8> = []
+    truncated: bool = false
+    escape: bool = false
+    started: u64 = 0
+    matched: u64 = 0
+    palette: RexPalette = RexPalette {}
+    colors: bool = false
+    replies: Vec<(u64, u64, bool)> = []
+    input: RexInput = RexInput {}
+}
+
+const REX_PASTE_END: str = "\u{1b}[201~"
+const REX_PASTE_MAX: u64 = 1_048_576
+
+priv fn RexDecoder.begin(mut d: RexDecoder, part: RexPart) {
+    d.part = part
+    d.data.clear()
+    d.truncated = false
+    d.matched = 0
+    d.escape = false
+}
+
+pub fn RexDecoder.take(mut d: RexDecoder) -> RexInput { std.mem.replace(mut d.input, RexInput {}) }
+
+priv fn RexDecoder.mouse(mut d: RexDecoder, code: str, down: bool, scale: u64) {
+    let p = code.split(";")
+    if p.len() != 3 { return }
+    let .Some(b) = ground.text.count(p[0]) else { return }
+    let .Some(px) = ground.text.count(p[1]) else { return }
+    let .Some(py) = ground.text.count(p[2]) else { return }
+    if b > 127 || px == 0 || py == 0 || px > 65536 || py > 65536 { return }
+    let x = (px - 1).to_f32() / scale.to_f32()
+    let y = (py - 1).to_f32() / scale.to_f32()
+    if b & 64 != 0 {
+        let step: f32 = if b & 1 == 0 { -42.0 } else { 42.0 }
+        let horizontal = b & 2 != 0 || b & 4 != 0
+        let dx = if horizontal { step } else { 0.0 }
+        let dy = if horizontal { 0.0 } else { step }
+        // A single read often holds many adjacent wheel events. Keep each
+        // gesture's direction and target while spending one scene update.
+        let n = d.input.events.len()
+        if n > 0 && d.input.events[n - 1] is .Wheel { x: a, y: c, dx: was_x, dy: was_y, .. } &&
+            a == x && c == y && was_x * dx >= 0.0 && was_y * dy >= 0.0 {
+            d.input.events[n - 1] = .Wheel { x, y, dx: was_x + dx, dy: was_y + dy }
+        } else { d.input.events.push(.Wheel { x, y, dx, dy }) }
+    } else if b & 32 != 0 {
+        let n = d.input.events.len()
+        if b & 3 == 3 && n > 0 && d.input.events[n - 1] is .Move { .. } {
+            d.input.events[n - 1] = .Move { x, y }
+        } else { d.input.events.push(.Move { x, y }) }
+    } else if b & 3 == 0 {
+        if down { d.input.events.push(.Move { x, y }); d.input.events.push(.Down { x, y }) }
+        else { d.input.events.push(.Up { x, y }) }
+    }
+}
+
+priv fn RexDecoder.key(mut d: RexDecoder, number: u64, bits: u64) {
+    // Ctrl+L redraws a lost image from the current scene, including after
+    // reconnecting. Never treat it as a Studio shortcut or form input.
+    if number == 12 || (number == 108 && bits == 4) { d.input.redraw = true; return }
+    if number == 3 || (bits & 4 != 0 && number == 99) { d.input.quit = true; return }
+    if number == 0 || number > 0x10ffff || (number >= 0xd800 && number <= 0xdfff) { return }
+    let mods = ui.Mods { shift: bits & 1 != 0, opt: bits & 2 != 0, cmd: bits & 12 != 0, ctrl: bits & 16 != 0 }
+    let key: ui.KeyIn = match number {
+        8 | 127 | 57347 => .Backspace
+        9 | 57346 => .Tab
+        10 | 13 | 57345 => .Enter
+        27 | 57344 => .Escape
+        32 => .Space
+        57349 => .Delete
+        57350 => .Left
+        57351 => .Right
+        57352 => .Up
+        57353 => .Down
+        57354 => .PageUp
+        57355 => .PageDown
+        57356 => .Home
+        57357 => .End
+        _ => if number < 32 || (number >= 57344 && number <= 63743) { return } else { .Char { ch: number.to_u32() } }
+    }
+    d.input.events.push(.Key { key, mods })
+}
+
+priv fn RexDecoder.csi(mut d: RexDecoder, body: str, end: u8, scale: u64) {
+    if body == "200" && end == '~' { d.begin(.Paste); return }
+    if body.starts_with("<") && (end == 'M' || end == 'm') { d.mouse(body[1..body.len()], end == 'M', scale); return }
+    if body == "?997;1" || body == "?997;2" {
+        if end == 'n' {
+            d.palette = RexPalette { light: if body == "?997;1" { .Night } else { .Day } }
+            d.colors = true
+        }
+        return
+    }
+    if body.is_empty() && end == 'I' { d.colors = true; return }
+    if body.is_empty() && end == 'O' { d.input.events.push(.Cancel); return }
+    if body.starts_with("?") || body.starts_with(">") || body.starts_with("=") { return }
+    let args = body.split(";")
+    let fields = (args.get_cloned(1) ?? "1").split(":")
+    let .Some(mods) = ground.text.count(fields[0]) else { return }
+    if mods == 0 || mods > 256 { return }
+    let bits = mods - 1
+    let event = ground.text.count(fields.get_cloned(1) ?? "1") ?? 0
+    if event != 1 && event != 2 { return }
+    let primary = (args.get_cloned(0) ?? "").split(":")
+    let n = ground.text.count(primary[0]) ?? 0
+    let key: u64 = match end {
+        'A' => 57352, 'B' => 57353, 'C' => 57351, 'D' => 57350, 'F' => 57357, 'H' => 57356
+        'Z' => { d.key(9, 1); return }
+        'u' => if bits & 1 != 0 && primary.len() > 1 { ground.text.count(primary[1]) ?? n } else { n }
+        '~' => match n { 1 | 7 => 57356, 3 => 57349, 4 | 8 => 57357, 5 => 57354, 6 => 57355, _ => return }
+        _ => return
+    }
+    // Holding a key must never approve or skip a second card.
+    if event == 2 && (key == 97 || key == 115 || key == 122 || key == 13) { return }
+    d.key(key, bits)
+}
+
+priv fn RexDecoder.reply(mut d: RexDecoder, body: str) {
+    if !body.starts_with("G") || body.len() < 5 { return }
+    let halves = body[1..body.len()].clone().splitn(";", 2)
+    if halves.len() != 2 { return }
+    let image: u64 = 0
+    let place: u64 = 0
+    for field in halves[0].split(",") {
+        if field.starts_with("i=") { image = ground.text.count(field[2..field.len()]) ?? 0 }
+        if field.starts_with("p=") { place = ground.text.count(field[2..field.len()]) ?? 0 }
+    }
+    if image != 0 { d.replies.push((image, place, halves[1] == "OK")) }
+}
+
+priv fn RexDecoder.paste(mut d: RexDecoder, b: u8) {
+    if b == REX_PASTE_END.byte(d.matched) { d.matched += 1 } else { d.matched = if b == 27 { 1 } else { 0 } }
+    if d.data.len() < REX_PASTE_MAX + REX_PASTE_END.len() { d.data.push(b) } else { d.truncated = true }
+    if d.matched == REX_PASTE_END.len() {
+        if !d.truncated {
+            let text = std.text.from_utf8_lossy(d.data.slice(0, d.data.len() - REX_PASTE_END.len()))
+            d.input.events.push(.Commit { text })
+        }
+        d.begin(.Text)
+    }
+}
+
+pub fn RexDecoder.feed(mut d: RexDecoder, bytes: [u8], scale: u64, now: u64) {
+    for b in bytes {
+        match d.part {
+            .Text => {
+                if b == 27 { d.begin(.Esc); d.started = now }
+                else if b < 128 { d.key(b.to_u64(), 0) }
+                else if b >= 194 && b <= 244 { d.begin(.Scalar); d.data.push(b) }
+            }
+            .Scalar => {
+                if (b & 192) != 128 { d.begin(.Text); continue }
+                d.data.push(b)
+                if d.data.len() == std.text.scalar_len(d.data[0]) {
+                    let rune = std.text.from_utf8_lossy(d.data)
+                    d.key(std.text.scalar_at(rune, 0).to_u64(), 0)
+                    d.begin(.Text)
+                }
+            }
+            .Esc => d.begin(match b {
+                '[' => .Csi, 'O' => .Ss3, ']' => .Osc, '_' => .Apc
+                'P' | '^' | 'X' => .Ignore
+                _ => .Text
+            })
+            .Csi | .Ss3 => {
+                if b >= 64 && b <= 126 {
+                    let code = std.text.from_utf8_lossy(d.data)
+                    let valid = !d.truncated
+                    d.begin(.Text)
+                    if valid { d.csi(code, b, scale) }
+                } else if d.data.len() < 128 { d.data.push(b) } else { d.truncated = true }
+            }
+            .Osc | .Apc | .Ignore => {
+                if (b == 7 && d.part == .Osc) || (d.escape && b == '\\') {
+                    if !d.truncated {
+                        let code = std.text.from_utf8_lossy(d.data)
+                        if d.part == .Apc { d.reply(code) }
+                        if d.part == .Osc { d.palette.receive(code) }
+                    }
+                    d.begin(.Text)
+                } else {
+                    d.escape = b == 27
+                    if !d.escape && d.data.len() < 4096 { d.data.push(b) } else if !d.escape { d.truncated = true }
+                }
+            }
+            .Paste => d.paste(b)
+        }
+    }
+}
+
+pub fn RexDecoder.idle(mut d: RexDecoder, now: u64) {
+    if d.part == .Esc && now >= d.started + 35_000_000 { d.begin(.Text); d.key(27, 0) }
+}

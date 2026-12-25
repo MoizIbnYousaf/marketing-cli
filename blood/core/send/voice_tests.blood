@@ -1,0 +1,158 @@
+namespace core.voice
+
+/// ElevenLabs, made: it speaks a second for every letter, and keeps what it was asked to speak.
+shareable service Booth {
+    /// `at`: from which text on it does something else, and what: "busy", "lost" or "empty".
+    fn at(n: u64, what: str)
+    fn next(text: str) -> str
+    fn spoken() -> Vec<str>
+}
+struct Wall { all: Vec<str>, n: u64, what: str }
+fn Wall.said(mut w: Wall, text: str) -> str {
+    w.all.push(text.clone())
+    if w.n > 0 && w.all.len() >= w.n { w.what.clone() } else { "" }
+}
+layer Booth.Made: Booth {
+    let wall: std.sync.Mutex<Wall> = std.sync.Mutex.new<Wall>(Wall { all: [], n: 0, what: "" })
+    fn at(n: u64, what: str) { std.sync.Mutex.with(wall, { mut w => w.n = n; w.what = what.clone() }) }
+    fn next(text: str) -> str {
+        let what = ""
+        std.sync.Mutex.with(wall, { mut w => what = w.said(text) })
+        what
+    }
+    fn spoken() -> Vec<str> { std.sync.Mutex.with(wall, { w => w.all.clone() }) }
+}
+layer core.calls.Line.Booth: core.calls.Line needs { Booth } {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url.ends_with("/v1/user/subscription") { return said("{\"tier\":\"creator\",\"character_count\":1000,\"character_limit\":10000,\"next_character_count_reset_unix\":1798761600}") }
+        if r.url.ends_with("/v1/models") { return said("{\"none\":0}") }
+        let body = match r.body { .Bytes { data } => std.text.from_utf8_lossy(data), _ => "" }
+        let text = core.shape.said(ground.js.or_null(body), "text")
+        match Booth.next("$text ${core.shape.list(ground.js.or_null(body), "previous_request_ids").len()}") {
+            "lost" => fail .NoAnswer { why: "Timeout", timeout: true }
+            "busy" => return .{ status: 500, headers: [], body: std.bytes.of_str("{\"detail\":{\"message\":\"Too many\"}}") }
+            "empty" => return said("{}")
+            _ => ()
+        }
+        let (letters, starts, ends): (Vec<str>, Vec<f64>, Vec<f64>) = ([], [], [])
+        for c in text.chars() { starts.push(letters.len().to_f64()); ends.push(letters.len().to_f64() + 1.0); letters.push(std.text.from_scalar(c)) }
+        let heard = std.json.object()
+        heard.push("characters", ground.js.of(letters.clone()))
+        heard.push("character_start_times_seconds", ground.js.of(starts))
+        heard.push("character_end_times_seconds", ground.js.of(ends))
+        let v = std.json.object()
+        v.push("audio_base64", ground.js.of(std.enc.base64_str(Vec.zeroed_u8(letters.len() * 16_000), .Standard)))
+        v.push("alignment", heard.finish())
+        .{ status: 200, headers: [("request-id", "id-${Booth.spoken().len()}"), ("character-cost", "${letters.len()}")], body: std.bytes.of_str(ground.js.compact(v.finish())) }
+    }
+}
+priv fn said(text: str) -> ground.web.Answer { .{ status: 200, headers: [], body: std.bytes.of_str(text) } }
+
+/// What planning makes of a text, without asking about the account.
+priv fn plan(root: str, text: str) -> Plan needs { Makes } {
+    let brand = Brand { id: "calm1", name: "Calm Sarah", model: "eleven_multilingual_v2", settings: Settings { speed: .Some(1.1), stability: .None, similarity: .None, style: .None } }
+    let parts = parts_of(text, 7)
+    let kept = kept_at(root, brand, parts)
+    let paid: u64 = 0
+    for i in 0..parts.len() { if note(kept, i) is .Some(_) { paid += 1 } }
+    Plan { brand, parts, characters: 0, uses: 0.0, account: core.elevenlabs.Account { plan: "", limit: 0.0, left: 0.0, resets_at: .None }, paid, kept }
+}
+priv fn why(r: Result<Made, core.Refusal>) -> str { if r is .Err(x) { "${x.code}: ${x.message}" } else { "" } }
+
+const TEXT: str = "One a. Two b. Tea c. Six d."
+
+test "what is paid for is never paid for again, wherever a run stopped" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-voice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let env = std.sys.EnvMap.from([("ELEVENLABS_API_KEY", "a made-up key"), ("TMPDIR", tmp.path().clone())])?
+        provide { std.sys.Env.Fixed(move env), Booth.Made, core.calls.Kept } { provide { core.calls.Line.Booth } {
+            let (mp3, srt) = ("${tmp.path()}/out/a.mp3", "${tmp.path()}/out/a.srt")
+            Booth.at(3, "busy")
+            let first = plan(tmp.path(), TEXT)
+            assert first.parts == ["One a. ", "Two b. ", "Tea c. ", "Six d."]
+            assert why(try first.made(mp3, .Some(srt.clone()))).starts_with("ELEVENLABS_BUSY: ElevenLabs cannot do this now: Too many. This was part 3 of 4. ElevenLabs charged for the parts before it")
+            assert !core.disk.exists(mp3) && !core.disk.exists(srt)
+            // The next one that does not come back may have cost something, and is not asked for by itself again.
+            Booth.at(4, "lost")
+            assert plan(tmp.path(), TEXT).paid == 2
+            assert why(try plan(tmp.path(), TEXT).made(mp3, .Some(srt.clone()))).contains("It may have done it and charged for it.")
+            // Another text, or another voice, is another thing.
+            assert plan(tmp.path(), "One a. Two c.").paid == 0
+            Booth.at(0, "")
+            let made = plan(tmp.path(), TEXT).made(mp3, .Some(srt.clone()))?
+            assert made.seconds == ground.text.units(TEXT).to_f64()
+            assert core.disk.size(mp3) == .Some(ground.text.units(TEXT) * 16_000)
+            let all = Booth.spoken()
+            // Four parts, and one more each time it went wrong.
+            assert std.text.join(all, "|") == "One a.  0|Two b.  1|Tea c.  2|Tea c.  2|Tea c.  2|Six d. 3"
+            assert std.sys.Fs.read_text(srt)?.starts_with("1\n00:00:00,000 --> 00:00:03,000\nOne\n")
+            // Nothing is left of it but the two files.
+            assert std.sys.Fs.list(tmp.path())?.len() == 1 && std.sys.Fs.list("${tmp.path()}/out")?.len() == 2
+            // The same once more is wanted once more.
+            assert plan(tmp.path(), TEXT).paid == 0
+        } }
+    }
+}
+
+test "an answer without its sound may have cost something too, and leaves nothing" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-voice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let env = std.sys.EnvMap.from([("ELEVENLABS_API_KEY", "a made-up key"), ("TMPDIR", tmp.path().clone())])?
+        provide { std.sys.Env.Fixed(move env), Booth.Made, core.calls.Kept } { provide { core.calls.Line.Booth } {
+            Booth.at(1, "empty")
+            assert why(try plan(tmp.path(), "Tea.").made("${tmp.path()}/a.mp3", .None)) == "ELEVENLABS_UNCLEAR: ElevenLabs answered, but without any audio. It may have charged for it."
+            assert std.sys.Fs.list(tmp.path())?.is_empty()
+        } }
+    }
+}
+
+test "what lies there under our name, but is a link or no folder, is not taken" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-voice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let env = std.sys.EnvMap.from([("ELEVENLABS_API_KEY", "a made-up key"), ("TMPDIR", tmp.path().clone())])?
+        provide { std.sys.Env.Fixed(move env), Booth.Made, core.calls.Kept } { provide { core.calls.Line.Booth } {
+            let p = plan(tmp.path(), "Tea.")
+            std.sys.Fs.create_dir("${tmp.path()}/theirs")?
+            std.sys.Fs.symlink("${tmp.path()}/theirs", p.kept)?
+            assert why(try p.made("${tmp.path()}/a.mp3", .None)).contains("somebody else made this folder")
+            assert Booth.spoken().is_empty()
+        } }
+    }
+}
+
+test "the parts are the text, none is longer than it may be, and no letter is cut" {
+    provide { std.os.Libc, core.Mac } {
+        verify.property(seed: 83, trials: 400) { mut t =>
+            let signs = ["a", "tea ", ". ", "? ", "\n", "caf\u{e9} ", "\u{1f375}", "\u{1f469}\u{200d}\u{1f373} ", "e\u{301}", "\u{3002}", "wordthatislong"]
+            let text = std.text.join([signs[t.pick(11)].clone() for _ in 0..t.pick(80)], "")
+            let longest = 1 + t.pick(30)
+            let parts = parts_of(text, longest)
+            std.text.join(parts, "") == text && parts.all({ p => p != "" && ground.text.units(p) <= std.num.max(longest, 2) })
+        }
+    }
+}
+
+test "stage directions and markup are not in the captions" {
+    let heard: Vec<core.captions.Segment> = [.{ start: 0.0, end: 1.0, text: std.text.from_scalar(c) } for c in "[whispers] Tea <break time=\"1s\"/>for [two".chars()]
+    assert std.text.join([s.text.clone() for s in spoken_only(heard)], "") == " Tea for [two"
+}
+
+test "the voice of a brand is kept as it was chosen, and one that is damaged is said" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-voice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert of(tmp.path())? is .None
+        let b = Brand { id: "calm1", name: "Calm Sarah", model: USUAL_MODEL, settings: Settings { speed: .None, stability: .Some(0.5), similarity: .None, style: .None } }
+        b.save(tmp.path())?
+        let .Some(there) = of(tmp.path())? else { assert false; return }
+        assert there.words() == "Calm Sarah, eleven_v4, stability 0.5" && there.settings.speed is .None
+        for bad in ["{", "{\"id\":\"calm1\"}", "{\"id\":\"calm1\",\"name\":\"Sarah\",\"model\":\"m\",\"settings\":{\"speed\":9}}", "[]"] {
+            ground.files.write_whole("${tmp.path()}/$FILE", bad)?
+            let said = if (try of(tmp.path())) is .Err(r) { r.code.clone() } else { "" }
+            assert said == "BRAND_VOICE_UNREADABLE"
+        }
+    }
+}

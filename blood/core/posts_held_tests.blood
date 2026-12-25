@@ -1,0 +1,112 @@
+/// A post that somebody wants back before it is out, and a change that was asked for and is not in yet.
+namespace core.posts
+
+const WAYS: str = "SELECT p.status, v.platform, v.delivery_state, v.delivery_adapter FROM posts p JOIN post_versions v ON v.post_id = p.id ORDER BY v.position"
+
+/// LinkedIn is with Postiz, X waits here. `keeps`: why Postiz does not give it back.
+priv fn halfway(keeps: Option<str>) -> Post needs { core.Asks, core.Street, core.tables.Steps, ground.cmem.CMemory, std.sys.Clock.TestControl } fails { core.Refusal } {
+    core.tables.bring_up()?
+    let _ = core.rules.set("linkedin", .None, .To("postiz"), core.YOU)?
+    let post = core.approved(["linkedin", "x"])?
+    let o = core.Street.see()
+    o.answers.push(.Kept { reference: "group-1", detail: "", url: .None, needs: .None })
+    o.keeps = keeps.clone()
+    core.Street.set(o)
+    std.sys.Clock.TestControl.advance(std.time.seconds(11))
+    let .Some(c) = core.outbox.claim(core.now())? else { fail core.conflict("nothing left", "") }
+    core.outbox.answered(c, core.Sender.send(c.job))?
+    assert core.stored(WAYS)? == "scheduled linkedin handed_over postiz; scheduled x waiting direct"
+    load(post.id)?.shown(core.now())?
+}
+priv fn why() -> Ending { .BackToWork { why: "A new price" } }
+
+test "an agent takes a post back, a dry run asks and changes nothing, and undo lets it go again as it was" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        let post = halfway(.None)?
+        let _ = end(post.id, why(), core.Ask { dry: true, ..core.by("cmo") })?
+        assert core.stored(WAYS)? == "scheduled linkedin handed_over postiz; scheduled x waiting direct"
+
+        let held = end(post.id, why(), core.by("cmo"))?.post
+        assert held.status == .Working && held.approved_at is .None && held.can_undo
+        assert core.stored(WAYS)? == "working linkedin none -; working x none -"
+        assert core.hand_over()? == 0
+
+        let back = undo(post.id, core.YOU)?
+        assert back.status == .Scheduled && back.approved_at is .Some(_)
+        assert core.stored(WAYS)? == "scheduled linkedin waiting postiz; scheduled x waiting direct"
+        assert core.hand_over()? == 2
+    } }
+}
+
+test "when one half cannot come back, the other goes out as planned, also when Studio stopped in between" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        let post = halfway(.Some("Postiz said no."))?
+        // The first half ran, and Studio was stopped before it asked Postiz.
+        assert end_here(post.id, why(), core.by("cmo"))? is .None
+        assert core.hand_over()? == 0
+        assert load(post.id)?.approved_at is .Some(_)
+
+        // The next one that wants it back learns why it cannot be, and the half here is on its way again.
+        let said = core.no((try end(post.id, .Message { text: "Shorter" }, core.YOU)))
+        assert said == "CONFLICT The LinkedIn version could not be stopped. Postiz said no. Check Postiz, it may still go out."
+        assert core.stored("SELECT COUNT(*) FROM agent_requests")? == "0"
+        assert core.stored(WAYS)? == "scheduled linkedin handed_over postiz; scheduled x waiting direct"
+        assert core.hand_over()? == 1
+    } }
+}
+
+test "a post that cannot go back to work as a whole says who has it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        let post = halfway(.None)?
+        let plain = load(post.id)?
+        assert (try plain.may_be_held(core.now())).ok() is .Some(())
+        let was = plain.versions[0].delivery.clone()
+        for (now, said) in [
+            (SavedDelivery { adapter: .Some("typefully"), ..was.clone() }, "CONFLICT This post is with Typefully, and Studio cannot take it back. Cancel it in Typefully")
+            (SavedDelivery { state: .Sent, ..was.clone() }, "CONFLICT Part of this post is out already, so it cannot go back to work")
+            (SavedDelivery { state: .Waiting, at: .Some(core.now()), ..was.clone() }, "CONFLICT This post is being handed over right now")
+            (SavedDelivery { state: .Failed, needs: .Some(.Look), ..was.clone() }, "CONFLICT The LinkedIn version may be out already. Look there first, then say if it is there")
+        ] {
+            let p = plain.clone()
+            p.versions[0].delivery = now.clone()
+            std.test.assert_eq(said, core.no((try p.may_be_held(core.now()))), said)
+        }
+        let all_out = plain.clone()
+        for v in mut all_out.versions { v.delivery.state = .Sent }
+        assert core.no((try all_out.may_be_held(core.now()))) == "CONFLICT This post is already out"
+    } }
+}
+
+test "what the person asked for is in the post before it goes out, unless they say it may go as it is" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let asked = end(post.id, .Message { text: "Say six" }, core.YOU)?.post
+        assert asked.change_open
+        assert core.no((try approve(post.id, Yes { rev: asked.rev }, core.YOU))) == "CHANGE_OPEN What you asked for is not in this post yet"
+        assert core.no((try approve(post.id, Yes { rev: asked.rev }, core.passed_by("cmo", "yes")))) == "CHANGE_OPEN They asked for a change to this post, and it is not handed in yet"
+        // As it was when they asked, it is no new version, whatever the agent says about it.
+        assert core.no((try ready(post.id, "cmo", .Some("It says six now"), .None, false))) == "CHANGE_OPEN Nothing in this post has changed since they asked for a change"
+        assert load(post.id)?.say is .None
+        // Work on it is not the new version yet. Marking it ready is.
+        let changed = update(post.id, Update { agent: "cmo", versions: .Some([Draft { platform: "x", text: "Open until six" }]) }, false)?
+        assert changed.change_open
+        assert !ready(post.id, "cmo", .Some("It says six now"), .None, false)?.change_open
+        // Where it should stay as it is, they are told why, and then it can be handed in.
+        let _ = end(post.id, .Message { text: "Is six right?" }, core.YOU)?
+        assert core.no((try ready(post.id, "cmo", .Some("Done"), .None, false))).starts_with("CHANGE_OPEN Nothing")
+        let said = core.requests.list(.Some(.Open))?
+        let _ = core.requests.answer(said[said.len() - 1].id, "cmo", .Done, .Some("Yes, the sign on the door says six."), [], false)?
+        let handed_in = ready(post.id, "cmo", .Some("It stays six"), .None, false)?
+        assert !handed_in.change_open
+        assert approve(post.id, Yes { rev: handed_in.rev }, core.YOU)?.status == .Scheduled
+
+        let other = core.ready(["x"])?
+        let again = end(other.id, .Message { text: "Say seven" }, core.YOU)?.post
+        let gone = approve(other.id, Yes { rev: again.rev, as_it_is: true }, core.YOU)?
+        assert gone.status == .Scheduled && !gone.change_open
+        assert core.stored("SELECT state FROM agent_requests WHERE post_id = ${other.id}")? == "done"
+        // Undo brings the question back with the post.
+        assert undo(other.id, core.YOU)?.change_open
+    } }
+}

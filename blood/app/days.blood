@@ -1,0 +1,106 @@
+/// Days on the person's own clock, as the calendar has them.
+namespace studio
+
+pub fn Clock.day_of(c: Clock, at: std.time.Timestamp) -> std.time.Date { c.local(at).date }
+pub fn Clock.today(c: Clock) -> std.time.Date { c.day_of(c.now) }
+
+/// The moment a clock there shows this hour on this day. An hour that is left out in spring moves on
+/// by as much as the clock does.
+pub fn Clock.at(c: Clock, day: std.time.Date, hour: i64, minute: i64) -> std.time.Timestamp {
+    let there = std.time.days_from_civil(day) * 86_400 + hour * 3_600 + minute * 60
+    let zone = match c.zone.resolve_local(there) { .Unique(z) => z, .Ambiguous { earlier, .. } => earlier, .Gap { before, .. } => before }
+    std.time.Timestamp { ns: (there - zone.offset_secs.to_i64()) * 1_000_000_000 }
+}
+
+/// A post keeps its hour on the new day. One without a date goes out at nine, and an hour that is
+/// over becomes the next full one.
+pub fn Clock.on_day(c: Clock, day: std.time.Date, post: Post) -> std.time.Timestamp {
+    let at = if post.due() is .Some(due) {
+        let was = c.local(due).time
+        c.at(day, was.hour.to_i64(), was.minute.to_i64())
+    } else { c.at(day, 9, 0) }
+    if at > c.now { at } else { c.at(day, c.local(c.now).time.hour.to_i64() + 1, 0) }
+}
+
+/// "2026-12-21", as it stands in the address.
+pub fn day_key(day: std.time.Date) -> str { std.time.format_date(day) }
+pub fn month_key(day: std.time.Date) -> str { day_key(day)[0..7].clone() }
+/// "24 December".
+pub fn dated(day: std.time.Date) -> str { "${day.day.to_u64()} ${std.time.month_long(day.month)}" }
+pub fn weekday_of(day: std.time.Date) -> str { std.time.weekday_long(std.time.weekday(day)) }
+
+/// The day of something that Studio names by a day or by a moment.
+pub fn Clock.day_named(c: Clock, at: str) -> Option<std.time.Date> {
+    if (try std.time.parse_date(at)).ok() is .Some(day) { return .Some(day) }
+    if (try std.time.parse_rfc3339(at)).ok() is .Some(moment) { .Some(c.day_of(moment)) } else { .None }
+}
+pub fn Clock.said_day(c: Clock, at: str) -> str { if c.day_named(at) is .Some(day) { dated(day) } else { "" } }
+
+/// As the CMO says a day: "December 24", with its year when that is another one.
+pub fn Clock.plain_day(c: Clock, at: str) -> str { if c.day_named(at) is .Some(day) { plain(day, c.today().year) } else { "" } }
+priv fn plain(day: std.time.Date, year: i32) -> str {
+    let said = "${std.time.month_long(day.month)} ${day.day.to_u64()}"
+    if day.year == year { said } else { "$said, ${day.year}" }
+}
+
+/// "January 5 to 11", or "January 26 to February 1".
+pub fn Clock.week_named(c: Clock, from: str, to: str) -> str {
+    if c.day_named(from) is .Some(a) && c.day_named(to) is .Some(b) {
+        "${plain(a, a.year)} to ${if month_key(a) == month_key(b) { "${b.day.to_u64()}" } else { plain(b, b.year) }}"
+    } else { "" }
+}
+
+/// The days a page of the calendar shows, and the addresses before and after it.
+pub struct Span { month: Option<std.time.Date>, days: Vec<std.time.Date>, before: str, after: str }
+
+/// "2026-12" is a month, in whole weeks from Monday. "2026-12-21" is the week from that day, and
+/// anything else the week from today.
+pub fn span_of(at: str, today: std.time.Date) -> Span {
+    if at.len() == 7 && (try std.time.parse_date("$at-01")).ok() is .Some(first) {
+        let from = std.time.add_days(first, -(((std.time.days_from_civil(first) + 3) % 7 + 7) % 7))
+        let next = std.time.add_months(first, 1)
+        let long = (std.time.days_from_civil(next) - std.time.days_from_civil(from) + 6) / 7 * 7
+        return Span { month: .Some(first), days: run_of(from, long), before: month_key(std.time.add_days(first, -1)), after: month_key(next) }
+    }
+    let from = (try std.time.parse_date(at)).ok() ?? today
+    Span { month: .None, days: run_of(from, 7), before: day_key(std.time.add_days(from, -7)), after: day_key(std.time.add_days(from, 7)) }
+}
+
+priv fn run_of(from: std.time.Date, long: i64) -> Vec<std.time.Date> { [std.time.add_days(from, i) for i in 0..long] }
+
+pub fn is_same(a: std.time.Date, b: std.time.Date) -> bool { std.time.days_from_civil(a) == std.time.days_from_civil(b) }
+pub fn is_before(a: std.time.Date, b: std.time.Date) -> bool { std.time.days_from_civil(a) < std.time.days_from_civil(b) }
+
+/// Where the posts of these days stand in `posts`, by their day and in their order. A skipped one is only an idea.
+pub fn by_day(posts: Vec<Post>, clock: Clock, days: Vec<std.time.Date>) -> Map<str, Vec<u64>> {
+    let out: Map<str, Vec<u64>> = Map.new()
+    for day in days { let _ = out.insert(day_key(day), []) }
+    for i in 0..posts.len() {
+        if posts[i].status == .Idea { continue }
+        let .Some(due) = posts[i].due() else { continue }
+        let key = day_key(clock.day_of(due))
+        if out.remove(key) is .Some(there) { there.push(i); let _ = out.insert(key, there) }
+    }
+    for day in days {
+        let there = out.remove(day_key(day)) ?? []
+        there.sort_by { a, b => by_due(posts[a], posts[b]) }
+        let _ = out.insert(day_key(day), move there)
+    }
+    out
+}
+
+/// Not out, and with no day to come: it never had one, or it went by.
+pub fn adrift(posts: Vec<Post>, clock: Clock) -> Vec<u64> {
+    let today = clock.today()
+    let out = [i for i in 0..posts.len() if posts[i].status != .Posted && posts[i].status != .Idea && (if posts[i].due() is .Some(due) { is_before(clock.day_of(due), today) } else { true })]
+    out.sort_by { a, b => by_due(posts[a], posts[b]) }
+    out
+}
+
+/// What the CMO is asked. Every day is named, so each one shows that it was asked for.
+pub fn ask_for(days: Vec<std.time.Date>) -> str {
+    if days.len() == 1 { "Write a post for ${named_day(days[0])}" } else { "Write a post for each of these days: ${std.text.join([named_day(d) for d in days], ", ")}" }
+}
+priv fn named_day(day: std.time.Date) -> str { "${weekday_of(day)} ${dated(day)}" }
+
+pub fn asked_for(day: std.time.Date, requests: Vec<Request>) -> bool { requests.any { r => r.state != "done" && r.text.contains(named_day(day)) } }

@@ -1,0 +1,108 @@
+/// One whole version of a page, a picture or a video: its text as it was read, with the styles and scripts it names, the
+/// other files it names, and a mark that changes with any of them.
+namespace core.made
+
+/// `html`: nothing for a picture, a video, and a page that is too large to keep. `texts`: the styles and scripts it names,
+/// by their path. The files may change while this version is on the screen.
+pub struct Version {
+    pub id: str, pub version: str, pub file: Located, pub name: str, pub html: Option<str> = .None
+    pub loads: Loads, pub texts: Vec<(str, str)> = [], pub hosts: Vec<str> = []
+}
+
+/// For a page, and for all its styles and scripts together.
+const MOST_KEPT: u64 = 2_000_000
+const MOST_READ: u64 = 24_000_000
+const MOST_FILES: u64 = 400
+const MOST_TEXTS: u64 = 80
+
+/// Where an address of a page leads in the project. Nothing for another host, and for one that starts at the top of a site.
+priv fn path_at(address: str, folder: str) -> Option<str> {
+    // A page can name hundreds of thousands, so this looks at the letters and searches for no pattern.
+    let end: u64 = 0
+    while end < address.len() && address.byte(end) != '?' && address.byte(end) != '#' {
+        if address.byte(end) == ':' && core.page_text.is_scheme(address[0..end]) { return .None }
+        end += 1
+    }
+    if address == "" || address.starts_with("/") || address.starts_with("#") { return .None }
+    let plain = ""
+    if (try std.url.decode_component(address[0..end], mut plain)) is .Err(_) { return .None }
+    let top = "/project"
+    ground.text.after(std.path.normalize("$top/$folder/$plain"), "$top/")
+}
+
+/// What was found so far. `to_read`: the styles and scripts among it.
+struct Finding { loads: Loads, seen: std.BTreeSet<str> = std.BTreeSet.new(), known: std.BTreeSet<str> = std.BTreeSet.new(), to_read: Vec<str> = [] }
+fn Finding.add(mut f: Finding, address: str, folder: str) {
+    if f.loads.written.len() >= MOST_FILES { return }
+    let as_written = "$folder\n$address"
+    if !f.seen.insert(as_written) { return }
+    let .Some(file) = path_at(address, folder) else { return }
+    if !f.known.insert(file.clone()) { return }
+    if is_named(file, ["css", "js", "mjs"]) { f.to_read.push(file.clone()) }
+    f.loads.written.push(file)
+}
+
+/// What a page and its styles name, and what stands in those styles and scripts.
+priv fn loaded(root: str, html: str, path: str) -> (Loads, Vec<(str, str)>, Vec<str>) needs { std.os.Libc, std.sys.Fs } {
+    let folder = std.path.parent(path) ?? ""
+    let f = Finding { loads: Loads { folder: folder.clone(), written: [] } }
+    core.page_text.addresses(html, { address => f.add(address, folder) })
+    let texts: Vec<(str, str)> = []
+    let named: Vec<str> = [html.clone()]
+    let room = MOST_KEPT
+    // A style can bring in another one, so the list grows while it is read.
+    let n: u64 = 0
+    while n < f.to_read.len() && n < MOST_TEXTS {
+        let file = f.to_read[n].clone()
+        n += 1
+        let is_style = is_named(file, ["css"])
+        let .Some(at) = loadable(root, file, f.loads) else { continue }
+        let .Some((bytes, there)) = read(root, at, if is_style { MOST_KEPT } else { room }) else { continue }
+        let text = text_of(bytes)
+        if is_style {
+            let from = std.path.parent(file) ?? ""
+            core.page_text.addresses_in_style(text, { address => f.add(address, from) })
+            named.push(text.clone())
+        }
+        if there.len > room { continue }
+        room -= there.len
+        texts.push((file, text))
+    }
+    (f.loads.clone(), texts, core.page_text.hosts(named))
+}
+
+/// As it stands on the disk now. Nothing when it is gone, or too large to show.
+pub fn now(root: str, path: str) -> Option<Version> needs { ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Fs } {
+    let file = locate(root, path)?
+    let id = core.content.id_of(file.path)
+    let name = name_of(root, file)
+    if file.kind != .Page { return .Some(Version { id, version: mark_of(root, file.at())?, file, name, loads: Loads { folder: "", written: [] } }) }
+    if file.there.len > MOST_READ { return .None }
+    let (bytes, there) = read(root, file.at(), MOST_READ)?
+    file.there = there
+    let html = text_of(bytes)
+    let (loads, texts, hosts) = loaded(root, html, file.path)
+    let files = loads.written.clone()
+    files.sort()
+    let marks: Vec<std.json.Value> = [.Str { value: html.clone() }]
+    for one in files {
+        // The mark is of what is kept. The file may be another one by now.
+        let mark: Option<str> = if text_in(texts, one) is .Some(text) { .Some(mark(std.bytes.of_str(text))) } else if loadable(root, one, loads) is .Some(at) { mark_of(root, at) } else { .None }
+        if mark is .Some(m) { marks.push(core.shape.of([one.clone(), m])) }
+    }
+    let version = mark(std.bytes.of_str(ground.js.compact(ground.js.list(marks))))
+    .Some(Version { id, version, file, name, html: if there.len > MOST_KEPT { .None } else { .Some(html) }, loads, texts, hosts })
+}
+priv fn text_in(texts: [(str, str)], path: str) -> Option<str> {
+    for (name, text) in texts { if name == path { return .Some(text.clone()) } }
+    .None
+}
+
+/// The text of a page that is too large to be kept.
+pub fn text(root: str, f: Located) -> Option<str> needs { std.os.Libc, std.sys.Fs } { .Some(text_of(read(root, f.at(), MOST_READ)?.0)) }
+
+/// An earlier version of the same page, of which only the text is left. Its styles and scripts are the present ones.
+pub fn Version.earlier(v: Version, root: str, version: str, html: str) -> Version needs { std.os.Libc, std.sys.Fs } {
+    let (loads, texts, hosts) = loaded(root, html, v.file.path)
+    Version { version: version.clone(), html: .Some(html.clone()), loads, texts, hosts, ..v.clone() }
+}

@@ -1,0 +1,223 @@
+namespace core.gate
+
+fn ask(root: str) -> Ask { Ask { place: .Project { root: root.clone() }, subject: "say a.mp3", kind: .Spends, say: "Shall I?", about: ["a.mp3"] } }
+fn leaving(what: str, text: str) -> core.yes.Leaving {
+    let parts: Map<str, str> = Map.new()
+    parts.insert("text", text.clone())
+    parts.insert("costs", "7 characters")
+    .{ what: what.clone(), parts }
+}
+fn seen(words: str) -> Seen { Seen { leaves: [leaving("a.mp3", words)] } }
+fn passed(by: str, said: str) -> Typed { Typed { argv: ["voice", "say", "It's tea", "--yes-by", by.clone(), "--said=${said}", "--input", "-"], input: .Some("{}"), is_json: true, passed: .Some(Passed { by: by.clone(), said: said.clone() }) } }
+fn alone() -> Typed { Typed { argv: ["voice", "say", "It's tea"], input: .None, is_json: true, passed: .None } }
+/// What the gate said, and what came of it when it let somebody through.
+fn went(a: Ask, s: Seen, t: Typed) -> str needs { Asking } {
+    let y = a.granted(t, { => .Ok(s.clone()) }) catch { r => { assert r.code == "NEEDS_YES" && r.exit == 2; return r.message.clone() } }
+    y.came("It was made.")
+    "yes"
+}
+
+/// What it asks for when nobody said yes.
+fn needed(a: Ask, s: Seen) -> Option<Needed> needs { Asking } {
+    let y = a.granted(alone(), { => .Ok(s.clone()) }) catch { r => return r.yes.clone() }
+    y.came("nobody asked for it")
+    .None
+}
+
+test "a yes covers what was shown and nothing else, and is good for one go" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let (a, tea, cake) = (ask(root), seen("Tea"), seen("Cake"))
+        let .Some(y) = needed(a, tea) else { assert false; return }
+        assert y.command == "mktg voice say 'It'\\''s tea' --yes-by \"<their name>\" --said \"<their words>\"" && y.leaves == tea.leaves && y.changed.is_empty()
+        assert core.yes.all(a.place)?.is_empty()
+        // Other words than the ones they saw.
+        assert went(a, cake, passed("Ana", "yes")).starts_with("Nothing was spent. This is not what they were asked about any more. Changed: a.mp3: text.")
+        // Now they saw the cake, so the tea is another thing.
+        assert went(a, tea, passed("Ana", "yes")).contains("Changed: a.mp3: text.")
+        assert went(a, tea, passed("Ana", "yes, do it")) == "yes"
+        assert went(a, tea, passed("Ana", "yes, do it")).contains("a yes is good for one go. What came of it: It was made.")
+        // They were shown it once more, so they can say yes once more.
+        assert went(a, tea, passed("Ana", "yes, again")) == "yes"
+        let all = core.yes.all(a.place)?
+        assert all.len() == 2 && all[0].said == "yes, again" && all[0].who == "Ana" && all[1].outcome == "It was made."
+    }
+}
+
+test "the command that goes on is the one that ran, without its yes and with what came in" {
+    assert again(passed("Ana", "yes")) == "voice say 'It'\\''s tea' --input '{}'"
+    assert again(Typed { argv: ["voice", "say", "--said", "a", "--yes-by=b", "x y", "-", "--input"], input: .None, is_json: false, passed: .None }) == "voice say 'x y' - --input"
+}
+
+test "a dry call hears what the real one would hear, and nothing of it is written down" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = Ask { command: .Some("mktg studio do post.retry $WITH_YES"), ..ask(tmp.path()) }
+        let nobody = a.granted(Typed { dry: true, ..alone() }, { => .Ok(seen("Tea")) }) catch { r => {
+            assert r.yes is .Some(y) && y.command == "mktg studio do post.retry $WITH_YES" && r.fixes == [y.command.clone()]
+            assert !std.sys.Fs.exists(std.path.join(tmp.path(), ".mktg"))?
+            let y = a.granted(Typed { dry: true, ..passed("Ana", "go on") }, { => .Ok(seen("Tea")) })?
+            assert y.words() == .Some(Passed { by: "Ana", said: "go on" })
+            y.came("never")
+            // The real one was not asked for its words by the dry one.
+            assert core.yes.all(a.place)?.is_empty() && went(a, seen("Tea"), passed("Ana", "go on")) == "yes" && core.yes.all(a.place)?.len() == 1
+            return
+        } }
+        nobody.came("nobody said yes")
+        assert false
+    }
+}
+
+test "a name or words that say nothing are no yes" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (by, said) in [("", "yes"), ("Ana", ""), ("Ana", " \u{200b}\u{2060} "), ("--", "yes"), ("<their name>", "<their words>"), ("Ana", "..."), ("\u{3164}", "yes")] {
+            assert went(ask(tmp.path()), seen("Tea"), passed(by, said)) != "yes"
+        }
+    }
+}
+
+test "while one is at it, nobody else gets through with the same yes" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (a, tea) = (ask(tmp.path()), seen("Tea"))
+        let first = a.granted(passed("Ana", "yes"), { => .Ok(tea.clone()) })?
+        let second = went(a, tea, passed("Ana", "yes"))
+        first.came("It was made.")
+        assert second == "Nothing was spent. Another run is doing this right now, or this folder cannot be written."
+        assert core.yes.all(a.place)?.len() == 1
+    }
+}
+
+test "where nothing would leave nobody is asked, and nothing is written down" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = ask(tmp.path())
+        assert went(a, Seen { leaves: [] }, alone()) == "yes" && core.yes.all(a.place)?.is_empty()
+    }
+}
+
+test "nobody is asked when nothing would leave, and nothing is written down" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = ask(tmp.path())
+        for t in [alone(), passed("Ana", "yes")] { assert went(a, Seen { leaves: [] }, t) == "yes" }
+        assert core.yes.all(a.place)?.is_empty()
+    }
+}
+
+test "what cannot be looked at asks for no yes, and the next one has its turn" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = ask(tmp.path())
+        let no = try a.granted(passed("Ana", "yes"), { => .Err(core.not_found("post: 7", [])) })
+        let why = match move no { .Err(r) => r.code.clone(), .Ok(y) => { y.came(""); "" } }
+        assert why == "NOT_FOUND" && core.yes.all(a.place)?.is_empty()
+        assert went(a, seen("Tea"), passed("Ana", "yes")) == "yes"
+    }
+}
+
+test "the approval of a move goes once, and after that somebody has to look" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = ask(tmp.path())
+        let tea = Seen { leaves: [leaving("a.mp3", "Tea")], before: .Some(.Yes { who: "Ana", said: "go" }) }
+        assert went(a, tea, alone()) == "yes"
+        let first = core.yes.all(a.place)?
+        assert first.len() == 1 && first[0].how == "approved move" && first[0].who == "Ana" && first[0].said == "go"
+        assert went(a, tea, alone()).contains("They said yes to this on ${first[0].when}, and a yes is good for one go. What came of it: It was made. Show")
+        assert went(ask("${tmp.path()}/other"), Seen { leaves: [leaving("a.mp3", "Tea")], before: .Some(.No { why: "The move changed." }) }, alone())
+            .starts_with("Nothing was spent. This needs a yes from the person. The move changed. Show the person")
+    }
+}
+
+/// With this in the shell, for one that goes to `place` and says `words`.
+fn standing(root: str, yes: str, s: Seen) -> str needs { Asking } fails { std.Malformed } {
+    provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MKTG_STANDING_YES", yes)?) } { went(ask(root), s, alone()) }
+}
+fn to(place: str, words: str) -> Seen { Seen { leaves: [leaving("item 0", words)], standing: .Where { places: [place.clone()], words: [words.clone()] } } }
+
+test "a yes for so many a day holds for its place, names no price, and says why where it does not hold" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        for (yes, s, why) in [
+            ("typefully", to("typefully", "Tea"), "MKTG_STANDING_YES must read like \"Moiz: typefully, 3 a day\", and says \"typefully\".")
+            ("Ana: typefully, 0 a day", to("typefully", "Tea"), "MKTG_STANDING_YES must read like \"Moiz: typefully, 3 a day\", and says \"Ana: typefully, 0 a day\".")
+            ("Ana: typefully, 3 a day and more", to("typefully", "Tea"), "MKTG_STANDING_YES must read like \"Moiz: typefully, 3 a day\", and says \"Ana: typefully, 3 a day and more\".")
+            ("the agent: typefully, 3 a day", to("typefully", "Tea"), "MKTG_STANDING_YES must be the name of the person who said yes, not the agent. Show them and wait.")
+            ("Ana: typefully, 3 a day", seen("Tea"), "A standing yes never holds for this.")
+            ("Ana: typefully, 3 a day", to("resend", "Tea"), "The standing yes is for typefully, and this goes to resend.")
+            ("Ana: typefully, 3 a day", to("typefully", "Tea for $$4"), "It names a price, so the standing yes does not hold.")
+        ] { assert standing(root, yes, s)?.starts_with("Nothing was spent. This needs a yes from the person. $why Show the person") }
+        assert core.yes.all(ask(root).place)?.is_empty()
+        assert standing(root, " Ana: typefully, 1 a day ", to("typefully", "Tea"))? == "yes"
+        let all = core.yes.all(ask(root).place)?
+        assert all.len() == 1 && all[0].who == "Ana" && all[0].how == "standing" && all[0].said == "Ana: typefully, 1 a day"
+        // The same again is asked about, and something else is one too many.
+        assert standing(root, "Ana: typefully, 9 a day", to("typefully", "Tea"))?.contains("a yes is good for one go")
+        assert standing(root, "Ana: typefully, 1 a day", to("typefully", "Cake"))?.contains("The standing yes is for 1 a day, and 1 went out in the last 24 hours.")
+    }
+}
+
+test "in no 24 hours do more go out than the standing yes says, whatever the order, and none is held back too soon" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } { provide { std.sys.Clock.Test } {
+        verify.property(seed: 81, trials: 25) { mut t =>
+            let tmp = std.r#test.TempDir.with_prefix("core-gate") catch { std.sys.IoError { .. } => return false }
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let most = 1 + t.pick(5)
+            let went_out: Vec<(i64, u64)> = []
+            for i in 0..12 {
+                std.sys.Clock.TestControl.advance(std.time.seconds(1 + t.pick(40_000).to_i64()))
+                let now = std.sys.Clock.wall().ns
+                let n = 1 + t.pick(3)
+                let leaves = [leaving("item $k", "Tea $i $k") for k in 0..n]
+                let said = standing(tmp.path(), "Ana: x, $most a day", Seen { leaves, standing: .Where { places: ["x"], words: [] } }) catch { std.Malformed { .. } => return false }
+                let today: u64 = 0
+                for (at, many) in went_out { if now - at < A_DAY { today += many } }
+                if (said == "yes") != (today + n <= most) { return false }
+                if said == "yes" { went_out.push((now, n)) }
+            }
+            true
+        }
+    } }
+}
+
+fn handed_over(said: str, mark: str) -> str { ground.js.compact(ground.js.of(HandedOver { said: .Some(said.clone()), mark: mark.clone() })) }
+
+test "what the person did in Studio holds for that command to the letter, and only with the mark of this computer" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        let t = alone()
+        let mark = core.yes.mark_here(home, ground.js.list([ground.js.of(STUDIO), ground.js.of("clicked Send"), ground.js.of(t.argv.clone())]))?
+        for (handed, argv, goes) in [
+            (handed_over("clicked Send", mark), t.argv.clone(), true), (handed_over("clicked Send", mark), ["voice", "say", "It's cake"], false), (handed_over("clicked Delete", mark), t.argv.clone(), false)
+            (handed_over("clicked Send", ""), t.argv.clone(), false), ("yes", t.argv.clone(), false), ("{}", t.argv.clone(), false)
+        ] {
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(STUDIO, handed)?.set("HOME", home)?) } {
+                assert (went(ask(home), seen("Tea"), Typed { argv: argv.clone(), ..t.clone() }) == "yes") == goes
+            }
+        }
+        let all = core.yes.all(ask(home).place)?
+        // An agent passed their yes on to Studio, which wrote it down: here nobody is asked and nothing is written.
+        let theirs = core.yes.mark_here(home, ground.js.list([ground.js.of(STUDIO), .Null, ground.js.of(t.argv.clone())]))?
+        for (mark, goes) in [(theirs, true), (mark, false)] {
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(STUDIO, ground.js.compact(ground.js.of(HandedOver { said: .None, mark: mark.clone() })))?.set("HOME", home)?) } {
+                assert (went(ask(home), seen("Tea"), t) == "yes") == goes
+            }
+        }
+        assert all.len() == 1 && core.yes.all(ask(home).place)?.len() == 1 && all[0].who == "the person in Studio" && all[0].how == "in Studio" && all[0].covers == [ground.hash.sha256(std.bytes.of_str("[\"voice\",\"say\",\"It's tea\"]"))]
+    }
+}

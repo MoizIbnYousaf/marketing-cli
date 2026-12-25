@@ -1,0 +1,156 @@
+/// The skills there are: those of the package, and those a project added. `skills-manifest.json` lists both.
+namespace core.skills
+
+pub const MANIFEST: str = "skills-manifest.json"
+
+/// `entries[i]` is what the manifest says about `names[i]`.
+pub struct Registry {
+    pub names: Vec<str>
+    pub entries: Vec<std.json.Value>
+    /// An old name, and the skill it means today.
+    pub redirects: Vec<(str, str)>
+    /// The skills a project uses from another folder, as its manifest has them.
+    pub external: Vec<std.json.Value>
+}
+
+pub fn not_at(package: str) -> core.Refusal {
+    .{ code: "MISSING_DEPENDENCY", exit: 3, message: "The skills of mktg are not at $package", fixes: ["Set MKTG_CLI_ROOT to the folder of the marketing-cli package"] }
+}
+
+/// The skills of the package at `package`.
+pub fn of_package(package: str) -> Registry needs { std.sys.Fs } fails { core.Refusal } {
+    let v = core.disk.json_or_null("$package/$MANIFEST")
+    if !is_manifest(v) { fail not_at(package) }
+    let r = Registry { names: [], entries: [], redirects: [], external: [] }
+    r.add(v)
+    if v.get_view("redirects") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { r.redirects.push((keys[i].clone(), values[i].as_str() ?? "")) }
+    }
+    r
+}
+
+/// What the project's own manifest holds. `.Null` when it has none.
+pub fn of_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, MANIFEST)? else { return .Null }
+    if !is_manifest(v) { fail core.project.damaged(MANIFEST) }
+    v
+}
+
+/// The package's skills and the project's. A project never puts its own in the place of one of ours, and
+/// never leads one of our old names elsewhere.
+pub fn all(package: str, project: std.json.Value) -> Registry needs { std.sys.Fs } fails { core.Refusal } {
+    let r = of_package(package)?
+    r.add(project)
+    if project.get_view("external_skills") is .Some(.Object { values, .. }) { for i in 0..values.len() { r.external.push(values[i].clone()) } }
+    r
+}
+
+priv fn is_manifest(v: std.json.Value) -> bool {
+    v.get_view("version") is .Some(.Number { .. }) && v.get_view("skills") is .Some(.Object { .. })
+}
+
+priv fn Registry.add(mut r: Registry, manifest: std.json.Value) {
+    let .Some(.Object { keys, values }) = manifest.get_view("skills") else { return }
+    for i in 0..keys.len() {
+        if r.names.contains(keys[i]) { continue }
+        r.names.push(keys[i].clone())
+        r.entries.push(values[i].clone())
+    }
+}
+
+/// The name that a skill has today.
+pub fn Registry.today(r: Registry, name: str) -> str {
+    for (old, new) in r.redirects { if old == name { return new.clone() } }
+    name.clone()
+}
+
+/// Every name that finds a skill, the old ones too.
+pub fn Registry.every_name(r: Registry) -> Vec<str> {
+    let out = r.names.clone()
+    for (old, _) in r.redirects { out.push(old.clone()) }
+    out
+}
+
+/// What the manifest says of the skill with exactly this name.
+pub fn Registry.find(r: Registry, name: str) -> Option<std.json.Value> {
+    for i in 0..r.names.len() { if r.names[i] == name { return .Some(r.entries[i].clone()) } }
+    .None
+}
+
+/// The skills that name `word` in the list `key`, such as those that write a brand file.
+pub fn Registry.with(r: Registry, key: str, word: str) -> Vec<str> {
+    [r.names[i].clone() for i in 0..r.names.len() if core.shape.texts(r.entries[i], key).contains(word)]
+}
+
+/// The same for several words, each skill once.
+pub fn Registry.with_any(r: Registry, key: str, words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words { for name in r.with(key, w) { if !out.contains(name) { out.push(name.clone()) } } }
+    out
+}
+
+/// By today's name or by an old one.
+pub fn Registry.get(r: Registry, name: str) -> Option<(str, std.json.Value)> {
+    let today = r.today(name)
+    if r.find(today) is .Some(e) { .Some((today, e)) } else { .None }
+}
+
+/// Up to three names that were probably meant.
+pub fn Registry.near(r: Registry, typed: str) -> Vec<str> needs { ground.text.Icu } {
+    let q = ground.text.lower(typed)
+    let out: Vec<str> = []
+    for far in 0..=3 {
+        let same: Vec<str> = []
+        for n in r.names { if (if n.contains(q) { 0 } else { core.words.distance(q, n) }) == far { same.push(n.clone()) } }
+        ground.text.sort_names(mut same)
+        for n in same { if out.len() < 3 { out.push(n.clone()) } }
+    }
+    out
+}
+
+// --- Where an agent app finds them
+
+pub struct Finder { folders: Vec<str>, plugins: Vec<core.plugins.Plugin>, package: str }
+
+/// `path`: its folder. When no app has the skill, that is the one in the package.
+pub struct Found { pub installed: bool, pub path: str }
+
+/// Looks each app up once, for every skill that is asked for.
+pub fn finder(home: str, package: str) -> Finder needs { std.sys.Env, std.sys.Fs } {
+    let folders: Vec<str> = []
+    for a in core.plugins.apps() { if !folders.contains("$home/${a.copies}") { folders.push("$home/${a.copies}") } }
+    Finder { folders, plugins: core.plugins.on(home), package: package.clone() }
+}
+
+pub fn Finder.find(f: Finder, name: str) -> Found needs { std.sys.Fs } {
+    for dir in f.folders { if core.disk.exists("$dir/$name/SKILL.md") { return Found { installed: true, path: "$dir/$name" } } }
+    let ours = "${f.package}/skills/$name"
+    for p in f.plugins { if p.has(name) { return Found { installed: true, path: if p.skills is .Some(dir) { "$dir/$name" } else { ours } } } }
+    Found { installed: false, path: ours }
+}
+
+/// The same for a skill that this project may have added itself: where it was registered, else where an agent app looks
+/// in a project, else the app's own copy. No project can replace a skill of this package. `about`: what the manifest says.
+pub fn Finder.found_in(f: Finder, root: str, name: str, about: std.json.Value) -> Found needs { std.sys.Fs } {
+    if f.has_ours(name) { return f.find(name) }
+    let places: Vec<str> = if about.get_view("path") is .Some(p) && p.as_str() is .Some(path) { [path] } else { [] }
+    places.push("skills/$name")
+    for a in core.plugins.apps() { places.push("${a.copies}/$name") }
+    for p in places { if core.disk.is_file("$root/$p/SKILL.md") && in_project(root, "$root/$p/SKILL.md") is .Some(_) { return Found { installed: true, path: std.path.normalize("$root/$p") } } }
+    f.find(name)
+}
+
+/// `path` as seen from the project, or nothing when it leads out of it. Links are followed.
+pub fn in_project(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let (project, there) = (ground.files.real(root), ground.files.real(path))
+    if there == project { .Some("") } else { ground.text.after(there, "$project/") }
+}
+
+pub fn Finder.has_ours(f: Finder, name: str) -> bool needs { std.sys.Fs } { core.disk.is_file("${f.package}/skills/$name/SKILL.md") }
+
+/// Whether the copy an app has is the one of this version.
+pub fn Finder.is_ours(f: Finder, name: str, found: Found) -> bool needs { std.sys.Fs } {
+    let .Some(theirs) = core.disk.text_or_none("${found.path}/SKILL.md") else { return false }
+    let .Some(ours) = core.disk.text_or_none("${f.package}/skills/$name/SKILL.md") else { return false }
+    theirs == ours
+}

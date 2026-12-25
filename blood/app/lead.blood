@@ -1,0 +1,148 @@
+/// What the CMO shows the person: it can open a page, point at a post and say a short line. The
+/// window follows, except while the person is writing. Then it stays, and the line leads there.
+namespace studio
+
+/// A line at the foot of the page, in the place of the last one. `nth` tells it from the one before.
+/// `choices`: answer buttons when the CMO asks a question while the person is on another page.
+/// `is_long`: it stands there longer, for what is lost with it.
+pub struct Told { text: str, press: Option<Press> = .None, choices: Vec<Press> = [], is_bad: bool = false, nth: u64 = 0, is_long: bool = false, stay_s: u64 = 0 }
+
+@derive(std.Json)
+priv struct Showing { payload: Shown }
+@derive(std.Json)
+priv struct Shown { page: Option<str> = .None, post: Option<u64> = .None, reason: Option<str> = .None, made: Option<str> = .None, filter: Option<std.json.Value> = .None }
+@derive(std.Json)
+priv struct Toast { payload: Toasted }
+@derive(std.Json)
+priv struct Toasted { level: str, message: str }
+
+const SAID: std.time.Duration = std.time.Duration { ns: 6_000_000_000 }
+const KEEPS: std.time.Duration = std.time.Duration { ns: 20_000_000_000 }
+/// A CMO notice longer than this is cut, and its link leads to the rest.
+const LONG_TOLD: u64 = 160
+
+pub fn Told.stays(t: Told) -> std.time.Duration {
+    if t.stay_s > 0 { std.time.seconds(t.stay_s.to_i64()) }
+    else if t.press is .Some(_) || t.choices.len() > 0 || t.is_long { KEEPS }
+    else { SAID }
+}
+
+pub fn Studio.tell(mut s: Studio, text: str, press: Option<Press>, is_bad: bool) {
+    let nth = if s.told is .Some(last) { last.nth + 1 } else { 1 }
+    s.told = .Some(Told { text: text.clone(), press: press.clone(), is_bad, nth })
+}
+
+pub fn Studio.tell_long(mut s: Studio, text: str) {
+    s.tell(text, .None, true)
+    if s.told.clone() is .Some(t) { s.told = .Some(Told { is_long: true, ..t }) }
+}
+
+/// Shows a new CMO message or question at the foot of any page other than Home, with its answer buttons.
+pub fn Studio.tell_cmo(mut s: Studio, line: SpokenLine) {
+    if s.here() == .Home { return }
+    let here = line.place == .Some(s.path.clone())
+    let asked = line.choices.len() > 0
+    // The page of a post says it in the story, only without the buttons.
+    if here && (line.place ?? "").starts_with("/posts/") && !asked { return }
+    let to: Option<str> = if line.text.len() > LONG_TOLD || line.place is .None { .Some(HOME.clone()) } else if here { .None } else { line.place.clone() }
+    let shown = if to is .Some(_) && line.text.len() > LONG_TOLD { "${ground.text.first_units(line.text, LONG_TOLD)}…" } else { line.text.clone() }
+    let choices = [Press { name: c.clone(), msg: .Talk { what: .Answer { line: line.id, choice: c.clone() } } } for c in line.choices]
+    let press: Option<Press> = if to is .Some(path) { .Some(Press { name: "Open it", msg: .Go { to: path } }) } else { .None }
+    let nth = if s.told is .Some(last) { last.nth + 1 } else { 1 }
+    s.told = .Some(Told { text: shown, press, choices, is_bad: false, nth, stay_s: if asked { 30 } else { 10 } })
+}
+
+/// Where the CMO means, and what that is called. Nothing for a page this window does not know.
+priv fn place_of_page(shown: Shown) -> Option<(str, str)> {
+    if shown.post is .Some(id) { return .Some(("/posts/$id", "a post")) }
+    let .Some(page) = shown.page else { return .None }
+    match page {
+        "for-you" | "setup" => .Some((HOME, "Home"))
+        "made" | "library" => if shown.made is .Some(id) { .Some(("/made/$id", "something it made")) } else { .Some(("/made", "what it made")) }
+        "keys" | "settings" => .Some(("/settings", "Settings"))
+        "posts" => .Some(("/posts", "Posts"))
+        "activity" => .Some(("/activity", "Activity"))
+        "accounts" => {
+            let platform: Option<str> = if shown.filter is .Some(f) {
+                match core.shape.text(f, "platform") { .Some(p) => .Some(p), .None => core.shape.text(f, "place") }
+            } else { .None }
+            if platform is .Some(p) && !p.is_empty() && !p.contains("/") { .Some(("/accounts/$p", "Accounts")) } else { .Some(("/accounts", "Accounts")) }
+        }
+        "sources" => .Some(("/sources", "Sources"))
+        _ => if page_name(page) is .Some(name) { .Some(("/$page", name)) } else { .None }
+    }
+}
+
+/// Words that are not sent yet, anywhere in the window.
+fn Studio.is_writing_something(s: Studio) -> bool {
+    if s.desk.draft is .Some(_) || s.desk.writing.len() > 0 || s.brand.edits.len() > 0 { return true }
+    s.typed.values().any({ text => !text.trim().is_empty() })
+}
+
+/// True when the window is there now.
+priv fn Studio.show(mut s: Studio, shown: Shown) -> bool {
+    let .Some((to, name)) = place_of_page(shown) else { return true }
+    if to == s.path { return true }
+    if s.is_writing_something() {
+        s.tell("Your CMO wants to show you $name.", .Some(Press { name: "Open it", msg: .Go { to } }), false)
+        return false
+    }
+    s.path = to
+    s.on_web = false
+    true
+}
+
+/// The web screens follow the CMO themselves.
+pub fn Studio.led(mut s: Studio, kind: str, line: str) {
+    if s.here() == .Web { return }
+    if kind == "toast" {
+        if (try std.json.decode<Toast>(line)).ok() is .Some(t) { s.tell(t.payload.message, .None, t.payload.level == "error") }
+        return
+    }
+    let .Some(showing) = (try std.json.decode<Showing>(line)).ok() else { return }
+    let shown = showing.payload.clone()
+    if kind == "highlight" && s.here() == .Home && shown.post is .Some(id) && s.desk.cards.contains(id) {
+        s.pointed = .Some(id)
+        s.turn_to_card(id)
+        s.reveal = .Some(card_id(id))
+    } else if !s.show(shown) { return }
+    if kind == "highlight" && shown.reason is .Some(why) { s.tell(why, .None, false) }
+}
+
+/// A line of words on the dark ground that is laid over the page.
+pub fn over(look: Look, mut v: ui.View<Msg>, key: str, line: str, room: f32, is_bad: bool, press: Option<Press>) {
+    over_choices(look, mut v, key, line, room, is_bad, [], press)
+}
+
+/// The same, with optional answer buttons for a CMO question at the foot of a page.
+pub fn over_choices(look: Look, mut v: ui.View<Msg>, key: str, line: str, room: f32, is_bad: bool, choices: Vec<Press>, press: Option<Press>) {
+    let shape = v.style(ui.Style { overlay: true, bg: .Some(if is_bad { look.bad } else { look.ink }), radius: 18.0, fade_enter: true })
+    let font = ui.Font.sized(14.0, TEXT)
+    let strong_font = ui.Font.sized(14.0, STRONG)
+    let choice_room: f32 = 0.0
+    for c in choices { choice_room += 8.0 + 22.0 + v.measure_text(c.name, strong_font) }
+    let link_room: f32 = if press is .Some(p) { 8.0 + v.measure_text(p.name, strong_font) } else { 0.0 }
+    let wide = std.f32.min(v.measure_text(line, font) + 1.0, std.f32.max(room - 32.0 - choice_room - link_room, 80.0))
+    let pill = v.style(ui.Style { corners: .Capsule, border: .Some(look.paper.with_alpha(0.45)), border_w: 1.0, hover_bg: .Some(look.paper.with_alpha(0.12)) })
+    v.row(key, ui.Box { style: shape, w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        v.text_box("says", line, .Fixed(wide), .Hug, v.style(ui.Style { font, color: .Some(look.paper) }))
+        for i in 0..choices.len() {
+            let c = choices[i]
+            v.row("choice-$i", ui.Box { style: pill, w: .Hug, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                v.on_click(c.msg.clone())
+                v.describe(0u8, c.name)
+                words(mut v, "is", c.name, STRONG, 13.0, look.paper)
+            }
+        }
+        if press is .Some(p) { link_of(mut v, "open", p.name, STRONG, 14.0, look.paper, p.msg.clone()) }
+    }
+}
+
+/// What stands over every page while Studio cannot open. It tries again by itself.
+pub fn not_running(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let shape = v.style(ui.Style { bg: .Some(s.look.ink), radius: 18.0 })
+    let wide = v.measure_text(s.why_down, ui.Font.sized(14.0, TEXT)) + 1.0
+    v.col("line", ui.Box { style: shape, w: .Fixed(std.f32.min(wide + 36.0, room)), h: .Hug, pad: ui.Insets.xy(18.0, 10.0) }) { mut v =>
+        flow(mut v, "says", [Bit { text: s.why_down.clone(), ink: s.look.paper }], room - 36.0, 14.0, LINE)
+    }
+}

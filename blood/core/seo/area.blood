@@ -1,0 +1,55 @@
+/// What the CMO is told about search, from the files alone.
+namespace core.seo
+
+/// What keeps Google out, while nothing is planned about it and they did not say to leave it.
+priv fn stops_in(l: Look) -> Option<Fault> {
+    if l.kept.planned is .Some(_) { return .None }
+    let .Some(h) = l.kept.health else { return .None }
+    for f in l.fixes { if f.when == "first" && f.in_plan is .None { for fault in h.faults { if f.id == "fault/${fault.id}" { return .Some(fault.clone()) } } } }
+    .None
+}
+
+priv fn area_step(s: Step) -> Option<core.areas.AreaStep> {
+    let .Some(act) = s.act else { return .None }
+    let command = match act { "seo.check-site" => "mktg seo health --json", "seo.check-places" => "mktg seo places --json", "plan.propose" => "mktg seo fixes --json", _ => act.clone() }
+    // Only the person can open their Search Console.
+    .Some(.{ how: command, ask: if act == "plan.propose" { core.proposals.ask_to_plan(s.say) } else { "${s.say}?" }, why: s.why.clone(), who: if act == "seo.add-export" { "person" } else { "cmo" }, cost: s.cost.clone() })
+}
+
+priv fn numbers_of(k: Kept) -> Vec<core.areas.AreaNumber> {
+    let out: Vec<core.areas.AreaNumber> = []
+    if k.found is .Some(f) && f.clicks_in() is .Some(c) { out.push(.{ id: "seo.clicks", name: "Clicks from Google in ${c.days} days", value: ground.js.number(c.now), before: ground.js.number(c.before), at: c.on.clone() }) }
+    if k.health is .Some(h) {
+        let before = if h.before is .Some(b) { ground.js.of(b.fine) } else { std.json.Value.Null }
+        out.push(.{ id: "seo.pages-fine", name: "Pages without a fault, of ${h.read}", value: ground.js.of(h.fine), before, at: h.at.clone() })
+    }
+    if k.links is .Some(l) {
+        let before = if k.links_before is .Some(b) { ground.js.number(b.sites) } else { std.json.Value.Null }
+        out.push(.{ id: "seo.links", name: "Sites that link here", value: ground.js.number(l.sites), before, at: l.at.clone() })
+    }
+    out
+}
+
+priv fn state_of(l: Look, step: Option<core.areas.AreaStep>) -> core.areas.State {
+    let k = l.kept
+    if stops_in(l) is .Some(_) { return .Broken }
+    if k.health is .None && k.found is .None && k.links is .None && k.places.len() == 0 { return .Empty }
+    let .Some(s) = step else { return if k.planned is .Some(_) { .Work } else { .Good } }
+    if s.who == "person" { return .NeedsPerson }
+    let act = if k.next is .Some(n) { n.act.clone() ?? "" } else { "" }
+    if k.health is .Some(_) && act is "seo.check-site" | "seo.check-places" { .Old } else { .Work }
+}
+
+pub fn area(root: str) -> core.areas.Area needs { Reads } fails { core.Refusal } {
+    let l = standing(root)?
+    let k = l.kept
+    // Without a site there is nothing to go on yet, and the goal and the brand come before it.
+    let step: Option<core.areas.AreaStep> = if k.site is .Some(_) && k.next is .Some(n) { area_step(n) } else { .None }
+    let said: Vec<str> = []
+    if stops_in(l) is .Some(f) { said.push(f.what) }
+    said.push(k.better.say.clone())
+    if k.better.why != "" { said.push(k.better.why.clone()) }
+    let now = if k.site is .None { "Nothing is measured yet. Checking a site is free, and so is a place on Google Maps for whoever has none." } else { std.text.join(["$s." for s in said], " ") }
+    let skill: Option<str> = if k.next is .Some(n) { n.skill.clone() } else { .None }
+    .{ area: "seo", state: state_of(l, step), now, numbers: numbers_of(k), next: if step is .Some(s) { [s] } else { [] }, more: "mktg seo overview --json", skill: skill ?? "seo-audit" }
+}

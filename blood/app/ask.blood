@@ -1,0 +1,41 @@
+/// What to say to an agent to get something here that is not here yet.
+namespace studio
+
+pub const ASK_POSTS: str = "Write three posts for this project and put them in Marketing Studio for me to approve."
+
+/// What the CMO is asked. It acts on `text`, so no word that somebody else wrote stands in there: the name of what it is
+/// about and what was said of it go beside it, as data.
+@derive(Eq)
+pub struct ToAsk { text: str, about: str = "", words: str = "", page: str = "" }
+
+pub fn ToAsk.is_same(a: ToAsk, b: ToAsk) -> bool { a.text == b.text && a.about == b.about }
+
+/// Asks the CMO for something with one press. Afterwards it stands there as asked.
+pub fn ask_cmo(s: Studio, mut v: ui.View<Msg>, name: str, what: ToAsk, is_go: bool) {
+    if s.is_asked(what) { words(mut v, "asked", "On your CMO's list", TEXT, 13.0, s.look.ink_3) }
+        else { button(mut v, s.look, Act { key: "ask", name: name.clone(), msg: .AskFor { what: what.clone() }, is_go }) }
+}
+
+/// Something that is not here yet: a button that asks the CMO for it, and the same words for any other agent.
+pub fn ask_or_say(s: Studio, mut v: ui.View<Msg>, name: str, text: str, wide: f32) {
+    in_column(mut v, "ask", ui.Box { w: .Fixed(wide), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        ask_cmo(s, mut v, name, ToAsk { text: text.clone() }, true)
+        ask_with(s, mut v, "Or say this to any agent.", s.look.ink_3, text, wide)
+    }
+}
+pub fn ask_for_posts(s: Studio, mut v: ui.View<Msg>, wide: f32) { ask_or_say(s, mut v, "Ask your CMO for three posts", ASK_POSTS, wide) }
+
+/// `why` stands over the words to copy.
+pub fn ask_with(s: Studio, mut v: ui.View<Msg>, why: str, ink: ui.Color, text: str, wide: f32, under: f32 = 12.0) {
+    let look = s.look
+    let copy = s.copying(text)
+    v.col("say", ui.Box { w: .Fixed(wide), h: .Hug, gap: under }) { mut v =>
+        paragraph(mut v, "why", why, ink)
+        let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 14.0 })
+        v.row("line", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets { left: 17.0, top: 13.0, right: 13.0, bottom: 13.0 } }) { mut v =>
+            let room = wide - 42.0 - button_width(mut v, copy)
+            v.col("text", ui.Box { w: .Fixed(room), h: .Hug }) { mut v => paragraph(mut v, "is", text, look.ink_2) }
+            button(mut v, look, copy)
+        }
+    }
+}

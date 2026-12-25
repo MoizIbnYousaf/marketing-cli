@@ -1,0 +1,100 @@
+/// Signing in to X with the person's own app, and keeping that sign-in alive.
+namespace core.x
+
+const SCOPES: str = "tweet.read tweet.write users.read media offline.access"
+/// X says "about 6 months" for a sign-in that is not used. Each use starts it again.
+const SIGNED_IN_FOR: i64 = 180 * core.steps.DAY
+/// Renewed this long before it ends, so it cannot end between two uploads.
+const SPARE_MS: i64 = 600_000
+
+struct Keys { token: str, refresh: str, until: str }
+/// `secret`: "" for an app that has none.
+priv fn ask_for_keys(id: str, secret: str, fields: [(str, str)]) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } {
+    let all = fields.to_vec()
+    if secret == "" { all.push(("client_id", id.clone())) }
+    let headers: Vec<(str, str)> = if secret == "" { [] } else { [("Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str("$id:$secret"), .Standard)}")] }
+    core.calls.Ask { url: "${api()}/2/oauth2/token", headers, send: .Fields { fields: all } }.go()
+}
+priv fn keys_in(came: core.calls.Came) -> Option<Keys> needs { core.calls.Keys, std.sys.Clock } {
+    let .Some(r) = came.done() else { return .None }
+    let .Some(token) = r.key_at(["access_token"]) else { return .None }
+    let .Some(refresh) = r.key_at(["refresh_token"]) else { return .None }
+    let seconds = core.shape.count(r.json, "expires_in").to_i64()
+    .Some(Keys { token: token.expose().to_owned(), refresh: refresh.expose().to_owned(), until: core.steps.from_now(1000 * if seconds == 0 { 7200 } else { seconds }) })
+}
+
+pub fn open(values: Map<str, str>, back: str, state: str) -> core.signins.Page needs { core.steps.Sends } {
+    let (id, secret) = (core.signins.typed(values, "clientId"), core.signins.typed(values, "clientSecret"))
+    if !ground.rx.of(r"^[\w.~:=-]+$", "").test(id) { return core.signins.shut("That is not a Client ID. It is one word, in your app's sign-in settings at console.x.com.") }
+    if ground.rx.of(r"\s", "").test(secret) { return core.signins.shut("That is not a Client Secret. It is one word. Leave it empty for a Native App.") }
+    let proof = core.steps.proof()
+    .Open {
+        url: core.steps.with_query("${core.calls.base("x", "https://x.com")}/i/oauth2/authorize", [
+            ("response_type", "code"), ("client_id", id.clone()), ("redirect_uri", back.clone()), ("scope", SCOPES), ("state", state.clone()), ("code_challenge", proof.challenge.clone()), ("code_challenge_method", "S256")
+        ]).replace("+", "%20")
+        kept: core.signins.keys([("id", id), ("secret", secret), ("verifier", proof.verifier.expose().to_owned())])
+    }
+}
+
+pub fn finish(kept: Map<str, std.Redacted<str>>, came: core.signins.Back) -> core.accounts.New needs { core.steps.Sends } fails { core.accounts.No } {
+    let (id, secret) = (core.signins.held(kept, "id"), core.signins.held_key(kept, "secret"))
+    let answer = ask_for_keys(id, secret, [("grant_type", "authorization_code"), ("code", came.code.clone()), ("redirect_uri", came.back.clone()), ("code_verifier", core.signins.held_key(kept, "verifier"))])
+    let .Some(k) = keys_in(answer) else {
+        if answer.done() is .Some(_) { fail core.signins.no("$NAME signed in without a key that lasts. Try again and allow everything it asks for.") }
+        if answer is .Reply { reply } && (reply.status == 400 || reply.status == 401) { fail core.signins.no("$NAME did not accept this app: ${reason(reply)} Check the Client ID, the app type and the callback URL.") }
+        fail core.signins.no(failed(answer, true).why())
+    }
+    let who = core.calls.Ask { method: "GET", url: "${api()}/2/users/me", headers: [("Authorization", "Bearer ${k.token}")] }.go()
+    let told = done(who) catch { stopped => fail core.signins.no(stopped.sent.why()) }
+    let me = core.shape.child(told.json, "data")
+    let (user, handle) = (core.shape.said(me, "id"), core.shape.said(me, "username"))
+    if user == "" || handle == "" { fail core.signins.no("$NAME signed in without saying as whom.") }
+    let keys: Vec<(str, str)> = [("token", k.token.clone()), ("refresh", k.refresh.clone())]
+    if secret != "" { keys.push(("clientSecret", secret)) }
+    .{
+        id: "x:$user", name: "@$handle", sign_in_until: .Some(core.steps.from_now(SIGNED_IN_FOR))
+        facts: core.senders.facts([("user", user), ("handle", handle), ("clientId", id), ("tokenUntil", k.until.clone())]), keys: core.signins.keys(keys)
+    }
+}
+
+// --- Keeping it alive
+
+/// X's sign-in works for two hours, and each renewal ends the one before it.
+fn renewed(start: core.accounts.Account, force: bool) -> core.accounts.Account needs { core.steps.Sends } fails { core.steps.Stopped } {
+    core.steps.renewed(start, force, { a => core.steps.left(a.fact("tokenUntil")) > SPARE_MS }, { a =>
+        let came = ask_for_keys(a.fact("clientId"), a.key("clientSecret"), [("grant_type", "refresh_token"), ("refresh_token", a.key("refresh"))])
+        let .Some(k) = keys_in(came) else {
+            if came is .Reply { reply } && (reply.status == 400 || reply.status == 401) { fail core.steps.Stopped { sent: core.platforms.signed_out("$NAME no longer accepts this sign-in: ${reason(reply)} Connect $NAME again.") } }
+            fail core.steps.Stopped { sent: failed(came, true) }
+        }
+        let next = a.clone()
+        next.sign_in_until = .Some(core.steps.from_now(SIGNED_IN_FOR))
+        next.facts.insert("tokenUntil", k.until.clone())
+        next.keys.insert("token", std.Redacted.new<str>(k.token.clone()))
+        next.keys.insert("refresh", std.Redacted.new<str>(k.refresh.clone()))
+        next
+    })?
+}
+
+/// One sign-in for as long as a post and its files take.
+struct Session { account: core.accounts.Account }
+fn Session.ask(mut s: Session, a: core.calls.Ask) -> core.calls.Came needs { core.steps.Sends } fails { core.steps.Stopped } {
+    core.calls.signed({ again =>
+        s.account = renewed(s.account, again)?
+        [("Authorization", "Bearer ${s.account.key("token")}")]
+    }, { headers => a.with(headers).go() })?
+}
+
+/// Asked by renewing, which is free. X charges for reading who it is.
+pub fn check(a: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> needs { core.steps.Sends } {
+    let now = renewed(a, true) catch { stopped => return .{ answer: stopped.sent.as_sign_in() } }
+    .{ answer: .Works, renewed: core.steps.changed(a, now) }
+}
+
+/// A sign-in nobody uses ends after about six months. Two months in, this uses it once.
+pub fn renew(a: core.accounts.Account) -> Option<core.accounts.Account> needs { core.steps.Sends } {
+    if core.steps.left(a.sign_in_until ?? "") > 120 * core.steps.DAY { return .None }
+    // The next look tries again, and a sign-in that is over shows when it is used.
+    let now = renewed(a, false) catch { core.steps.Stopped { .. } => return .None }
+    core.steps.changed(a, now)
+}

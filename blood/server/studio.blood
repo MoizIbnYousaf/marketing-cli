@@ -1,0 +1,37 @@
+/// Studio's server: `mktg studio`, and `mktg-studio`, the other name of the same program.
+///
+/// `--help` has what may stand behind it. STUDIO_PORT is the port.
+namespace server
+
+pub struct Stopped { pub why: str }
+
+/// Where things are that Studio works with.
+pub struct Places {
+    /// The folder of the project.
+    pub project: str
+    /// The folder of the marketing-cli package, where the web screens are. "" when this program came without one.
+    pub package: str
+    /// The `mktg` that Studio starts for what sends, looks and signs in.
+    pub command: str
+    /// The text that each brand file starts with, by its name.
+    pub blanks: Vec<(str, str)>
+}
+
+/// Runs until Ctrl+C or a `kill`, and answers with the exit code.
+pub fn studio(at: Places, asked: server.opening.Asked) -> u8 needs { server.start.Computer } {
+    if asked.version || asked.help {
+        // A reader that closed the pipe is no failure of ours.
+        std.sys.Stdio.write_out(if asked.version { "${version()}\n" } else { server.opening.help() }) ?? ()
+        return 0
+    }
+    let shell = server.command.settings()
+    // A setting of the shell always wins, and what the project may not decide is not taken from it.
+    provide { std.sys.Env.Overlay(core.env.of_project(at.project)) } {
+        try { server.start.run(at, shell, asked)?; 0 } catch {
+            core.Refusal { message, exit, .. } => { server.near.Near.say(.Over { why: message.clone() }); std.sys.Stdio.eprintln(message); asked.over(exit) }
+            Stopped { why } => { server.near.Near.say(.Over { why: why.clone() }); std.sys.Stdio.eprintln(why); asked.over(1) }
+        }
+    }
+}
+
+pub fn version() -> str needs { ground.cmem.CMemory, server.table.Inside } { "mktg-studio ${server.table.version()}" }

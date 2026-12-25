@@ -1,0 +1,29 @@
+/// What the last look saw. An agent points at one of these by its id, so it never has to copy a sentence, a link or a
+/// day.
+namespace core.notebook
+
+pub const LOOKED: str = ".mktg/look/last.json"
+/// Held while a look goes on. It never takes a minute.
+pub const LOOK_LOCK: str = ".mktg/look/lock"
+pub const LOOK_MINUTES: u64 = 1
+
+/// `text` is `.None` when only an agent can open the page. `open` then says what to take from it.
+@derive(std.Json)
+pub struct Seen { pub id: str, pub part: str, pub text: Option<str>, pub url: str, pub at: str, @std.Json(omit_empty) pub open: Option<str> = .None }
+/// `at`: when it was over.
+@derive(std.Json)
+pub struct Looked { pub at: str, pub seen: Vec<Seen> }
+
+/// Made anew by every look, so one that cannot be read counts as none.
+pub fn last_look(root: str) -> Option<Looked> needs { std.sys.Fs } {
+    let v = core.disk.json_or_null("$root/$LOOKED")
+    let .Some(at) = core.shape.text(v, "at") else { return .None }
+    let out = Looked { at, seen: [] }
+    for one in core.shape.list(v, "seen") {
+        if ground.js.decoded<Seen>(ground.js.compact(one)) is .Some(s) && part_of(s.part) is .Some(_) { out.seen.push(s) }
+    }
+    .Some(out)
+}
+pub fn is_looking(root: str) -> bool needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    core.disk.exists("$root/$LOOK_LOCK") && !ground.lock.is_left("$root/$LOOK_LOCK", LOOK_MINUTES)
+}

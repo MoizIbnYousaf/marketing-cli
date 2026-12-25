@@ -1,6 +1,6 @@
 ---
 name: direct-response-copy
-description: "Write or edit persuasive copy for landing pages, headlines, CTAs, sales pages, cold emails, and social hooks. Answers: why isn't this draft converting and what sharper claim earns the click? For multi-email automation flows, see email-sequences. For ranking SEO articles, see seo-content."
+description: "Write or edit the words that get somebody to act: landing pages, homepages, headlines, buttons, sales pages, one-off emails, cold emails, and the sheet for a stall or a visit. Works from proof the owner really has. Answers: why does nobody act on this text, and what should it say? For a series of emails, see email-sequences. For articles that rank, see seo-content. For how a page is built, see page-cro."
 category: copy-content
 tier: must-have
 reads:
@@ -11,248 +11,100 @@ reads:
   - brand/landscape.md
 writes:
   - marketing/campaigns/{name}/*.md
-triggers:
-  - write copy
-  - landing page
-  - sales copy
-  - headlines
-  - punch this up
-  - score this copy
-  - cold email
-  - cold outreach
-  - prospecting email
-  - edit this copy
-  - review my copy
-  - copy sweep
-  - proofread
-  - tighten this up
 ---
-
-> **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
 
 # Direct Response Copy
 
-> **FTC Substantiation Rule:** Never invent customer metrics, conversion lifts, testimonials, or case-study numbers in draft copy or templates. Use explicit `[NEED: <specific proof, source, and measurement period>]` placeholders wherever a quantitative claim requires real evidence.
+Text that gets one person to do one thing. It works when it says something true and exact that this person cares about, in words they would use. Most weak copy is weak before the writing starts: nobody knew what the reader does today, or what can be proved.
 
-Here's what separates copy that converts from copy that just exists: the good stuff sounds like a person talking to you. Not a marketing team. Not a guru. Not a robot. A person who figured something out and wants to share it.
-
-That's what this skill does. It writes copy that feels natural while deploying the persuasion principles that actually work. The reader shouldn't notice the technique. They should just find themselves nodding along and clicking the button.
-
-## Modes
-
-This skill operates in three modes. Select based on what the user needs:
-
-| Mode | When to Use | Trigger Phrases |
-|------|-------------|----------------|
-| **Generate** (default) | Write new copy from scratch | "write copy," "landing page," "headlines," "sales copy," "social post" |
-| **Cold-email** | B2B cold outreach, prospecting sequences | "cold email," "cold outreach," "prospecting email," "nobody's replying" |
-| **Edit** | Review and improve existing copy | "edit this copy," "review my copy," "tighten this up," "copy sweep," "proofread" |
-
----
-
-## When you are given a brief
-
-`mktg run direct-response-copy --with-context --json` returns a `brief` when this copy is for a `mktg grow` move. It settles what the rest of this file would ask, and it wins wherever the two disagree:
-
-- Write for `for`, say `say`, and claim only what `proof` supports. Keep every one of the `limits`.
-- Save in `folder`. Leave out frontmatter in anything the customer will see.
-- Use the owner's tone, even when that is plainer than this skill would choose. The score below is then a guide for you, not a bar to reach with pressure or urgency.
-- Start from `lessons`, what earlier moves taught.
+**Never make up proof.** No invented customer, number, quote, story or deadline, also not "as an example". What is missing stands as `[NEED: <what, from whom, for which time>]`. A false claim can break the law, and the owner answers for it.
 
 ## On Activation
 
-1. Read `brand/voice-profile.md` if it exists — match tone, vocabulary, rhythm
-2. Read `brand/positioning.md` if it exists — use the chosen angle as the copy's foundation
-3. Read `brand/audience.md` if it exists — match awareness level to headline approach
-4. Read `brand/creative-kit.md` if it exists — visual consistency for landing pages
-5. If `brand/` does not exist, proceed without it. This skill works standalone.
-6. Read `brand/landscape.md` if it exists — check the Claims Blacklist before making ecosystem or competitive claims. If stale (>14 days) or missing, warn that market claims may be outdated.
-7. Check `marketing/campaigns/` for existing copy — if found, ask: revise, add new, or start fresh?
+`mktg run direct-response-copy --with-context --json` gives the brand files that are filled in and, when this text belongs to a `mktg grow` move, a `brief`. Use the owner's words from `voice-profile.md`, the claim from `positioning.md`, the reader's own words from `audience.md`. What `landscape.md` lists under Claims Blacklist stays out. With no brand files, ask the four things below and write plainly.
 
----
+Then pick the job:
 
-## The Core Principle
+| They want | Go to |
+|---|---|
+| A page, a headline, a button, an ad, one email to people who know them | Before you write |
+| To write to somebody who does not know them | Cold-Email Mode, Edit Mode & Worked Example |
+| Their own text made better | Same place, Edit mode |
+| Something for a stall, a visit or a talk | In person |
 
-Write like you're explaining to a smart friend who's skeptical but curious. Back up every claim with specifics. Make the transformation viscerally clear.
+### When you are given a brief
 
----
+It settles what the rest of this file would ask, and it wins where the two disagree:
 
-## Brand Integration
+- Write for `for`, say `say`, and claim only what `proof` supports. Keep every one of the `limits` and leave out what is in `neverSay`.
+- Save in `folder`. Leave out frontmatter in anything the customer will see.
+- Keep the owner's tone, even when it is plainer than you would choose.
+- Start from `lessons`, what earlier moves taught.
 
-Brand files shape every piece of copy:
+## Before you write
 
-- **voice-profile.md** → Tone, vocabulary, rhythm. If voice is casual/founder-led, use contractions, fragments, first person. If professional/corporate, complete sentences, third person. Copy that doesn't match voice fails regardless of technique.
-- **positioning.md** → The chosen angle becomes the copy's foundation. Every headline, every CTA, every proof point reinforces the positioning angle. Don't drift.
-- **audience.md** → Awareness level determines headline approach (see Schwartz's 5 Levels in references). Pain points become the "agitate" section. Language from the persona goes directly into copy.
-- **creative-kit.md** → Visual consistency for landing pages. Color palette, imagery style, layout preferences.
+Four answers. Look in the brand files, on their site, in reviews and in `mktg brand claims --json` first, and ask only for what is not there, in one message:
 
----
+1. **Who reads this, and what do they do today instead?** "Nothing" and "a spreadsheet" are answers. That is what you compete with.
+2. **What changes for them**, in something they could see or count?
+3. **What can we prove?** (No answer to "why us" at all? `positioning-angles` comes first.) Make a list: each fact, and where it is from. A photo of the real thing, a price and "you can cancel by email" are proof too.
+4. **The one thing they should do**, and what happens right after.
 
-## Mode: Generate (Default)
+Then see how much they know already. It decides the first line:
 
-### Execution Flow
+| They | Begin with | Length |
+|---|---|---|
+| know us and want it | the offer, the price, how to get it | short |
+| know us, not sure | the answer to what holds them back, with proof | short to middle |
+| know such things exist | what we do differently, and why that matters | middle |
+| feel the problem only | their problem as they would tell it to a friend | longer |
+| have never given it a thought | a scene from their day that they know | longest, and often the wrong thing to spend on |
 
-Follow this sequence for every Generate task:
+## Headlines
 
-1. **Establish format** — What are we writing? (table below)
-2. **Identify awareness level** — Match to Schwartz's 5 Levels (see references)
-3. **Generate 5-10 headline variants** — Using different frameworks
-4. **Write opening lines** — Match format and awareness level
-5. **Write body copy** — Follow the full sequence for the format
-6. **Apply the So What? Chain** — Feature → Functional → Financial → Emotional
-7. **Write CTAs** — Benefit-oriented, friction reducers below
-8. **Score with rubric** — Must hit 56+ to ship
-9. **Suggest A/B tests** — 3-5 tests with priority
-10. **Output to files** — With frontmatter
+**Trigger:** "the headline is weak"
 
-### What Are We Writing?
+Most people read only this. Somebody who sees nothing else should know what it is, for whom, and why it beats what they do now.
 
-Before diving into frameworks, establish the format:
+Write ten, each from a different fact on your list, and drop every one that a competitor could put on their page unchanged. Show three, say which one you would take, and why. Ways in: what they get, the thing they hate and no longer have, a detail only we have, the price, the question they type.
 
-| Format | Structure | Constraints |
-|--------|-----------|-------------|
-| Landing page | Hero, problem, solution, proof, CTA | 800-2000 words, mobile-first, one primary CTA |
-| Sales page | Extended sequence with founder story, FAQ | 2000-5000 words, multiple CTAs, risk reversal prominent |
-| Email | Hook, value, CTA | Under 500 words, subject line is the headline |
-| Ad copy | Hook, benefit, CTA | Platform-specific character limits |
-| Social post | Hook + value + CTA | Platform-native, under 300 words |
+- Before: `Great coffee for your office`
+- After: `Fresh coffee at your office every Monday. No contract.`
 
-### Headlines
+Two exact words beat a clever one. A number goes in only when it is on the list.
 
-The headline does 80% of the work. One headline can outpull another by 19.5x.
+## The Full Sequence (Landing Pages)
 
-**The master formula:** [Action verb] + [specific outcome] + [timeframe or contrast]
-- "Ship your startup in days, not weeks"
-- "Save 4 hours per person every single week"
+**Trigger:** "write our homepage", "rewrite the homepage text", "the text on our site is boring"
 
-**Generate 5-10 variants** using different frameworks:
-1. Direct Benefit — master formula, maximum clarity
-2. Curiosity Gap — opens a loop, implies hidden knowledge
-3. Social Proof — leads with a number or result
-4. Contrarian — challenges conventional wisdom
-5. Story — setup, tension, resolution implied
+Each part answers what the reader asks next. Leave a part out when you have nothing true to put there.
 
-Present with a QUICK PICK summary and mark recommended with a star.
+1. **What is this, and is it for me?** Headline, one sentence below it, the button, a picture of the real thing.
+2. **Do they know my problem?** What today looks like, in their words. Two or three sentences.
+3. **How does it work?** Three steps, or show it.
+4. **What do I get?** For each feature say what it changes for them: ask "so what?" until you reach time, money, or something they no longer worry about.
+5. **Is it true?** Proof next to the claim it supports, with name and source.
+6. **What does it cost, and what if I do not like it?** The price, what is in it, how to stop.
+7. **But what about...?** The three to five things people really ask before they buy, answered honestly, also with "this is not for you when".
+8. **What do I do now?** The same button again, and what happens after the click.
 
-### Opening Lines
+[references/landing-page-example.md](references/landing-page-example.md) has a whole page made this way, with the list of facts it came from. Read it before your first page.
 
-The first sentence has one job: get them to read the second sentence.
+**Buttons** finish the sentence "I want to". `Get the price list` beats `Submit`. Below it, the one worry it takes away: `Cancel by email, any time.`
 
-- **Direct challenge**: "You've been using Claude wrong."
-- **Story opening**: "Last Tuesday, I opened my laptop and saw $47,329 in one day."
-- **Confession**: "I'll be honest. I almost gave up three times."
-- **Specific result**: "In 9 months, we did $400k+ using these exact methods."
-- **Short sentence (Sugarman)**: "It's simple." / "Here's the truth."
+### One email to people who know you
 
-### The Full Sequence (Landing Pages)
+**Trigger:** "write one email to all our customers", "write one email", "an email about our new opening hours"
 
-1. **Hook** — Outcome headline with specific number or timeframe
-2. **Problem** — Quantify the pain (hours wasted, money lost)
-3. **Agitate** — Scenario or story that makes the problem vivid
-4. **Credibility** — Founder story, authority endorsements, proof numbers
-5. **Solution** — What the product does, framed as transformation
-6. **Proof** — Testimonials with specific outcomes
-7. **Objections** — FAQ or "fit/not fit" section
-8. **Offer** — Pricing with value justification
-9. **Urgency** — Only if authentic
-10. **Final CTA** — Benefit-oriented, friction reducers below
-
-### The So What? Chain
-
-For every feature, ask "so what?" until you hit something emotional or financial:
-
-Feature → Functional → Financial → Emotional
-
-Write from the bottom of the chain. Not "saves 4 hours" but "close your laptop at 5pm instead of 9pm."
-
-### Pain Quantification
-
-Don't just describe pain. Do the math:
-> "4 hrs setting up emails + 6 hrs designing a landing page + 4 hrs for Stripe webhooks = 22+ hours of headaches. There's an easier way."
-
-### Body Copy Variants
-
-Generate at least 2 variants for landing/sales pages:
-- **Variant A (Control)**: Strongest primary angle, most proven framework
-- **Variant B (Contrarian)**: Counterintuitive take, pattern interrupt
-- **Variant C (Proof-Led)**: Opens with strongest evidence, no warmup
-
-### CTAs
-
-| Weak | Strong |
-|------|--------|
-| "Sign Up" | "Get ShipFast" |
-| "Learn More" | "See the exact template I used" |
-| "Subscribe" | "Send me the first lesson free" |
-
-Below the CTA: **[Risk reversal] + [Social proof] + [Speed/ease]**
-
-### Flow Techniques
-
-- **Bucket brigades**: "Turns out" / "The result?" / "But there's a catch." Skip any phrase banned in `skills/cmo/references/ai-slop-patterns.md`: `mktg lint copy` flags the copy that uses one.
-- **Vary paragraph length**: Short. Then medium with more context. Then short again.
-- **Open loops**: Tease without revealing, close within 1-3 paragraphs
-- **Short first sentences**: "It's simple." Low friction to start.
-
----
+A price that goes up, something new, a closed day: the news in the first sentence, what it means for them and from when, what they can do, who to write back to. No warm-up. Sending to all of them is a yes from the owner.
 
 ## Cold-Email Mode, Edit Mode & Worked Example
 
-Full Cold-Email and Edit mode workflows plus a worked before/after rewrite live in [references/cold-email-edit-example.md](references/cold-email-edit-example.md). Load it when running either mode or calibrating copy quality.
+**Trigger:** "write to someone who does not know us", "nobody answers my cold emails", "make this text better"
 
-## Copy Scoring Rubric
+Both are in [references/cold-email-edit-example.md](references/cold-email-edit-example.md). Read it before you do either. Whom to write to, who said no and what went out already: that is in `mktg leads`, which `lead-generation` runs.
 
-Rate on 7 dimensions (1-10 each):
-
-| # | Dimension | 10 Looks Like |
-|---|-----------|---------------|
-| 1 | Clarity | Crystal clear in one read. Zero re-reading required. |
-| 2 | Specificity | Every claim has a specific number or example. |
-| 3 | Voice | Unmistakably human. Distinctive. |
-| 4 | Desire | Reader pictures their own problem gone by paragraph 2. The pull comes from that, not from pressure. |
-| 5 | Proof | Specific testimonials, data, case studies. Nothing unsubstantiated. |
-| 6 | Urgency | Time-bound + consequence of inaction. Authentic, not manufactured. |
-| 7 | Flow | Impossible to stop reading. Slippery slide from headline to CTA. |
-
-### Thresholds
-
-| Range | Verdict |
-|-------|---------|
-| 63-70 (90-100%) | Ship it. Minor polish only. |
-| 56-62 (80-89%) | Strong. Ship with small tweaks. |
-| 49-55 (70-79%) | Passing. Leaving performance on the table. |
-| 42-48 (60-69%) | Weak. Rewrite priority areas. |
-| Below 42 (<60%) | Full rewrite needed. |
-
----
-
-## AI Tells to Avoid
-
-**Words**: delve, comprehensive, robust, cutting-edge, utilize, leverage, crucial, unlock, unleash, supercharge, game-changer, landscape, navigate, streamline
-
-**Phrases**: "In today's fast-paced world..." / "It's important to note..." / "Whether you're a... or a..." / "Let's dive in"
-
-**Punctuation**: Em dashes (use none). Long sentences with 4+ commas. Every paragraph same length.
-
-**Voice**: Passive throughout. No "I" or "you." Hedging: "some may find," "can potentially." No contractions.
-
-Real humans use contractions, write fragments sometimes, have opinions without hedging, and make unexpected word choices.
-
----
-
-## A/B Testing Suggestions
-
-After generating copy, suggest 3-5 tests:
-
-1. **Headlines** (HIGH) — Direct Benefit vs Story vs Curiosity Gap.
-2. **Opening line** (HIGH) — Story vs Direct challenge vs Specific result.
-3. **CTA copy** (MEDIUM) — Benefit-oriented vs command.
-4. **Proof structure** (MEDIUM) — Testimonial-first vs data-first.
-5. **Length** (LOW) — Short vs long, depends on awareness level.
-
----
-
-## In person: a sheet and what to say
+## In person
 
 For visits, stalls, talks and calls, make two short files.
 
@@ -268,58 +120,37 @@ For visits, stalls, talks and calls, make two short files.
 3. What to ask for: the smallest next step.
 4. What to write down afterwards: what they asked, and what made them say yes or no.
 
----
+## AI Tells to Avoid
 
-## File Output
+**Trigger:** "it sounds like AI wrote it", "our texts sound like a robot"
 
-Without a brief, write completed copy to `marketing/campaigns/{campaign-name}/`:
+Taking out "seamless" and "unlock" is the small part. Text sounds like a machine because nothing in it could only be from this business. So, in this order:
 
-```
-marketing/campaigns/{name}/
-├── landing-page.md
-├── emails/
-│   └── {subject-slug}.md
-├── ads/
-│   └── {platform}-{variant}.md
-└── social/
-    └── {platform}-{description}.md
-```
+1. **Put in what only they know:** the street, the machine, what a customer said last week, what they refuse to do.
+2. **Take out what says nothing:** sentences that stay true for any company, three adjectives in a row, a closing line that repeats the start.
+3. **Break the pattern:** every paragraph the same length, everything in threes, "not X but Y", a question answered by itself, long dashes.
+4. **Read it aloud.** Where the owner would never say it, write what they would say.
 
-Every copy file includes this frontmatter:
+## Check it
 
-```yaml
----
-type: landing-page | sales-page | email | ad | social-post
-campaign: "{campaign-name}"
-target_audience: "{segment}"
-awareness_level: unaware | problem-aware | solution-aware | product-aware | most-aware
-variant: a | b | c
-platform: web | email | facebook | instagram | linkedin | twitter
-word_count: 0
-date: 2026-03-20
-status: draft
-score: 0
----
-```
+1. `mktg lint copy <file> --json`. It stops at long dashes and at a count or a result without a source. In a Markdown draft the source goes in an HTML comment at the end of the line, with the file or address it comes from (`orders.csv, 2 March`), where no reader sees it. With `--strict` it stops at each `[NEED]` that is left, too: run that before anything goes out.
+2. Go down the text with your list of facts. A claim that is not on it goes out.
+3. Read only the headlines and the buttons. Do they tell the whole story?
+4. Put a competitor's name in. When it still works, it is not finished.
+5. Give it to somebody who has not seen the list, another agent if you can start one: what is it, who is it for, what does it cost, what would hold you back?
 
----
+## Hand it over
 
-## References
+Save in `marketing/campaigns/<name>/`, one file for each piece, or in the folder of the brief. Give them the text first, then three lines: why this angle, what they must confirm (each `[NEED]`), and the one thing worth trying differently next. A second version is useful when it bets on something else, such as price against ease. Other words for the same idea are not a second version. `ab-testing` says whether there are enough visitors to test.
 
-- [COPYWRITING_PLAYBOOK.md](references/COPYWRITING_PLAYBOOK.md): Deep-dive frameworks from Schwartz, Hopkins, Ogilvy, Halbert, Caples, Sugarman, Collier
-- [benchmarks.md](references/benchmarks.md): Cold email reply rates, conversion funnels, expert methods
-- [personalization.md](references/personalization.md): 4-level personalization system, research signals
-- [subject-lines.md](references/subject-lines.md): Subject line data and optimization
-- [follow-up-sequences.md](references/follow-up-sequences.md): Cadence, angle rotation, breakup emails
-- [frameworks.md](references/frameworks.md): All cold email copywriting frameworks with examples
-- [plain-english-alternatives.md](references/plain-english-alternatives.md): Replace complex words with plain alternatives
+**It goes on a site, into a mailbox or to print only after their yes.**
 
----
+Next: `marketing-psychology` when people read it and still hesitate, `page-cro` for how the page is built, `creative` for the pictures, `content-atomizer` for posts from it.
 
-## Related Skills
+## Anti-Patterns
 
-- **email-sequences**: For lifecycle/nurture email sequences (not cold outreach)
-- **content-atomizer**: Break copy into social posts, email snippets, ad hooks
-- **lead-magnet**: Create lead magnets for top of funnel
-- **creative**: Build landing page visuals, ad creative
-- **marketing-psychology**: Understanding why certain copy converts
+- **Pressure that is not there.** "Only 3 left" and a clock that starts again teach people that you lie. A real end date with its reason is fine.
+- **Starting with ourselves.** "We are a leading" is about nobody who reads it.
+- **A joke in the headline.** People do not stop to work it out.
+- **Making it longer because the page looks empty.** Say what they need to decide, then stop.
+- **Two things to do.** Each further button takes people from the first.

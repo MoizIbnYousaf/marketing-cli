@@ -1,0 +1,82 @@
+/// What a site tells search engines about itself: robots.txt and its sitemap. Written without patterns, so no such file
+/// can keep us busy.
+namespace core.site.rules
+
+pub struct Robots { priv groups: Vec<Group>, pub sitemaps: Vec<str> }
+priv struct Group { agents: Vec<str>, rules: Vec<Rule> }
+@derive(Copy)
+priv struct Weight { long: u64, allow: bool }
+priv struct Rule { allow: bool, path: str }
+
+/// `site`: an address on it, for a sitemap that is named without its host.
+pub fn robots(text: str, site: str) -> Robots {
+    let groups: Vec<Group> = []
+    let sitemaps: Vec<str> = []
+    let naming = false
+    for whole in text.replace("\r", "\n").split("\n") {
+        let line: str = whole[0..ground.text.place(whole, "#") ?? whole.len()].clone()
+        let .Some(colon) = ground.text.place(line, ":") else { continue }
+        let value = ground.text.trim(line[colon + 1..line.len()].clone())
+        match std.text.ascii_lower_str(ground.text.trim(line[0..colon].clone())) {
+            "user-agent" => {
+                if !naming { groups.push(Group { agents: [], rules: [] }) }
+                let last = groups.len() - 1
+                groups[last].agents.push(std.text.ascii_lower_str(value))
+                naming = true
+            }
+            "allow" => { naming = false; add(mut groups, true, value) }
+            "disallow" => { naming = false; add(mut groups, false, value) }
+            "sitemap" => { if core.site.address.one_from(value, site) is .Some(a) { sitemaps.push(a) } }
+            _ => {}
+        }
+    }
+    Robots { groups, sitemaps }
+}
+/// "Disallow:" with nothing behind it closes nothing.
+priv fn add(mut groups: Vec<Group>, allow: bool, path: str) { if path != "" && groups.len() > 0 { let last = groups.len() - 1; groups[last].rules.push(Rule { allow, path: path.clone() }) } }
+
+/// The longest rule wins, and allow wins from disallow, as RFC 9309 has it. The rules that name this reader take the
+/// place of those for everybody.
+pub fn Robots.lets(r: Robots, agent: str, address: str) -> bool {
+    let .Some(u) = core.site.address.read(address) else { return true }
+    let path = "${u.path}${if u.query is .Some(q) && q != "" { "?$q" } else { "" }}"
+    let name = std.text.ascii_lower_str(agent)
+    let who = if r.groups.view_of().any({ g => g.agents.contains(name) }) { name } else { "*" }
+    let best = Weight { long: 0, allow: true }
+    for g in r.groups {
+        if !g.agents.contains(who) { continue }
+        for rule in g.rules { if fits(path, rule.path) && (rule.path.len() > best.long || (rule.path.len() == best.long && rule.allow)) { best = Weight { long: rule.path.len(), allow: rule.allow } } }
+    }
+    best.allow
+}
+/// Each part at its first place is enough for `*`.
+priv fn fits(path: str, rule: str) -> bool {
+    let end = rule.ends_with("$$")
+    let parts = ground.text.without_end(rule, "$$").split("*")
+    if !path.starts_with(parts[0]) { return false }
+    let last = parts.len() - 1
+    if last == 0 { return !end || path == parts[0] }
+    let at = parts[0].len()
+    for i in 1..last { at = (ground.text.place_from(path, parts[i], at) ?? return false) + parts[i].len() }
+    if end { path.ends_with(parts[last]) && path.len() - parts[last].len() >= at } else { ground.text.place_from(path, parts[last], at) is .Some(_) }
+}
+
+/// An index names other sitemaps, which are in `more`.
+pub struct Sitemap { pub pages: Vec<str>, pub more: Vec<str> }
+
+/// `.None` when it is no sitemap. Lists no more than `most`.
+pub fn sitemap(xml: str, from: str, most: u64) -> Option<Sitemap> {
+    let top: str = xml[0..xml.floor_char_boundary(std.num.min(xml.len(), 5_000))].clone()
+    let .Some(kind) = ground.rx.of(r"<(?:\w+:)?(urlset|sitemapindex)[\s>]", "").first(top, 0) else { return .None }
+    let found: Vec<str> = []
+    let p = core.site.html.pieces(xml)
+    let inside = false
+    while found.len() < most && p.next() is .Some(piece) {
+        match piece {
+            .Open { name, .. } => inside = name == "loc" || name.ends_with(":loc")
+            .Close { .. } => inside = false
+            .Text { text } => { if inside && core.site.address.one_from(ground.text.trim(core.site.html.decode(text)), from) is .Some(a) { found.push(a) } }
+        }
+    }
+    .Some(if kind.text(top, 1) == "urlset" { Sitemap { pages: found, more: [] } } else { Sitemap { pages: [], more: found } })
+}

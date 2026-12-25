@@ -1,0 +1,179 @@
+/// The accounts this computer posts with (`/api/accounts`), and the timer that posts while Studio is closed
+/// (`/api/outbox/timer`). `mktg accounts` and `mktg outbox timer` do the work, and they say which places there
+/// are. Changing them is for the person: an agent never handles a key.
+///
+/// What the person fills in goes to that one command, in its environment. It is not kept here, not printed,
+/// and taken out of an error when a platform repeats it.
+namespace server.accounts
+
+bundle Here = { core.World, server.command.Mktg, server.ways.Ways }
+
+const ASK: u64 = 60_000
+/// The command waits five minutes for the person in their browser. Its own answer should come first.
+const SIGN_IN: u64 = 330_000
+const IN_ACCOUNTS: str = "Ask them to open Accounts in Studio. Never ask for a password or key in chat"
+const IN_A_TERMINAL: str = "Look at mktg accounts in a terminal, then try again"
+
+/// What one place asks for. `env`: the name under which the command takes the value.
+struct Field { name: str, env: str, is_secret: bool }
+
+/// The sign-ins that are under way, one for each place: a second one would want the same port.
+pub shareable service SigningIn {
+    /// Who has one open already.
+    fn begin(platform: str, conn: http.ConnId) -> Option<http.ConnId>
+    fn end(platform: str)
+}
+pub layer SigningIn.Kept: SigningIn {
+    let open: std.sync.Mutex<Vec<(str, http.ConnId)>> = std.sync.Mutex.new<Vec<(str, http.ConnId)>>([])
+    fn begin(platform: str, conn: http.ConnId) -> Option<http.ConnId> {
+        std.sync.Mutex.with(open, { mut all =>
+            let other: Option<http.ConnId> = .None
+            for (p, c) in all { if p == platform { other = .Some(c) } }
+            if other is .None { all.push((platform.clone(), conn)) }
+            other
+        })
+    }
+    fn end(platform: str) { std.sync.Mutex.with(open, { mut all => all.retain({ one => one.0 != platform }) }) }
+}
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let known = read()?
+    let timer = done(server.command.Mktg.run(["outbox", "timer", "status"], .None, ASK), IN_A_TERMINAL)?
+    let out = std.json.object()
+    out.push("accounts", core.shape.child(known, "accounts"))
+    out.push("platforms", core.shape.child(known, "platforms"))
+    out.push("timer", core.shape.child(timer, "timer"))
+    out.push("warnings", core.shape.child(known, "warnings"))
+    out.push("connecting", server.connect.under_way())
+    a.shown(ground.js.compact(out.finish()))?
+}
+
+/// Connects one account. For a place with a sign-in in the browser this takes as long as the person does.
+pub fn connect(a: server.asked.Asked, platform: str) -> http.Response needs { Here, server.command.Callers, SigningIn } fails { core.Refusal } {
+    a.only_the_person("connect an account", IN_ACCOUNTS)?
+    if !is_id(platform) { fail no_id() }
+    let values = core.shape.child(a.body, "values")
+    if server.body.control_chars(values, "values") is .Some(field) { fail server.body.strange(field) }
+
+    let known = read()?
+    let place: std.json.Value = .Null
+    let names: Vec<str> = []
+    if known.get_view("platforms") is .Some(.List { items }) {
+        for p in items.view_of() {
+            names.push(core.shape.said(p, "name"))
+            if core.shape.text(p, "id") == .Some(platform.clone()) { place = p.clone() }
+        }
+    }
+    if place is .Null { fail core.invalid("This computer cannot post to ${core.posts.called(platform)} by itself", ["It can post to ${std.text.join(names, ", ")}"]) }
+    let name = core.shape.text(place, "name") ?? platform.clone()
+    let how = core.shape.text(place, "howTo") ?? IN_A_TERMINAL
+    let fields = fields_of(place)
+    if fields.len() == 0 && core.shape.text(place, "signIn") == .Some("app") { fail core.invalid("$name has nothing to connect", [how.replace("Nothing to connect. ", "")]) }
+    if values is .Object { keys, .. } {
+        for k in keys.view_of() {
+            if !fields.any({ f => f.name == k }) { fail core.invalid("$name does not ask for one of these values", ["Send only ${std.text.join(fields.map({ f => f.name.clone() }), ", ")}"]) }
+        }
+    }
+    // An empty value is sent too, so a project's own .env.local cannot fill in what the person left out.
+    let env: Vec<str> = []
+    let secrets: Vec<str> = []
+    for f in fields {
+        let value = ground.text.trim(core.shape.said(values, f.name))
+        env.push("${f.env}=$value")
+        if f.is_secret { secrets.push(value) }
+    }
+    if a.dry {
+        let _ = done(server.command.Mktg.told(["accounts", "add", platform.clone(), "--dry-run"], server.command.Given { env }, ASK), how) catch { r => fail without(secrets, r) }
+        return server.answer.dry()
+    }
+    server.command.Callers.waits(a.conn)
+    defer server.command.Callers.is_over(a.conn)
+    while SigningIn.begin(platform, a.conn) is .Some(other) {
+        if !server.command.Callers.is_gone(other) { fail core.conflict("A sign-in to $name is already open", "Finish it in the browser, or cancel it and start again") }
+        // That one is being stopped, and has the port that this one needs.
+        std.time.sleep(std.time.millis(50))
+    }
+    defer SigningIn.end(platform)
+    let said = server.command.Mktg.told(["accounts", "add", platform.clone()], server.command.Given { env, caller: .Some(a.conn) }, SIGN_IN)
+    // One that was stopped may have been done just before.
+    server.ways.look()?
+    if said is .No { code: "STOPPED", .. } {
+        fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "The sign-in to $name was not finished", fixes: ["Start again, and finish it in the browser within five minutes"] }
+    }
+    let data = done(move said, how) catch { r => fail without(secrets, r) }
+    let connected = core.shape.child(data, "connected")
+    if core.shape.said(connected, "platform") != platform || !core.accounts.has_provider_id(platform, core.shape.said(connected, "id")) {
+        fail core.Refusal { code: "UPSTREAM_FAILED", exit: 5, message: "mktg returned an account for a different platform.", fixes: [how] }
+    }
+    a.shown(only(data, ["connected"]))?
+}
+
+/// Only these fields of what `mktg` answered. One that it left out is `null`.
+priv fn only(data: std.json.Value, names: [str]) -> str {
+    let out = std.json.object()
+    for n in names { out.push(n, core.shape.child(data, n)) }
+    ground.js.compact(out.finish())
+}
+
+/// Forgets an account. A dry run counts what still waits to go out through it.
+pub fn remove(a: server.asked.Asked, id: str) -> http.Response needs { Here } fails { core.Refusal } {
+    a.only_the_person("remove an account", core.pass_on("account.remove"))?
+    if !a.dry && !a.is_passed_on() && a.text("confirm") != .Some("true") {
+        fail core.Refusal { code: "CONFIRM_REQUIRED", exit: 2, message: "Posts that wait for this account will not go out", fixes: ["Add ?dryRun=true to count them, or ?confirm=true to remove it"] }
+    }
+    if !is_id(id) { fail no_id() }
+    let args: Vec<str> = ["accounts", "remove", id.clone()]
+    if a.dry { args.push("--dry-run") }
+    let gone = done(server.command.Mktg.run(args, a.yes("you removed the account"), ASK), IN_A_TERMINAL)?
+    if !a.dry { server.ways.look()? }
+    a.shown(only(gone, ["removed", "waitingPosts"]))?
+}
+
+pub fn timer(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let on = core.shape.yes(a.body, "on")
+    // Turning it off sends nothing, so an agent may do that through the list.
+    if on || !a.through_actions() { a.only_the_person("turn the timer on or off", core.pass_on("timer.set"))? }
+    let yes: server.command.Yes = if on { a.yes("you turned the timer on") } else { .None }
+    let set = done(server.command.Mktg.run(["outbox", "timer", if on { "on" } else { "off" }, if a.dry { "--dry-run" } else { "--confirm" }], yes, ASK), "Look at mktg outbox timer status in a terminal")?
+    if !a.dry { core.Live.tell(.AccountsChanged) }
+    a.changed(200, only(set, ["timer"]))?
+}
+
+pub fn read() -> std.json.Value needs { server.command.Mktg } fails { core.Refusal } { done(server.command.Mktg.run(["accounts"], .None, ASK), IN_A_TERMINAL)? }
+
+/// What the command answered, or its refusal in the words of this API.
+pub fn done(move said: server.command.Said, fix: str) -> std.json.Value fails { core.Refusal } {
+    match move said {
+        .Data(v) => v
+        .No { code, message, fix: own } => fail match code {
+            "NEEDS_PERSON" => core.invalid(message, [fix.clone()])
+            "WRONG_ADDRESS" => core.invalid(message, [fix.clone()])
+            "INVALID_ARGS" => core.invalid(message, [fix.clone()])
+            "NOTHING_ASKED" => core.conflict(message, fix)
+            "NOT_FOUND" => core.Refusal { code: "NOT_FOUND", exit: 1, message: message.clone(), fixes: [fix.clone()] }
+            "NOT_IMPLEMENTED" => core.Refusal { code: "NOT_IMPLEMENTED", exit: 6, message: message.clone(), fixes: [own ?? fix.clone()] }
+            _ => core.Refusal {
+                code: "UPSTREAM_FAILED", exit: 5, fixes: [fix.clone()]
+                // The command did not get as far as an answer. What it printed is not repeated: it may hold a key.
+                message: if ["PARSE_ERROR", "CLI_ERROR", "SPAWN_ERROR", "STOPPED"].any({ c => c == code }) { "mktg gave no answer. Nothing changed as far as Studio can tell." } else { message.clone() }
+            }
+        }
+    }
+}
+
+/// An id such as "discord:123" or "slack:T1/B2". The first character keeps it from being read as a flag.
+priv fn is_id(id: str) -> bool { ground.rx.of("^[a-z0-9][^\\s\\p{C}]{0,299}$$", "u").test(id) }
+priv fn no_id() -> core.Refusal { core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "That is not an account id", fixes: ["Use an id from GET /api/accounts, percent-encoded"] } }
+
+priv fn fields_of(place: std.json.Value) -> Vec<Field> {
+    let out: Vec<Field> = []
+    if place.get_view("fields") is .Some(.List { items }) {
+        for f in items.view_of() { out.push(Field { name: core.shape.said(f, "name"), env: core.shape.said(f, "env"), is_secret: f.get_view("secret") is .Some(.Bool { value: true }) }) }
+    }
+    out
+}
+
+/// The error of a platform can hold what it was sent, also in its advice.
+priv fn without(secrets: Vec<str>, r: core.Refusal) -> core.Refusal {
+    core.Refusal { message: core.calls.keyless(r.message, secrets), fixes: r.fixes.map({ f => core.calls.keyless(f, secrets) }), ..r.clone() }
+}

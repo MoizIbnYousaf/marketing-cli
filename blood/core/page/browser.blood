@@ -1,0 +1,114 @@
+/// A browser of the Chromium family that is already on this computer, started without a window and with an empty profile of
+/// its own. It speaks the DevTools protocol over a pipe, so no port is open for anything else on the computer to use.
+namespace core.browser
+
+const APPS: [str; 4] = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Brave Browser.app/Contents/MacOS/Brave Browser"]
+const ON_THE_PATH: [str; 7] = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave-browser"]
+/// What Playwright brings along, in its own folder.
+const BROUGHT: [str; 6] = ["chrome-headless-shell", "headless_shell", "chrome", "Chromium.app/Contents/MacOS/Chromium", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-linux"]
+const FLAGS: [str; 14] = [
+    "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking", "--disable-component-update"
+    "--disable-sync", "--use-mock-keychain", "--password-store=basic", "--hide-scrollbars", "--mute-audio", "--force-color-profile=srgb", "--no-startup-window"
+]
+
+/// MKTG_BROWSER names one. "none" leaves browsers out.
+pub fn find() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("MKTG_BROWSER") is .Some(named) { return if named != "none" && core.disk.exists(named) { .Some(named) } else { .None } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let is_mac = std.os.target() is .MacOs
+    if is_mac {
+        for d in ["/Applications", "$home/Applications"] { for a in APPS { if core.disk.exists("$d/$a") { return .Some("$d/$a") } } }
+    } else {
+        for d in (std.sys.Env.var("PATH") ?? "").split(":") { for a in ON_THE_PATH { if core.disk.exists("$d/$a") { return .Some("$d/$a") } } }
+    }
+    let cache = std.sys.Env.var_non_empty("PLAYWRIGHT_BROWSERS_PATH") ?? (if is_mac { "$home/Library/Caches/ms-playwright" } else { "$home/.cache/ms-playwright" })
+    let builds: Vec<str> = [n.clone() for n in core.disk.names_or_none(cache) if n.starts_with("chromium")]
+    builds.sort()
+    builds.reverse()
+    for b in builds { for inside in core.disk.names_or_none("$cache/$b") { for bin in BROUGHT {
+        let p = "$cache/$b/$inside/$bin"
+        if core.disk.is_file(p) { return .Some(p) }
+    } } }
+    .None
+}
+
+/// It answers nothing any more. `why` is the end of a sentence.
+pub struct Broken { pub why: str }
+
+/// Whoever opens one closes it, whatever happened in between: nothing of it stays behind.
+pub linear struct Browser { priv c: std.sys.IoChild, priv home: str, priv held: std.bytes.Bytes, priv looked: u64, priv asked: u64 }
+
+/// What it says: an answer to the question `id`, or an event `method` of the tab `session_id`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Said { pub id: Option<u64>, pub result: std.json.Value = .Null, pub error: Option<Wrong>, pub method: Option<str>, pub params: std.json.Value = .Null, pub session_id: Option<str> }
+@derive(std.Json)
+pub struct Wrong { pub message: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Question<T: std.Json> { id: u64, method: str, params: T, @std.Json(omit_empty) session_id: Option<str> }
+
+/// After `ms` nothing is answered any more.
+pub fn open(bin: str, ms: u64) -> Browser needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let home = std.path.join(std.sys.temp_dir(), "mktg-browser-${ground.hash.random_hex(6)}")
+    std.sys.Fs.create_dir_mode(home, 0o700) catch { std.sys.IoError { kind, .. } => fail Broken { why: "$home: ${core.disk.why(kind)}" } }
+    // It reads from its third pipe and writes to its fourth. A shell puts ours there.
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", "exec \"$$0\" \"$$@\" 3<&0 4>&1 </dev/null >/dev/null", bin.clone()] { std.sys.arg(mut cmd, a) }
+    for f in FLAGS { std.sys.arg(mut cmd, f) }
+    std.sys.arg(mut cmd, "--user-data-dir=$home")
+    cmd.timeout_ns = ms * 1_000_000
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = .Null
+    let c = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => { swept(home); fail Broken { why: "the browser did not start: ${core.disk.why(kind)}" } } }
+    Browser { c: move c, home, held: std.bytes.Bytes.new(), looked: 0, asked: 0 }
+}
+
+/// Asked to close it would tidy up for a second, and nothing of it is kept.
+pub fn Browser.close(move b: Browser) needs { std.sys.Fs, std.sys.Process } {
+    let Browser { c, home, held: _, looked: _, asked: _ } = move b
+    std.sys.IoChild.abort(move c)
+    swept(home)
+}
+/// What it had started may write a last file while the folder goes.
+priv fn swept(home: str) needs { std.sys.Fs } { for _i in 0..4 { if (try std.sys.Fs.remove_tree(home)) is .Ok(_) || !core.disk.exists(home) { return } } }
+
+priv fn broken(e: std.sys.IoError) -> Broken { Broken { why: if e.kind == .TimedOut { "it took too long" } else { "the browser stopped" } } }
+
+/// Asks something and does not wait. What comes back names this number. `session`: the tab it is for, or "".
+pub fn Browser.send<T: std.Json>(mut b: Browser, method: str, move params: T, session: str) -> u64 fails { Broken } {
+    b.asked += 1
+    let q = Question { id: b.asked, method: method.clone(), params, session_id: if session == "" { .None } else { .Some(session.clone()) } }
+    let line = std.bytes.of_str(std.json.encode(q))
+    line.push(0)
+    std.sys.IoChild.write_all(mut b.c, line) catch { e => fail broken(e) }
+    b.asked
+}
+
+/// The next thing it says.
+pub fn Browser.next(mut b: Browser) -> Said fails { Broken } {
+    loop {
+        let end = std.bytes.find_byte(b.held.view_of(), b.looked, b.held.len(), 0)
+        if end < b.held.len() {
+            let text = std.text.from_utf8_lossy(b.held.view_range(0, end))
+            b.held.consume(end + 1)
+            b.looked = 0
+            return ground.js.decoded<Said>(text) ?? fail Broken { why: "the browser said something that nobody can read" }
+        }
+        b.looked = b.held.len()
+        if (std.sys.IoChild.read_stdout_some(mut b.c, mut b.held) catch { e => fail broken(e) }) == 0 { fail Broken { why: "the browser stopped" } }
+    }
+}
+
+/// Asks, and waits for the answer. What it says in the meantime nobody hears.
+pub fn Browser.ask<T: std.Json>(mut b: Browser, method: str, move params: T, session: str) -> std.json.Value fails { Broken } {
+    let id = b.send(method, params, session)?
+    loop {
+        let s = b.next()?
+        if s.id != .Some(id) { continue }
+        if s.error is .Some(e) { fail Broken { why: e.message.clone() } }
+        return s.result.clone()
+    }
+}

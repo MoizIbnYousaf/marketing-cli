@@ -1,0 +1,199 @@
+/// Everything the next step depends on, read once. It reads and never writes. Whoever wants to know where a set-up stands
+/// gets an answer, also with a plan or an outbox that cannot be read: `mktg grow` and `mktg outbox` say what is wrong there.
+namespace core.start
+
+/// `Waits`: they have not said yes. `Open`: its window or page was opened, and nobody knows if it is out. `SignIn`: they
+/// said yes, and the place is not connected. `Going`: it leaves in a moment. `Out`: it is there.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Where { Waits, Open, SignIn, Going, Out }
+
+/// The first post as it stands. `place`: `.None` when nothing says where people know them, so they choose. `shown`: names
+/// these exact words and this place, and a yes carries it back. `id`: the post in the outbox, once it is there. `trouble`:
+/// why it is not out, when it was tried.
+@derive(std.Json)
+pub struct PostNow {
+    pub text: str, pub why: str, pub place: Option<At>, pub state: Where, pub shown: str, pub id: Option<str>, pub trouble: Option<str>
+    /// The phrases in it that people know from AI, as Studio underlines them.
+    @std.Json(omit_empty) pub stock: Option<Vec<str>> = .None
+}
+
+struct Known {
+    root: str
+    state: Option<State>
+    today: str
+    /// The notes are there and cannot be read.
+    lost: bool
+    /// This folder itself says what it is, so nobody has to be asked.
+    readable: bool
+    begun: bool
+    /// What they say about themselves was read on this computer.
+    has_words: bool
+    /// What it is, for whom, the goal and the first post are written.
+    described: bool
+    /// They wrote the brand themselves, before the set-up came.
+    theirs: bool
+    /// They work on posts with mktg already, without the set-up.
+    before: bool
+    /// There are posts, and none of them is the first one of this set-up: nobody has to write a first one.
+    has_posts: bool
+    card: Card
+    goal: Option<GoalNow>
+    /// The goal in their own words, given along with `mktg init`.
+    said_goal: Option<str>
+    post: Option<PostNow>
+    /// Why the first post does not fit where it goes now.
+    too_long: Option<str>
+    place: Option<str>
+    connected: Vec<str>
+    /// Who posts there, when the place is connected.
+    speaker: Option<Speaker>
+    /// Its name has to be said before a yes counts for it.
+    names_account: bool
+    /// They said yes and the place is connected. All that is missing is that this program sends it.
+    waits_for_us: bool
+    /// It was in the outbox, and they said that it stays here.
+    taken_back: bool
+    /// The post has its yes, and the sign-in it goes out with has ended.
+    sign_in_again: Option<core.next.Step>
+    live: Option<Live>
+    /// The first gap of the Notebook, in a sentence or two.
+    worth_fixing: Option<str>
+    /// What the Notebook asks them now: about that gap, or where their last customers came from.
+    gap: Option<core.next.Step>
+    /// A page opened by this program is seen by somebody.
+    here: bool
+    /// For somebody who is not at this computer: the window with the first post in it.
+    link: Option<str>
+}
+/// Where the first post stands. Without one it waits.
+fn Known.stands(k: Known) -> Where { if k.post is .Some(p) { p.state } else { .Waits } }
+/// What the person said to this question last.
+fn Known.last_choice(k: Known, id: StepId) -> str { if k.state is .Some(s) { let all = s.said(id); if all.is_empty() { "" } else { all[all.len() - 1].choice.clone() } } else { "" } }
+
+/// What a look needs: files, dates and the database, and nothing that leaves the computer.
+pub bundle Looks = { ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs }
+
+/// What a project keeps at its top. A folder without any of these is an empty desk, and only the person knows what they sell.
+const TOP: [str; 12] = ["README.md", "readme.md", "README", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "Gemfile", "composer.json", "pubspec.yaml", "app.json", "index.html"]
+
+/// A folder that holds one of these takes part, with the set-up or without it.
+priv fn has_begun(root: str) -> bool needs { std.sys.Fs } { [FILE, core.growth.FILE, "brand"].any({ f => core.disk.exists("$root/$f") }) }
+
+fn known(root: str, home: str) -> Known needs { Looks } {
+    let kept = load(root)
+    known_with(root, home, kept.state(), kept is .Lost { .. })
+}
+
+/// `state`: also what a step is about to save, so that it is written once.
+fn known_with(root: str, home: str, state: Option<State>, lost: bool) -> Known needs { Looks } {
+    let words = texts(root)
+    let made = card(root, words, state)
+    let growth: Option<core.growth.Growth> = try { .Some(core.growth.load(root)?) } catch { core.Refusal { .. } => .None }
+    let page: Option<core.notebook.Page> = core.notebook.load(root) catch { core.Refusal { .. } => .None }
+    let outbox: Vec<core.sending.Post> = try { core.sending.read(home)?.posts } catch { core.Refusal { .. } => [] }
+    let accounts: Vec<core.accounts.Account> = core.accounts.all(home) catch { core.Refusal { .. } => [] }
+    let folder = if outbox.is_empty() { "" } else { ground.files.real(root) }
+    let own: Vec<core.sending.Post> = [p.clone() for p in outbox if ground.files.real(p.project) == folder]
+    let today = core.days.today()
+
+    let first: Option<First> = if state is .Some(s) { s.first_post.clone() } else { .None }
+    let said_live: Option<Live> = if state is .Some(s) { s.live.clone() } else { .None }
+    let read: Option<Seen> = if state is .Some(s) { s.read.clone() } else { .None }
+    let profiles: Vec<core.about.Profile> = if read is .Some(r) { r.facts.profiles.clone() } else { [] }
+    let theirs = words.is_theirs(state)
+    let posts = has_posts(root) || own.view_of().any({ p => p.state != .Cancelled })
+
+    let set: Option<core.growth.Goal> = if growth is .Some(g) { g.goal.clone() } else { .None }
+    let guess = if state is .Some(s) && s.goal is .Some(g) { g.clone() } else { guess_goal(made.name, today) }
+    let goal: Option<GoalNow> = if set is .Some(g) {
+        .Some(.{ outcome: g.outcome.clone(), metric: g.metric.clone(), start: g.start, target: g.target, by: g.by.clone(), why: .None, state: "agreed" })
+    } else if read is .Some(_) || (state is .Some(s) && s.goal is .Some(_)) {
+        .Some(.{ outcome: guess.outcome.clone(), metric: guess.metric.clone(), start: guess.start, target: guess.target, by: guess.by.clone(), why: .Some(guess.why.clone()), state: "guess" })
+    } else { .None }
+
+    let connected: Vec<str> = []
+    for a in accounts { if !connected.contains(a.platform) { connected.push(a.platform.clone()) } }
+    let place: Option<str> = if first is .Some(f) && (f.place is .Some(_) || f.not is .Some(_)) { f.place.clone() } else { place_for(profiles, connected) }
+    let at = place_at(place ?? "", connected)
+    let boxed: Option<core.sending.Post> = .None
+    if first is .Some(f) && f.id is .Some(id) { for p in outbox { if p.id == id { boxed = .Some(p.clone()) } } }
+    let live: Option<Live> = if said_live is .Some(_) { said_live.clone() } else { out_already(boxed, own, growth) }
+
+    let is_direct = at is .Some(p) && p.road == .Direct
+    let speaker: Option<Speaker> = if is_direct { speaker_at(place ?? "", accounts, profiles) } else { .None }
+    let (post, too_long, names_account): (Option<PostNow>, Option<str>, bool) = (.None, .None, false)
+    if first is .Some(f) {
+        let trouble: Option<str> = if boxed is .Some(p) { trouble_of(p) } else { .None }
+        let shown = shown_key(f.text, at, .None)
+        let is_yes = if f.yes is .Some(y) { y.shown == shown } else { false }
+        if speaker is .Some(who) {
+            // A yes that names no account covers the one their site links to, or the one they connected after it.
+            let covered = is_yes && (who.site == .This || (who.site == .Nobody && f.yes is .Some(y) && who.account.connected_at >= y.at))
+            names_account = who.site != .This && !covered
+            if !covered { shown = shown_key(f.text, at, .Some(who.account.clone())); is_yes = f.yes is .Some(y) && y.shown == shown }
+        }
+        if at is .Some(p) { too_long = does_not_fit(.Some(p.id.clone()), f.text, if speaker is .Some(who) { .Some(who.account.clone()) } else { .None }) }
+        let agreed = is_direct && is_yes && too_long is .None && trouble is .None && !(boxed is .Some(p) && p.state == .Cancelled)
+        let post_state: Where = if live is .Some(_) { .Out } else if boxed is .Some(p) && p.state == .SignIn { .SignIn }
+            else if boxed is .Some(p) && (p.state == .Unclear || (p.state == .Yours && p.opened_at is .Some(_))) { .Open }
+            else if !agreed { .Waits } else if speaker is .Some(_) { .Going } else { .SignIn }
+        post = .Some(.{ text: f.text.clone(), why: f.why.clone(), place: at.clone(), state: post_state, shown, id: if boxed is .Some(p) { .Some(p.id.clone()) } else if agreed { just_put(own, f) } else { .None }, trouble })
+    }
+    let again: Option<core.next.Step> = .None
+    if boxed is .Some(p) && p.state == .SignIn && core.accounts.of(accounts, p.account.id) is .Some(a) && a.ending(outbox) is .Some(e) { again = .Some(e.next()) }
+    let link: Option<str> = if live is .None && first is .Some(f) && at is .Some(p) && p.road != .Direct { core.by_hand.window(p.id, f.text) } else { .None }
+
+    let (worth_fixing, gap): (Option<str>, Option<core.next.Step>) = (.None, .None)
+    if page is .Some(p) && growth is .Some(g) {
+        gap = p.question(g)
+        if p.waiting(g).get_cloned(0) is .Some(o) && p.parts.lookup(o.part) is .Some(about) {
+            let lines: Vec<str> = [core.say.sentence(l) for l in [about.why.clone(), about.costs ?? ""] if l != ""]
+            worth_fixing = .Some(std.text.join(lines, " "))
+        }
+    }
+    let is_growing = growth is .Some(g) && (g.moves.len() > 0 || (theirs && g.goal is .Some(_)))
+    Known {
+        root: root.clone(), today, lost, readable: TOP.any({ f => core.disk.exists("$root/$f") }), begun: has_begun(root), has_words: core.disk.exists("$root/$WORDS_FILE")
+        described: words.is_described() && (theirs || first is .Some(_) || posts), theirs
+        before: first is .None && said_live is .None && (live is .Some(_) || (state is .None && (posts || is_growing))), has_posts: first is .None && posts
+        state: state.clone(), card: made, goal, said_goal: if growth is .Some(g) { g.said_goal.clone() } else { .None }, waits_for_us: post is .Some(p) && p.state == .Going && boxed is .None, post, too_long, place, connected, speaker, names_account
+        taken_back: boxed is .Some(p) && p.state == .Cancelled, sign_in_again: again, live, worth_fixing, gap, here: core.by_hand.has_screen(), link
+    }
+}
+
+/// In Studio, with a service, or in the old queue. Whoever has a damaged file of posts had posts. The CMO's brief says
+/// what is wrong with it.
+priv fn has_posts(root: str) -> bool needs { ground.cmem.CMemory, ground.db.Sqlite, std.sys.Env, std.sys.Fs } {
+    if core.studio.has_posts(root) || core.book.given(root).len() > 0 { return true }
+    let queue = core.native.queue(root) catch { core.Refusal { .. } => return true }
+    queue.posts.len() > 0
+}
+
+/// Their first post in the outbox, any other of this project, or a move of the growth plan that ran.
+priv fn out_already(boxed: Option<core.sending.Post>, own: [core.sending.Post], growth: Option<core.growth.Growth>) -> Option<Live> {
+    if boxed is .Some(p) && p.state == .Sent { return .Some(live_of(p)) }
+    for i in 0..own.len() { let p = own[own.len() - 1 - i]; if p.state == .Sent { return .Some(live_of(p)) } }
+    if growth is .Some(g) { for m in g.moves { if m.state is .Live | .Measured && m.live is .Some(l) { return .Some(.{ place: l.place.clone(), on: l.on.clone() }) } } }
+    .None
+}
+priv fn live_of(p: core.sending.Post) -> Live { .{ place: p.platform.clone(), link: p.url.clone(), on: p.changed_at.clone() } }
+
+/// Whoever puts it in the outbox writes its number down a moment later, and somebody may look in between.
+priv fn just_put(own: [core.sending.Post], f: First) -> Option<str> {
+    for p in own { if p.campaign == CAMPAIGN && p.draft.text == f.text && !(p.state is .Failed | .Cancelled) { return .Some(p.id.clone()) } }
+    .None
+}
+
+/// What keeps a post in the outbox from going out by itself, in a sentence.
+priv fn trouble_of(p: core.sending.Post) -> Option<str> needs { std.sys.Clock } {
+    if p.state is .Failed | .Late | .Unclear { p.detail.clone() } else if p.is_late() { .Some(p.late_words()) } else { .None }
+}
+
+// --- For those who only ask one thing
+
+/// Somebody said that their first post is out.
+pub fn is_live(root: str) -> bool needs { std.sys.Fs } { load(root).state() is .Some(s) && s.live is .Some(_) }
+
+/// Where people know them already, as their own site says.
+pub fn known_at(root: str) -> Vec<str> needs { std.sys.Fs } { if load(root).state() is .Some(s) && s.read is .Some(r) { [p.platform.clone() for p in r.facts.profiles] } else { [] } }

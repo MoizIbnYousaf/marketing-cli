@@ -1,0 +1,104 @@
+/// Leads at a glance: where the companies stand, in real numbers, what a press on a place shows, what a
+/// row says beside its name, and what stands over one company.
+namespace studio
+
+const GLANCE: str = """
+{"ok":true,"data":{"fit":{"who":"Coffee roasters","agreed":{"by":"Sam","on":"2026-12-11"},"checks":[]},
+"sender":{"name":"Sam Rivers","business":"Harbor Coffee","address":"PO Box 1","reason":""},
+"columns":[{"id":"people","ask":"How many people?","kind":"text","how":{"by":"fact"}}],
+"rows":5,"states":{"new":2,"written":1,"customer":1,"no":1},"waiting":2,"next":[],"run":null,"today":[]}}
+"""
+
+const GLANCE_ROWS: str = """
+{"ok":true,"data":{"shape":"1","at":"2026-12-23T08:00:00.000Z","rows":[
+{"id":"a.example","name":"Alder Roast","site":"a.example","state":"new","score":80,"contact":"robin@a.example","cells":{"people":{"value":"1-10"}}},
+{"id":"b.example","name":"Birch Beans","site":null,"state":"new","score":40,"cells":{"people":{"value":"over 30,000","mark":"differs"}}},
+{"id":"c.example","name":"Cedar Cup","site":"c.example","state":"written","score":90,"signal":"They opened a second shop","cells":{}},
+{"id":"d.example","name":"Dock Coffee","site":"d.example","state":"customer","score":100,"cells":{}},
+{"id":"e.example","name":"Elm Mug","site":"e.example","state":"no","cells":{}}]}}
+"""
+
+priv fn glance_at(path: str) -> Studio {
+    let s = studio()
+    s.path = path.clone()
+    s.wide = 1280.0
+    s.home.has_posts = true
+    s.arrive()
+    s.take_in(Said { ask: .Leads, status: 200, body: GLANCE })
+    s.take_in(Said { ask: .LeadRows { since: "" }, status: 200, body: GLANCE_ROWS })
+    s.asks = []
+    s
+}
+
+priv fn names_in(s: Studio) -> str { std.text.join([s.leads.table.rows[i].name.clone() for i in s.leads.look.order], ", ") }
+
+test "the pipeline counts what Studio said, leaves empty places out, and keeps the one that is shown" {
+    let s = glance_at("/leads/all")
+    let .Some(now) = s.leads.now else { assert false; return }
+    let said = [(one.name.clone(), one.n) for one in now.pipeline("")]
+    assert said == [("All", 5u64), ("New", 2), ("Written to", 1), ("Customer", 1), ("Said no", 1)]
+    // Nobody answered, so that place is not there, unless it is the one that is shown.
+    assert !now.pipeline("").any({ one => one.state == "answered" })
+    assert now.pipeline("answered").any({ one => one.state == "answered" && one.n == 0 })
+}
+
+test "a press on a place shows only those companies, All shows every one, and Today opens the table so" {
+    let s = glance_at("/leads/all")
+    on(mut s, .Leads { what: .Only { state: "new" } }, mut ui.Cmds.new<Msg>())
+    assert names_in(s) == "Alder Roast, Birch Beans"
+    on(mut s, .Leads { what: .Only { state: "customer" } }, mut ui.Cmds.new<Msg>())
+    assert names_in(s) == "Dock Coffee"
+    on(mut s, .Leads { what: .Only { state: "" } }, mut ui.Cmds.new<Msg>())
+    assert s.leads.look.order.len() == 5
+    let t = glance_at("/leads")
+    on(mut t, .Leads { what: .Slice { state: "written" } }, mut ui.Cmds.new<Msg>())
+    assert t.path == "/leads/all" && names_in(t) == "Cedar Cup"
+}
+
+test "each place has its own colour, and a customer stands out" {
+    let look = look(.Day)
+    assert tone_of("new") == .Open && tone_of("written") == .Going && tone_of("answered") == .Warm && tone_of("customer") == .Won
+    assert tone_of("not now") == .Later && tone_of("no") == .Over && tone_of("out") == .Over && tone_of("something newer") == .Open
+    assert Tone.Won.ink(look) == hex(GO) && Tone.Later.ink(look) == hex(WAIT) && Tone.Going.ink(look) != Tone.Open.ink(look)
+}
+
+test "a row says the same to a screen reader as before, whatever it looks like" {
+    let s = glance_at("/leads/all")
+    let .Some(now) = s.leads.now else { assert false; return }
+    let shown = now.shown()
+    let at = s.leads.table.places.get_cloned("b.example") ?? 0
+    let birch = s.leads.table.rows[at]
+    assert birch.says(shown[3]) == "over 30,000, 2 answers"
+    assert birch.says(shown[2]) == "New"
+    let alder = s.leads.table.rows[s.leads.table.places.get_cloned("a.example") ?? 0]
+    assert alder.says(shown[1]) == "80%" && alder.says(shown[4]) == "robin@a.example"
+    // Every row has room for its name and its site under it.
+    assert grid_of(shown, 1_000.0, 600.0).row == LEAD_ROW
+}
+
+test "over one company: what is counted, and the message split from who writes and how to say no" {
+    let answer = CellAnswer { is: "found", value: .Str { value: "over 30,000" }, others: [LeadSaid { value: .Str { value: "1-10" } }] }
+    let c = WholeLead {
+        id: "b.example", name: "Birch Beans", state: "new", checked: Checked { is: "checked" }
+        signals: [Signs { say: "They opened a second shop", url: "https://news.example" }]
+        columns: [Known { id: "people", ask: "How many people?", value: .Str { value: "over 30,000" }, cell: .Some(answer) }, Known { id: "online", ask: "Do they sell online?", cell: .Some(CellAnswer { is: "open" }) }]
+        draft: .Some(LeadDraft { subject: "Your shop", text: "Hello" })
+    }
+    assert [one.0.clone() for one in c.glance()] == ["1 signal", "1 of 2 answered", "1 disagrees", "1 with your CMO", "Message ready"]
+    assert [one.0.clone() for one in WholeLead { state: "no", ..c.clone() }.glance()].len() == 4
+    let text = "Hello Robin,\n\nWould it help?\n\nSam Rivers, Paper Tools\nPO Box 1\nNot for you? Answer \"no\" and I will not write again."
+    assert sign_off(text, "Sam Rivers") == ("Hello Robin,\n\nWould it help?", "Sam Rivers, Paper Tools\nPO Box 1\nNot for you? Answer \"no\" and I will not write again.")
+    assert sign_off(text, "") == (text, "") && sign_off("Hello", "Sam Rivers") == ("Hello", "")
+}
+
+test "the pipeline, the table and one company draw in both lights and any width" {
+    for path in ["/leads", "/leads/all", "/leads/all/b.example"] {
+        for light in [Light.Day, Light.Night] {
+            let s = glance_at(path)
+            s.look = look(light)
+            s.leads.look.state = "customer"
+            s.leads.put_in_order()
+            for wide in [320.0f32, 900.0, 1280.0, 3000.0] { assert drawn(s, wide) == 1 }
+        }
+    }
+}

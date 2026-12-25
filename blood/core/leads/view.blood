@@ -1,0 +1,158 @@
+/// How the leads look from outside: the short view with what comes next, the table with the best first, and one company
+/// with every source. As `src/core/leads/view.ts` and `look.ts`.
+namespace core.leads
+
+/// `mark` says what is special: guess, differs, yours, nothing, failed or open. None: found, with a page behind it. A
+/// cell that is not there was never asked.
+@derive(std.Json)
+pub struct CellView { pub value: Option<std.json.Value>, pub mark: Option<str> }
+@derive(std.Json)
+pub struct RowView {
+    pub id: str
+    pub name: str
+    pub site: Option<str>
+    pub state: State
+    pub score: Option<u64>
+    /// The check it fails and must pass.
+    pub out: Option<str>
+    pub checked: str
+    pub contact: Option<str>
+    pub signal: Option<str>
+    pub cells: Map<str, CellView>
+}
+fn Score.whole(s: Score) -> Option<u64> { if s.score is .Some(n) { .Some(n.to_u64()) } else { .None } }
+
+priv fn Cell.mark(c: Cell) -> Option<str> {
+    match c {
+        .Found { from, guess, others, .. } => if !others.is_empty() { .Some("differs") } else if guess { .Some("guess") } else if from == YOU { .Some("yours") } else { .None }
+        .Nothing { .. } => .Some("nothing")
+        .Failed { .. } => .Some("failed")
+        .Open { .. } => .Some("open")
+    }
+}
+/// Only name, site, list and signal hold more than one value, and none of them is a column.
+fn Row.shown(r: Row, id: str, columns: [Column]) -> Option<std.json.Value> { if r.holds(id, columns) is .Some(.One { value }) { .Some(value.clone()) } else { .None } }
+
+priv fn Leads.row_view(l: Leads, r: Row) -> RowView needs { std.sys.Clock } {
+    let s = r.score(l.fit, l.columns)
+    let cells: Map<str, CellView> = Map.new()
+    for c in l.columns {
+        if r.cells.get_view(c.id) is .Some(cell) { cells.insert(c.id.clone(), CellView { value: if cell is .Found { value, .. } { .Some(value.clone()) } else { .None }, mark: cell.mark() }) }
+        else if c.is_worked_out() && r.shown(c.id, l.columns) is .Some(value) { cells.insert(c.id.clone(), CellView { value: .Some(value), mark: .None }) }
+    }
+    RowView {
+        id: r.id.clone(), name: r.name.clone(), site: r.site.clone(), state: r.state, score: s.whole(), out: s.out, checked: r.checked(l.columns).is
+        contact: if r.contact is .Some(c) { if c.name is .Some(_) { c.name.clone() } else { c.address.clone() } } else { .None }
+        signal: if r.newest_signal() is .Some(one) { .Some(one.say) } else { .None }, cells
+    }
+}
+
+/// Those that are left out, or said no, come last.
+priv fn RowView.rank(r: RowView) -> i64 { if r.state is .No | .Out { -2 } else if r.out is .Some(_) { -1 } else { (r.score ?? 0).to_i64() } }
+priv fn RowView.has(r: RowView, words: [str]) -> bool {
+    if words.len == 0 { return true }
+    let text = "${r.name} ${r.site ?? ""} ${r.contact ?? ""}"
+    for (_, c) in r.cells.entries() { if c.value is .Some(v) { text.push(" "); text.push(typed(v)) } }
+    let low = std.text.lower(text)
+    !words.any({ w => !low.contains(w) })
+}
+/// The best first. `find`: only those that hold these words. `since`: only what changed at that moment or later.
+pub fn Leads.rows_of(l: Leads, find: str, state: Option<State>, since: Option<str>) -> Vec<RowView> needs { ground.text.Icu, std.sys.Clock } {
+    let words = [w.clone() for w in std.text.lower(spaced(find)).split(" ") if w != ""]
+    let all: Vec<RowView> = []
+    for r in l.rows {
+        if (state is .Some(s) && r.state != s) || (since is .Some(at) && r.touched < at) { continue }
+        let view = l.row_view(r)
+        if view.has(words) { all.push(view) }
+    }
+    let names: Vec<str> = [r.name.clone() for r in all]
+    let places = ground.text.name_places(names)
+    let ranks: Vec<i64> = [r.rank() for r in all]
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    order.sort_by({ a, b => if ranks[a] == ranks[b] { places[a].cmp(places[b]) } else { ranks[b].cmp(ranks[a]) } })
+    [all[i].clone() for i in order]
+}
+/// The table for a screen that keeps it. Another `shape` than last time: every row may be another, so it asks again
+/// without `since`. `at`: when the newest of them changed, for `since` next time. The rows of that moment come once more.
+@derive(std.Json)
+pub struct LeadRows { pub rows: Vec<RowView>, pub shape: str, pub at: str }
+pub fn screen(root: str, since: Option<str>) -> LeadRows needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let l = load(root)?
+    let shape = ground.hash.sha256(std.bytes.of_str("${std.json.encode(l.fit)}${std.json.encode(l.columns)}${l.rows.len()} ${l.forgotten.count()}"))
+    LeadRows { rows: l.rows_of("", .None, since), shape: shape[0..16].clone(), at: l.newest() }
+}
+
+@derive(std.Json)
+pub struct WholeColumn {
+    pub id: str
+    pub ask: str
+    pub value: Option<std.json.Value>
+    /// None: nobody was asked, or it is worked out from others.
+    pub cell: Option<Cell>
+}
+/// One company with everything.
+@derive(std.Json)
+pub struct Whole {
+    pub id: str
+    pub name: str
+    pub site: Option<str>
+    pub lists: Vec<str>
+    pub found: Origin
+    pub seen: Option<Seen>
+    pub signals: Vec<Signal>
+    pub contact: Option<Contact>
+    pub state: State
+    pub note: Option<str>
+    pub until: Option<str>
+    pub draft: Option<Message>
+    pub sent: Vec<Sent>
+    pub touched: str
+    pub score: Option<u64>
+    pub reason: str
+    pub checked: Checked
+    /// As it would go out, with who writes and how to say no.
+    pub message: Option<str>
+    pub columns: Vec<WholeColumn>
+}
+pub fn Leads.whole(l: Leads, at: u64) -> Whole {
+    let r = l.rows[at].clone()
+    let s = r.score(l.fit, l.columns)
+    let columns = [WholeColumn { id: c.id.clone(), ask: c.ask.clone(), value: r.shown(c.id, l.columns), cell: r.cells.get_cloned(c.id) } for c in l.columns]
+    let message: Option<str> = if r.draft is .Some(d) && l.sender is .Some(from) { .Some(d.whole(from)) } else { .None }
+    Whole { score: s.whole(), reason: s.reason(), checked: r.checked(l.columns), message, columns, id: r.id, name: r.name, site: r.site, lists: r.lists, found: r.found, seen: r.seen, signals: r.signals, contact: r.contact, state: r.state, note: r.note, until: r.until, draft: r.draft, sent: r.sent, touched: r.touched }
+}
+
+/// The table being filled. `now`: the companies that are asked about at this moment.
+@derive(std.Json)
+pub struct Going { pub by: str, pub done: u64, pub all: u64, pub now: Vec<str>, pub columns: Vec<str> }
+@derive(std.Json)
+pub struct Overview {
+    pub fit: Option<Fit>
+    pub sender: Option<Sender>
+    pub columns: Vec<Column>
+    pub lists: Vec<List>
+    pub filled: Option<LastFill>
+    pub search: Option<Search>
+    pub rows: u64
+    pub states: Map<str, u64>
+    pub waiting: u64
+    /// Nobody touched them for a year.
+    pub old: u64
+    pub learned: Option<Learned>
+    pub next: Vec<core.areas.AreaStep>
+    pub run: Option<Going>
+    /// Who to write to today, at most five.
+    pub today: Vec<Pick>
+}
+pub fn overview(root: str) -> Overview needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let l = load(root)?
+    let on = core.days.today()
+    let day = l.today(on)
+    let next = l.next(on, day.picks)
+    let states: Map<str, u64> = Map.new()
+    for (word, s) in STATES { states.insert(word.clone(), [r.state for r in l.rows if r.state == s].len()) }
+    let search = l.search.clone()
+    if search is .Some(s) && s.state == "searching" && !s.is_going_on() { let cut = s.clone(); cut.state = "found"; cut.trouble = ["It was cut off before anybody answered. Search again"]; search = .Some(cut) }
+    let run: Option<Going> = if l.run is .Some(r) && r.is_going_on() { .Some(Going { by: r.by.clone(), done: r.all - r.left.len(), all: r.all, now: [r.left[i].clone() for i in 0..std.num.min(AT_ONCE, r.left.len())], columns: r.columns.clone() }) } else { .None }
+    Overview { fit: l.fit.clone(), sender: l.sender.clone(), columns: l.columns.clone(), lists: l.lists.clone(), filled: l.filled.clone(), search, rows: l.rows.len(), states, waiting: day.waiting, old: l.old(on).len(), learned: l.learned(), next, run, today: day.picks }
+}

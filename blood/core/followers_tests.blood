@@ -1,0 +1,31 @@
+namespace core.rules
+
+test "follower observations are separate from grants, posts and approvals" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("fixture")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("codex", .None, .None, false)?
+        let r = Audience { platform: "x", handle: "@Harbor", value: 7, measured_at: core.now() }
+        let _ = followers(r, "codex", true)?
+        assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "0"
+        let _ = followers(r, "codex", false)?
+        let _ = followers(r, "codex", false)?
+        let _ = followers(Audience { platform: "youtube", value: 0, ..r.clone() }, "codex", false)?
+        assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "2"
+        assert core.stored("SELECT group_name, platform, CAST(baseline_value AS INTEGER) FROM metric_baselines ORDER BY id")?.contains("@harbor")
+        assert core.no(try followers(Audience { handle: "@Other", ..r.clone() }, "codex", false)).starts_with("CONFLICT")
+        assert core.no(try followers(Audience { value: 8, ..r.clone() }, "codex", false)).starts_with("CONFLICT")
+        assert core.no(try followers(Audience { value: -2, ..r.clone() }, "codex", false)).starts_with("INVALID_ARGS")
+        assert core.no(try followers(Audience { measured_at: "2100-01-01T00:00:00Z", ..r.clone() }, "codex", false)).starts_with("INVALID_ARGS")
+        assert core.no(try followers(r, "someone", false)).starts_with("CONFLICT")
+        std.sys.Clock.TestControl.advance(std.time.seconds(2))
+        let _ = followers(Audience { measured_at: core.now(), value: 9, ..r.clone() }, "codex", false)?
+        assert core.no(try followers(r, "codex", false)).starts_with("CONFLICT")
+        assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "2"
+        assert core.stored("SELECT CAST(SUM(baseline_value) AS INTEGER) FROM metric_baselines")? == "9"
+        std.sys.Clock.TestControl.advance(std.time.seconds(86400))
+        let _ = followers(Audience { measured_at: core.now(), value: 11, ..r.clone() }, "codex", false)?
+        assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "3"
+        assert core.stored("SELECT COUNT(*) FROM posts")? == "0"
+        assert core.stored("SELECT COUNT(*) FROM post_rules")? == "0"
+    } }
+}

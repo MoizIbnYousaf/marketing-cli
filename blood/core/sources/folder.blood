@@ -1,0 +1,266 @@
+/// Everything that was asked for one thing, such as the teardown of one brand, in one folder of the project:
+///
+///   <folder>/calls.json        every call, how it ended, when, and what it cost
+///   <folder>/raw/<key>.json    each answer as it came, so that nothing is paid for twice
+///
+/// Any agent can go on from these files at any point. The TypeScript program keeps the same ones under the same lock.
+///
+/// A part opens a [[Caller]] with the number the person said, and gives it one [[Ask]] after the other. What it cannot
+/// send comes back with the reason, and what is there already comes back for free. An answer that costs nothing goes
+/// through [[free]], and one that somebody else brought through [[bring]].
+namespace core.folder
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum State { Done, Empty, Terms, Failed }
+/// Who got it: Firecrawl with an account or without one, this program by itself, an agent with its own tools, or a
+/// person who put it in.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum By { Firecrawl, Keyless, Collector, Agent, Pasted }
+
+@derive(std.Json)
+pub struct Entry {
+    pub state: State
+    pub at: str
+    /// All that this call has cost, also for earlier answers whose place it took.
+    pub credits: f64
+    pub by: By
+    /// Why there is no answer. `.None` when there is one.
+    pub say: Option<str>
+    /// Where a person accepts a provider's terms.
+    pub link: Option<str>
+}
+
+@derive(std.Json)
+pub struct Ledger {
+    pub version: i64 = 1
+    /// Random, and part of every request's number.
+    pub id: str
+    pub calls: Map<str, Entry> = Map.new()
+    /// How often each call failed for certain. A new try is a new request then.
+    pub tries: Map<str, f64> = Map.new()
+    /// What went out and never said what it cost, by its number, with the most it can be. Only this program writes it.
+    pub maybe: Map<str, f64> = Map.new()
+}
+pub fn Ledger.spent(l: Ledger) -> f64 { let n = 0.0; l.calls.for_each({ _, c => n += c.credits }); core.money.clean(n) }
+/// With what may have been paid.
+pub fn Ledger.most(l: Ledger) -> f64 { let n = l.spent(); l.maybe.for_each({ _, c => n += c }); core.money.clean(n) }
+
+priv fn calls(folder: str) -> str { "$folder/calls.json" }
+priv fn raw(folder: str, key: str) -> str { "$folder/raw/$key.json" }
+
+// --- The files
+
+/// An empty one when nothing was asked yet. A file that cannot be read is named and never replaced.
+pub fn read(folder: str) -> Ledger needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } { let (l, _) = load(folder)?; l }
+priv fn load(folder: str) -> (Ledger, std.json.Value) needs { core.Place, ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let .Some(was) = core.project.read_json(core.Place.root(), calls(folder))? else { return (Ledger { id: ground.hash.random_hex(16) }, ground.js.ours("{}")) }
+    let .Some(l) = ground.js.decoded<Ledger>(ground.js.compact(was)) else { fail core.project.damaged(calls(folder)) }
+    let fine = l.version == 1
+    l.calls.for_each({ _, c => fine = fine && core.money.is_amount(c.credits) && ground.dates.moment(c.at) is .Some(_) })
+    l.tries.for_each({ _, n => fine = fine && core.money.is_amount(n) })
+    l.maybe.for_each({ _, n => fine = fine && core.money.is_amount(n) })
+    if !fine { fail core.project.damaged(calls(folder)) }
+    (l, was)
+}
+
+/// Reads, changes and writes as one step. Several at once, also of two agents, wait for each other, so none is lost.
+priv fn change(folder: str, f: |mut Ledger| -> () from { f } fails E) -> Ledger needs { core.Place, ground.files.Turns } fails { core.Refusal, E } {
+    core.project.Turn { lock: "$folder/.keeping", busy: "$folder is being written by somebody else" }.run(core.Place.root(), false, { =>
+        let (l, was) = load(folder)?
+        f(mut l)?
+        core.project.write_json(core.Place.root(), calls(folder), ground.js.compact(core.shape.merged(was, ground.js.of(l))))?
+        l
+    })?
+}
+
+/// Whether nothing is left to ask: the answer is here, or there was none to be had.
+pub fn is_answered(folder: str, l: Ledger, key: str) -> bool needs { core.Place, std.sys.Fs } {
+    match l.calls.lookup(key) {
+        .Some(e) => e.state == .Empty || (e.state == .Done && core.disk.is_file("${core.Place.root()}/${raw(folder, key)}"))
+        .None => false
+    }
+}
+/// What was answered. `.None` when it is not here or cannot be read.
+pub fn answer(folder: str, key: str) -> Option<std.json.Value> needs { core.Place, std.sys.Fs } {
+    let read = core.project.read_json(core.Place.root(), raw(folder, key)) catch { core.Refusal { .. } => return .None }
+    let .Some(one) = read else { return .None }
+    let data = core.shape.child(one, "answer")
+    if data is .Null { .None } else { .Some(data) }
+}
+
+/// A key is also the name of a file, such as `home` or `2026-w52/q12`.
+priv fn check(key: str) fails { core.Refusal } {
+    if !ground.rx.of(r"^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$", "").test(key) { fail core.invalid("\"${ground.text.first_units(key, 80)}\" cannot name a call", []) }
+}
+
+@derive(std.Json)
+priv struct RawFile { key: str, at: str, input: std.json.Value, answer: std.json.Value }
+
+/// Writes down how a call ended. `was`: the number under which it may have been paid for, when that is settled now.
+priv fn keep(folder: str, key: str, input: std.json.Value, a: core.firecrawl.Answer, by: By, was: Option<str>) -> Entry needs { core.Place, ground.files.Turns } fails { core.Refusal } {
+    check(key)?
+    let at = core.now()
+    // The answer first: a call that says it is done has one.
+    if a is .Done { answer, .. } {
+        let text = std.json.encode(RawFile { key: key.clone(), at: at.clone(), input: input.clone(), answer: answer.clone() })
+        core.project.write_all(core.Place.root(), [(raw(folder, key), "${ground.js.compact(ground.js.ours(text))}\n")])?
+    }
+    let (state, say, link): (State, Option<str>, Option<str>) = match a {
+        .Done { .. } => (.Done, .None, .None)
+        .Empty { say, .. } => (.Empty, .Some(say.clone()), .None)
+        .Terms { say, link } => (.Terms, .Some(say.clone()), link.clone())
+        .Failed { say, .. } => (.Failed, .Some(say.clone()), .None)
+    }
+    let is_no = a is .Failed { unsure: false, .. }
+    let l = change(folder, { mut l =>
+        let before = if l.calls.lookup(key) is .Some(e) { e.credits } else { 0.0 }
+        l.calls.insert(key.clone(), Entry { state, at: at.clone(), credits: core.money.clean(before + a.credits()), by, say: say.clone(), link: link.clone() })
+        if is_no { l.tries.insert(key.clone(), (l.tries.lookup(key) ?? 0.0) + 1.0) }
+        if was is .Some(id) { let _ = l.maybe.shift_remove(id) }
+    })?
+    l.calls.lookup(key) ?? Entry { state, at, credits: a.credits(), by, say, link }
+}
+
+/// The same call always goes out under the same number, and Firecrawl then answers again without charging again. The
+/// TypeScript program makes the same number.
+priv fn number_of(l: Ledger, key: str, input: std.json.Value) -> str needs { ground.hash.CommonCrypto } {
+    let tries = ground.js.number(l.tries.lookup(key) ?? 0.0)
+    let h = ground.hash.sha256(std.bytes.of_str(ground.js.compact(ground.js.list([ground.js.of(l.id.clone()), ground.js.of(key.clone()), input.clone(), tries]))))
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-8${h[17..20]}-${h[20..32]}"
+}
+
+// --- Asking under a number
+
+/// What to ask, and where its answer is kept. `credits`: the most it costs, from the tool's own price list.
+pub struct Ask { pub folder: str, pub key: str, pub request: core.firecrawl.Request, pub credits: f64 }
+
+/// `Limit`: it would pass the number the person said, or their limit for the month. `Here`: this computer cannot ask it.
+/// `Stopped`: an earlier answer says that nothing more can work.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Because { Limit, Here, Stopped }
+pub enum Asked {
+    /// `now` is false when the answer was here already.
+    Kept { entry: Entry, now: bool }
+    LeftOut { because: Because, credits: f64, say: str }
+}
+
+/// Asks one call after the other. Whoever opens one holds a turn of its own over all the folders that count, so that
+/// two agents never spend past the same number.
+pub struct Caller {
+    /// What the calls are called among the person's spending.
+    priv on: str
+    priv max: f64
+    priv connection: core.firecrawl.Connection
+    priv prices: Vec<(str, f64)>
+    /// With everything before it, and with what may have been paid.
+    priv used: f64
+    priv now: f64 = 0.0
+    priv stopped: Option<str> = .None
+    /// Providers that want a person to accept their terms first, with the place where.
+    priv closed: Map<str, Option<str>> = Map.new()
+}
+
+/// `max`: the number the person said, for all that these folders ever cost. `tools`: what will be asked, so that today's
+/// prices are read once, for free, before anything is paid.
+pub fn caller(on: str, max: f64, folders: [str], tools: [str], connection: core.firecrawl.Connection) -> Caller needs { core.sources.Asks } fails { core.Refusal } {
+    let used = 0.0
+    for f in folders { used = core.money.clean(used + read(f)?.most()) }
+    let prices: Vec<(str, f64)> = if connection.level == .All && tools.len() > 0 { core.firecrawl.live_prices(tools)? } else { [] }
+    Caller { on: on.clone(), max, connection: connection.clone(), prices, used }
+}
+/// What this caller has spent.
+pub fn Caller.spent(c: Caller) -> f64 { c.now }
+
+pub fn can_send(r: core.firecrawl.Request, c: core.firecrawl.Connection) -> bool {
+    match c.level { .All => true, .Free => !(r is .Tool { .. }) && (c.firecrawl == "ready" || c.firecrawl == "signed out"), .Pasted => false }
+}
+/// What a call may cost here. Today's price counts where it is higher, and never one below what is known.
+pub fn price(r: core.firecrawl.Request, credits: f64, c: core.firecrawl.Connection, prices: [(str, f64)]) -> f64 {
+    if c.level != .All { return 0.0 }
+    let most = credits
+    if r is .Tool { tool, .. } { for (name, n) in prices { if name == tool { most = std.f64.max(most, n) } } }
+    most
+}
+
+pub fn Caller.ask(mut c: Caller, a: Ask) -> Asked needs { core.sources.Asks } fails { core.Refusal } {
+    check(a.key)?
+    // One that several agents ask at the same moment goes out once.
+    let turn = "folder-${ground.hash.sha256(std.bytes.of_str(raw(a.folder, a.key)))[0..24]}"
+    core.answers.in_turn(turn, false, { => c.ask_now(a)? })?
+}
+priv fn Caller.ask_now(mut c: Caller, a: Ask) -> Asked needs { core.sources.Asks } fails { core.Refusal } {
+    // Its own number is on the disk before anything is paid under it.
+    let l = if core.disk.is_file("${core.Place.root()}/${calls(a.folder)}") { read(a.folder)? } else { change(a.folder, { _l => () })? }
+    if is_answered(a.folder, l, a.key) && l.calls.lookup(a.key) is .Some(entry) { return .Kept { entry, now: false } }
+    let credits = price(a.request, a.credits, c.connection, c.prices)
+    if !can_send(a.request, c.connection) { return .LeftOut { because: .Here, credits, say: c.connection.say.clone() } }
+    if c.stopped is .Some(why) { return .LeftOut { because: .Stopped, credits, say: why.clone() } }
+    let input = a.request.input()
+    let provider = provider_of(a.request)
+    if provider != "" && c.closed.lookup(provider) is .Some(link) {
+        return .Kept { entry: keep(a.folder, a.key, input, terms_of(provider, link), .Firecrawl, .None)?, now: true }
+    }
+    if c.connection.level != .All {
+        let answer = core.firecrawl.call(a.request, "", false)?
+        if answer is .Failed { stop: true, say, .. } { c.stopped = .Some(say.clone()) }
+        return .Kept { entry: keep(a.folder, a.key, input, answer, .Keyless, .None)?, now: true }
+    }
+    let once = a.request is .Tool { .. }
+    let id = if once { number_of(l, a.key, input) } else { "${a.key} ${ground.hash.random_hex(16)}" }
+    // One that may have been paid for counts already, and goes out as the same one.
+    let more = if l.maybe.lookup(id) is .Some(_) { 0.0 } else { credits }
+    let left = core.money.clean(c.max - c.used)
+    if !core.money.fits(more, left, .Credits) { return .LeftOut { because: .Limit, credits, say: "It costs up to ${ground.js.float_text(credits)}, and ${ground.js.float_text(std.f64.max(0.0, left))} of ${ground.js.float_text(c.max)} credits are left" } }
+    // The person said a number for this, so without a limit for the month that number is enough.
+    let (hold, is_again) = match core.spending.hold(core.sources.Id.who(.Firecrawl), c.on, credits, id, .Some(std.f64.MAX))? {
+        .No(why) => return .LeftOut { because: .Limit, credits, say: "$why. ${core.spending.SET_A_LIMIT}" }
+        .Id(held) => (held, false)
+        .Again(held) => (held, true)
+    }
+    // Written down before it goes out. When this program is stopped, or the folder is full, the money is not forgotten,
+    // and a folder that cannot be written is found before anything is paid.
+    let _ = change(a.folder, { mut l => l.maybe.insert(id.clone(), std.f64.max(credits, l.maybe.lookup(id) ?? 0.0)) }) catch { core.Refusal { code, exit, message, fixes } => {
+        if !is_again { core.spending.settle(hold, "firecrawl", c.on, 0.0)? }
+        fail core.Refusal { code, exit, message, fixes }
+    } }
+    c.used = core.money.clean(c.used + more)
+    let answer = core.firecrawl.call(a.request, id, true)?
+    let (is_done, is_unsure) = (answer is .Done { .. } | .Empty { .. }, answer is .Failed { unsure: true, .. })
+    if answer is .Failed { stop: true, say, .. } { c.stopped = .Some(say.clone()) }
+    if answer is .Terms { link, .. } { c.closed.insert(provider.clone(), link.clone()) }
+    let said = if answer is .Terms { link, .. } && provider != "" { terms_of(provider, link) } else { answer.clone() }
+    // A no to this try says nothing about the one before it, whose answer got lost and which may have been paid for.
+    let is_settled = is_done || (!is_unsure && !is_again)
+    let entry = keep(a.folder, a.key, input, said, .Firecrawl, if is_settled { .Some(id.clone()) } else { .None })?
+    c.now = core.money.clean(c.now + answer.credits())
+    if is_settled {
+        c.used = core.money.clean(c.used - std.f64.max(more, l.maybe.lookup(id) ?? 0.0) + answer.credits())
+        core.spending.settle(hold, "firecrawl", c.on, answer.credits())?
+    }
+    .Kept { entry, now: true }
+}
+/// "" for a page and a search.
+priv fn provider_of(r: core.firecrawl.Request) -> str {
+    match r { .Tool { tool, .. } => tool[0..ground.text.place(tool, "/") ?? tool.len()].clone(), _ => "" }
+}
+priv fn terms_of(provider: str, link: Option<str>) -> core.firecrawl.Answer { .Terms { say: "$provider asks a person to accept its terms first", link: link.clone() } }
+
+// --- Without money, and from others
+
+/// One that costs nothing, such as a page of the brand's own site: `f` gets it when it is not here yet.
+pub fn free(folder: str, key: str, input: std.json.Value, f: || -> core.firecrawl.Answer from { f } fails E) -> Asked needs { core.Place, ground.files.Turns } fails { core.Refusal, E } {
+    let l = read(folder)?
+    if is_answered(folder, l, key) && l.calls.lookup(key) is .Some(entry) { return .Kept { entry, now: false } }
+    .Kept { entry: keep(folder, key, input, f()?, .Collector, .None)?, now: true }
+}
+
+/// What an agent got with its own tools, or a person put in. What it cost them comes from the same account, so it is
+/// written down under `on` as well.
+pub fn bring(folder: str, key: str, input: std.json.Value, a: core.firecrawl.Answer, by: By, on: str) -> Entry needs { core.Place, ground.files.Turns } fails { core.Refusal } {
+    check(key)?
+    if a.credits() > 0.0 { core.spending.note("firecrawl", on, a.credits())? }
+    keep(folder, key, input, a, by, .None)?
+}

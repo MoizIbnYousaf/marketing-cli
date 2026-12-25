@@ -1,0 +1,228 @@
+/// The side bar: the pages, what waits, what goes out next, and the person.
+namespace studio
+
+struct Page { id: str, name: str, icon: str }
+
+/// A new project can have followers and work in progress before its first post.
+/// Keep the overview and the paths back from its cards available from day one.
+const PAGES: [Page; 13] = [
+    Page { id: "results", name: "Command Center", icon: studio.signs.RESULTS }
+    Page { id: "calendar", name: "Calendar", icon: studio.signs.CALENDAR }
+    Page { id: "accounts", name: "Accounts", icon: studio.signs.LINK }
+    Page { id: "activity", name: "Activity", icon: studio.signs.CLOCK }
+    Page { id: "brand", name: "Brand", icon: studio.signs.BRAND }
+    Page { id: "made", name: "Made for you", icon: studio.signs.MADE }
+    Page { id: "notebook", name: "Notebook", icon: studio.signs.NOTEBOOK }
+    Page { id: "plan", name: "Plan", icon: studio.signs.PLAN }
+    Page { id: "seo", name: "Search", icon: studio.signs.SEARCH }
+    Page { id: "aeo", name: "AI answers", icon: studio.signs.ANSWERS }
+    Page { id: "leads", name: "Leads", icon: studio.signs.PERSON }
+    Page { id: "rules", name: "Rules", icon: studio.signs.RULES }
+    Page { id: "sources", name: "Sources", icon: studio.signs.WEB }
+]
+
+const BEFORE_REVIEW: u64 = 4
+
+const NEXT_OUT: u64 = 4
+
+pub fn page_name(id: str) -> Option<str> {
+    // Review has its own queue count below the regular pages.
+    if id == "review" { return .Some("Review Stage") }
+    for page in PAGES { if page.id == id { return .Some(page.name.clone()) } }
+    .None
+}
+
+pub fn side(s: Studio, mut v: ui.View<Msg>) {
+    let look = s.look
+    let now = s.clock.now
+    v.col("side", ui.Box { w: .Fixed(SIDE - 1.0), h: .Fill }) { mut v =>
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, top: 17.5 + s.title_bar, right: 7.0, bottom: 8.0 } }) { mut v =>
+            way(mut v, look, "Home", "", s.is_at(HOME), HOME) { mut v => lead_mark(mut v, s) }
+            for i in 0..BEFORE_REVIEW { page_link(s, mut v, PAGES[i]) }
+            let waits = count_in(s.home.posts, .NeedsYou, now)
+            let works = [() for p in s.home.posts if p.status == .Working || p.status == .Scheduled].len()
+            v.col("group", ui.Box { w: .Fill, h: .Hug, gap: 3.5, pad: ui.Insets { left: 0.0, top: 13.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                way(mut v, look, "Review", some(s.to_review_ids().len()), s.is_at("/review"), "/review") { mut v => sign(mut v, "icon", studio.signs.CHECK, 18.0, look.ink_2) }
+                way(mut v, look, "Needs you", some(waits + s.home.project.moves), false, "/posts/needs-you") { mut v => sign(mut v, "icon", studio.signs.INBOX, 18.0, look.ink_2) }
+                way(mut v, look, "In progress", some(works), false, "/posts/in-progress") { mut v => sign(mut v, "icon", studio.signs.SPARK, 18.0, look.ink_2) }
+            }
+            v.spacer("after-review", .Fill, .Fixed(10.0))
+            for i in BEFORE_REVIEW..PAGES.len() {
+                if i == 8 || i == 11 { v.spacer("space-$i", .Fill, .Fixed(10.0)) }
+                page_link(s, mut v, PAGES[i])
+            }
+            let next = next_out(s.home.posts, now)
+            if next.len() > 0 {
+                v.col("next-name", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 7.0, top: 14.5, right: 0.0, bottom: 2.0 } }) { mut v => words(mut v, "name", "Next out", TEXT, 14.0, look.ink_3) }
+            }
+            for post in next {
+                way(mut v, look, post.title, "", s.path == "/posts/${post.id}", "/posts/${post.id}") { mut v => platform(mut v, "place", post.first_place(), 18.0, look) }
+            }
+        }
+        foot(s, mut v)
+    }
+}
+
+priv fn page_link(s: Studio, mut v: ui.View<Msg>, page: Page) {
+    let to = "/${page.id}"
+    way(mut v, s.look, page.name, "", s.is_at(to), to) { mut v => sign(mut v, "icon", page.icon, 18.0, s.look.ink_2) }
+}
+
+priv fn some(n: u64) -> str { if n == 0 { "" } else { "$n" } }
+
+/// The first posts to leave by themselves.
+pub fn next_out(posts: Vec<Post>, now: std.time.Timestamp) -> Vec<Post> {
+    let at = [i for i in 0..posts.len() if posts[i].status == .Scheduled && !posts[i].is_stuck() && !posts[i].is_their_turn(now) && posts[i].due_at is .Some(_)]
+    at.sort_by { a, b => by_due(posts[a], posts[b]) }
+    [posts[i].clone() for i in at.slice(0, std.num.min(NEXT_OUT, at.len()))]
+}
+
+/// True on this page, and on whatever lies under it.
+pub fn Studio.is_at(s: Studio, to: str) -> bool { s.path == to || (to != HOME && s.path.starts_with("$to/")) }
+
+priv fn way(mut v: ui.View<Msg>, look: Look, name: str, aside: str, is_here: bool, to: str, mark: |mut ui.View<Msg>| -> ()) {
+    let shape = v.style(ui.Style {
+        radius: 10.0
+        bg: if is_here { .Some(look.row_on) } else { .None }
+        hover_bg: .Some(if is_here { look.row_on } else { look.softer })
+    })
+    let room = SIDE - 16.0 - 18.0 - 25.0 - (if aside.is_empty() { 0.0 } else { 7.0 + v.measure_text(aside, ui.Font.sized(14.0, TEXT)) })
+    v.row(to, ui.Box { style: shape, w: .Fill, h: .Fixed(35.5), gap: 7.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Go { to: to.clone() })
+        v.describe(if is_here { ui.SELECTED } else { 0u8 }, if aside.is_empty() { name.clone() } else { "$name, $aside" })
+        mark(mut v)
+        cut(mut v, "name", name, room, STRONG, 14.0, look.ink)
+        if !aside.is_empty() { words(mut v, "aside", aside, TEXT, 14.0, look.ink_3) }
+    }
+}
+
+/// Quiet while nobody has the role.
+priv fn lead_mark(mut v: ui.View<Msg>, s: Studio) {
+    let is_still = if s.home.cmo() is .Some(lead) { lead.state == "quiet" } else { true }
+    agent_mark(mut v, "mark", "C", 18.0, is_still, s.look)
+}
+
+/// `name` is what `sign_of` says.
+pub fn agent_mark(mut v: ui.View<Msg>, key: str, name: str, size: f32, is_still: bool, look: Look) {
+    let (radius, pt): (f32, f32) = if size > 20.0 { (7.0, 11.0) } else if size > 18.0 { (6.0, 10.0) } else { (5.0, 9.0) }
+    let shape = if is_still {
+        ui.Style { radius, bg: .Some(look.row_on), border: .Some(look.line_strong), border_w: 1.0 }
+    } else {
+        ui.Style { radius, gradient: .Some(ui.Gradient { from: hex(0xC3CCD6), to: hex(0xB4BFCB), vertical: true, rim_alpha: 1.0 }), border: .Some(hex(0xAAB5C1)), border_w: 1.0 }
+    }
+    badge(mut v, key, name, size, shape, MARK, pt, if is_still { look.ink_3 } else { hex(0x26313C) })
+}
+
+/// The first letter of an agent, and the next one that no other agent with that first letter has: Cl for Claude beside
+/// Co for Codex. The role has one letter, whoever has it.
+pub fn sign_of(agent: str, all: [Agent]) -> str {
+    let name = std.text.lower(agent)
+    if name == "cmo" { return "C" }
+    let mine = signs_in(name)
+    if mine.len() == 0 { return "" }
+    let others: Vec<Vec<str>> = []
+    for one in all {
+        let other = std.text.lower(one.agent)
+        if other != name && other != "cmo" && other.starts_with(mine[0]) { others.push(signs_in(other)) }
+    }
+    let second = if mine.len() > 1 { mine[1].clone() } else { "" }
+    for i in 1..mine.len() { if !others.any({ o => o[1..o.len()].any({ sign => sign == mine[i] }) }) { second = mine[i].clone(); break } }
+    "${std.text.upper(mine[0])}$second"
+}
+/// Its letters and digits.
+priv fn signs_in(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < name.len() {
+        let to = std.text.next_grapheme(name, at)
+        let one: str = name[at..to].clone()
+        let sign = std.bytes.of_str(one).view_of()[0]
+        if one.len() > 1 || (sign >= 97u8 && sign <= 122u8) || (sign >= 48u8 && sign <= 57u8) { out.push(one) }
+        at = to
+    }
+    out
+}
+
+priv fn foot(s: Studio, mut v: ui.View<Msg>) {
+    let look = s.look
+    let tool = v.style(ui.Style { radius: 8.0, hover_bg: .Some(look.softer) })
+    v.rect("foot-line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) })
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(54.0), gap: 7.0, align: .Center, pad: ui.Insets { left: 17.0, top: 0.0, right: 7.0, bottom: 0.0 } }) { mut v =>
+        v.row("who", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            me(mut v, "me", s, 18.0, 9.0)
+            let room = SIDE - 1.0 - 24.0 - 4.0 * 39.0 - 27.0
+            let (first, rest) = in_two(mut v, s.home.project.name, room, STRONG, 14.0)
+            v.col("company", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.describe(0u8, s.home.project.name)
+                for (key, text) in [("one", first), ("two", rest)] {
+                    if !text.is_empty() { v.row(key, ui.Box { w: .Fill, h: .Fixed(17.0), align: .Center }) { mut v => cut(mut v, "is", text, room, STRONG, 14.0, look.ink) } }
+                }
+            }
+        }
+        for (page, name, icon) in [("activity", "What your CMO did", studio.signs.CLOCK), ("accounts", "Accounts", studio.signs.LINK), ("settings", "Settings", studio.signs.SETTINGS), ("keys", "Keys", studio.signs.HELP)] {
+            v.row(page, ui.Box { style: tool, w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(if page == "keys" { .Open { menu: .Keys } } else { .Go { to: "/$page" } })
+                v.describe(0u8, name)
+                sign(mut v, name, icon, 18.0, look.ink_2)
+            }
+        }
+    }
+}
+
+/// A name on two lines: as many whole words as fit on the first, and the rest.
+priv fn in_two(mut v: ui.View<Msg>, name: str, room: f32, face: u8, pt: f32) -> (str, str) {
+    let parts = name.trim().split(" ")
+    let first: str = parts[0].clone()
+    for i in 1..parts.len() {
+        let longer = "$first ${parts[i]}"
+        if v.measure_text(longer, ui.Font.sized(pt, face)) > room { return (first, std.text.join(parts.slice(i, parts.len()), " ")) }
+        first = longer
+    }
+    (first, "")
+}
+
+/// The logo of the company, which fills a circle. False while there is none.
+pub fn logo_in(mut v: ui.View<Msg>, key: str, s: Studio, size: f32) -> bool {
+    let .Some(p) = s.pictures.lookup(LOGO) else { return false }
+    if p.w <= 0.0 || p.is != .Held { return false }
+    let by = size / std.f32.min(p.w, p.h)
+    let shape = v.style(ui.Style { corners: .Circle, bg: .Some(s.look.paper), clip_children: true })
+    v.row(key, ui.Box { style: shape, w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v => v.image("logo", ui.Size { w: p.w * by, h: p.h * by }, p.id) }
+    true
+}
+
+/// The company: its picture, which fills the circle, or its first letter. Without a name it is a quiet circle.
+pub fn me(mut v: ui.View<Msg>, key: str, s: Studio, size: f32, pt: f32) {
+    if logo_in(mut v, key, s, size) { return }
+    let letter = initial(s.home.project.name)
+    badge(mut v, key, letter, size, ui.Style { corners: .Circle, bg: .Some(if letter.is_empty() { s.look.softer } else { s.look.ink }) }, MARK, pt, s.look.paper)
+}
+
+const SHAPES: [(str, str, u32); 14] = [
+    ("linkedin", studio.signs.LINKEDIN, 0x0A66C2), ("x", studio.signs.X, 0), ("threads", studio.signs.THREADS, 0)
+    ("instagram", studio.signs.INSTAGRAM, 0xD62976), ("tiktok", studio.signs.TIKTOK, 0), ("youtube", studio.signs.YOUTUBE, 0xE02B20)
+    ("facebook", studio.signs.FACEBOOK, 0x1877F2), ("email", studio.signs.EMAIL, 0xB7791F), ("blog", studio.signs.BLOG, 0x4D7C5A)
+    ("bluesky", studio.signs.BLUESKY, 0x1185FE), ("mastodon", studio.signs.MASTODON, 0x5B4BE0), ("discord", studio.signs.DISCORD, 0x5865F2)
+    ("telegram", studio.signs.TELEGRAM, 0x229ED9), ("slack", studio.signs.SLACK, 0x611F69)
+]
+
+/// The mark of a platform in its own colour. One without a colour takes the ink.
+pub fn platform(mut v: ui.View<Msg>, key: str, id: str, size: f32, look: Look) {
+    for (known, letter, color) in SHAPES {
+        if known != id { continue }
+        let ink = if color == 0 { look.ink } else if look.light == .Night { hex(brighter(color)) } else { hex(color) }
+        sign(mut v, key, letter, size, ink)
+        return
+    }
+    sign(mut v, key, studio.signs.WEB, size, if look.light == .Night { hex(brighter(0x999DA6)) } else { look.ink_3 })
+}
+
+/// The marks are 1.4 times as bright in the dark, or the blue ones go under.
+fn brighter(rgb: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let c = ((rgb >> shift) & 255) * 14 / 10
+        out = out | ((if c > 255 { 255 } else { c }) << shift)
+    }
+    out
+}

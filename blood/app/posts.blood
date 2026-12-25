@@ -1,0 +1,243 @@
+/// What Studio answers about a project, as far as Home shows it.
+namespace studio
+
+@derive(std.Json, Eq, Copy)
+pub enum Status {
+    @std.Json(rename_all: "snake_case") NeedsYou
+    Working
+    Scheduled
+    Posted
+    Failed
+    Idea
+}
+
+@derive(std.Json)
+pub struct Version {
+    @std.Json(rename_all: "camelCase") platform: str
+    text: str
+    goes_out: Option<str>
+    notes: Vec<str>
+    options: Options = Options {}
+    edited_by: str = "agent"
+    updated_at: Option<str> = .None
+    /// The phrases in it that people know from AI.
+    stock: Vec<str> = []
+}
+
+/// What was chosen for a platform, as far as it is shown. `notes` says the rest in sentences.
+@derive(std.Json)
+pub struct Options { title: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Media {
+    path: str
+    kind: str
+    alt: str
+}
+
+@derive(std.Json)
+pub struct Delivery {
+    @std.Json(rename_all: "camelCase") platform: str
+    state: str
+    needs: Option<str>
+    adapter: Option<str>
+    detail: Option<str>
+    can_cancel: bool
+    /// When it was handed over.
+    at: Option<str> = .None
+    /// Where it is public now. Not every platform says it.
+    url: Option<str> = .None
+    /// Its name in the outbox, by which its page there is opened.
+    outbox: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Post {
+    @std.Json(rename_all: "camelCase") id: u64
+    title: str
+    status: Status
+    due_at: Option<str>
+    rev: u64
+    doing: Option<str>
+    why: Option<str>
+    say: Option<str>
+    question: Option<str>
+    choices: Vec<str>
+    versions: Vec<Version>
+    media: Vec<Media>
+    delivery: Vec<Delivery>
+    can_undo: bool
+    /// Earliest release by Studio. Only the server decides whether Undo is available.
+    leaves_at: Option<str> = .None
+    /// Studio can still take it back.
+    can_hold: bool = false
+    /// They asked for a change that nobody has made yet, so the words are still the old ones.
+    change_open: bool = false
+    /// Who wrote it, and what was looked at before it came to the person.
+    agent: str = "cmo"
+    checks: Vec<str> = []
+    created_at: str = ""
+    updated_at: str = ""
+}
+
+/// One thing that happened to a post.
+@derive(std.Json)
+pub struct Event {
+    @std.Json(rename_all: "camelCase") id: u64
+    who: str
+    kind: str
+    text: str
+    created_at: str
+    /// The words of one platform, when it was about them.
+    change: Option<WordsChanged> = .None
+}
+@derive(std.Json)
+pub struct WordsChanged { platform: str, before: str, after: str }
+
+/// A post with how it got here.
+@derive(std.Json)
+pub struct Detail { id: u64, events: Vec<Event> }
+
+@derive(std.Json)
+pub struct Agent {
+    agent: str
+    app: Option<str>
+    state: str
+    doing: str
+}
+
+@derive(std.Json)
+pub struct Lead {
+    cmo: Option<Agent>
+    agents: Vec<Agent>
+}
+
+/// How a platform may be posted to. Without an adapter there is no account.
+@derive(std.Json)
+pub struct Rule {
+    @std.Json(rename_all: "camelCase") platform: str
+    adapter: Option<str>
+    /// Studio can post there once there is an account.
+    connects: bool = true
+    /// "ask", or "auto" where posts go out on their own.
+    mode: str = "ask"
+    /// So many a day go out by themselves. 0: each one asks. Nothing: the person was not asked yet.
+    per_day: Option<u64> = .None
+    /// "by-itself", "by-hand" where the person presses Post, or "not-connected".
+    sends: str = ""
+    /// So many times in a row the person said yes without a change.
+    clean_approvals: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Project {
+    name: str
+    /// The folder it lies in. The pictures of its posts are read from there.
+    root: Option<str> = .None
+    awake: Vec<str>
+    /// So many moves of the plan wait for the person.
+    moves: u64 = 0
+    logo: Option<Logo> = .None
+}
+/// The picture of the business. One without a picture has no path.
+@derive(std.Json)
+pub struct Logo { path: Option<str> = .None }
+
+/// What the person asked for a post, until an agent has done it.
+@derive(std.Json)
+pub struct Request {
+    @std.Json(rename_all: "camelCase") post_id: Option<u64>
+    text: str
+    state: str
+    created_at: str
+    about: Option<RequestAbout> = .None
+    /// The line of the talk it is, and what the CMO said to it.
+    id: i64 = 0
+    reply: Option<str> = .None
+}
+@derive(std.Json)
+pub struct RequestAbout { label: str = "" }
+
+@derive(std.Json)
+pub struct PostsAnswer { data: Vec<Post> }
+@derive(std.Json)
+pub struct LeadAnswer { data: Lead }
+@derive(std.Json)
+pub struct RulesAnswer { data: Vec<Rule> }
+@derive(std.Json)
+pub struct ProjectAnswer { data: Project }
+@derive(std.Json)
+pub struct RequestsAnswer { data: Vec<Request> }
+@derive(std.Json)
+pub struct DetailAnswer { data: Detail }
+
+/// What is not known yet is empty, and nothing is said about it.
+pub struct Home {
+    project: Project = Project { name: "", awake: [] }
+    lead: Option<Lead> = .None
+    rules: Vec<Rule> = []
+    posts: Vec<Post> = []
+    requests: Vec<Request> = []
+    has_posts: bool = false
+    has_rules: bool = false
+}
+
+pub fn Home.agents(h: Home) -> Vec<Agent> { if h.lead is .Some(lead) { lead.agents.clone() } else { [] } }
+pub fn Home.cmo(h: Home) -> Option<Agent> { if h.lead is .Some(lead) { lead.cmo.clone() } else { .None } }
+
+/// True while any agent is there to do what is asked.
+pub fn Home.is_awake(h: Home) -> bool { if h.lead is .Some(lead) { lead.agents.any { a => a.state != "quiet" } } else { false } }
+
+pub fn Post.is_stuck(p: Post) -> bool {
+    p.status == .Scheduled && p.delivery.len() > 0
+        && p.delivery.all { d => d.state == "no_account" || d.needs is .Some("connect") }
+}
+
+/// Approved, and they send it themselves on every platform.
+pub fn Post.is_theirs(p: Post) -> bool { p.status == .Scheduled && p.delivery.len() > 0 && p.delivery.all { d => d.needs is .Some("post") } }
+
+/// One of its places is theirs to post on, and its time has come.
+pub fn Post.is_their_turn(p: Post, now: std.time.Timestamp) -> bool {
+    p.status == .Scheduled && (p.delivery.any { d => d.needs is .Some("post") })
+        && (if p.due() is .Some(due) { due <= now } else { true })
+}
+
+pub fn Post.needs_person(p: Post, now: std.time.Timestamp) -> bool {
+    p.status == .NeedsYou || p.status == .Failed || p.is_their_turn(now)
+}
+
+/// Its words and its date can be changed until any of it has left.
+pub fn Post.can_change(p: Post) -> bool {
+    (p.status == .NeedsYou || p.status == .Scheduled) && !p.delivery.any({ d => d.state == "sent" || d.state == "handed_over" })
+}
+
+/// The platform it was written for first. Nothing for a post that has no words yet.
+pub fn Post.first_place(p: Post) -> str { if p.versions.get_cloned(0) is .Some(first) { first.platform } else { "" } }
+
+pub fn Post.due(p: Post) -> Option<std.time.Timestamp> {
+    let .Some(text) = p.due_at else { return .None }
+    (try std.time.parse_rfc3339(text)).ok()
+}
+
+/// Whole seconds left in the short hold, rounded up. A future schedule
+/// is a separate deadline. Never infer a send or a permission from this.
+pub fn Post.hold_seconds(p: Post, now: std.time.Timestamp) -> i64 {
+    if !p.can_undo || p.status != .Scheduled { return 0 }
+    let .Some(text) = p.leaves_at else { return 0 }
+    // An old or malformed answer must not show a guessed countdown.
+    let .Ok(until) = (try std.time.parse_rfc3339(text)) else { return 0 }
+    if until <= now { return 0 }
+    1 + (until.ns - now.ns - 1) / 1_000_000_000
+}
+
+/// What the agent tells the person about it.
+pub fn Post.note(p: Post) -> Option<str> {
+    if p.question is .Some(_) { p.question.clone() } else if p.say is .Some(_) { p.say.clone() } else { p.why.clone() }
+}
+
+pub fn Post.is_on(p: Post, platform: str) -> bool { p.versions.any { w => w.platform == platform } }
+
+/// The first to go out comes first, one without a date last.
+pub fn by_due(a: Post, b: Post) -> std.Ordering {
+    match (a.due_at ?? "9").cmp(b.due_at ?? "9") { .Equal => a.id.cmp(b.id), other => other }
+}

@@ -1,0 +1,57 @@
+/// `mktg` alone: where this project stands and what to run next. The list of commands is `mktg --help`.
+namespace mktg.home
+
+@derive(std.Copy, std.Json)
+struct Brand { populated: u64 = 0, total: u64 = 0 }
+
+@derive(std.Json)
+struct View { bin: str, description: str, cwd: str, version: str, health: str = "unknown", brand: Brand = .{}, skills: mktg.status.Skills = .{ installed: 0, total: 0 }, next: Option<str> = .None, help: Vec<str> }
+
+const DESCRIPTION: str = "Agent-native marketing playbook CLI"
+const IN_SETUP: [str; 4] = ["mktg start --json", "mktg doctor --json", "mktg list --json", "mktg --help"]
+const AFTER: [str; 5] = ["mktg cmo brief --json", "mktg grow --json", "mktg status --json", "mktg run <skill> --json", "mktg --help"]
+
+/// Never a refusal: a project that cannot be read, or that is not there, has health "unknown".
+pub fn view(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here, std.sys.Process } {
+    let home = mktg.place.home()
+    let program = std.sys.Process.self_path() ?? "mktg"
+    let bare = View { bin: short(program, home), description: DESCRIPTION, cwd: short(s.cwd, home), version: mktg.inside.version(mktg.inside.files()), help: [h.clone() for h in AFTER] }
+    let v = bare.of(s.cwd, home) catch { core.Refusal { .. } => bare.clone() }
+    .{ json: std.json.encode(v), display: .Some(v.shown(s)) }
+}
+
+priv fn View.of(bare: View, root: str, home: str) -> View needs { mktg.shell.Here } fails { core.Refusal } {
+    let v = bare.clone()
+    let skills = core.skills.of_package(mktg.place.Package.root())?
+    let project = core.assess.project(root)?
+    let setup = core.start.step(root, home)
+    v.health = std.json.encode(project.health).replace("\"", "")
+    v.brand = Brand { populated: project.count({ f => f.filled() }), total: project.files.len() }
+    v.skills = mktg.status.installed(skills, home)
+    v.next = .Some(if setup.open { mktg.init.TELL_YOUR_AGENT } else { core.growth.summary(root).say })
+    if setup.open { v.help = [h.clone() for h in IN_SETUP] }
+    v
+}
+
+/// The person's own folder is `~`, so what is printed names nobody.
+priv fn short(path: str, home: str) -> str {
+    if home != "" && (path == home || path.starts_with("$home/")) { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+priv fn View.shown(v: View, s: mktg.call.Shared) -> str {
+    let health = match v.health { "ready" => s.green("\u{25cf} ready"), "incomplete" => s.yellow("\u{25cf} incomplete"), "needs-setup" => s.red("\u{25cf} needs-setup"), _ => s.dim("\u{25cf} unknown") }
+    let out: Vec<str> = [
+        "${s.bold("mktg v${v.version}")} ${s.dim("\u{2014}")} ${v.description}", "  ${s.dim("bin")}     ${v.bin}", "  ${s.dim("cwd")}     ${v.cwd}", "  ${s.dim("health")}  $health"
+        "  ${s.dim("brand")}   ${v.brand.populated}/${v.brand.total} populated", "  ${s.dim("skills")}  ${v.skills.installed}/${v.skills.total} installed"
+    ]
+    if v.next is .Some(next) { out.push("\n  $next") }
+    out.push("\n${s.dim("Next:")}")
+    for h in v.help { out.push("  $h") }
+    out.push("\n${s.dim("Run 'mktg --help' for the full command list.")}")
+    std.text.join(out, "\n")
+}
+
+test "what is printed names nobody" {
+    assert short("/Users/sam/tea", "/Users/sam") == "~/tea" && short("/Users/sam", "/Users/sam") == "~"
+    assert short("/Users/samuel/tea", "/Users/sam") == "/Users/samuel/tea" && short("/tea", "") == "/tea"
+}

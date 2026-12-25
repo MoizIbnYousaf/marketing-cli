@@ -1,0 +1,328 @@
+namespace core.setup_tests
+
+/// A computer with one package of marketing-cli and an empty home folder.
+struct Computer { home: str, ours: core.published.Ours }
+
+fn write(path: str, text: str) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.make_folder(std.path.parent(path) ?? ".", 0o777)?
+    ground.files.write_whole(path, text)?
+}
+fn mark(text: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(text))[0..16].clone() }
+
+/// `cmo` and `seo` are there today, `old` was once, and so was another text of `cmo`.
+fn computer(at: str) -> Computer needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let package = "$at/package"
+    write("$package/skills/cmo/SKILL.md", "# cmo 2\n")?
+    write("$package/skills/cmo/rules/one.md", "one\n")?
+    write("$package/skills/seo/SKILL.md", "# seo\n")?
+    ground.files.make_folder("$at/home", 0o777)?
+    let list = ground.js.ours("{\"skills\":{\"cmo\":{\"SKILL.md\":[\"${mark("# cmo 1\n")}\"]},\"old\":{\"SKILL.md\":[\"${mark("# old\n")}\"]}},\"agents\":{\"cmo.md\":[\"${mark("agent\n")}\"]}}")
+    .{ home: "$at/home", ours: .{ package, version: "1.0.0", list } }
+}
+
+test "the apps are the ones of today's program, word for word" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let hosts = core.shape.list(core.disk.json_or_null("../data/hosts.json"), "hosts")
+        let ours = core.hosts.all()
+        assert hosts.len() == ours.len() && ours.len() > 5
+        let wrong: Vec<str> = []
+        for i in 0..ours.len() {
+            let (h, v) = (ours[i].clone(), hosts[i].clone())
+            let same = h.id == core.shape.said(v, "id") && h.name == core.shape.said(v, "name") && (h.route == .Copy) == (core.shape.said(v, "route") == "copy") && h.copies == core.shape.said(v, "copies") && h.agents == core.shape.text(v, "agents")
+            if !same || h.detect != core.shape.texts(v, "detect") || h.install != core.shape.texts(v, "install") || h.update != core.shape.texts(v, "update") { wrong.push(h.id) }
+        }
+        assert wrong == []
+        assert core.hosts.asked(" CoDeX ") == .Some("codex") && core.hosts.asked("") is .None && core.hosts.asked("codex,claude") is .None && core.hosts.wrong().contains("auto")
+    }
+}
+
+test "the hook is there once afterwards, and all that a person has in their settings stays" {
+    verify.property(seed: 21, trials: 200) { mut t =>
+        let groups: Vec<str> = []
+        for _ in 0..t.pick(4) {
+            groups.push([r#"{"matcher":"startup","hooks":[{"type":"command","command":"say hi"}]}"#, r#"{"hooks":[{"type":"command","command":"mktg status --json","timeout":5}]}"#, r#"{"note":"no list"}"#, r#"{"hooks":[{"type":"command","command":"echo a"},{"type":"command","command":"bun mktg status"}]}"#][t.pick(4)].clone())
+        }
+        let hooks = if t.pick(4) == 0 { "" } else { ",\"hooks\":{\"Stop\":[1],\"SessionStart\":[${std.text.join(groups, ",")}]}" }
+        let before = ground.js.ours("{\"model\":\"x\"$hooks}")
+        let (after, _) = core.hook.with(before)
+        let (again, changed) = core.hook.with(after)
+        let text = ground.js.compact(after)
+        let kept = core.shape.said(after, "model") == "x" && text.contains("say hi") == ground.js.compact(before).contains("say hi") && text.contains("[1]") == (hooks != "") && text.contains("\"timeout\":5") == ground.js.compact(before).contains("\"timeout\":5")
+        kept && core.hook.is_in(after) && !changed && ground.js.compact(again) == text
+    }
+}
+
+test "settings that cannot be read stay as they are, and two that begin together both find the hook there" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } { provide { std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("hook")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = core.hook.file(tmp.path(), "/nowhere", true)
+        for text in ["{ half", "[1]", "\"x\""] {
+            write(file, text)?
+            let code = try { let _ = core.hook.install(file)?; "" } catch { r => r.code }
+            assert code == "SETTINGS_PARSE_ERROR" && core.disk.text(file)? == .Some(text.clone())
+        }
+        // The settings of an old editor, in Latin-1.
+        let theirs = std.slice.to_vec(std.bytes.of_str("{\"language\":\"fran#ais\"}"))
+        for i in 0..theirs.len() { if theirs[i] == '#' { theirs[i] = 0xe7 } }
+        std.sys.Fs.write(file, theirs)?
+        let said = try { let _ = core.hook.install(file)?; "" } catch { r => r.message }
+        assert said == "$file is not saved as UTF-8" && std.sys.Fs.read(file)? == theirs
+        write(file, "{\"model\":\"x\"}")?
+        let new = std.tasks.for_n_bounded(8, 8, { _ => try { core.hook.install(file)?.1 } catch { core.Refusal { .. } => false } })
+        assert new.count({ n => n }) == 1
+        let v = core.hook.read(file)?
+        assert core.shape.said(v, "model") == "x" && core.shape.list(core.shape.child(v, "hooks"), "SessionStart").len() == 1
+        // One that a link leads to is changed where it really is.
+        let real = "${tmp.path()}/dotfiles/settings.json"
+        write(real, "{\"mine\":true}")?
+        ground.files.make_folder("${tmp.path()}/shop/.claude", 0o777)?
+        std.sys.Fs.symlink(real, "${tmp.path()}/shop/.claude/settings.json")?
+        let _ = core.hook.install(core.hook.file("/nowhere", "${tmp.path()}/shop", false))?
+        assert core.cleanup.is_link("${tmp.path()}/shop/.claude/settings.json")
+        let text = core.disk.text(real)? ?? ""
+        assert text.contains("mine") && text.contains("SessionStart")
+    } } }
+
+test "only what marketing-cli wrote, and nobody changed, goes or is written over" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("copies")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let at = ".cline/skills"
+        let folder = "${c.home}/$at"
+        write("$folder/cmo/SKILL.md", "# cmo 1\n")?
+        write("$folder/old/SKILL.md", "# old\n")?
+        write("$folder/seo/SKILL.md", "# seo, and my own words\n")?
+        write("$folder/mine/SKILL.md", "# mine\n")?
+        let looked = core.copies.look(c.ours, c.home, at)
+        assert looked.updated == ["cmo"] && looked.kept.len() == 1 && looked.kept[0].name == "seo" && looked.kept[0].reason.contains("is not a version marketing-cli published")
+        let done = core.copies.copy(c.ours, c.home, at)?
+        assert done.updated == ["cmo"] && core.disk.text("$folder/cmo/SKILL.md")? == .Some("# cmo 2\n") && core.disk.text("$folder/cmo/rules/one.md")? == .Some("one\n")
+        assert core.disk.text("$folder/seo/SKILL.md")? == .Some("# seo, and my own words\n")
+        assert core.copies.copy(c.ours, c.home, at)?.updated.is_empty()
+        // Nothing of a copy that was made stays beside it.
+        assert !core.disk.names("$folder")?.view_of().any({ n => n.starts_with(".mktg-cmo") || n.starts_with(".mktg-old") })
+        let plan = core.cleanup.plan(c.ours, c.home, core.hosts.all(), false)
+        assert [i.name.clone() for i in plan.remove] == ["old"] && plan.in_use.len() == 1
+        // What somebody changes between the plan and doing it stays.
+        write("$folder/old/note.md", "mine\n")?
+        let (removed, kept) = core.cleanup.apply(c.ours, plan.remove)
+        assert removed.is_empty() && kept.len() == 1 && kept[0].reason.contains("note.md did not come from marketing-cli") && core.disk.is_file("$folder/old/SKILL.md")
+        ground.files.clear("$folder/old/note.md")
+        let (gone, _) = core.cleanup.apply(c.ours, plan.remove)
+        assert gone.len() == 1 && !core.cleanup.is_there("$folder/old") && core.disk.is_file("$folder/mine/SKILL.md")
+    }
+}
+
+test "a link is never entered, neither to copy nor to clean up" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("links")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let elsewhere = "${tmp.path()}/dotfiles"
+        write("$elsewhere/old/SKILL.md", "# old\n")?
+        ground.files.make_folder("${c.home}/.cline", 0o777)?
+        std.sys.Fs.symlink(elsewhere, "${c.home}/.cline/skills")?
+        assert core.copies.copy(c.ours, c.home, ".cline/skills")?.kept.len() == 1
+        let plan = core.cleanup.plan(c.ours, c.home, core.hosts.all(), true)
+        assert plan.remove.is_empty() && plan.kept.len() == 1 && core.disk.names(elsewhere)? == ["old"]
+        // One skill that is a link itself.
+        write("${c.home}/.codeium/windsurf/skills/cmo/SKILL.md", "# cmo 1\n")?
+        std.sys.Fs.symlink("$elsewhere/old", "${c.home}/.codeium/windsurf/skills/old")?
+        let next = core.cleanup.plan(c.ours, c.home, core.hosts.all(), true)
+        assert !next.remove.view_of().any({ i => i.name == "old" }) && next.kept.view_of().any({ k => k.name == "old" && k.reason == "it is a link to another folder" })
+    }
+}
+
+fn rights(folder: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(folder, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+test "a folder that is closed is told, and nothing in it is half done" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("closed")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        let folder = "${c.home}/.cline/skills"
+        write("$folder/cmo/SKILL.md", "# cmo 1\n")?
+        rights(folder, 0o500)?
+        let code = try { let _ = core.copies.copy(c.ours, c.home, ".cline/skills")?; "" } catch { r => r.code }
+        rights(folder, 0o700)?
+        assert code == "IO_ERROR" && core.disk.text("$folder/cmo/SKILL.md")? == .Some("# cmo 1\n") && !core.cleanup.is_there("$folder/seo")
+    }
+}
+
+test "a repair writes the brand files that are missing, and says of all else that a person does it" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("repair")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let all = [core.doctor.Check { name: name.clone(), status: .Fail, detail: "", fix: .Some("x") } for name in ["brand-profiles", "catalog-postiz", "cli-ffmpeg", "integration-resend", "skills", "studio-launcher-resolves"]]
+        let done = core.doctor.repair(tmp.path(), all, [("voice-profile.md", "# Voice\n")], true)
+        assert done.len() == 6 && core.disk.names(tmp.path())?.is_empty()
+        done = core.doctor.repair(tmp.path(), all, [("voice-profile.md", "# Voice\n")], false)
+        assert done.count({ f => f.result == .Fixed }) == 1 && done.count({ f => f.result == .Skipped }) == 5 && core.disk.is_file("${tmp.path()}/brand/voice-profile.md")
+        write("${tmp.path()}/closed/brand", "a file where the folder should be\n")?
+        let stuck = core.doctor.repair("${tmp.path()}/closed", all, [("voice-profile.md", "# Voice\n")], false)
+        assert stuck[0].result == .Failed && stuck[0].detail != ""
+        assert core.doctor.repair(tmp.path(), [core.doctor.Check { name: "brand-profiles", status: .Pass, detail: "", fix: .Some("x") }], [], false).is_empty()
+    }
+}
+
+test "a newer version is one that npm has and that is newer, and what npm did is told" {
+    provide { std.sys.Host, core.Mac, std.os.Libc, core.calls.Desk.Made } { provide { core.calls.Line.Made } {
+        for (body, newer) in [(r#"{"version":"0.12.0"}"#, true), (r#"{"version":"0.11.0"}"#, false), (r#"{"version":"0.9.9"}"#, false)] {
+            core.calls.Desk.says(core.calls.made(200, [], body))
+            assert core.upgrade.newest("0.11.0", "check")?.upgrade_available == newer
+        }
+        let wrong: [(u16, str)] = [(500, ""), (200, "<html>"), (200, "{}"), (200, r#"{"version":"latest"}"#), (200, r#"{"version":7}"#)]
+        for (status, body) in wrong {
+            core.calls.Desk.says(core.calls.made(status, [], body))
+            let code = try { let _ = core.upgrade.newest("0.11.0", "check")?; "" } catch { r => "${r.code} ${r.exit}" }
+            assert code == "REGISTRY_UNREACHABLE 5"
+        }
+        // npm is not started on a dry run, nor when there is nothing newer.
+        core.calls.Desk.says(core.calls.made(200, [], r#"{"version":"0.12.0"}"#))
+        assert !core.upgrade.upgrade("0.11.0", true)?.1.executed
+        core.calls.Desk.says(core.calls.made(200, [], r#"{"version":"0.11.0"}"#))
+        assert !core.upgrade.upgrade("0.11.0", false)?.1.executed
+    } }
+}
+
+test "an app gets its plugin before its old copies go, and several apps are one command" {
+    verify.property(seed: 41, trials: 300) { mut t =>
+        let all: Vec<core.host_report.Report> = []
+        for h in core.hosts.all() {
+            let r = core.host_report.Report { host: h.id.clone(), name: h.name.clone(), route: h.route }
+            r.commands = match t.pick(5) { 0 => h.install.clone(), 1 => h.update.clone(), 2 => [core.host_report.UPGRADE], _ => [] }
+            if t.pick(3) == 0 { r.commands.push("mktg cleanup") }
+            all.push(r)
+        }
+        let next = core.host_report.next(all)
+        let need = all.count({ r => r.needs_plugin() })
+        let cleans = all.view_of().any({ r => r.commands.contains("mktg cleanup") })
+        let once = core.host_report.in_order(next) == next
+        // Cleaning up goes last, and nothing that an app needs is left out.
+        let last = !cleans || next[next.len() - 1] == "mktg cleanup"
+        let whole = all.view_of().all({ r => r.commands.view_of().all({ c => next.contains(c) || need > 1 }) })
+        once && last && whole && (need > 1) == next.contains(core.host_report.PLUGINS) && (cleans == next.contains("mktg cleanup"))
+    }
+}
+
+test "a copy of Remotion that two paths lead to counts once, and the newest is told" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("remotion")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        assert core.remotion.copies(home).is_empty() && core.remotion.newest([]) == ""
+        write("$home/.codex/plugins/cache/openai-curated/remotion/a/.codex-plugin/plugin.json", "{\"version\":\"4.0.9\"}")?
+        write("$home/.codex/plugins/cache/openai-curated/remotion/b/.codex-plugin/plugin.json", "{ half")?
+        write("$home/.gemini/config/plugins/remotion/plugin.json", "{\"version\":\"4.0.10\"}")?
+        ground.files.make_folder("$home/.codex/plugins/cache/openai-curated-remote", 0o777)?
+        std.sys.Fs.symlink("$home/.codex/plugins/cache/openai-curated/remotion", "$home/.codex/plugins/cache/openai-curated-remote/remotion")?
+        let all = core.remotion.copies(home)
+        assert [c.app.clone() for c in all] == ["codex", "antigravity"] && core.remotion.newest(all) == "4.0.10"
+    }
+}
+
+test "the page to start from is refused before it is asked, and a failed one names what to read instead" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("from")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for url in ["http://127.0.0.1/", "http://10.0.0.1/x", "file:///etc/hosts", "tea", ""] { assert core.from.refused(url) is .Some(_) }
+        assert core.from.refused("https://harbor.example/tea") is .None
+        let r = core.from.report(tmp.path(), "https://harbor.example", .Failed, .Some("it did not answer"))
+        assert r.local_sources.is_empty() && (r.next ?? "").contains("mktg init --from <url>")
+        write("${tmp.path()}/README.md", "# Harbor\n")?
+        r = core.from.report(tmp.path(), "https://harbor.example", .Failed, .Some("it did not answer"))
+        assert r.local_sources == ["README.md"] && (r.next ?? "").contains("mktg start --json")
+        assert core.from.report(tmp.path(), "https://harbor.example", .WouldRead, .None).next is .None
+    }
+}
+
+test "brand files are begun once: eight at a time write each file once, and one that is there stays" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } { provide { std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("begin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let blanks = [("voice-profile.md", "# Voice\n"), ("audience.md", "# Audience\n"), ("SCHEMA.md", "# Schema\n")]
+        write("${tmp.path()}/brand/audience.md", "mine\n")?
+        let root = tmp.path()
+        let made = std.tasks.for_n_bounded(8, 8, { _ => try { core.brand.begin(root, blanks, false)?.created.len() } catch { core.Refusal { .. } => 99 } })
+        let sum: u64 = 0
+        for n in made { sum += n }
+        assert sum == 1 && core.disk.text("$root/brand/audience.md")? == .Some("mine\n") && core.disk.text("$root/brand/SCHEMA.md")? == .Some("# Schema\n")
+        assert core.brand.begin(root, blanks, false)?.skipped == ["voice-profile.md", "audience.md"]
+    } }
+}
+
+test "the goal in words is kept beside all else, never over a real goal or a file that cannot be read" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("said")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, file) = (tmp.path(), "${tmp.path()}/${core.growth.FILE}")
+        core.growth.remember_said(root, "  More cafes  ")?
+        assert core.shape.said(core.disk.json_or_null(file), "saidGoal") == "More cafes"
+        write(file, "{\"version\":1,\"goal\":null,\"mine\":7}")?
+        core.growth.remember_said(root, "20 cafes")?
+        let v = core.disk.json_or_null(file)
+        assert core.shape.said(v, "saidGoal") == "20 cafes" && core.shape.number(v, "mine") == .Some(7.0)
+        for text in ["{\"version\":1,\"goal\":{\"outcome\":\"cafes\"}}", "{ half", "{\"version\":2}"] {
+            write(file, text)?
+            let told = try { core.growth.remember_said(root, "other")?; false } catch { core.Refusal { .. } => true }
+            assert core.disk.text(file)? == .Some(text.clone()) && told != text.contains("cafes")
+        }
+    }
+}
+
+/// A shell in which only the programs in `bin` are found.
+fn shell(bin: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("PATH", bin.clone())])? }
+
+test "an app that was never opened counts by its program, and without any it is Claude Code" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("apps")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (home, bin) = ("${tmp.path()}/home", "${tmp.path()}/bin")
+        ground.files.make_folder(home, 0o777)?
+        let names: fn(Vec<core.hosts.Host>) -> Vec<str> = { all => [h.id.clone() for h in all] }
+        provide { std.sys.Env.Fixed(shell(bin)?) } {
+            assert names(core.hosts.of("auto", home)) == ["claude"]
+            write("$bin/codex", "#!/bin/sh\n")?
+            rights("$bin/codex", 0o755)?
+            assert names(core.hosts.of("auto", home)) == ["codex"]
+            // One that has been opened comes first, also when the program of another is there.
+            ground.files.make_folder("$home/.cursor", 0o777)?
+            assert names(core.hosts.of("auto", home)) == ["cursor"]
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("PATH", bin.clone()), ("MKTG_HOSTS", "pi, none, pi")])?) } { assert names(core.hosts.of("auto", home)) == ["pi"] }
+    }
+}
+
+test "a skill that shows up twice is named with its apps, and only when both really have it" {
+    provide { std.sys.Host, core.Mac, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("twice")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let c = computer(tmp.path())?
+        // Cursor has the plugin and reads ~/.cursor/skills besides.
+        write("${c.home}/.cursor/plugins/local/marketing-cli/.cursor-plugin/plugin.json", r#"{"name":"marketing-cli","version":"1.0.0"}"#)?
+        for name in ["cmo", "seo"] { write("${c.home}/.cursor/plugins/local/marketing-cli/skills/$name/SKILL.md", "# $name\n")? }
+        let mine = "${c.home}/.cursor/skills/cmo"
+        write("$mine/SKILL.md", "# cmo, and my own words\n")?
+        ground.files.make_folder("${c.home}/.cursor/skills/seo", 0o777)?
+        write("${c.home}/.cursor/skills/tea/SKILL.md", "# tea\n")?
+        provide { std.sys.Env.Fixed(shell("/nowhere")?) } {
+            let kept = core.cleanup.plan(c.ours, c.home, core.hosts.all(), false).kept
+            assert [k.name.clone() for k in kept if k.twice_in.len() > 0] == ["cmo"]
+            assert std.json.encode(kept[0]).contains(r#""twiceIn":["Cursor"]"#)
+            let w = core.doctor.Where { root: tmp.path().clone(), home: c.home.clone(), ours: c.ours.clone(), studio: .None }
+            let said = core.doctor.apps(w, "cursor")
+            let about = [x.clone() for x in said if x.name == "skills-twice"]
+            assert about.len() == 1 && about[0].status == .Warn && about[0].detail == "Cursor shows cmo twice, once from the plugin and once from a copy" && about[0].fix == .Some("Keep one. To keep the plugin's, delete $mine")
+            // Their own words are never deleted by a repair.
+            let done = core.doctor.repair(tmp.path(), about, [], false)
+            assert done.len() == 1 && done[0].result == .Skipped && core.disk.is_file("$mine/SKILL.md")
+            ground.files.clear("$mine/SKILL.md")
+            assert !core.doctor.apps(w, "cursor").view_of().any({ x => x.name == "skills-twice" })
+        }
+    }
+}

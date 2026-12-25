@@ -1,0 +1,115 @@
+/// Reads what the ai-seo skill of 0.10.0 wrote by hand into `.aeo/`: `config.json`, `prompts.json` and `runs/<date>/`.
+/// Agents wrote those files, so their shape varies. Nothing here is ever written back.
+namespace core.aeo
+
+/// What is known of a [[Setup]] from then.
+pub struct Older { pub brand: Option<Brand>, pub country: Option<str>, pub engines: Vec<core.sources.Engine>, pub questions: Vec<Question> }
+
+/// The first of these fields that says something.
+priv fn first_text(v: std.json.Value, keys: [str]) -> str {
+    for key in keys { let t = ground.text.trim(core.shape.said(v, key)); if t != "" { return t } }
+    ""
+}
+/// It may be the text itself, or an object that has it in one of these fields.
+priv fn text_in(v: std.json.Value, keys: [str]) -> str { if v.as_str() is .Some(t) { ground.text.trim(t) } else { first_text(v, keys) } }
+priv fn list_in(v: std.json.Value, keys: [str]) -> Vec<std.json.Value> {
+    if v is .List { .. } { return core.shape.items(v) }
+    for key in keys { if v.get_view(key) is .Some(.List { .. }) { return core.shape.list(v, key) } }
+    []
+}
+
+priv fn stage_of(kind: str) -> Stage {
+    for (words, stage) in [("fact|verif|accura|brand", Stage.Check), ("compar|versus|alternativ|objection|trade", Stage.Compare), ("recommend|discover|categor|best", Stage.Find)] {
+        if ground.rx.of(words, "i").test(kind) { return stage }
+    }
+    .Learn
+}
+priv fn is_id(id: str) -> bool { ground.rx.of("^[a-z0-9][a-z0-9-]*$$", "").test(id) }
+priv fn or(text: str, other: str) -> str { if text == "" { other.clone() } else { text.clone() } }
+
+/// `.None` when there is nothing older here.
+priv fn older(root: str) -> Option<Older> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let (config, prompts) = (core.project.read_json(root, ".aeo/config.json")?, core.project.read_json(root, ".aeo/prompts.json")?)
+    if config is .None && prompts is .None { return .None }
+    let c = config ?? .Null
+    if core.shape.number(c, "schemaVersion") is .Some(n) && n > 1.0 { fail newer(".aeo/config.json") }
+    let b = core.shape.child(c, "brand")
+    let domain = site_of(or(first_text(c, ["domain", "site"]), first_text(b, ["domain"])))
+    let name = or(first_text(c, ["name", "brand"]), or(first_text(b, ["name"]), first_text(c, ["product"])))
+    let locale = ""
+    for one in list_in(core.shape.child(c, "locales"), []) { if locale == "" { locale = text_in(one, []) } }
+    locale = or(locale, first_text(c, ["locale"]))
+    let engines: Vec<core.sources.Engine> = []
+    for p in list_in(core.shape.child(c, "platforms"), ["platforms"]) { if engine_called(text_in(p, ["id", "name"])) is .Some(e) && !engines.contains(e) { engines.push(e) } }
+    let questions: Vec<Question> = []
+    let i: u64 = 0
+    for q in list_in(prompts ?? .Null, ["prompts", "questions"]) {
+        i += 1
+        let text = text_in(q, ["text", "prompt", "question"])
+        if text == "" { continue }
+        let id = std.text.ascii_lower_str(first_text(q, ["id", "promptId"]))
+        questions.push(.{
+            id: if is_id(id) { id } else { "p$i" }, text, stage: stage_of(first_text(q, ["stage", "class", "type", "intent", "category"]))
+            buyer: or(first_text(q, ["buyer", "audience", "persona"]), "a buyer"), top: core.shape.yes(q, "top")
+        })
+    }
+    let place = ground.rx.of(r"[-_]([A-Z]{2})\b", "i").first(locale, 0)
+    .Some(.{
+        brand: if name == "" || domain == "" { .None } else { .Some(.{ name, domain, aliases: core.shape.texts(b, "aliases") }) }
+        country: if place is .Some(f) { .Some(std.text.ascii_upper_str(f.text(locale, 1))) } else { .None }, engines, questions
+    })
+}
+
+priv fn gap(status: str) -> str {
+    match status {
+        "blocked" => "The engine blocked it", "auth_required" => "It asked for a sign-in", "rate_limited" => "It asked to slow down"
+        "platform_error" => "The engine had an error", "not_observed" => "Nobody could see an answer", _ => status.clone()
+    }
+}
+
+/// One line that an agent wrote about one answer. The words of the answer are not in it.
+priv fn observed(o: std.json.Value, brand: str) -> Answer {
+    let at = first_text(o, ["timestamp", "at"])
+    let status = or(first_text(o, ["status"]), "valid")
+    let us = Seen { name: brand.clone(), at: 0 }
+    let pages: Vec<core.ai_answers.Page> = []
+    for c in core.shape.list(o, "citations") { let title = first_text(c, ["title"]); pages.push(.{ url: text_in(c, ["url"]), title: if title == "" { .None } else { .Some(title) } }) }
+    let recommended = core.shape.child(o, "recommended").as_bool()
+    .{
+        at: at.clone(), way: "pasted", searched: .None
+        state: match status { "valid" => .Answered, "not_observed" => .None, _ => .Failed }
+        say: if status == "valid" { .None } else { .Some(gap(status)) }
+        sources: clean_sources(pages)
+        names: if core.shape.yes(o, "brandMentioned") || core.shape.yes(o, "self_mentioned") { [us.clone()] } else { [] }
+        judged: if recommended is .Some(yes) { .Some(.{ on: ground.text.first_units(at, 10), recommended: if yes { [us.clone()] } else { [] }, wrong: [] }) } else { .None }
+    }
+}
+
+/// A run folder of 0.10.0: every .json or .jsonl file in it that lists observations. `.None` when it holds none.
+priv fn older_run(root: str, id: str, setup: Setup) -> Option<Run> needs { std.sys.Fs } fails { core.Refusal } {
+    let folder = "$RUNS/$id"
+    let rows: Vec<std.json.Value> = []
+    let files = core.disk.names_or_none("$root/$folder")
+    files.sort()
+    for file in files {
+        if file.ends_with(".jsonl") {
+            for line in (core.disk.text_or_none("$root/$folder/$file") ?? "").split("\n") { if ground.js.or_none(line) is .Some(row) { rows.push(row) } }
+        } else if file.ends_with(".json") { rows.append_move(list_in(core.project.read_json(root, "$folder/$file")? ?? .Null, ["observations", "results", "responses"])) }
+    }
+    let run = Run { id: id.clone(), questions: Map.new(), asks: [], answers: Map.new() }
+    let times: Map<str, u64> = Map.new()
+    for row in rows {
+        let question = std.text.ascii_lower_str(first_text(row, ["promptId", "prompt_id"]))
+        let .Some(engine) = engine_called(first_text(row, ["platform", "engine"])) else { continue }
+        if !is_id(question) { continue }
+        let cell = "${id_of(engine)}/$question"
+        let n = (times.lookup(cell) ?? 0) + 1
+        times.insert(cell.clone(), n)
+        run.asks.push("$cell-$n")
+        run.answers.insert("$cell-$n", observed(row, setup.brand.name))
+        let text = question.clone()
+        for q in setup.questions { if q.id == question { text = q.text.clone() } }
+        run.questions.insert(question, text)
+    }
+    if run.asks.is_empty() { .None } else { .Some(run) }
+}

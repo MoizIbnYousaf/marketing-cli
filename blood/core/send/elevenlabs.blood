@@ -1,0 +1,188 @@
+/// ElevenLabs over plain HTTP, as elevenlabs.io/docs described it on 22 December 2026. The text or the recording goes
+/// there and nowhere else, with the person's own key.
+namespace core.elevenlabs
+
+pub bundle Reach = { core.calls.Calls, ground.text.Icu, std.sys.Env }
+
+const MINUTE: u64 = 60_000
+const HOW_TO_CONNECT: [str; 3] = [
+    "The person makes a key at https://elevenlabs.io/app/developers/api-keys. It must be allowed to read the account, voices and models, and to use text to speech and speech to text"
+    "They put it in .env.local in the project as ELEVENLABS_API_KEY=... Do not ask for the key in chat"
+    "Then check: mktg voice --json"
+]
+
+priv fn key() -> Option<std.Redacted<str>> needs { std.sys.Env } {
+    let key = ground.text.trim(std.sys.Env.var("ELEVENLABS_API_KEY") ?? "")
+    if key == "" { .None } else { .Some(std.Redacted.new<str>(key)) }
+}
+pub fn has_key() -> bool needs { std.sys.Env } { key() is .Some(_) }
+
+priv fn not_connected(why: str) -> core.Refusal { core.Refusal { code: "NOT_CONNECTED", exit: 3, message: why.clone(), fixes: [h.clone() for h in HOW_TO_CONNECT] } }
+
+/// `paid`: it is charged for. Where nobody knows what came of it, the person hears that before anybody asks again.
+priv fn ask(path: str, method: str, send: core.calls.Send, timeout_ms: u64, paid: bool) -> core.calls.Reply needs { Reach } fails { core.Refusal } {
+    let .Some(key) = key() else { fail not_connected("ElevenLabs is not connected: ELEVENLABS_API_KEY is not set.") }
+    let a = core.calls.Ask {
+        method: method.clone(), url: "${core.calls.base("elevenlabs", "https://api.elevenlabs.io")}$path", headers: [("xi-api-key", key.expose().to_owned())]
+        send: send.clone(), timeout_ms, most: 128_000_000
+    }
+    let reply = match a.go() {
+        .Reply { reply } => reply.clone()
+        .NotAsked { detail } => fail core.network("ElevenLabs: $detail")
+        .NotReached { detail } => fail core.network("ElevenLabs: $detail")
+        .NoAnswer { detail } => {
+            let r = core.network("ElevenLabs: $detail${if paid { " It may have done it and charged for it." } else { "" }}")
+            if paid { r.fixes = [LOOK_THERE.clone()] }
+            fail r
+        }
+    }
+    if reply.status >= 200 && reply.status < 300 { return reply }
+    let own = core.calls.field(reply.json, ["detail", "message"]) ?? (core.calls.field(core.shape.items(core.shape.child(reply.json, "detail")).get_cloned(0) ?? .Null, ["msg"]) ?? (core.calls.field(reply.json, ["detail"]) ?? ""))
+    let short = core.calls.said(own)
+    let why = if short == "" { "HTTP ${reply.status}" } else { short }
+    if reply.status == 401 { fail not_connected("ElevenLabs does not accept this key for that: $why") }
+    if reply.status == 429 || reply.status >= 500 { fail core.Refusal { code: "ELEVENLABS_BUSY", exit: 5, message: "ElevenLabs cannot do this now: $why", fixes: ["Try again in a few minutes"] } }
+    fail core.Refusal { code: "ELEVENLABS_REFUSED", exit: 4, message: "ElevenLabs said no: $why" }
+}
+priv fn get(path: str) -> std.json.Value needs { Reach } fails { core.Refusal } { ask(path, "GET", .Nothing, 30_000, false)?.json }
+
+priv fn unclear(what: str) -> core.Refusal {
+    core.Refusal { code: "ELEVENLABS_UNCLEAR", exit: 4, message: "ElevenLabs answered, but without $what.", fixes: ["Its API may have changed. Look for a newer marketing-cli"] }
+}
+/// The same for what costs money.
+priv fn paid_unclear(what: str) -> core.Refusal { core.Refusal { fixes: [LOOK_THERE.clone()], message: "ElevenLabs answered, but without $what. It may have charged for it.", ..unclear(what) } }
+const LOOK_THERE: str = "Look at https://elevenlabs.io/app/usage before you run this again, so that nothing is paid for twice"
+priv fn number(v: std.json.Value, path: [str]) -> Option<f64> {
+    let n = ground.text.number(core.calls.field(v, path) ?? return .None) ?? return .None
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+priv fn in_path(id: str) -> str { let out = ""; std.url.encode_component(mut out, id); out }
+
+// --- The account
+
+/// Characters a month, and what is left of them. ElevenLabs also calls them credits.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Account { pub plan: str, pub limit: f64, pub left: f64, pub resets_at: Option<str> }
+
+pub fn account() -> Account needs { Reach } fails { core.Refusal } {
+    let v = get("/v1/user/subscription")?
+    let .Some(plan) = core.calls.field(v, ["tier"]) else { fail unclear(PLAN) }
+    let limit = number(v, ["character_limit"]) ?? fail unclear(PLAN)
+    let used = number(v, ["character_count"]) ?? fail unclear(PLAN)
+    let resets: Option<str> = if number(v, ["next_character_count_reset_unix"]) is .Some(s) && s >= 0.0 && s < 1.0e10 { .Some(ground.dates.iso(std.time.Timestamp { ns: (s * 1000.0).to_i64() * 1_000_000 })) } else { .None }
+    Account { plan: core.calls.said(plan), limit, left: std.f64.max(0.0, limit - used), resets_at: resets }
+}
+const PLAN: str = "the plan and the characters used"
+
+/// `longest`: the longest text it takes in one request. `rate`: characters of the month that one character of text uses.
+pub struct Model { pub id: str, pub has_style: bool, pub longest: u64, pub rate: f64 }
+
+/// The models this account can speak with.
+pub fn models() -> Vec<Model> needs { Reach } fails { core.Refusal } {
+    let out: Vec<Model> = []
+    for row in core.shape.items(get("/v1/models")?) {
+        let (id, longest) = (core.calls.field(row, ["model_id"]) ?? "", number(row, ["maximum_text_length_per_request"]) ?? 0.0)
+        if id == "" || longest < 1.0 || !core.shape.yes(row, "can_do_text_to_speech") { continue }
+        let rate = (number(row, ["model_rates", "character_cost_multiplier"]) ?? 1.0) * (number(row, ["model_rates", "cost_discount_multiplier"]) ?? 1.0)
+        out.push(Model { id, has_style: core.shape.yes(row, "can_use_style"), longest: std.f64.min(longest, 1.0e9).to_u64(), rate })
+    }
+    out
+}
+
+// --- The voices
+
+/// `about`: where it comes from, the accent, the age, what it is good for, in ElevenLabs' words. `sample`: a web address that plays it.
+@derive(std.Json)
+pub struct Voice { pub id: str, pub name: str, pub about: str, pub sample: Option<str> }
+
+priv fn voice_of(row: std.json.Value) -> Option<Voice> needs { Reach } {
+    let (id, name) = (core.calls.field(row, ["voice_id"]) ?? "", core.calls.field(row, ["name"]) ?? "")
+    if id == "" || name == "" { return .None }
+    let labels = core.shape.child(row, "labels")
+    let about: Vec<str> = [core.calls.field(row, ["category"]) ?? ""]
+    for label in core.shape.names(labels) { about.push(core.shape.said(labels, label)) }
+    about.push(core.calls.field(row, ["description"]) ?? "")
+    let sample = core.shape.said(row, "preview_url")
+    .Some(Voice {
+        id: core.calls.said(id), name: core.calls.said(name), about: core.calls.said(std.text.join([a.clone() for a in about if a != ""], ", "))
+        sample: if ground.rx.of("^https:\\/\\/\\S+$$", "").test(sample) { .Some(sample) } else { .None }
+    })
+}
+
+/// Every page of them. `words`: "" for all.
+pub fn voices(words: str) -> Vec<Voice> needs { Reach } fails { core.Refusal } {
+    let (out, page): (Vec<Voice>, str) = ([], "")
+    loop {
+        let asked: Vec<(str, str)> = [("page_size", "100")]
+        if words != "" { asked.push(("search", words.clone())) }
+        if page != "" { asked.push(("next_page_token", page.clone())) }
+        let v = get("/v2/voices?${core.calls.form(asked)}")?
+        for row in core.shape.list(v, "voices") { if voice_of(row) is .Some(one) { out.push(one.clone()) } }
+        let next = core.calls.field(v, ["next_page_token"]) ?? ""
+        // A page that leads to itself would never end.
+        if !core.shape.yes(v, "has_more") || next == "" || next == page { return out }
+        page = next
+    }
+}
+
+pub fn voice(id: str) -> Voice needs { Reach } fails { core.Refusal } { voice_of(get("/v1/voices/${in_path(id)}")?) ?? fail unclear("the name of the voice") }
+
+// --- Speaking
+
+/// MP3 at a constant 128 kbit/s, which every plan may use. So its length follows from its size.
+const FORMAT: str = "mp3_44100_128"
+pub fn seconds_of(mp3_bytes: u64) -> f64 { mp3_bytes.to_f64() / 16_000.0 }
+
+/// `timings`: when each character of the text is heard, or nothing when ElevenLabs did not say. `used`: what it charged.
+pub struct Spoken { pub audio: Vec<u8>, pub timings: Vec<core.captions.Segment>, pub request: Option<str>, pub used: Option<f64> }
+
+/// One request. `before`: the ids of the parts that come before this one, so that the voice carries on from them.
+/// `settings`: under the names that ElevenLabs uses.
+pub fn speak(voice: str, model: str, settings: [(str, f64)], text: str, before: [str]) -> Spoken needs { Reach } fails { core.Refusal } {
+    let body = std.json.object()
+    body.push("text", ground.js.of(text.clone()))
+    body.push("model_id", ground.js.of(model.clone()))
+    if settings.len() > 0 {
+        let chosen = std.json.object()
+        for (name, value) in settings { chosen.push(name, ground.js.number(value)) }
+        body.push("voice_settings", chosen.finish())
+    }
+    if before.len() > 0 { body.push("previous_request_ids", core.shape.of([b.clone() for b in before])) }
+    let r = ask("/v1/text-to-speech/${in_path(voice)}/with-timestamps?output_format=$FORMAT", "POST", .Json { value: body.finish() }, 10 * MINUTE, true)?
+    let audio = std.enc.base64_decode_vec_with(std.bytes.of_str(core.shape.said(r.json, "audio_base64")), .Standard, .Lenient) catch { std.Malformed { .. } => [] }
+    if audio.is_empty() { fail paid_unclear("any audio") }
+    let heard = core.shape.child(r.json, "alignment")
+    let (starts, ends) = (core.shape.list(heard, "character_start_times_seconds"), core.shape.list(heard, "character_end_times_seconds"))
+    let timings: Vec<core.captions.Segment> = []
+    let characters = core.shape.list(heard, "characters")
+    for i in 0..characters.len() {
+        if characters[i].as_str() is .Some(letter) && time(starts, i) is .Some(start) && time(ends, i) is .Some(end) { timings.push(.{ start, end, text: letter }) }
+    }
+    Spoken { audio, timings, request: r.header("request-id"), used: if r.header("character-cost") is .Some(c) { ground.text.number(c) } else { .None } }
+}
+priv fn time(all: [std.json.Value], i: u64) -> Option<f64> { if i < all.len() { all[i].as_f64() } else { .None } }
+
+// --- Listening
+
+pub const HEARING_MODEL: str = "scribe_v3"
+
+/// `words`: with the spaces between them.
+pub struct Heard { pub text: str, pub language: str, pub seconds: Option<f64>, pub words: Vec<core.captions.Segment> }
+
+/// ElevenLabs fetches a web address itself. A file is sent without its name, and read while it goes out.
+pub fn hear(from: core.transcribe.From, language: str) -> Heard needs { Reach } fails { core.Refusal } {
+    let parts: Vec<ground.web.Part> = [.Text { name: "model_id", value: HEARING_MODEL.clone() }, .Text { name: "tag_audio_events", value: "false" }]
+    if language != "auto" { parts.push(.Text { name: "language_code", value: language.clone() }) }
+    parts.push(match from {
+        .Web { url } => .Text { name: "source_url", value: url.clone() }
+        .File { path } => .File { name: "file", path: path.clone(), called: "recording${core.transcribe.ending(path)}", mime: "application/octet-stream" }
+    })
+    let v = ask("/v1/speech-to-text", "POST", .Form { parts }, 30 * MINUTE, true)?.json
+    let .Some(text) = core.shape.text(v, "text") else { fail paid_unclear("a transcript") }
+    let words: Vec<core.captions.Segment> = []
+    for w in core.shape.list(v, "words") {
+        if core.shape.text(w, "text") is .Some(t) && core.shape.child(w, "start").as_f64() is .Some(start) && core.shape.child(w, "end").as_f64() is .Some(end) { words.push(.{ start, end, text: t }) }
+    }
+    Heard { text, language: core.calls.field(v, ["language_code"]) ?? language.clone(), seconds: number(v, ["audio_duration_secs"]), words }
+}

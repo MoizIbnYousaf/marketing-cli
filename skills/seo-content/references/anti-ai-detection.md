@@ -1,184 +1,52 @@
-# Anti-AI Detection Guide
+# Sound like somebody who knows
 
-AI-generated content has tells. Remove them ruthlessly.
+A text sounds made up when it says what anybody could say. Swapping words does not help with that. Do these three first, then the words.
 
-The goal is not "sounds okay." It is "sounds like a specific person wrote this
-based on real experience."
+## 1. Put in what only this business knows
 
----
+Real text has real things in it: what it cost, what went wrong, what customers ask at the counter, how long it took. They come from the owner, their files, their reviews or their numbers. **Never invent them.** "We tested this with 12 clients" is a lie when nobody did, and it is the sentence a reader will quote.
 
-## Word-Level Tells
+When you have nothing real, ask one or two of these, and wait or go on with `[NEED: ...]` in the place:
 
-Kill these immediately:
-- delve, dive into, dig into
-- comprehensive, robust, cutting-edge
-- utilize (just say "use")
-- leverage (as a verb)
-- crucial, vital, essential
-- unlock, unleash, supercharge
-- game-changer, revolutionary
-- landscape, navigate, streamline
-- tapestry, multifaceted, myriad
-- foster, facilitate, enhance
-- realm, paradigm, synergy
-- embark, journey (for processes)
-- plethora, myriad, bevy
-- nuanced, intricate, seamless
+- What do customers get wrong about this?
+- What did you try that did not work?
+- What number do you know that the pages on page one do not have?
+- Where do you disagree with what everybody says?
+- What would you tell a friend who asked?
 
----
+## 2. Say what you think, and what you do not know
 
-## Phrase-Level Tells
+- Take a side and give the reason. "It depends" is allowed when you say on what.
+- Say who this is wrong for.
+- Be sure where there is proof, careful where there is none, and never the same in every sentence.
 
-These scream "AI wrote this":
-- "In today's fast-paced world..."
-- "In today's digital age..."
-- "It's important to note that..."
-- "When it comes to..."
-- "In order to..." (just say "to")
-- "Whether you're a... or a..."
-- "Let's dive in" / "Let's explore"
-- "Without further ado"
-- "At the end of the day"
-- "It goes without saying"
-- "In conclusion" (especially at the end)
-- "This comprehensive guide will..."
-- "Are you looking for..." (fake questions)
-- "Look no further"
+The opinion is the owner's. When they have not said it, write what follows from the facts and show them that line.
 
----
+## 3. Read it out loud
 
-## Structure-Level Tells
+Rewrite what you would not say to a customer standing in front of you. Then look for these:
 
-AI has recognizable structural patterns:
+| What gives it away | Do this |
+|---|---|
+| Three of everything: three benefits, three examples, three words in a row | Keep the ones that say something |
+| Every paragraph the same length and shape | Let the content decide |
+| An opening that explains why the subject matters | Start with the answer |
+| An ending that says it all again | Stop, or say what to do next |
+| "Not only X, but Y", "It is not X, it is Y" | Say Y |
+| "Some say this, others say that" | Say which, and why |
+| "Now that we have seen X, let us look at Y" | Cut it, the heading does that |
+| "A business might, for example, ..." | A real one, with its name, or none |
 
-- **The Triple Pattern**: Everything in threes. Three benefits. Three examples.
-  Three subpoints. Humans are messier.
-- **Perfect Parallelism**: Every bullet point same length, same structure. Too clean.
-- **The Hedge Stack**: "While X, it's important to consider Y, but also Z."
-  Never commits.
-- **Fake Objectivity**: "Some experts say... others believe..." without taking
-  a position.
-- **Summary Sandwich**: Intro summarizes, body covers, conclusion summarizes
-  again. Boring.
-- **Empty Transitions**: "Now that we've covered X, let's move on to Y." Adds nothing.
+Words to take out when they carry nothing: delve, crucial, comprehensive, robust, seamless, leverage, unlock, elevate, streamline, landscape, realm, tapestry, myriad, journey, game-changer, cutting-edge, "in today's world", "it is important to note", "when it comes to", "whether you are a ... or a ...", "let's dive in". `mktg lint copy` finds the common ones.
 
----
+## Example
 
-## Voice-Level Tells
+Before:
 
-The hardest to fix:
+> Cold brew has become a crucial part of today's coffee landscape. Whether you're a seasoned barista or just starting your journey, choosing the right ratio is essential for a smooth and flavorful result.
 
-- **No Opinions**: Everything balanced, nothing claimed. Real experts have takes.
-- **No Mistakes Mentioned**: Never wrong about anything, ever. Suspicious.
-- **Generic Examples**: "For example, a business might..." instead of a real story.
-- **Distance from Subject**: Writing about, not from experience of.
-- **Uniform Certainty**: Every statement equally confident. Humans hedge where
-  uncertain, commit where sure.
+After, with what Harbor Coffee (made up) told us:
 
----
+> Use 80 grams of coffee for one litre of water, and drink it as it is. That is what we pour in the shop. With our light roast we use 95, because at 80 it tasted like tea.
 
-## Before/After Examples
-
-**AI Version:**
-> "Email marketing remains a crucial component of any comprehensive digital
-> marketing strategy. When it comes to improving open rates, it's important to
-> consider several key factors. First, crafting compelling subject lines is
-> essential. Second, segmenting your audience allows for more targeted messaging.
-> Third, timing plays a vital role in engagement."
-
-**Human Version:**
-> "I ignored email for two years. Social media was sexier. Then I looked at the
-> numbers: email drove 3x the revenue of all social combined. Here's what actually
-> moves open rates--the stuff that worked when we tested it across 12 client accounts."
-
----
-
-**AI Version:**
-> "In today's fast-paced business landscape, professionals are increasingly turning
-> to automation tools to streamline their workflows and enhance productivity. These
-> comprehensive solutions offer a myriad of benefits for organizations of all sizes."
-
-**Human Version:**
-> "Most automation tools are shelfware. You buy them, set them up, use them twice,
-> forget they exist. Here are the three that actually stuck after a year of
-> testing--and the 14 I wasted money on."
-
----
-
-**AI Version:**
-> "Whether you're a seasoned marketer or just starting your journey, understanding
-> SEO fundamentals is crucial for success. Let's dive into the essential strategies
-> that can help you navigate the complex landscape of search engine optimization."
-
-**Human Version:**
-> "Most SEO advice is outdated. The tactics that worked in 2019 will get you
-> penalized now. I'm going to show you what's actually ranking in December 2024--
-> pulled from 300+ sites we analyzed last month."
-
----
-
-## Voice Injection Points
-
-Human content has these. AI content does not. Add them:
-
-**Personal experience with specifics:**
-> "I made this mistake for two years. Cost me roughly $40K in lost revenue before
-> someone on Twitter pointed out what I was doing wrong."
-
-**Opinion with reasoning:**
-> "Honestly, most SEO advice is written by people who've never ranked anything.
-> They're regurgitating what they read somewhere else. Here's what I've actually
-> seen work..."
-
-**Admission of limitations:**
-> "This won't work for everyone. If you're in YMYL niches, ignore this
-> entirely--different rules apply. If you're B2B enterprise, probably not either."
-
-**Specific examples from real work:**
-> "When we implemented this for [specific client--an e-commerce brand selling
-> outdoor gear], their organic traffic went from 12K to 89K monthly in four months."
-
-**Uncertainty where honest:**
-> "I'm not 100% sure why this works. Best guess: the semantic density signals
-> topical authority. But I've seen it work across 40+ sites, so I stopped
-> questioning it."
-
-**Tangents and asides:**
-> "This is the part where most guides tell you to 'create quality content.'
-> (Useless advice.) What does that actually mean? Here's the specific bar to
-> clear..."
-
----
-
-## Rhythm Variation
-
-AI writes in monotonous rhythm. Fix it:
-
-- Vary sentence length. Short punch. Then longer explanatory sentences that
-  build out the context and add nuance.
-- Use fragments. For emphasis. Or drama.
-- Start sentences with "And" or "But" when natural.
-- Include parenthetical asides (the kind of thing you'd say out loud).
-- Ask questions. Then answer them. Or don't.
-- One-word paragraphs.
-
-Really.
-
----
-
-## The Detection Checklist
-
-Before publishing, run through:
-
-```
-[ ] No AI words (delve, comprehensive, crucial, leverage, landscape)
-[ ] No AI phrases (in today's world, it's important to note, let's dive in)
-[ ] Not everything in threes
-[ ] At least one personal opinion stated directly
-[ ] At least one specific number from real experience
-[ ] At least one admission of limitation or uncertainty
-[ ] Sentence lengths vary (some under 5 words, some over 20)
-[ ] Would I say this out loud to a smart friend?
-[ ] Does it sound like a specific person, or a committee?
-[ ] Can I identify whose voice this is?
-```
+The second one has a number, a reason and somebody who made it. All three came from the owner.

@@ -1,0 +1,88 @@
+/// How long X says a text is, and what it refuses in one.
+///
+/// Facts: docs.x.com/fundamentals/counting-characters, and the two places it points to in
+/// github.com/twitter/twitter-text: config/v3.json (the weights) and js/src/regexp (what X takes for an address).
+///
+/// One difference: X looks up the ending of an address in a list of every ending there is. Here any ending of three
+/// letters or more counts, except the file names below, so "here.But" counts as 23 where X counts 8.
+namespace core.x
+
+const ADDRESS_LETTERS: u64 = 23
+
+/// Endings that look like an address and are none.
+const NO_ENDINGS: str = " html htm css scss json jsonl yaml yml toml xml csv txt log tsx jsx mjs cjs lua php sql env lock ini cfg conf png jpg jpeg gif svg webp pdf doc docx xls xlsx ppt pptx key wav mpg avi exe dmg pkg iso tar rar example test invalid localhost local internal "
+priv fn is_ending(ending: str) -> bool needs { ground.text.Icu } {
+    let low = ground.text.lower(ending)
+    if ending.len() != 2 { return !NO_ENDINGS.contains(" $low ") }
+    let up = std.text.ascii_upper_str(ending)
+    low != "zz" && ground.text.country(up) != up
+}
+
+const ADDRESS: str = r"(?<![a-z0-9@\uff20$#\uff03])(https?:\/\/|(?<![-_./]))((?:[\p{L}\p{N}](?:[\p{L}\p{N}_-]{0,61}[\p{L}\p{N}])?\.)+)(\p{L}{2,})(?![a-z0-9@+-])(?::\d+)?(\/[\p{Script=Cyrillic}\p{Script=Latin}0-9!*';:=+,.$\/%#\[\]\-\u2013_~@|&()]*)?(\?[a-z0-9!?*'@();:&=+$\/%#\[\]\-_.,~|]*)?"
+
+/// A full stop, a comma or a bracket that closes nothing belongs to the sentence. Gives the length that is left.
+priv fn without_tail(address: str, ends: ground.rx.Pattern) -> u64 {
+    let spare = address.split("(").len().to_i64() - address.split(")").len().to_i64()
+    let end = address.len()
+    while end > 0 {
+        let start = address.floor_char_boundary(end - 1)
+        let last: str = address[start..end].clone()
+        if ends.test(last) || (last == ")" && spare >= 0) { break }
+        spare += if last == ")" { 1 } else if last == "(" { -1 } else { 0 }
+        end = start
+    }
+    end
+}
+
+/// Every address in the text as X would link it, from byte to byte. Only a word with a full stop in it can be one, and
+/// no part of a name has more than 63 letters, so a long text costs no more than its length.
+fn addresses(text: str) -> Vec<(u64, u64)> needs { ground.text.Icu } {
+    let out: Vec<(u64, u64)> = []
+    let address = ground.rx.of(ADDRESS, "giu")
+    let (in_query, in_path) = (ground.rx.of(r"[a-z0-9\-_&=#\/]", "i"), ground.rx.of(r"[\p{Script=Cyrillic}\p{Script=Latin}0-9+\-=_#\/]", "u"))
+    let odd = ground.rx.of(r"[^\p{Script=Latin}0-9._-]", "u")
+    for word in ground.rx.of(r"\S+", "g").all(text) {
+        let .Some(there) = word.at(0) else { continue }
+        let w: str = text[there.lo..there.hi].clone()
+        if !w.contains(".") { continue }
+        for f in address.all(w) {
+            let (scheme, name, ending, path, query) = (f.text(w, 1), f.text(w, 2), f.text(w, 3), f.text(w, 4), f.text(w, 5))
+            // Without https://, X only links names in plain letters.
+            if !is_ending(ending) || (scheme == "" && odd.test("$name$ending")) { continue }
+            let tail = without_tail(query, in_query)
+            let middle = if tail == 0 { without_tail(path, in_path) } else { path.len() }
+            if f.at(0) is .Some(whole) { out.push((there.lo + whole.lo, there.lo + whole.hi - path.len() - query.len() + middle + tail)) }
+        }
+    }
+    out
+}
+
+/// One of these counts as two, however many signs it is made of: a flag, a key, or a family of four.
+const EMOJI: str = r"\p{Regional_Indicator}{2}|[0-9#*]\ufe0f?\u20e3|(?:\p{Emoji_Presentation}[\u{1f3fb}-\u{1f3ff}]?\ufe0f?|\p{Extended_Pictographic}[\ufe0f\u{1f3fb}-\u{1f3ff}])(?:\u200d\p{Extended_Pictographic}[\u{1f3fb}-\u{1f3ff}]?\ufe0f?)*[\u{e0020}-\u{e007f}]*"
+
+/// Every other letter: these count as one, and all that is left as two.
+priv fn weight(c: u32) -> u64 { if c <= 0x10ff || (c >= 0x2000 && c <= 0x200d) || (c >= 0x2010 && c <= 0x201f) || (c >= 0x2032 && c <= 0x2037) { 1 } else { 2 } }
+
+pub fn size(raw: str) -> u64 needs { ground.text.Icu } {
+    let text = ground.text.normal(raw, .Nfc)
+    let (n, at): (u64, u64) = (0, 0)
+    let skipped: Vec<(u64, u64)> = [(from, to) for (from, to) in addresses(text)]
+    let emoji = ground.rx.of(EMOJI, "gu")
+    for (from, to) in skipped {
+        n += weigh(text[at..from], emoji) + ADDRESS_LETTERS
+        at = to
+    }
+    n + weigh(text[at..text.len()], emoji)
+}
+priv fn weigh(part: str, emoji: ground.rx.Pattern) -> u64 {
+    let n: u64 = 0
+    let rest = emoji.replace_all(part, { _ => n += 2; "" })
+    for c in rest.chars() { n += weight(c) }
+    n
+}
+
+/// The signs of shares, such as $$ABC. X takes one in a post that a program sends.
+fn shares(text: str) -> Vec<str> { [f.text(text, 0) for f in ground.rx.of(r"(?<!\S)\$[a-z]{1,6}(?:[._][a-z]{1,2})?(?=$|\s|[!'#%&()*+,\\\-.\/:;<=>?@\[\]^_{|}~$])", "gi").all(text)] }
+
+/// X refuses a post that holds one of these. They cannot be seen.
+fn has_hidden_mark(text: str) -> bool { text.contains("\u{fffe}") || text.contains("\u{feff}") || text.contains("\u{ffff}") }

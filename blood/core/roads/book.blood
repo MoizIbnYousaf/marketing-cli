@@ -1,0 +1,105 @@
+/// What a service has already, so that nothing goes out twice: `.mktg/publish/<campaign>-<service>.json`. The TypeScript
+/// program reads and writes the same files.
+///
+/// An entry stands there before its call leaves, as one that is open, and the answer settles it. So a run that was
+/// stopped halfway never looks like one that did not happen. Whoever writes here holds the turn of the file.
+namespace core.book
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub enum State { Pending }
+
+/// `providers`: the platforms or channels it went to. `state` is there while nobody knows what came of the call.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Entry {
+    pub posted_at: str
+    pub providers: Vec<str>
+    @std.Json(omit_empty: true) pub state: Option<State> = .None
+    @std.Json(omit_empty: true) pub remote_id: Option<str> = .None
+    /// When the post goes out.
+    @std.Json(omit_empty: true) pub publish_at: Option<str> = .None
+    /// Postiz: every post that one call made, the channels they went to, and when they were taken back.
+    @std.Json(omit_empty: true) pub remote_ids: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub channels: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) pub cancelled_at: Option<str> = .None
+}
+pub fn Entry.is_open(e: Entry) -> bool { e.state is .Some(_) }
+
+/// It cannot be read, so nobody knows what went out.
+pub struct Broken { pub why: str }
+
+pub struct Book { priv root: str, pub file: str, priv all: std.json.Value, priv sent: std.json.Value }
+
+pub fn file_of(campaign: str, service: str) -> str needs { ground.hash.CommonCrypto } {
+    let plain = ground.rx.of("^[a-z0-9][a-z0-9._-]{0,127}$", "").test(campaign)
+    ".mktg/publish/${if plain { campaign.clone() } else { "campaign-${ground.hash.sha256(std.bytes.of_str(campaign))[0..16]}" }}-$service.json"
+}
+
+/// What makes one item itself: its words, where it goes and what goes along. The same item has the same key in every run.
+pub fn key(campaign: str, content: str, places: [str], more: [str]) -> str needs { ground.hash.CommonCrypto } {
+    let text = "$campaign||$content||${sorted(places)}${if more.is_empty() { "" } else { "||${sorted(more)}" }}"
+    ground.hash.sha256(std.bytes.of_str(text))
+}
+priv fn sorted(all: [str]) -> str {
+    let out: Vec<str> = [a.clone() for a in all]
+    out.sort()
+    std.text.join(out, "|")
+}
+
+/// It only reads. One that is broken stays as it is: it may hold what went out already.
+pub fn open(root: str, campaign: str, service: str) -> Book needs { ground.hash.CommonCrypto, std.sys.Fs } fails { Broken } {
+    let file = file_of(campaign, service)
+    let found = core.project.read_json(root, file) catch { r => fail Broken { why: core.project.reason(r) } }
+    let none = Book { root: root.clone(), file: file.clone(), all: ground.js.or_null("{\"version\":1,\"campaign\":${std.json.encode(campaign)},\"catalog\":${std.json.encode(service)},\"sent\":{}}"), sent: std.json.object().finish() }
+    let .Some(all) = found else { return none }
+    let sent = core.shape.child(all, "sent")
+    let is_one = core.shape.number(all, "version") == .Some(1.0) && core.shape.text(all, "campaign") is .Some(_) && core.shape.said(all, "catalog") == service && core.shape.is_object(sent)
+    if !is_one || core.shape.names(sent).any({ k => entry_in(sent, k) is .None }) { fail Broken { why: "$file is damaged" } }
+    // Two campaigns whose names became one file name. This one has sent nothing yet.
+    if core.shape.said(all, "campaign") != campaign { return none }
+    Book { root: root.clone(), file, all, sent }
+}
+priv fn entry_in(sent: std.json.Value, key: str) -> Option<Entry> { ground.js.decoded<Entry>(ground.js.compact(core.shape.child(sent, key))) }
+
+pub fn Book.path(b: Book) -> str { "${b.root}/${b.file}" }
+pub fn Book.entry(b: Book, key: str) -> Option<Entry> { entry_in(b.sent, key) }
+pub fn Book.entries(b: Book) -> Vec<(str, Entry)> {
+    let out: Vec<(str, Entry)> = []
+    for k in core.shape.names(b.sent) { if b.entry(k) is .Some(e) { out.push((k.clone(), e)) } }
+    out
+}
+
+/// Writes it down. When the file cannot be written, the book stays as it was too.
+pub fn Book.put(mut b: Book, key: str, e: Entry) needs { std.sys.Fs } fails { core.Refusal } {
+    b.save(core.shape.with(b.sent, key, ground.js.of(e.clone())))?
+}
+/// It never happened. The last entry takes the file with it.
+pub fn Book.drop(mut b: Book, key: str) needs { std.sys.Fs } fails { core.Refusal } {
+    let keep: Vec<str> = [k.clone() for k in core.shape.names(b.sent) if k != key]
+    b.save(core.shape.picked(b.sent, keep))?
+}
+priv fn Book.save(mut b: Book, sent: std.json.Value) needs { std.sys.Fs } fails { core.Refusal } {
+    if core.shape.names(sent).is_empty() {
+        ground.files.clear(b.path())
+    } else {
+        core.project.write_json(b.root, b.file, ground.js.compact(core.shape.with(b.all, "sent", sent)))?
+    }
+    b.sent = sent.clone()
+}
+
+/// A post that `mktg publish` gave to a service, for those who ask what is out there. `at`: when the service took it. It
+/// may have gone out later, or wait there.
+pub struct Given { pub service: str, pub at: str }
+/// What Studio itself hands over stands among its posts, so it is left out here. A file that nobody can read counts as
+/// nothing: the next publish of its campaign says what is wrong with it.
+pub fn given(root: str) -> Vec<Given> needs { std.sys.Fs } {
+    let out: Vec<Given> = []
+    for name in core.disk.names_or_none("$root/.mktg/publish") {
+        let service = if name.ends_with("-postiz.json") { "Postiz" } else if name.ends_with("-typefully.json") { "Typefully" } else { continue }
+        if name.starts_with("studio-post-") { continue }
+        let sent = core.shape.child(core.disk.json_or_null("$root/.mktg/publish/$name"), "sent")
+        for key in core.shape.names(sent) { if entry_in(sent, key) is .Some(e) && !e.is_open() && e.cancelled_at is .None { out.push(.{ service: service.clone(), at: e.posted_at.clone() }) } }
+    }
+    out
+}

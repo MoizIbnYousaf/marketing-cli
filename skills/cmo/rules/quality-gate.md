@@ -1,6 +1,6 @@
 # Quality Gate: Pre-Ship Pipeline & AI Slop Audit
 
-Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For strategy documents, invoke `mktg-strategy-reviewer` (decision logic, not prose polish).
+Run before shipping copy (`direct-response-copy`, `seo-content`, `email-sequences`, `content-atomizer`, `newsletter`, `lead-magnet`, `social-campaign`, `competitor-alternatives`, `marketing-brief`). Do NOT apply to raw research or technical markup. For a `mktg grow` move, the one reader in `rules/grow.md` is enough; score only when the owner asks for a score. For a strategy document, use the `strategy-reviewer` persona: it tests the decision, not the prose.
 
 ## 4 Structural Anti-Slop Dimensions
 
@@ -22,11 +22,11 @@ Fix the production gap, not just synonyms:
 | # | Gate | Purpose | How /cmo invokes | Fail behavior |
 |---|---|---|---|---|
 | 1 | Structural first pass | Hook, thesis, promise, stakes. Fastest gate; kills misses early. | Run [Structural first pass](#structural-first-pass) below; if external `editorial-first-pass` is installed, run it as advisory. | Bounce back to the content skill before gate 2. |
-| 2 | AI slop audit | Line-by-line check against `references/ai-slop-patterns.md` + `mktg lint copy`. | Run [How to Audit](#how-to-audit) on every asset not self-audited; if external `ai-check` is installed, run it as advisory. | Rewrite flagged lines in place before review. |
-| 3 | `mktg-content-reviewer` agent | Voice-profile consistency and AI detection gate. | Spawn agent (or load `references/agents/content-reviewer.md`). Pass = `VERDICT: SHIP` (overall ≥ 8/10, the agent's own band). | Loop back with exact Before/After fixes. |
-| 4 | `mktg-seo-analyst` agent (SEO assets only) | Keyword targeting, intent match, on-page and AI-search readiness. | Spawn agent (or load `references/agents/seo-analyst.md`). Pass = overall score ≥ 8/10. | Loop back with ranked keyword-gap fixes. |
+| 2 | AI slop audit | Line-by-line check against `references/ai-slop-patterns.md` + `mktg lint copy`. | Run [How to Audit](#how-to-audit-gate-2) on every asset not self-audited; if external `ai-check` is installed, run it as advisory. | Rewrite flagged lines in place before review. |
+| 3 | `content-reviewer` persona | Voice-profile consistency and AI detection gate. | Start it as [sub-agents](sub-agents.md) says. Pass = `VERDICT: SHIP` (overall ≥ 8/10, the reviewer's own band). | Loop back with exact Before/After fixes. |
+| 4 | `seo-analyst` persona (SEO assets only) | Keyword targeting, intent match, on-page and AI-search readiness. | Start it with gate 3. Pass = overall score ≥ 8/10. | Loop back with ranked keyword-gap fixes. |
 
-The checks in this file decide gates 1 and 2; an installed external skill is advisory only. Run it without stopping the pipeline: if it asks which path to take, record its findings and continue with this file's verdict, and if the two disagree, report both and go with this file's. Gates 3 and 4 use `agents/review/` (or inline copies in `references/agents/`).
+The checks in this file decide gates 1 and 2; an installed external skill is advisory only. Run it without stopping the pipeline: if it asks which path to take, record its findings and continue with this file's verdict, and if the two disagree, report both and go with this file's.
 
 ### Structural first pass
 
@@ -58,8 +58,8 @@ INPUT:    <file path>
 STEPS:
   1. Structural first pass (plus editorial-first-pass if installed) -> PASS required
   2. AI slop audit + mktg lint copy (plus ai-check if installed) -> rewrite in place
-  3. Agent: mktg-content-reviewer -> VERDICT: SHIP (overall ≥ 8/10) required
-  4. Agent: mktg-seo-analyst -> overall ≥ 8/10 required (SEO assets only)
+  3. Persona: content-reviewer -> VERDICT: SHIP (overall ≥ 8/10) required
+  4. Persona: seo-analyst -> overall ≥ 8/10 required (SEO assets only)
 OUTPUT:   ready-to-ship flag + final asset path
 FAIL:     return to content skill with aggregated fixes
 ```

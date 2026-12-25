@@ -1,0 +1,95 @@
+/// The brand files that some work needs, as one answer that fits into so many tokens.
+namespace core.context
+
+pub const LAYERS: [str; 5] = ["foundation", "strategy", "execution", "creative", "distribution"]
+
+/// The brand files a layer works from. `.None` for a word that is no layer.
+pub fn of_layer(layer: str) -> Option<Vec<str>> {
+    let names = match layer {
+        "foundation" => "voice-profile positioning audience competitors landscape"
+        "strategy" => "voice-profile positioning audience competitors keyword-plan landscape"
+        "execution" => "voice-profile positioning audience creative-kit landscape"
+        "creative" => "voice-profile positioning creative-kit"
+        "distribution" => "voice-profile audience stack landscape"
+        _ => return .None
+    }
+    .Some(["$n.md" for n in names.split(" ")])
+}
+
+@derive(std.Json)
+pub struct Entry { pub content: str, pub tokens: u64, pub truncated: bool, pub freshness: core.brand.Freshness }
+
+@derive(std.Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Summary { pub total_files: u64 = 0, pub populated_files: u64 = 0, pub template_files: u64 = 0, pub stale_files: u64 = 0 }
+
+pub struct Compiled {
+    pub files: Map<str, Entry> = Map.new()
+    pub tokens: u64 = 0
+    /// Named and left out, because nothing was left for them.
+    pub dropped: Vec<str> = []
+    /// Still the text they started with, and left out for that.
+    pub blank: Vec<str> = []
+    pub summary: Summary = .{}
+}
+
+/// About four letters are one token.
+priv fn tokens(text: str) -> u64 { (ground.text.units(text) + 3) / 4 }
+
+/// `names`: the files to take, or all. `budget`: so many tokens at the most, given out in the order of
+/// [[core.brand.files]]. `blank_too`: also those that nobody filled in.
+pub fn compile(root: str, names: Option<Vec<str>>, budget: Option<u64>, blank_too: bool) -> Compiled
+    needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let c = Compiled {}
+    let taken: Vec<(str, Entry)> = []
+    let all: Vec<str> = [f.name.clone() for f in core.brand.files()]
+    for name in names ?? all.clone() {
+        let .Some(file) = core.brand.find(name) else { continue }
+        let s = core.brand.state(root, file)?
+        if !s.exists { continue }
+        if s.blank { c.summary.template_files += 1 } else { c.summary.populated_files += 1 }
+        if s.blank && !blank_too { c.blank.push(name.clone()); continue }
+        if s.freshness() == .Stale { c.summary.stale_files += 1 }
+        taken.push((name.clone(), Entry { content: s.text.clone(), tokens: tokens(s.text), truncated: false, freshness: s.freshness() }))
+    }
+    if budget is .Some(most) {
+        let left = most
+        let ranked: Vec<(str, Entry)> = []
+        for name in all { for t in taken { if t.0 == name { ranked.push(t.clone()) } } }
+        taken = ranked
+        for i in 0..taken.len() {
+            let whole = taken[i].1.content.clone()
+            if left == 0 {
+                taken[i].1 = Entry { content: hint(ground.text.units(whole), 0), tokens: 0, truncated: true, freshness: taken[i].1.freshness }
+                c.dropped.push(taken[i].0.clone())
+            } else if taken[i].1.tokens > left {
+                let text = cut(whole, left * 4)
+                taken[i].1 = Entry { tokens: tokens(text), content: text, truncated: true, freshness: taken[i].1.freshness }
+            }
+            left -= std.num.min(left, taken[i].1.tokens)
+        }
+    }
+    c.summary.total_files = taken.len()
+    for (name, e) in taken { c.tokens += e.tokens; c.files.insert(name.clone(), e.clone()) }
+    c
+}
+
+/// The head of a text, up to the end of a line, and how much there is of it.
+priv fn cut(text: str, most: u64) -> str {
+    let head = ground.text.first_units(text, most)
+    let end = head.rfind("\n") ?? 0
+    let kept = if end > 0 { head[0..end].clone() } else { head }
+    "$kept\n${hint(ground.text.units(text), ground.text.units(kept))}"
+}
+
+priv fn hint(all: u64, shown: u64) -> str { "[...truncated \u{2014} $all chars total, $shown shown; raise --budget or omit it for the complete body]" }
+
+/// The files that a skill works from, and why these: those it names itself, those of its layer, or all.
+pub fn for_skill(entry: std.json.Value) -> (str, Option<Vec<str>>) {
+    let own: Vec<str> = []
+    for r in core.shape.texts(entry, "reads") { let name = ground.text.without_start(r, "brand/"); if core.brand.find(name) is .Some(_) { own.push(name) } }
+    if own.len() > 0 { return ("reads", .Some(own)) }
+    let layer = core.shape.said(entry, "layer")
+    if of_layer(layer) is .Some(names) { (layer, .Some(names)) } else { ("all", .None) }
+}

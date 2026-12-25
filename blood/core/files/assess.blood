@@ -1,0 +1,98 @@
+/// Where a project stands: its brand files, and whether there is enough to work with.
+namespace core.assess
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Health { Ready, Incomplete, NeedsSetup }
+
+pub struct Project {
+    pub name: str
+    pub health: Health
+    pub files: Vec<core.brand.State>
+    /// The set-up writes a brand file when a step needs it, so a missing one is no fault there.
+    pub as_needed: bool
+}
+
+/// The files that most skills read, the first to fill in first.
+pub const FOUNDATION: [str; 5] = ["voice-profile.md", "positioning.md", "audience.md", "competitors.md", "landscape.md"]
+pub const THEN: [str; 3] = ["keyword-plan.md", "creative-kit.md", "stack.md"]
+
+pub fn project(root: str) -> Project needs { ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let p = Project { name: name(root), health: .NeedsSetup, files: core.brand.all(root)?, as_needed: core.disk.is_file("$root/${core.start.FILE}") }
+    if p.files.view_of().any({ f => f.exists }) { p.health = if p.count({ f => f.filled() }) >= 3 { .Ready } else { .Incomplete } }
+    p
+}
+
+pub fn Project.count(p: Project, which: |core.brand.State| -> bool from { which }) -> u64 {
+    let n: u64 = 0
+    for f in p.files { if which(f) { n += 1 } }
+    n
+}
+
+pub fn Project.file(p: Project, name: str) -> Option<core.brand.State> {
+    for f in p.files { if f.file.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+/// What `package.json` calls it, else the folder.
+pub fn name(root: str) -> str needs { std.sys.Fs } {
+    if core.shape.text(core.disk.json_or_null("$root/package.json"), "name") is .Some(n) && n != "" { return n }
+    let parts = root.split("/")
+    parts.pop() ?? "unknown"
+}
+
+/// The skill that writes a brand file.
+pub fn skill_for(file: str) -> str {
+    match file {
+        "voice-profile.md" => "brand-voice"
+        "positioning.md" => "positioning-angles"
+        "audience.md" => "audience-research"
+        "competitors.md" => "competitive-intel"
+        "landscape.md" => "landscape-scan"
+        "keyword-plan.md" => "keyword-research"
+        "creative-kit.md" => "creative"
+        _ => "cmo"
+    }
+}
+
+/// What this program writes down about the marketing. None of it is a piece of marketing.
+const RECORDS: [str; 10] = [
+    "marketing/growth.json", "marketing/GROWTH.md", "marketing/plan.json", "marketing/plan.html", "marketing/start.json"
+    "marketing/week.json", "marketing/notebook.json", "marketing/NOTEBOOK.md", "marketing/not-for-us.json", "marketing/yes.json"
+]
+const CONTENT: [str; 3] = ["marketing", "campaigns", "content"]
+
+/// Whether something was made here: a page, a post, or the data of one.
+pub fn has_pieces(root: str) -> bool needs { std.sys.Fs } {
+    core.disk.below("$root/marketing").view_of().any({ file => PIECES.any({ end => file.ends_with(end) }) && !RECORDS.any({ own => own == "marketing/$file" }) })
+}
+const PIECES: [str; 5] = [".md", ".mdx", ".txt", ".html", ".json"]
+
+/// How many pieces lie in each folder that has some.
+pub fn content(root: str) -> Map<str, u64> needs { std.sys.Fs } {
+    let out: Map<str, u64> = Map.new()
+    for dir in CONTENT {
+        let n: u64 = 0
+        for file in core.disk.below("$root/$dir") {
+            if !file.ends_with(".json") && PIECES.any({ end => file.ends_with(end) }) && !RECORDS.any({ own => own == "$dir/$file" }) { n += 1 }
+        }
+        if n > 0 { out.insert(dir.clone(), n) }
+    }
+    out
+}
+
+/// A key or an address that skills ask for.
+pub struct Key { pub name: str, pub set: bool, pub skills: Vec<str> }
+
+/// Every key that a skill of the package names, each of them once.
+pub fn keys(r: core.skills.Registry) -> Vec<Key> needs { std.sys.Env } {
+    let out: Vec<Key> = []
+    for i in 0..r.names.len() {
+        for name in core.shape.texts(r.entries[i], "env_vars") {
+            let known = false
+            for k in 0..out.len() { if out[k].name == name { out[k].skills.push(r.names[i].clone()); known = true } }
+            if !known { out.push(Key { name: name.clone(), set: (std.sys.Env.var(name) ?? "") != "", skills: [r.names[i].clone()] }) }
+        }
+    }
+    out
+}

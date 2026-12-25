@@ -1,0 +1,73 @@
+/// What a careful reader would refuse in words that go out in somebody's name, for the brand, the first post and the week
+/// alike.
+namespace core.start
+
+/// `said`: everything the project and the brand say, the only place a number may come from. `place`: "their site", as the
+/// refusal calls it.
+pub struct Reader {
+    priv judge: core.growth.Judge, priv empty: core.claims.Patterns, priv numbers: core.numbers.Finder, priv marks: core.lines.Marks
+    priv known: Vec<f64>, priv pairs: Vec<Pair>, said: str, place: str
+    priv slot: ground.rx.Pattern, priv pair: ground.rx.Pattern, priv links: ground.rx.Pattern, priv times: ground.rx.Pattern, priv small: ground.rx.Pattern, priv person: ground.rx.Pattern
+}
+/// `said`: "200 homes". A number, and the word that it counts.
+struct Pair { said: str, number: str, word: str }
+
+const NUMBER_AND_WORD: str = "([$\u{20ac}\u{a3}]?\\d[\\d,.]*\\d|[$\u{20ac}\u{a3}]?\\d)(\\s?%|\\s+\\p{L}+)?"
+/// "..." - Anna, a customer. A person quoted in a post is a real person, or it is a lie.
+const TESTIMONIAL: str = "[\"\u{201c}][^\"\u{201d}]{12,}[\"\u{201d}]\\s*(?:[-\u{2013}~]|by\\b|says\\b|said\\b)\\s*(?:@?[A-Z][\\w.]+)"
+
+fn reader(said: str, place: str, proof: str, move forbidden: core.lint.Forbidden) -> Reader {
+    let (numbers, pair) = (core.numbers.finder(), ground.rx.of(NUMBER_AND_WORD, "gu"))
+    Reader {
+        judge: core.growth.judge(if proof == "" { "nothing is proven yet" } else { proof }, move forbidden), empty: core.claims.patterns(), marks: core.lines.marks()
+        known: numbers.within(said), pairs: pairs_in(pair, said), numbers, said: said.clone(), place: place.clone(), pair
+        slot: ground.rx.of(SLOT, "i"), links: ground.rx.of(r"https?:\/\/\S+", "g")
+        times: ground.rx.of(r"\b\d{1,2}[:.]\d{2}\b(?!\s?%)|\b\d{1,2}\s?(?:am|pm)\b|\b20[2-4]\d\b", "gi")
+        small: ground.rx.of("(?<![$\u{20ac}\u{a3}\\d.,])\\b\\d\\b(?!\\s?%|[\\d.,]*\\d)", "g"), person: ground.rx.of(TESTIMONIAL, "")
+    }
+}
+priv fn pairs_in(p: ground.rx.Pattern, text: str) -> Vec<Pair> {
+    [Pair { said: ground.text.trim(f.text(text, 0)), number: f.text(text, 1), word: std.text.ascii_lower_str(ground.text.trim(f.text(text, 2))) } for f in p.all(text)]
+}
+
+/// Times, years and small counts are not claims. Money, percentages and larger numbers are, and need a source.
+priv fn Reader.claimed(r: Reader, text: str) -> Vec<f64> {
+    let rest = r.small.replace_all(r.times.replace_all(r.links.replace_all(text, { _ => " " }), { _ => " " }), { _ => " " })
+    [n for n in r.numbers.within(rest) if n >= 10.0 || is_money(text, ground.js.float_text(n))]
+}
+priv fn is_money(text: str, n: str) -> bool { ground.rx.of("[$\u{20ac}\u{a3}]\\s?${n.replace(".", "\\.")}\\b|\\b${n.replace(".", "\\.")}\\s?%", "").test(text) }
+
+/// `"200 homes" is not on their site. It says 60`: what they really say is worth more than a no.
+fn Reader.wrong_numbers(r: Reader, text: str, all: bool) -> Vec<str> {
+    let odd: Vec<f64> = []
+    for n in (if all { r.numbers.within(text) } else { r.claimed(text) }) { if !r.known.view_of().any({ k => k == n }) && !odd.view_of().any({ o => o == n }) { odd.push(n) } }
+    if odd.is_empty() { return [] }
+    let theirs = pairs_in(r.pair, text)
+    [r.about(n, theirs) for n in odd]
+}
+priv fn Reader.about(r: Reader, n: f64, here: [Pair]) -> str {
+    let (what, real) = (ground.js.float_text(n), " Leave the number out")
+    for p in here {
+        if !r.numbers.within(p.number).view_of().any({ m => m == n }) { continue }
+        what = p.said.clone()
+        for t in r.pairs { if p.word != "" && t.word == p.word { real = " It says ${t.number}"; break } }
+        break
+    }
+    "\"$what\" is not on ${r.place}.$real"
+}
+
+/// `problems` keep it from going out. `notes` are for whoever wrote it: what has to be true, and what sounds like AI.
+pub struct Judged { pub problems: Vec<str> = [], pub notes: Vec<str> = [] }
+fn Reader.look(r: Reader, at: str, text: str) -> Judged needs { core.Stock, ground.text.Icu } {
+    let judged = r.judge.look(at, text)
+    let problems: Vec<str> = [if ground.text.after(w, "$at:") is .Some(rest) { "$at: line $rest" } else { w.clone() } for w in judged.wrong]
+    for n in r.wrong_numbers(text, false) { problems.push("$at: $n") }
+    if r.person.test(text) { problems.push("$at: quotes a person. Only words somebody really said, from their own pages, may be quoted") }
+    let empty: Vec<str> = []
+    for line in text.split("\n") { for word in r.empty.empty_words(line) { if !empty.contains(word) { empty.push(word.clone()) } } }
+    if empty.len() > 0 { problems.push("$at: empty words, leave them out: ${std.text.join(empty, ", ")}") }
+    if r.slot.test(text) { problems.push("$at: still holds a slot to fill in") }
+    let notes: Vec<str> = ["Make sure this is true. $at: $c" for c in judged.claims]
+    for s in judged.stock { notes.push("$at: $s") }
+    .{ problems, notes }
+}

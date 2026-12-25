@@ -34,7 +34,7 @@ Credit for the $12,000 deal under each rule (last non-direct is a last-touch var
 
 **Read the disagreement:**
 - **First-touch** hands everything to the **LinkedIn ad**: great for arguing paid social's demand-gen value, blind to what closed it.
-- **Last-touch** hands everything to **Direct**: which is really "we don't know," the junk-drawer channel (see SKILL.md §6). This is how top-of-funnel gets defunded.
+- **Last-touch** hands everything to **Direct**: which is really "we don't know," the junk-drawer channel (see §6 of `interpretation-and-first-party.md`). This is how top-of-funnel gets defunded.
 - **Last non-direct** hands it to **branded search**: but branded search only happened *because* the LinkedIn ad and blog created the demand. Crediting the closing branded click is crediting your own brand for demand someone else's channel created.
 - **Linear** spreads it evenly - honest that all five mattered, useless for deciding what to cut (everything looks equally important).
 - **Time-decay** favors the recent - reasonable for short cycles, but here it under-credits the LinkedIn ad that started everything.
@@ -57,7 +57,7 @@ So if journeys with a retargeting touch convert meaningfully more often than ide
 
 **When it's worth it:**
 - You have **volume**: the counterfactuals need enough conversions to be stable. Google Ads historically gated DDA behind ~3,000 ad interactions and ~300 conversions in 30 days; hard gates are gone and DDA is the default, but Google still recommends ~**200 conversions and ~2,000 ad interactions** in 30 days for quality. Below that, DDA often looks a lot like last-click. On Google/GA4 when thin: use last-click (or accept noisy DDA). On your own data: prefer position-based or first+last side by side.
-- Your journeys are **mostly digital and tracked**: Shapley can only weigh touches it was fed. Offline events, dark social, and cookie-lost touches are invisible to it, so a high-word-of-mouth B2B motion will get a confidently-wrong DDA. Pair it with self-reported (SKILL.md §4).
+- Your journeys are **mostly digital and tracked**: Shapley can only weigh touches it was fed. Offline events, dark social, and cookie-lost touches are invisible to it, so a high-word-of-mouth B2B motion will get a confidently-wrong DDA. Pair it with self-reported (§4 of `interpretation-and-first-party.md`).
 
 **Its honest limitations:**
 - **Black box**: you can't easily explain to a CFO why LinkedIn got 23%. "The model says so" is a weak budget argument on its own.

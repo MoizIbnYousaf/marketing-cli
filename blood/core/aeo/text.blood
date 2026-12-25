@@ -1,0 +1,180 @@
+/// Finds names and pages in an answer. The same text always gives the same result.
+///
+/// Mostly from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu) and openaeo (MIT, openaeo contributors). See
+/// THIRD_PARTY_NOTICES.md.
+namespace core.aeo
+
+// --- Whose page it is
+
+priv fn bare(value: str) -> str needs { ground.text.Icu } {
+    let small = ground.text.lower(ground.text.trim(value))
+    let rest = ground.rx.of(r"^[a-z][a-z0-9+.-]*:\/\/", "").replace_all(small, { _ => "" })
+    ground.rx.of(r"^[^/@]*@", "").replace_all(rest, { _ => "" })
+}
+/// "acme.com" of "https://www.acme.com/pricing".
+pub fn host_of(value: str) -> str needs { ground.text.Icu } {
+    let all = bare(value)
+    let end: u64 = 0
+    while end < all.len() && !(all.byte(end) is '/' | '?' | '#' | ':') { end += 1 }
+    ground.text.without_end(ground.text.without_start(all[0..end].clone(), "www."), ".")
+}
+
+/// Many people have a part of these, and the path says whose it is.
+const SHARED: [str; 10] = ["github.com", "gitlab.com", "npmjs.com", "huggingface.co", "instagram.com", "facebook.com", "linkedin.com", "tiktok.com", "youtube.com", "etsy.com"]
+pub fn is_shared(site: str) -> bool { SHARED.any({ s => s == site }) }
+
+/// A brand's own place: acme.com, or its part of a shared site, such as github.com/acme/tool.
+pub fn site_of(value: str) -> str needs { ground.text.Icu } {
+    let host = host_of(value)
+    if !is_shared(host) { return host }
+    let parts = ground.rx.of(r"[?#]", "").split(bare(value))[0].split("/")
+    let out = host.clone()
+    for i in 1..parts.len() { if parts[i] != "" { out.push("/${parts[i]}") } }
+    out
+}
+
+/// The site itself or anything under it.
+pub fn is_on(url: str, domain: str) -> bool needs { ground.text.Icu } {
+    let own = site_of(domain)
+    if own.contains("/") { return "${site_of(url)}/".starts_with("$own/") }
+    let host = host_of(url)
+    own != "" && (host == own || host.ends_with(".$own"))
+}
+
+// --- Names
+
+/// Links, addresses and "(site.com)" labels are sources, not names.
+const NOT_PROSE: str = r"(?:https?:\/\/|www\.)[^\s<>()[\]]+|(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}|[([]\s*(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/[^\s)\]]*)?\s*[)\]]"
+const SENTENCE: str = r"[^.!?\n]+(?:[.!?](?!\s)[^.!?\n]*)*"
+/// A letter with the marks that stand on it, or the parts of one Korean letter.
+const LETTER: str = r"[^\p{M}\u1160-\u11FF][\p{M}\u1160-\u11FF]*|[\p{M}\u1160-\u11FF]+"
+
+/// Blanked at the same length, so places in the text stay true.
+priv fn blank(n: u64) -> str { " ".repeat(n) }
+
+/// Every spelling folded the same way, and each letter still knows where it stood.
+struct Folded { text: str, at: Option<Vec<u64>> }
+priv fn fold(text: str) -> Folded needs { ground.text.Icu } {
+    if !std.bytes.of_str(text).view_of().any({ b => b >= 0x80 }) { return .{ text: text.clone(), at: .None } }
+    let (out, at): (str, Vec<u64>) = ("", [])
+    for f in ground.rx.of(LETTER, "gu").all(text) {
+        let from = if f.at(0) is .Some(span) { span.lo } else { 0 }
+        let letter = f.text(text, 0)
+        let whole = if letter.len() == 1 { letter } else { ground.text.normal(letter, .Nfc) }
+        for _ in 0..whole.len() { at.push(from) }
+        out.push(whole)
+    }
+    .{ text: out, at: .Some(at) }
+}
+priv fn Folded.place(f: Folded, i: u64) -> u64 { if f.at is .Some(at) { at[i] } else { i } }
+
+/// A brand called acme.com is written "Acme" too.
+pub fn Brand.spellings(b: Brand) -> Vec<str> needs { ground.text.Icu } {
+    let site = site_of(b.domain)
+    let all: Vec<str> = [b.name.clone()]
+    for a in b.aliases { all.push(a.clone()) }
+    all.push(site.clone())
+    if b.name.contains(".") && !site.contains("/") && host_of(b.name) == site { all.push(site.split(".")[0].clone()) }
+    let out: Vec<str> = []
+    for one in all { let s = ground.text.trim(one); if ground.text.units(s) > 1 && !out.contains(s) { out.push(s) } }
+    out
+}
+
+struct Place { name: str, at: u64, end: u64 }
+struct Sought { name: str, own: Option<ground.rx.Pattern>, elsewhere: Vec<str> }
+/// Finds these brands in any number of texts.
+pub struct Finder { priv all: Vec<Sought>, priv not_prose: ground.rx.Pattern }
+pub fn finder(brands: Vec<Brand>) -> Finder needs { ground.text.Icu } {
+    let gap = ground.rx.of(r"\s+", "g")
+    let all: Vec<Sought> = []
+    for b in brands {
+        let words = [gap.replace_all(core.edges.literally(ground.text.normal(s, .Nfc)), { _ => r"\s+" }) for s in b.spellings()]
+        // Not inside another word: "Acme" is not in "acme-tools" or "docs.acme.dev".
+        let own = core.edges.on_its_own_among(std.text.join(words, "|"), r"[\p{L}\p{M}\p{N}]")
+        all.push(.{
+            name: b.name.clone()
+            own: if words.is_empty() { .None } else { .Some(ground.rx.of("(?<![_-])(?<![\\p{L}\\p{N}]\\.)$own(?![\\p{M}_-])(?!\\.\\p{L})", "giu")) }
+            elsewhere: [ground.text.lower(ground.text.normal(s, .Nfc)) for s in b.not_confused_with]
+        })
+    }
+    .{ all, not_prose: ground.rx.of(NOT_PROSE, "giu") }
+}
+
+priv fn Sought.prose(s: Sought, sentence: str) -> str needs { ground.text.Icu } {
+    let small = ground.text.lower(sentence)
+    if s.elsewhere.any({ other => small.contains(other) }) { blank(sentence.len()) } else { sentence.clone() }
+}
+
+/// Every place the brand is named, and not where the sentence is about something else.
+priv fn Sought.places(s: Sought, f: Folded) -> Vec<Place> needs { ground.text.Icu } {
+    let .Some(own) = s.own else { return [] }
+    let text = if s.elsewhere.is_empty() { f.text.clone() } else { ground.rx.of(SENTENCE, "g").replace_all(f.text, { m => s.prose(m.text(f.text, 0)) }) }
+    let out: Vec<Place> = []
+    for m in own.all(text) { if m.at(0) is .Some(span) { out.push(.{ name: s.name.clone(), at: f.place(span.lo), end: f.place(span.hi - 1) }) } }
+    out
+}
+
+/// The brands a text names, in the order it names them first. In "Acme Pay" the brand Acme Pay is named, and Acme is not.
+pub fn Finder.within(b: Finder, text: str) -> Vec<Seen> needs { ground.text.Icu } {
+    let folded = fold(b.not_prose.replace_all(text, { m => blank(m.text(text, 0).len()) }))
+    let places: Vec<Place> = []
+    for s in b.all { places.append_move(s.places(folded)) }
+    places.sort_by({ x, y => if x.at == y.at { y.end.cmp(x.end) } else { x.at.cmp(y.at) } })
+    let (out, longest): (Vec<Seen>, Option<(u64, u64)>) = ([], .None)
+    for p in places {
+        let now = if longest is .Some(l) && p.end <= l.1 { l } else { (p.at, p.end) }
+        longest = .Some(now)
+        if now == (p.at, p.end) && !out.any({ s => s.name == p.name }) { out.push(.{ name: p.name.clone(), at: ground.text.units(text[0..p.at]) }) }
+    }
+    out
+}
+pub fn names_in(text: str, brands: Vec<Brand>) -> Vec<Seen> needs { ground.text.Icu } { finder(brands).within(text) }
+
+// --- Pages
+
+const MOST_SOURCES: u64 = 60
+/// Each page once, in the order it was given.
+pub fn clean_sources(sources: Vec<core.ai_answers.Page>) -> Vec<core.ai_answers.Page> {
+    let out: Vec<core.ai_answers.Page> = []
+    for s in sources {
+        let .Some(url) = core.site.address.one(ground.text.trim(s.url)) else { continue }
+        let words = ground.text.first_units(core.person.flat(s.title ?? ""), 200)
+        let title: Option<str> = if words == "" { .None } else { .Some(words) }
+        let i: u64 = 0
+        while i < out.len() && out[i].url != url { i += 1 }
+        if i == out.len() { out.push(.{ url, title }) } else if out[i].title is .None { out[i].title = title }
+    }
+    out.slice(0, std.num.min(out.len(), MOST_SOURCES))
+}
+
+const LINK: str = r"\[((?:[^[\]]|\[[^[\]]*\])*)\]\((https?:\/\/[^)\s]+)[^)]*\)"
+/// The pages a pasted answer links to, with the words of the link.
+pub fn links_in(markdown: str) -> Vec<core.ai_answers.Page> {
+    let (link, number) = (ground.rx.of(LINK, "g"), ground.rx.of(r"^\W*\d*\W*$", ""))
+    let out: Vec<core.ai_answers.Page> = []
+    for f in link.all(markdown) { let title = f.text(markdown, 1); out.push(.{ url: f.text(markdown, 2), title: if number.test(title) { .None } else { .Some(title) } }) }
+    let rest = link.replace_all(markdown, { _ => " " })
+    let end = ground.rx.of(r"[.,;:!?]+$", "")
+    for f in ground.rx.of("https?:\\/\\/[^\\s<>()[\\]\"']+", "g").all(rest) { out.push(.{ url: end.replace_all(f.text(rest, 0), { _ => "" }), title: .None }) }
+    clean_sources(out)
+}
+
+/// A number is the mark of a source. So is the name of its site, except in a sentence: "use [Acme.com](https://acme.com)"
+/// names Acme.
+priv fn is_mark(words: str, url: str, in_sentence: bool) -> bool needs { ground.text.Icu } {
+    let label = ground.text.lower(ground.text.trim(ground.rx.of(r"^\[|\]$", "g").replace_all(words, { _ => "" })))
+    ground.text.is_digits(label) || (!in_sentence && host_of(label) == host_of(url))
+}
+
+/// The words of an answer without the signs of markdown.
+pub fn plain_text(markdown: str) -> str needs { ground.text.Icu } {
+    let a = ground.rx.of(r"!\[[^[\]]*\]\([^)\s]*\)", "g").replace_all(markdown, { _ => "" })
+    let b = ground.rx.of(LINK, "g").replace_all(a, { f =>
+        let words = f.text(a, 1)
+        if is_mark(words, f.text(a, 2), core.ai_answers.is_in_sentence(a, if f.at(0) is .Some(span) { span.lo } else { 0 })) { "" } else { words }
+    })
+    let c = ground.rx.of(r"^#{1,6}\s+", "gm").replace_all(ground.rx.of(r"\*\*|__|`", "g").replace_all(b, { _ => "" }), { _ => "" })
+    let d = ground.rx.of(r"^([^\S\n]*)[*+-]\s+", "gm").replace_all(c, { f => f.text(c, 1) })
+    let e = ground.rx.of(r"\\([\\`*_{}[\]()#+\-.!|>~])", "g").replace_all(d, { f => f.text(d, 1) })
+    ground.rx.of(r"(?<![ \t])(?:[ \t]*\n){3,}", "g").replace_all(e, { _ => "\n\n" })
+}

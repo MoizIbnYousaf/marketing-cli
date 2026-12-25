@@ -1,0 +1,155 @@
+/// Posts: the list at the left, the post and how it got here at the right. In a narrow window one of
+/// them at a time.
+namespace studio
+
+const SMALL_LIST: f32 = 1180.0
+
+/// Skipping and saying yes from outside a post: not before the person has seen what is in the way of it.
+fn Post.is_decidable(p: Post, now: std.time.Timestamp) -> bool { (p.needs_person(now) || p.has_old_words()) && !p.delivery.any { d => d.needs is .Some("look" | "post") } }
+
+pub fn posts_page(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
+    let post = s.open_post()
+    let is_picked = s.picked() is .Some(_)
+    let is_new = s.new_post is .Some(_)
+    let is_one = v.vp().w <= NARROW
+    let list: f32 = if is_one { room } else if v.vp().w <= SMALL_LIST { 320.0 } else { 379.0 }
+    v.col("posts", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        bar(s, mut v, has_side) { mut v =>
+            tool(mut v, s.look, "Home", studio.signs.HOME, 18.0, .Some(.Go { to: HOME }))
+            if is_one && (is_picked || is_new) { tool(mut v, s.look, "All posts", studio.signs.LIST, 18.0, .Some(if is_new { .NewPost { what: .Cancel } } else { .Go { to: "/posts/${s.held.group.id()}" } })) }
+            tool(mut v, s.look, "New post", studio.signs.PEN, 18.0, .Some(.NewPost { what: .Open }))
+            button(mut v, s.look, Act { key: "review-stage", name: "Review", msg: .Go { to: "/review" }, before: studio.signs.CHECK, is_small: true, is_quiet: true })
+            v.space()
+            if !is_new && (!is_one || is_picked) { for_post(s, mut v, post) }
+        }
+        v.row("two", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !is_one || (!is_picked && !is_new && post is .Some(_)) {
+                all_posts(s, mut v, if is_one { list } else { list - 1.0 }, if !is_new && post is .Some(p) && (!is_one || is_picked) { .Some(p.id) } else { .None })
+                if !is_one { v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.line) }), w: .Fixed(1.0), h: .Fill }) }
+            }
+            let beside = if is_one { room } else { room - list }
+            if is_new { new_post_view(s, mut v, beside) }
+            else if post is .Some(p) { if !is_one || is_picked { story(s, mut v, p, beside) } } else if s.home.has_posts { nothing(s, mut v, beside, is_one) } else {
+                in_column(mut v, "later", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(if is_one { 16.0 } else { 32.0 }, 26.0) }) { mut v => unread(s, mut v) }
+            }
+        }
+    }
+}
+
+/// What the bar can do with the open post.
+priv fn for_post(s: Studio, mut v: ui.View<Msg>, post: Option<Post>) {
+    let look = s.look
+    let can = if post is .Some(p) { p.is_decidable(s.clock.now) } else { false }
+    let asks = if post is .Some(p) { p.question is .Some(_) } else { false }
+    v.row("for-post", ui.Box { w: .Hug, h: .Hug, gap: 3.5, align: .Center }) { mut v =>
+        tool(mut v, look, "Previous post", studio.signs.UP, 18.0, s.to_next(-1))
+        tool(mut v, look, "Next post", studio.signs.DOWN, 18.0, s.to_next(1))
+        v.row("rule", ui.Box { w: .Fixed(10.5), h: .Hug, pad: ui.Insets { left: 4.5, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line_strong) }), w: .Fixed(1.0), h: .Fixed(16.0) }) }
+        tool(mut v, look, "Skip this post", studio.signs.ARCHIVE, 18.0, if can { .Some(.Press { key: .Skip }) } else { .None })
+        tool(mut v, look, "Approve this post", studio.signs.CHECK, 18.0, if can && !asks { .Some(.Press { key: .Approve }) } else { .None })
+    }
+}
+
+priv fn Studio.to_next(s: Studio, step: i64) -> Option<Msg> { if s.next_post(step) is .Some(id) { .Some(.Go { to: "/posts/$id" }) } else { .None } }
+
+priv fn all_posts(s: Studio, mut v: ui.View<Msg>, wide: f32, open: Option<u64>) {
+    let now = s.clock.now
+    v.scroll("list", ui.Box { w: .Fixed(wide), h: .Fill, pad: ui.Insets { left: 11.0, top: 24.0, right: 12.0, bottom: 24.0 } }) { mut v =>
+        v.describe(0u8, "Posts")
+        v.row("show", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: if wide < 340.0 { 0.0 } else { 8.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            sections(mut v, s.look, [Section { name: g.called(), to: "/posts/${g.id()}", is_here: g == s.held.group, count: some(count_in(s.home.posts, g, now)) } for g in GROUPS])
+        }
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 19.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let all = s.listed()
+            let (from, to) = s.in_sight(v, POST_LIST, all.len(), POST_ROW + 4.0)
+            if from > 0 { v.spacer("above", .Fill, .Fixed((POST_ROW + 4.0) * from.to_f32() - 4.0)) }
+            for id in all.slice(from, to) { if s.post(id) is .Some(post) { listed_post(s, mut v, post, wide - 23.0, open == .Some(id)) } }
+            if to < all.len() { v.spacer("below", .Fill, .Fixed((POST_ROW + 4.0) * (all.len() - to).to_f32() - 4.0)) }
+        }
+    }
+}
+
+/// The list of posts, by its name for [[in_sight]], and how high a row in it is.
+const POST_LIST: str = "posts"
+const POST_ROW: f32 = 62.0
+pub fn post_lists() -> Vec<Tall> { [Tall { list: POST_LIST.clone(), node: under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "posts", "two", "list", "in"]), high: POST_ROW + 4.0 }] }
+
+priv fn listed_post(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32, is_open: bool) {
+    let look = s.look
+    let key = "post-${post.id}"
+    let is_new = !s.read.contains(post.id) && post.needs_person(s.clock.now)
+    // Nobody says yes to words they have not opened.
+    let row_id = v.scope_id().child(key)
+    // Nobody says yes to words they have not opened, or that they want changed.
+    let is_quick = !is_new && !is_open && !post.change_open && post.is_decidable(s.clock.now) && v.hover_within(row_id)
+    let when = match post.status {
+        .Scheduled => if post.is_stuck() { "Not sent yet" } else { post.when(s.clock) }
+        .Idea => "Idea"
+        _ => ago(post.updated_at, s.clock)
+    }
+    let aside = std.f32.max(74.0, 12.0 + v.measure_text(when, ui.Font.sized(12.0, TEXT)))
+    let room = wide - 28.0 - 44.0 - aside
+    let shape = v.style(ui.Style { radius: 12.0, bg: if is_open { .Some(look.item_on) } else { .None }, hover_bg: .Some(if is_open { look.item_on } else { look.soft }) })
+    v.row(key, ui.Box { style: shape, w: .Fill, h: .Fixed(POST_ROW), align: .Center, pad: ui.Insets { left: 15.0, top: 0.0, right: if is_quick { 8.0 } else { 13.0 }, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Go { to: "/posts/${post.id}" })
+        v.describe(if is_open { ui.SELECTED } else { 0u8 }, "")
+        v.row("places", ui.Box { w: .Fixed(44.0), h: .Hug }) { mut v => places(mut v, look, post, 20.0) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Fixed(19.0), gap: 7.0, align: .Center }) { mut v =>
+                if is_new { dot(mut v, look, .New); v.describe(0u8, "Not opened yet") }
+                cut(mut v, "is", post.title, if is_new { room - 14.0 } else { room }, STRONG, 14.0, look.ink)
+            }
+            if post.note() is .Some(note) { v.row("note", ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center }) { mut v => cut(mut v, "is", note, room, TEXT, 13.0, look.ink_3) } }
+        }
+        if is_quick {
+            v.row("quick", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                tool(mut v, look, "Skip ${post.title}", studio.signs.ARCHIVE, 16.0, .Some(.Skip { post: post.id }))
+                if post.question is .None { tool(mut v, look, "Approve ${post.title}", studio.signs.CHECK, 16.0, .Some(.Approve { post: post.id })) }
+            }
+        } else { v.row("when", ui.Box { w: .Hug, h: .Hug, justify: .End }) { mut v => words(mut v, "is", when, TEXT, 12.0, look.ink_3) } }
+    }
+}
+
+/// The marks of a post's platforms: the first one, and how many more.
+pub fn places(mut v: ui.View<Msg>, look: Look, post: Post, size: f32) {
+    v.row("places", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        v.describe(0u8, std.text.join([platform_name(w.platform) for w in post.versions], ", "))
+        platform(mut v, "first", post.first_place(), size, look)
+        if post.versions.len() > 1 { words(mut v, "more", post.more_places(), TEXT, 11.0, look.ink_3) }
+    }
+}
+fn Post.more_places(p: Post) -> str { if p.versions.len() > 1 { "+${p.versions.len() - 1}" } else { "" } }
+/// How wide they are.
+pub fn places_width(mut v: ui.View<Msg>, post: Post, size: f32) -> f32 {
+    if post.versions.len() > 1 { size + 3.0 + v.measure_text(post.more_places(), ui.Font.sized(11.0, TEXT)) } else { size }
+}
+
+/// Beside a list that has nothing in it, or for a post that is gone.
+priv fn nothing(s: Studio, mut v: ui.View<Msg>, room: f32, is_one: bool) {
+    let look = s.look
+    let has_none = s.home.posts.len() == 0
+    let is_gone = s.picked() is .Some(_)
+    let name = if is_gone { "This post is gone" } else if has_none { "No posts yet" } else {
+        match s.held.group { .NeedsYou => "Nothing needs you right now", .InProgress => "Nothing is on its way", .Closed => "Nothing has gone out yet" }
+    }
+    v.col("none", ui.Box { w: .Fixed(room), h: .Fill }) { mut v =>
+        if is_one && !is_gone {
+            let now = s.clock.now
+            v.row("show", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: if room < 340.0 { 11.0 } else { 19.0 }, top: 24.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                sections(mut v, look, [Section { name: g.called(), to: "/posts/${g.id()}", is_here: g == s.held.group, count: some(count_in(s.home.posts, g, now)) } for g in GROUPS])
+            }
+        }
+        empty(mut v, look, name, room) { mut v, wide => empty_body(s, mut v, wide, is_gone, has_none) }
+    }
+}
+
+priv fn empty_body(s: Studio, mut v: ui.View<Msg>, wide: f32, is_gone: bool, has_none: bool) {
+    let look = s.look
+    if is_gone { flow(mut v, "gone", [Bit { text: "Your agent removed it. ", ink: look.ink_3 }, Bit { text: "See all posts", ink: look.ink, msg: .Some(.Go { to: "/posts" }) }], wide, 14.0, LINE); return }
+    if !has_none { return }
+    ask_for_posts(s, mut v, wide)
+    v.spacer("own-gap", .Fill, .Fixed(12.0))
+    v.row("own", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+        button(mut v, look, Act { key: "write-post", name: "Write a post", msg: .NewPost { what: .Open } })
+    }
+}

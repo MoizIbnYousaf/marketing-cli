@@ -1,0 +1,68 @@
+namespace core.project_tests
+
+test "work counts when it was finished, and stands as done when it went well" {
+    provide { ground.hash.CommonCrypto, std.os.Libc, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("runs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        ground.files.write_whole("$root/${core.runs.FILE}", "{\"skill\":\"opened\",\"event\":\"loaded\",\"result\":\"success\",\"brandFilesChanged\":[]}\n{\"skill\":\"half\",\"event\":\"completed\",\"result\":\"partial\"}\n{\"skill\":\"old\",\"brandFilesChanged\":[\"stack.md\"]}\n{\"skill\": \"cu")?
+        core.runs.add(root, .{ skill: "last", timestamp: "2026-05-01T09:00:00.000Z", event: "completed", brand_files_changed: [] })?
+        let all = core.runs.all(root)?
+        // A line that was cut off is passed over, and does not swallow the next one.
+        assert [r.skill.clone() for r in all] == ["last", "old", "half", "opened"]
+        assert [r.succeeded() for r in all] == [true, true, false, false]
+        assert [r.completed for r in all] == [true, true, true, false]
+    }
+}
+
+test "a brand file is a template until somebody writes in it, and only then can it be old" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("brand")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let file = core.brand.find("landscape.md") ?? return
+        assert core.brand.state(root, file)?.freshness() == .Missing
+        ground.files.write_whole("$root/brand/landscape.md", "One\nTwo")?
+        assert core.brand.state(root, file)?.lines() == 2
+        let long_ago = std.sys.FileTime.At(std.time.Timestamp { ns: 1_700_000_000_000_000_000 })
+        std.sys.Fs.set_times("$root/brand/landscape.md", long_ago, long_ago)?
+        assert core.brand.state(root, file)?.freshness() == .Stale
+        // A file that grows with the work is never old.
+        ground.files.write_whole("$root/brand/learnings.md", "One")?
+        std.sys.Fs.set_times("$root/brand/learnings.md", long_ago, long_ago)?
+        assert core.brand.state(root, core.brand.find("learnings.md") ?? return)?.freshness() == .Current
+    }
+}
+
+test "a project has the name of its package, else of its folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("name")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/harbor"
+        ground.files.write_whole("$root/package.json", "{ \"name\": ")?
+        assert core.assess.name(root) == "harbor"
+        ground.files.write_whole("$root/package.json", "{ \"name\": \"harbor-coffee\" }")?
+        assert core.assess.name(root) == "harbor-coffee"
+    }
+}
+
+test "what stands in several files has one turn, and whoever waited too long hears whose it is" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } { provide { std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("turn")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let turn = core.project.Turn { lock: ".mktg/ticking", busy: "Somebody else is at it" }
+        let inside = false
+        turn.run(root, false, { => inside = (try std.sys.Fs.exists("$root/.mktg/ticking")).ok() ?? false })?
+        assert inside && !std.sys.Fs.exists("$root/.mktg")?
+        // A dry run waits for nobody and leaves nothing.
+        turn.run(root, true, { => inside = (try std.sys.Fs.exists("$root/.mktg/ticking")).ok() ?? false })?
+        assert !inside
+        let said = ""
+        turn.run(root, false, { => said = core.no((try turn.run(root, false, { => inside = true }))) })?
+        assert said.contains("Somebody else is at it") && !inside
+        // What the work itself refuses comes out as it is, and the turn is over.
+        assert core.no((try turn.run(root, false, { => fail core.not_found("No such task", []) }))).contains("No such task")
+        assert !std.sys.Fs.exists("$root/.mktg")?
+    } }
+}

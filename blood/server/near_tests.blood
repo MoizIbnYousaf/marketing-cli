@@ -1,0 +1,108 @@
+/// The window in this same program: it is the person, it never waits, and what it decides stands in the store.
+namespace server.near
+
+/// No test starts the command.
+priv layer NoMktg: server.command.Mktg {
+    fn run(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn told(args: Vec<str>, given: server.command.Given, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+    fn start(args: Vec<str>, yes: server.command.Yes, ms: u64) -> server.command.Said { .No { code: "SPAWN_ERROR", message: "Nothing is started in a test", fix: .None } }
+}
+
+/// What a call comes to, as `status body`.
+priv fn told(app: server.routes.App, move wish: Wish) -> str needs { server.addresses.Others, server.setup.Last, server.turns.Turns } {
+    let c = Call { number: 1, wish: move wish }
+    for slow in [false, true] { if done(app, c, slow) is .Some(r) { return "${r.status} ${std.text.from_utf8_lossy(r.body.as_bytes())}" } }
+    "nobody"
+}
+
+test "the window asks and decides in this program, as the person, and the store has it" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps, server.table.Inside } {
+        let tmp = std.r#test.TempDir.with_prefix("near")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.path().clone()
+        provide {
+            Knock.Silent, Near.Kept, http.SseHub.Memory(http.SseHubConfig {}), Listens, server.live.Audience.Kept, server.guard.Door.With(server.guard.At { port: 4900 }, std.Redacted.new<str>("0123456789abcdef0123456789abcdef"))
+            ground.db.Db.Open(core.tables.file(project)), server.live.Screens, core.Place.At(project.clone(), project.clone())
+            core.Seal.With(std.Redacted.new<str>("made up")), core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.limit.Limit.Kept, server.bell.Bell.Silent, server.posts.Stopping.Kept, server.turns.Turns.Kept, server.wait.Room.Kept, server.ways.Ways.Kept, NoMktg
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept, server.connect.Shown.Kept, server.setup.Last.Kept, server.jobs.Jobs.Kept, server.brand_start.Blanks.Of([]), server.brand_start.Wishes.Kept, server.films.Films.Kept, server.awake.Rows.Kept, server.made.Desk.Kept(""), server.made.Eye.Closed, server.settings.Shell.Of([]), ground.web.Curl, core.calls.Https, core.calls.Kept, core.sources.Settings.Of([]), core.sources.Known.Here, server.seo.Check.One, server.leads.Jobs.Kept, server.aeo.Round.One, ground.web.MemoryFile, ground.names.Cut
+        } {
+            core.tables.bring_up()?
+            let app = server.routes.App { table: server.table.read(), screens: "", database: core.tables.file(project) }.with_runs()
+            let made = core.posts.create(core.posts.New { agent: "codex", title: "Autumn menu", due_at: .Some("2027-10-05T09:00:00.000Z"), versions: [core.posts.Draft { platform: "linkedin", text: "Two new teas." }] }, false)?
+            core.sql.run("UPDATE posts SET status = 'needs_you' WHERE id = ?", [.Int(made.id)])?
+
+            assert told(app, .See { address: "posts" }).starts_with("200 {\"ok\":true,\"data\":[{\"id\":1,")
+            assert told(app, .See { address: "posts/1" }).contains("Autumn menu")
+            assert told(app, .See { address: "posts?status=gone" }).starts_with("400 ")
+            assert told(app, .See { address: "nothing/here" }).contains("\"ok\":false")
+            assert told(app, .See { address: FRONT }).contains("\"project\":")
+            // A picture that is not there is no file.
+            assert told(app, .Lay { address: "teardowns/none.example/pictures/ad-1" }) == "404 "
+
+            // A dry run and everything that is refused change nothing.
+            let _ = Near.heard()
+            assert told(app, .Do { action: "post.approve", input: "{\"id\":1,\"rev\":1}", dry: true }).starts_with("200 ")
+            assert told(app, .Do { action: "post.approve", input: "{\"id\":1,\"rev\":9}", dry: false }).starts_with("409 ")
+            assert told(app, .Do { action: "post.approve", input: "{\"id\":1}", dry: false }).starts_with("400 ")
+            assert told(app, .Do { action: "post.approve", input: "{", dry: false }).starts_with("400 ")
+            assert told(app, .Do { action: "post.vanish", input: "{\"id\":1}", dry: false }).starts_with("404 ")
+            assert core.posts.read(1)?.0.status == .NeedsYou
+
+            assert told(app, .Do { action: "post.approve", input: "{\"id\":1,\"rev\":1,\"goesOut\":{\"linkedin\":null}}", dry: false }).starts_with("200 ")
+            assert core.posts.read(1)?.0.status == .Scheduled
+            // It hears of what changed, as every screen does.
+            assert Near.heard().any({ w => w is .News { line } && line.contains("post-changed") })
+            assert told(app, .Do { action: "post.undo", input: "{\"id\":1}", dry: false }).starts_with("200 ")
+            assert core.posts.read(1)?.0.status == .NeedsYou
+        }
+    }
+}
+
+test "what was asked is answered in turn, and closing waits for it" {
+    provide { std.os.Libc, std.sys.Host, Knock.Silent, Near.Kept } {
+        Near.ask(Call { number: 1, wish: .See { address: "posts" } })
+        Near.ask(Call { number: 2, wish: .Do { action: "post.undo", input: "{}", dry: false } })
+        Near.close()
+        // Closed, and still it gives out what was asked before.
+        assert Near.next(false) is .Some(first) && first.number == 1
+        Near.say(.Answer { number: 1, status: 200, body: "a" })
+        let second = Near.next(false) ?? Call { number: 0, wish: .See { address: "" } }
+        assert second.number == 2
+        Near.pass_on(second)
+        assert Near.open_calls() == 1
+        assert Near.next(true) is .Some(again) && again.number == 2
+        Near.say(.Done { number: 2, status: 200, body: "b" })
+        assert Near.next(false).is_none()
+        assert Near.next(true).is_none()
+        wait_until_closed()
+        assert Near.done().len() == 1 && Near.heard().len() == 1
+    }
+}
+
+priv shareable service Paint { fn wake(); fn requested() -> bool }
+priv layer Paint.Kept: Paint {
+    let signal: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    fn wake() { signal.release(1) }
+    fn requested() -> bool { signal.acquire_timeout(1, LOOK) }
+}
+priv layer Wake: Knock needs { Paint } { fn knock() { Paint.wake() } }
+
+test "a screen read racing a saved post sees the page that took its answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Paint.Kept, Wake, Near.Kept } {
+        Near.set_screen("/posts")
+        Near.ask(Call { number: 1, wish: .Send { address: "posts/own", input: "{}" } })
+        assert Near.next(false) is .Some(_)
+        scope {
+            let paint = fork {
+                assert Paint.requested()
+                Near.say(.Done { number: 1, status: 200, body: "{}" })
+                // Another frame was painted before the window took that answer.
+                Near.set_screen("/posts")
+                assert Near.done().len() == 1
+                Near.set_screen("/posts/11")
+            }
+            assert Near.screen() == .Some("/posts/11")
+            paint.join_ok()
+        }
+    }
+}

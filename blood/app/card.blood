@@ -1,0 +1,157 @@
+/// A post in the feed: who says what about it, where and when it goes, how it will look, and what
+/// the person can do.
+namespace studio
+
+pub fn card_id(post: u64) -> ui.Id { home_id(["feed", "card-$post"]) }
+
+/// Where the person tells the CMO something about a post, on its card or on its page.
+pub fn Studio.say_field(s: Studio, post: u64) -> ui.Id { if s.here() == .Home { field_of(post) } else { in_story(post, ["say", "field", "words"]) } }
+
+/// The line a card begins with. It takes the keyboard for its card.
+pub fn head_of(post: u64) -> ui.Id { card_id(post).child("head") }
+pub fn field_of(post: u64) -> ui.Id { under(card_id(post), ["in", "say", "field", "words"]) }
+
+/// The room beside what a card holds.
+pub fn beside_it(v: ui.View<Msg>) -> (f32, f32) { if v.vp().w <= SMALL { (14.0, 14.0) } else { (17.0, 18.0) } }
+
+/// Open, a card shows all of a post. Closed, it is one line that says what became of it.
+pub fn card(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
+    let look = s.look
+    let is_open = s.is_open(post)
+    let (left, right) = beside_it(v)
+    let room = wide - 2.0 - left - right
+    let shape = v.style(ui.Style {
+        bg: .Some(look.paper), hover_bg: if is_open { .None } else { .Some(look.paper_over) }
+        border: .Some(if s.pointed == .Some(post.id) { look.unread } else { look.line })
+        border_w: if s.pointed == .Some(post.id) { 2.0 } else { 1.0 }, radius: 20.0, focus_for: head_of(post.id), fade_enter: true
+    })
+    v.col_rev("card-${post.id}", s.card_rev(post, wide), ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
+        v.describe(0u8, post.title)
+        head(s, mut v, post, is_open, wide)
+        if !is_open { return }
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fill, h: .Fixed(1.0) })
+        v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: ui.Insets { left, top: 16.0, right, bottom: 16.0 } }) { mut v =>
+            if post.status == .Working && !(s.stage(post) is .AsItIs { .. }) { working(s, mut v, post, room) } else { waiting(s, mut v, post, room) }
+            if s.desk.sending.lookup(post.id) is .Some(page) { by_hand(s, mut v, post, page, room) }
+            if s.desk.writing.lookup(post.id) is .Some(text) { say(s, mut v, post, text) } else { decide(s, mut v, post, room) }
+        }
+    }
+}
+
+/// Everything a card shows changes this number.
+priv fn Studio.card_rev(s: Studio, post: Post, wide: f32) -> u64 {
+    let said = "${s.news} $wide ${s.desk.writing.lookup(post.id) ?? "-"} ${s.typed.lookup("link-${post.id}") ?? "-"}"
+    std.hash.xxh64(std.bytes.of_str(said).view_of(), 0)
+}
+
+const CHEVRON: f32 = 14.0
+
+priv fn head(s: Studio, mut v: ui.View<Msg>, post: Post, is_open: bool, wide: f32) {
+    let look = s.look
+    let id = post.id
+    let (left, right) = beside_it(v)
+    let marks = places_width(mut v, post, 20.0)
+    let has_undo = !is_open && post.can_undo
+    let inside = wide - 2.0 - left - right - marks - 9.0 - CHEVRON - 12.0 - (if has_undo { 12.0 + v.measure_text("Undo", ui.Font.sized(14.0, TEXT)) } else { 0.0 })
+    let aside = if is_open { "" } else { fitted(mut v, post.stands(s.clock), inside * 0.45, TEXT, 14.0) }
+    let done = if is_open { "" } else if post.did() is .Some(did) { "$did " } else { "" }
+    let taken = (if aside.is_empty() { 0.0 } else { 12.0 + v.measure_text(aside, ui.Font.sized(14.0, TEXT)) }) + v.measure_text(done, ui.Font.sized(14.0, STRONG))
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(47.0), gap: 12.0, align: .Center, pad: ui.Insets { left, top: 0.0, right, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Go { to: "/posts/$id" })
+        v.row("what", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            places(mut v, look, post, 20.0)
+            v.row("line", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                if !done.is_empty() { words(mut v, "did", done, STRONG, 14.0, look.ink_3) }
+                cut(mut v, "title", post.title, inside - taken, STRONG, 14.0, look.ink)
+            }
+        }
+        if !aside.is_empty() { words(mut v, "aside", aside, TEXT, 14.0, look.ink_3) }
+        let shown = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+        v.row("chevron", ui.Box { style: shown, w: .Fixed(CHEVRON), h: .Hug }) { mut v => sign(mut v, "is", studio.signs.RIGHT, 14.0, look.ink_3) }
+        if has_undo { link_of(mut v, "undo", "Undo", TEXT, 14.0, look.ink, .Undo { post: id }) }
+    }
+}
+
+/// What the CMO says about it, the post itself, and what stands in its way.
+priv fn waiting(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
+    let look = s.look
+    let is_small = v.vp().w <= SMALL
+    let room = if is_small { wide } else { wide - 32.0 }
+    if post.change_open { their_words(s, mut v, post) }
+    v.row("talk", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
+        if !is_small { v.col("mark-room", ui.Box { w: .Hug, h: .Fixed(23.0) }) { mut v => agent_mark(mut v, "mark", "C", 24.0, false, look) } }
+        v.col("stack", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            if post.note() is .Some(note) {
+                let shape = v.style(ui.Style { bg: .Some(look.soft), radii: .Some(ui.CornerRadii.new(14.0, 14.0, 14.0, 2.0)) })
+                v.col("bubble", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets { left: 13.0, top: 11.0, right: 13.0, bottom: 9.0 } }) { mut v => paragraph(mut v, "note", note, look.ink_2) }
+                v.spacer("a", .Fill, .Fixed(12.0))
+            }
+            let shown = s.shown(post)
+            where_line(s, mut v, post, shown, room, false)
+            v.spacer("b", .Fill, .Fixed(8.0))
+            if post.versions.get_view(shown) is .Some(version) { as_seen(s, mut v, post, version, room); underlined(s, mut v, post, version, room); since_you(s, mut v, post, version, room) }
+            if post.versions.get_view(shown) is .Some(version) { notes(mut v, look, version.notes) }
+            doubt_notes(s, mut v, s.doubts_on_post(post.id), room, ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 })
+            let (line, press) = s.in_the_way(post)
+            if line is .Some(line) { trouble(mut v, "stands", line, press, room, look.ink_2, look) }
+            let (why, page) = s.trouble_of(post)
+            if why is .Some(why) { trouble(mut v, "refused", why, page, room, look.bad, look) }
+        }
+    }
+}
+
+/// What the agent chose for this platform.
+pub fn notes(mut v: ui.View<Msg>, look: Look, all: Vec<str>) {
+    if all.len() == 0 { return }
+    v.col("notes", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..all.len() { v.text_box("note-$i", all[i], .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(look.ink_3) })) }
+    }
+}
+
+priv fn trouble(mut v: ui.View<Msg>, key: str, line: str, press: Vec<Press>, room: f32, ink: ui.Color, look: Look) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => told_with(mut v, "line", line, press, room - 12.0, ink, look) }
+}
+
+/// What the person asked for, and whether an agent is there to do it.
+priv fn working(s: Studio, mut v: ui.View<Msg>, post: Post, room: f32) {
+    let look = s.look
+    v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 15.5, pad: ui.Insets { left: 0.0, top: 13.5, right: 0.0, bottom: 4.5 } }) { mut v =>
+        their_words(s, mut v, post)
+        v.row("answer", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+            agent_mark(mut v, "mark", "C", 24.0, false, look)
+            v.row("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                words(mut v, "who", "Your CMO", STRONG, 14.0, look.ink)
+                paragraph(mut v, "does", s.does(post), look.ink_3)
+            }
+        }
+        let (why, page) = s.trouble_of(post)
+        if why is .Some(why) { trouble(mut v, "refused", why, page, room, look.bad, look) }
+    }
+}
+
+/// Their own words, which nobody has done yet.
+priv fn their_words(s: Studio, mut v: ui.View<Msg>, post: Post) {
+    let look = s.look
+    if s.request(post.id) is .Some(asked) {
+        v.row("asked", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+            me(mut v, "me", s, 24.0, 12.0)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.4 }) { mut v =>
+                v.row("who", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    words(mut v, "you", "You", STRONG, 14.0, look.ink)
+                    words(mut v, "when", ago(asked.created_at, s.clock), TEXT, 14.0, look.ink_3)
+                }
+                v.row("said", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    words(mut v, "to", "@CMO", TEXT, 14.0, look.name)
+                    paragraph(mut v, "text", asked.text, look.ink)
+                }
+            }
+        }
+    }
+}
+
+/// An agent is there to do what was asked.
+pub fn Studio.is_worked_on(s: Studio, post: Post) -> bool { post.doing is .Some(_) || s.home.is_awake() || (s.request(post.id) is .Some(r) && r.state == "taken") }
+
+priv fn Studio.does(s: Studio, post: Post) -> str {
+    if s.is_worked_on(post) { post.doing.clone() ?? "replying..." } else { "starts on this when your agent runs next" }
+}

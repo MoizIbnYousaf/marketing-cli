@@ -1,0 +1,289 @@
+/// From a request to its answer. Which function an address has, and which thread does it, stands in
+/// [[server.addresses]]. An address that is not built says so with a 501, after every check it will have.
+namespace server.routes
+
+/// What the thread that answers everybody may use.
+pub bundle Here = { server.addresses.Here, server.turns.Turns, server.near.Near }
+
+pub struct App {
+    pub table: server.table.Table
+    /// The folder of the built web screens. "" when there is none.
+    pub screens: str
+    /// How the person is called, when git knows.
+    pub first: Option<str> = .None
+    /// The file, and what an agent that opened Studio says it is for.
+    pub database: str = ""
+    pub session: Option<str> = .None
+    pub intent: Option<str> = .None
+}
+
+/// The table, with who does each address and each action.
+pub fn App.with_runs(app: App) -> App needs { server.addresses.Others } {
+    let out = app.clone()
+    out.table.rows = []
+    out.table.actions = []
+    for r in app.table.rows { let row = r.clone(); row.runs = server.addresses.runs(r.name, app); out.table.rows.push(row) }
+    for x in app.table.actions { let action = x.clone(); action.runs = server.addresses.runs(x.name, app); out.table.actions.push(action) }
+    out
+}
+
+/// The numbers of the addresses are those of the table, from one. The screens come after, and then what was made.
+const SCREENS: u32 = 1_000
+const SHUT: u32 = 2_000
+/// Live snapshot of what stands in front of the person in the native window (`GET /api/screen`).
+const SCREEN: u32 = 2_001
+
+/// Whatever a worker does is with [[server.lanes]] and never comes here.
+pub layer All(app: App): http.Exchange needs { Here, server.wait.Room } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_all(app, mut b)? }
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict { checked(app, req) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if app.runs(meta, req) is .Stream { return stream(app, meta, req) }
+        .Reply(here(app, meta, req))
+    }
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if name_of(app, meta) != "" && app.table.rows[meta.route_id.to_u64() - 1].runs is .Stream { server.live.next(meta.conn_id, mut out) } else { server.films.Films.next(meta.conn_id, mut out) }
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { gone(meta) }
+}
+
+pub fn add_all(app: App, mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    for i in 0..app.table.rows.len() {
+        let r = app.table.rows[i].clone()
+        let id = i.to_u32() + 1
+        let method = method_of(r.method)
+        if r.runs is .Stream { b.add_stream(method, r.pattern(), id)?; continue }
+        // An action says by itself who does it, and that is seen in the lane.
+        let is_here = r.runs is .Here && r.name != server.addresses.ACTIONS
+        // An id with a slash in it gets the answer of its address: that is no id.
+        b.add(method, r.pattern(), id, http.RoutePolicy { encoding: .Encoded, body_plan: if is_here { .Buffer {} } else { .Worker {} } })?
+    }
+    b.add(.Get, "/api/screen", SCREEN, http.RoutePolicy { body_plan: .Worker {} })?
+    b.add(.Get, "/", SCREENS)?
+    b.add(.Get, "/*page", SCREENS + 1)?
+    // They come from the disk, so a worker gives them out.
+    b.add(.Get, "/shut/*page", SHUT, http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} })?
+}
+pub fn checked(app: App, req: http.Request) -> http.ExchangeHeadVerdict needs { Here } { match server.guard.refusal(req, app.stops(req)) { .Some(no) => .Reply(no), .None => .Proceed } }
+pub fn gone(meta: http.RequestMeta) needs { Here, server.wait.Room } {
+    server.wait.gone(meta.conn_id)
+    server.command.Callers.hung_up(meta.conn_id)
+    server.films.Films.over(meta.conn_id)
+    server.live.Audience.hangs_up(meta.conn_id)
+}
+
+priv fn method_of(name: str) -> http.Method { match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, _ => .Get } }
+
+priv fn verb(req: http.Request) -> str { std.text.ascii_upper_str("${req.method()}".replace("Method.", "")) }
+
+/// `GET /api/posts/:id`, or nothing when no address was meant.
+priv fn name_of(app: App, meta: http.RequestMeta) -> str {
+    if meta.route_id == 0 || meta.route_id >= SCREENS { return "" }
+    match app.table.rows.get_cloned(meta.route_id.to_u64() - 1) { .Some(r) => r.name.clone(), .None => "" }
+}
+pub fn stream(app: App, meta: http.RequestMeta, req: http.Request) -> http.Outcome needs { http.SseHub, server.jobs.Jobs, server.live.Audience, std.sys.Clock } {
+    if name_of(app, meta) == server.addresses.JOB { server.jobs.stream(meta, server.asked.named(req, 0)) } else { server.live.open(meta, server.live.ALL) }
+}
+/// Who does it.
+pub fn App.runs(app: App, meta: http.RequestMeta, req: http.Request) -> server.addresses.Runs {
+    if meta.route_id == SHUT || meta.route_id == SCREEN { return .Folders }
+    let name = name_of(app, meta)
+    if name == "" { return .Here }
+    if name != server.addresses.ACTIONS { return app.table.rows[meta.route_id.to_u64() - 1].runs }
+    let action = server.asked.named(req, 0)
+    for x in app.table.actions { if x.name == action { return x.runs } }
+    .Here
+}
+
+/// Whether it keeps something from going out. This is asked before the router looked at the address.
+fn App.stops(app: App, req: http.Request) -> bool {
+    let path = std.text.from_utf8_lossy(req.path())
+    let method = verb(req)
+    app.table.actions.any({ x => x.stops && method == "POST" && path == "/api/actions/${x.name}" }) || app.table.rows.any({ r => r.stops && r.method == method && is_at(r, path) })
+}
+priv fn is_at(r: server.table.Row, path: str) -> bool {
+    let parts = r.path.split("/")
+    let given = path.split("/")
+    if parts.len() != given.len() { return false }
+    for i in 0..parts.len() { if parts[i] != given[i] && !(parts[i].starts_with(":") && given[i] != "") { return false } }
+    true
+}
+
+/// One call after every check that asks nobody. `action`: which one, when it came through the list.
+pub struct Turn { pub call: server.addresses.Call, action: Option<server.table.Action>, pub runs: server.addresses.Runs = .Here }
+
+priv fn turn(app: App, meta: http.RequestMeta, req: http.Request) -> Turn needs { server.addresses.Here } fails { core.Refusal } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let name = name_of(app, meta)
+    if name == "" {
+        // The address is known, and only the id in it is none: a space, or a sign that no id has.
+        if is_id_strange(app, verb(req), path) { fail core.Refusal { code: "INVALID_RESOURCE_ID", exit: 2, message: "That is not an id", fixes: ["Use the id from the list"] } }
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No route registered for ${verb(req)} $path", fixes: ["Hit GET /api/schema for the full route list"] }
+    }
+    if name == server.addresses.ACTIONS {
+        let (action, asked) = server.actions.asked(req, meta.conn_id, app.table, server.asked.named(req, 0))?
+        return Turn { call: server.addresses.Call { name: action.name.clone(), asked: .Some(asked) }, action: .Some(action) }
+    }
+    let asked = server.asked.of(req, meta.conn_id, app.table.rows[meta.route_id.to_u64() - 1], server.asked.named(req, 0))?
+    Turn { call: server.addresses.Call { name, asked: .Some(asked) }, action: .None }
+}
+
+/// What the window in this same program asks, see [[server.near]].
+pub fn near(app: App, wish: server.near.Wish) -> Turn needs { server.addresses.Here } fails { core.Refusal } {
+    match wish {
+        .Preview { .. } => fail core.invalid("A page preview is private to this window", [])
+        .Do { action, input, dry } => {
+            let (x, asked) = server.actions.near(app.table, action, input, dry)?
+            Turn { call: server.addresses.Call { name: x.name.clone(), asked: .Some(asked) }, runs: x.runs, action: .Some(x) }
+        }
+        .See { address } | .Lay { address } => {
+            let halves = address.splitn("?", 2)
+            of_window(app.found("GET", halves[0])?, halves.get_cloned(1) ?? "", .None)?
+        }
+        .Send { address, input } => if address == "posts/own" {
+            Turn { call: server.addresses.Call { name: "POST /api/posts/own", asked: .Some(server.asked.own(input)) }, action: .None, runs: .Here }
+        } else {
+            of_window(app.found("POST", address)?, "confirm=true", .Some(input.clone()))?
+        }
+    }
+}
+
+/// An agent asks for something that is the person's, and it may pass their yes on. A worker does that: it goes
+/// through [[server.their_yes]], which holds the yes against what they were shown.
+fn Turn.needs_their_yes(t: Turn) -> bool needs { server.addresses.Here } fails { core.Refusal } {
+    t.action is .Some(x) && t.call.asked is .Some(a) && server.their_yes.needs(x.name, a)? is .Some(_)
+}
+/// On a worker: by the list that has it.
+fn Turn.goes(t: Turn, runs: server.addresses.Runs, app: App) -> server.addresses.Did needs { server.addresses.Others } fails { core.Refusal } {
+    if t.action is .Some(x) && t.call.asked is .Some(a) {
+        let does = core.shape.said(ground.js.ours(x.line), "does")
+        let went = server.their_yes.passed_on(x.name, a, does, runs, app)?
+        if went is .Some(did) { return did }
+    }
+    by(runs, t.call, app)?
+}
+pub fn by(runs: server.addresses.Runs, c: server.addresses.Call, app: App) -> server.addresses.Did needs { server.addresses.Others } fails { core.Refusal } {
+    match runs { .Yes => server.addresses.yes(c)?, .Folders => server.addresses.folders(c, app)?, _ => server.addresses.outside(c, app)? }
+}
+
+/// An address of the list, and what its path names.
+priv struct Place { row: server.table.Row, named: Vec<str> }
+priv fn App.found(app: App, method: str, address: str) -> Place fails { core.Refusal } {
+    let path = "/api/$address"
+    for row in app.table.rows {
+        if row.method != method || !is_at(row, path) { continue }
+        let parts = row.path.split("/")
+        let given = path.split("/")
+        let named: Vec<str> = []
+        for i in 0..parts.len() { if parts[i].starts_with(":") { let one = ""; std.enc.push_percent_decode_lossy(mut one, given[i]); named.push(one) } }
+        return Place { row: row.clone(), named }
+    }
+    fail core.not_built("This part of Studio")
+}
+priv fn of_window(at: Place, query: str, input: Option<str>) -> Turn fails { core.Refusal } {
+    let asked = server.asked.near(at.row, at.named.get_cloned(0) ?? "", query, input)?
+    asked.below = at.named.get_cloned(1) ?? ""
+    Turn { call: server.addresses.Call { name: at.row.name.clone(), asked: .Some(asked) }, action: .None, runs: at.row.runs }
+}
+
+/// `.None`: somebody else has a part in it.
+pub fn Turn.ends(t: Turn, did: server.addresses.Did) -> Option<http.Response> needs { server.addresses.Here } fails { core.Refusal } {
+    match did {
+        .Done(r) => {
+            if t.action is .Some(x) && t.call.asked is .Some(a) { server.actions.done(x, a) }
+            .Some(r.clone())
+        }
+        .GoesOn => .None
+        .NotHere => fail core.not_built(if t.action is .Some(_) { "This action" } else { "This part of Studio" })
+    }
+}
+
+/// Whether the request only asks what would happen and changes nothing.
+priv fn is_dry(req: http.Request) -> bool {
+    for (key, value) in server.asked.query_of(req) ?? [] { if key == "dryRun" { return value == "true" } }
+    false
+}
+
+/// On the thread that answers everybody.
+pub fn here(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { Here } {
+    let path = std.text.from_utf8_lossy(req.path())
+    server.turns.changing(!(req.method() is .Get) && !is_dry(req)) { =>
+        try {
+            // Whatever is no address of the router there: a path that cannot be, and a method that changes something.
+            if path == "/shut" || path.starts_with("/shut/") { server.shut.answer(req, meta.conn_id) } else if !path.starts_with("/api/") { server.screens.page(app, req) } else {
+                let t = turn(app, meta, req)?
+                t.ends(server.addresses.here(t.call, app)?)? ?? server.answer.refused(core.not_built("This part of Studio"))
+            }
+        } catch { r => server.answer.refused(r) }
+    }
+}
+
+/// What stands in front of the person in the native window right now.
+priv fn screen_now(req: http.Request) -> http.Response needs { server.near.Near } fails { core.Refusal } {
+    let .Some(json) = server.near.Near.screen() else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "No native Marketing Studio window is open for this project", fixes: ["Open Marketing Studio (mktg studio) so the window is running"] }
+    }
+    let query = server.asked.query_of(req) ?? []
+    let fields = ""
+    for (k, v) in query { if k == "fields" { fields = v.clone() } }
+    if fields == "" { return server.answer.of(200, server.answer.Whole { data: json, meta: "" }) }
+    let v = server.fields.pick(ground.js.ours(json), fields)?
+    server.answer.of(200, server.answer.Whole { data: ground.js.compact(v), meta: "" })
+}
+
+/// Also there. `.None`: a worker does the rest, with [[work]].
+pub fn first(app: App, meta: http.RequestMeta, req: http.Request) -> Option<http.Response> needs { Here } {
+    server.turns.changing(!is_dry(req)) { =>
+        try { let t = turn(app, meta, req)?; if t.needs_their_yes()? { .None } else { t.ends(server.addresses.first(t.call)?)? } } catch { r => .Some(server.answer.refused(r)) }
+    }
+}
+
+/// On a worker.
+pub fn work(app: App, meta: http.RequestMeta, req: http.Request) -> http.Response needs { server.addresses.Others, server.near.Near } {
+    if meta.route_id == SHUT { return server.shut.answer(req, meta.conn_id) }
+    try {
+        if meta.route_id == SCREEN { return screen_now(req)? }
+        let t = turn(app, meta, req)?
+        let did = t.goes(app.runs(meta, req), app)?
+        t.ends(did)? ?? server.answer.refused(core.not_built("This part of Studio"))
+    } catch { r => server.answer.refused(r) }
+}
+
+/// The answer of a worker, or the file it left for this connection.
+pub fn sent(meta: http.RequestMeta, answer: http.Response) -> http.Outcome needs { server.films.Films } { server.films.outcome(meta.conn_id) ?? .Reply(answer.clone()) }
+
+/// `/api/posts/1%202` is no address of the router, though `/api/posts/:id` is one.
+priv fn is_id_strange(app: App, method: str, path: str) -> bool {
+    let given = path.split("/")
+    for r in app.table.rows {
+        let parts = r.path.split("/")
+        // A typeface is a file and no id: a name that cannot be is not there.
+        if r.method != method || parts.len() != given.len() || !r.path.contains(":") || r.path.starts_with("/api/start/fonts/") { continue }
+        let fits = true
+        for i in 0..parts.len() { fits = fits && (parts[i] == given[i] || (parts[i].starts_with(":") && given[i].contains("%"))) }
+        if fits { return true }
+    }
+    false
+}
+
+/// What a worker does, with a connection of its own to the database.
+pub layer Slow(app: App, database: str): http.WorkerHandler needs { Beside } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // It may put a post in the outbox or take one out, and only then writes it down.
+        let changes = !(req.method() is .Get) && !is_dry(req)
+        if changes { server.turns.Turns.begin() }
+        defer { if changes { server.turns.Turns.end() } }
+        provide { core.tables.Kept(database.clone()), server.live.Screens, std.sys.Env.Fixed(server.settings.around()) } { sent(meta, work(app, meta, req)) }
+    }
+}
+pub bundle Beside = {
+    server.near.Near, core.Leftovers, core.Place, core.Seal, core.Sender, core.Stock, core.Ways, core.tables.Steps, ground.cmem.CMemory, server.bell.Bell, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, http.SseHub, server.command.Callers, server.command.Mktg, server.guard.Door,
+    server.accounts.SigningIn, server.connect.Shown, server.limit.Limit, server.live.Audience, server.posts.Stopping, server.setup.Last, server.turns.Turns, server.ways.Ways, server.jobs.Jobs, server.brand_start.Blanks, server.brand_start.Wishes, server.films.Films, server.awake.Rows, server.settings.Shell, ground.web.Curl, ground.web.MemoryFile, server.made.Desk, server.made.Eye, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, server.seo.Check, server.leads.Jobs, server.aeo.Round, core.sources.Asks, ground.names.Names, std.sys.Dns, std.tasks.Tasks, std.sys.Stdio
+}
+
+/// An address by its name, and its number in the router.
+pub fn App.row(app: App, name: str) -> (server.table.Row, u32) {
+    for i in 0..app.table.rows.len() { if app.table.rows[i].name == name { return (app.table.rows[i].clone(), i.to_u32() + 1) } }
+    assert false
+    (app.table.rows[0].clone(), 0)
+}

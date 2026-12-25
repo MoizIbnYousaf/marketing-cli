@@ -1,0 +1,59 @@
+namespace core.areas
+
+/// A project of its own, with these files in it.
+priv fn posts_with(files: [(str, str)]) -> Area needs { Reads, std.sys.ProcSys } fails { core.Refusal, std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("posts")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    for (name, text) in files { ground.files.write_whole("${tmp.path()}/$name", text)? }
+    posts(tmp.path(), tmp.path())?
+}
+priv fn sent(state: str, more: str) -> str { "{\"postedAt\":\"2026-02-01T09:00:00.000Z\",\"providers\":[\"x\"]${if state == "" { "" } else { ",\"state\":\"$state\"" }}$more}" }
+priv fn note(entries: str) -> str { "{\"version\":1,\"campaign\":\"c\",\"catalog\":\"postiz\",\"sent\":{$entries}}" }
+
+test "what went out through a service is told, and what nobody knows about, was taken back or stands in Studio is not counted" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        let a = posts_with([
+            (".mktg/publish/fern-week-postiz.json", note("\"a\":${sent("", "")},\"b\":${sent("pending", "")},\"c\":${sent("", ",\"cancelledAt\":\"2026-02-02T09:00:00.000Z\"")},\"d\":${sent("", "")}"))
+            (".mktg/publish/market-day-typefully.json", note("\"a\":${sent("", "")}"))
+            (".mktg/publish/studio-post-4-postiz.json", note("\"a\":${sent("", "")}"))
+            (".mktg/publish/torn-postiz.json", "{\"sent\":")
+            (".mktg/publish/plan-resend.json", note("\"a\":${sent("", "")}"))
+        ])?
+        assert a.now == "Posts: 3 went to Postiz and Typefully." && a.state == .Work && a.next.len() == 1 && a.next[0].how == "post.create"
+        assert posts_with([])?.state == .Empty
+    }
+}
+
+test "posts in the old queue are the person's to look at, and a queue that cannot be read is not called empty" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        for (posts, says) in [("{\"id\":\"a\"}", "1 post from the old queue never went out. Shall I put it into"), ("{\"id\":\"a\"},{\"id\":\"b\"}", "2 posts from the old queue never went out. Shall I put them into")] {
+            let a = posts_with([(core.posts.QUEUE, "{\"version\":1,\"posts\":[$posts]}")])?
+            assert a.state == .NeedsPerson && a.now.ends_with("in the old queue, which nothing sends.") && a.next[0].how == "queue.take-over" && a.next[0].ask.starts_with(says)
+        }
+        for broken in ["{", "[]", "{\"version\":1}", "{\"version\":2,\"posts\":[]}", "{\"version\":1,\"posts\":[{}]}"] {
+            let refused = try { let _ = posts_with([(core.posts.QUEUE, broken.clone())])?; false } catch { core.Refusal { .. } => true, std.sys.IoError { .. } => false }
+            assert refused
+        }
+    }
+}
+
+test "the posts of a week that was left for later rest for that week" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu } {
+        for (days, choice, asks) in [(0i64, "later", 0u64), (6i64, "later", 0u64), (7i64, "later", 1u64), (0i64, "yes", 1u64)] {
+            let at = core.steps.from_now(-days * 86_400_000)
+            let start = "{\"version\":1,\"startedAt\":\"$at\",\"source\":{},\"read\":null,\"answers\":[{\"id\":\"week\",\"choice\":\"$choice\",\"at\":\"$at\"}]}"
+            let a = posts_with([(core.start.FILE, start), (".mktg/publish/fern-week-postiz.json", note("\"a\":${sent("", "")}"))])?
+            assert a.next.len() == asks
+        }
+    }
+}
+
+priv fn due(at: str, question: str) -> Post { .{ id: 4, title: "Half past nine", due: at.clone(), question: question.clone(), doing: "" } }
+test "a post that waits past its time is asked for a new one, and a question of the CMO is asked first" {
+    provide { std.sys.Host } {
+        let (gone, coming) = (core.steps.from_now(-60_000), core.steps.from_now(300_000))
+        assert waiting_step(due(gone, ""), 1).how == "post.move" && waiting_step(due(coming, ""), 1).how == "post.approve" && waiting_step(due("", ""), 1).why == "It has no date yet"
+        assert waiting_step(due(gone, "Do we open?"), 3).how == "post.reply" && waiting_step(due(gone, "Do we open?"), 3).why.ends_with("and it had no yes. 3 posts wait")
+        assert ground.rx.of(r"^Its time was \w+ \d+(, \d+)?, \d+:\d\d [AP]M, and it had no yes$", "").test(waiting_step(due(gone, ""), 1).why)
+    }
+}

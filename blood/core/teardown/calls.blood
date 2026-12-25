@@ -1,0 +1,222 @@
+/// Every call a teardown can make, what it asks and what it costs. Prices and inputs are from each tool's own contract,
+/// read on 2026-12-22. A signed-in run reads the prices again, for free, before it spends anything.
+namespace core.teardown
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Id {
+    Home, Pricing, Start, MetaAds, GoogleAds, TiktokAds, LinkedinAds, SearchSize, Keywords, TopPages, Links, WhoLinks, Chatgpt, GoogleAi
+    Instagram, Tiktok, Youtube, Linkedin, Reddit, Interest, Story, Emails, Headlines, Prices, Pages, Tools, Mail, AppReviews
+}
+/// As files and commands write it.
+pub fn Id.id(i: Id) -> str { std.json.encode(i).replace("\"", "") }
+
+/// Who answers: Firecrawl with a page, a search or one of its tools, or a collector of this package that costs nothing.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Via { Page, Search, Tool, Collector }
+/// Calls that read from the same place wait for each other, and the rest run side by side.
+@derive(std.Copy, std.Eq)
+enum Line { Firecrawl, Archive, Brand, Records }
+
+pub struct Call {
+    pub id: Id
+    pub kind: Kind
+    pub what: str
+    /// What it means when it answers and there is nothing.
+    pub nothing: str
+    pub via: Via
+    pub credits: f64 = 0.0
+    /// One answer serves every brand that is kept. It is asked and paid for once.
+    pub shared: bool = false
+    priv line: Line = .Firecrawl
+    /// The field every answer to it has. Without it the answer is of another form, and "there is nothing" would be a guess.
+    pub has: str
+}
+
+const CALLS: [Call; 28] = [
+    .{ id: .Home, kind: .Offer, via: .Page, credits: 1.0, has: "markdown", what: "the home page", nothing: "Its home page has no words" }
+    .{ id: .Pricing, kind: .Offer, via: .Page, credits: 1.0, has: "markdown", what: "the pricing page", nothing: "The pricing page its home page links to is not there" }
+    .{ id: .Start, kind: .Email, via: .Page, credits: 1.0, has: "markdown", what: "the page behind the main button", nothing: "The page behind its main button has no words" }
+    .{ id: .MetaAds, kind: .Ads, via: .Tool, credits: 5.0, has: "results", what: "Facebook and Instagram ads that run now", nothing: "It runs no ads on Facebook or Instagram now" }
+    .{ id: .GoogleAds, kind: .Ads, via: .Tool, credits: 5.0, has: "ads", what: "Google ads", nothing: "It has no Google ads" }
+    .{ id: .TiktokAds, kind: .Ads, via: .Tool, credits: 5.0, has: "brand_ads", what: "TikTok ads", nothing: "It has no TikTok ads" }
+    .{ id: .LinkedinAds, kind: .Ads, via: .Tool, credits: 5.0, has: "ads", what: "LinkedIn ads", nothing: "It has no LinkedIn ads" }
+    .{ id: .SearchSize, kind: .Search, via: .Tool, credits: 10.0, shared: true, has: "result", what: "how much Google search brings, side by side", nothing: "Google search brings it too little to count" }
+    .{ id: .Keywords, kind: .Search, via: .Tool, credits: 3.0, has: "result", what: "the searches it is found for", nothing: "It is on the first two pages of Google for no search that counts" }
+    .{ id: .TopPages, kind: .Search, via: .Tool, credits: 1.0, has: "result", what: "the pages that bring people from Google", nothing: "No page of its site brings people from Google" }
+    .{ id: .Links, kind: .Links, via: .Tool, credits: 2.0, has: "result", what: "how many sites link to it", nothing: "No site is known to link to it" }
+    .{ id: .WhoLinks, kind: .Links, via: .Tool, credits: 3.0, has: "result", what: "the strongest pages that link to it", nothing: "No strong page links to it" }
+    .{ id: .Chatgpt, kind: .Ai, via: .Tool, credits: 5.0, shared: true, has: "result", what: "what ChatGPT answers a buyer", nothing: "ChatGPT gave a buyer no answer" }
+    .{ id: .GoogleAi, kind: .Ai, via: .Tool, credits: 5.0, shared: true, has: "result", what: "what Google's AI answers a buyer", nothing: "Google's AI gave a buyer no answer" }
+    .{ id: .Instagram, kind: .Social, via: .Tool, credits: 1.0, has: "items", what: "the last posts on Instagram", nothing: "Its Instagram account has no posts" }
+    .{ id: .Tiktok, kind: .Social, via: .Tool, credits: 1.0, has: "aweme_list", what: "the best videos on TikTok", nothing: "Its TikTok account has no posts" }
+    .{ id: .Youtube, kind: .Social, via: .Tool, credits: 1.0, has: "videos", what: "the best videos on YouTube", nothing: "Its YouTube account has no posts" }
+    .{ id: .Linkedin, kind: .Social, via: .Tool, credits: 1.0, has: "posts", what: "the last posts on LinkedIn", nothing: "Its LinkedIn account has no posts" }
+    .{ id: .Reddit, kind: .People, via: .Tool, credits: 1.0, has: "posts", what: "what people say on Reddit", nothing: "A search of Reddit for its name brought no post about it in the last year" }
+    .{ id: .Interest, kind: .Growth, via: .Tool, credits: 5.0, shared: true, has: "points", what: "how often people search for each name, over five years", nothing: "Too few people search for its name for Google to show a line" }
+    .{ id: .Story, kind: .Growth, via: .Search, credits: 2.0, has: "web", what: "how it says it grew", nothing: "No page tells how it grew" }
+    .{ id: .Emails, kind: .Email, via: .Search, credits: 2.0, has: "web", what: "emails it sends", nothing: "No public archive holds its emails" }
+    .{ id: .Headlines, kind: .Growth, via: .Collector, line: .Archive, has: "changes", what: "how its headline changed over the last year", nothing: "The Internet Archive kept no copy of its home page in the last year" }
+    .{ id: .Prices, kind: .Growth, via: .Collector, line: .Archive, has: "changes", what: "how its prices changed over the last year", nothing: "The copies of its pricing page in the last year show no change" }
+    .{ id: .Pages, kind: .Search, via: .Collector, line: .Brand, has: "urls", what: "every page on its site, by kind", nothing: "Its site has no map of its pages" }
+    .{ id: .Tools, kind: .Growth, via: .Collector, line: .Brand, has: "tools", what: "the tools it tests its pages with", nothing: "No tool for testing its pages was found in them" }
+    .{ id: .Mail, kind: .Email, via: .Collector, line: .Records, has: "mail", what: "what it sends email with", nothing: "Its public records name no service that sends its emails" }
+    .{ id: .AppReviews, kind: .People, via: .Collector, line: .Records, has: "reviews", what: "what people write in the App Store", nothing: "Nobody wrote about it in the App Store" }
+]
+
+pub struct Beside { pub brand: str, pub domain: str, pub search: str }
+/// What is known about a brand when something is asked about it.
+pub struct Facts {
+    pub brand: str
+    /// What people type to find it.
+    pub search: str
+    pub domain: str
+    pub country: str
+    pub question: Option<str>
+    /// The brands that share the calls that answer for all of them.
+    pub together: Vec<Beside>
+    /// `.None` until the home page is there.
+    pub home: Option<HomeFacts>
+}
+
+pub enum Asking {
+    Send { request: core.firecrawl.Request }
+    /// Words for the collectors' program.
+    Collect { args: Vec<str> }
+    /// It takes the home page first.
+    Wait
+    /// This brand has no such thing: why.
+    None { why: str }
+}
+/// The same as a file keeps it.
+pub fn Asking.input(a: Asking) -> std.json.Value {
+    match a {
+        .Send { request } => object([("send", request.input())])
+        .Collect { args } => object([("collect", core.shape.of(args))])
+        .Wait => object([("wait", word("home"))])
+        .None { why } => object([("none", word(why))])
+    }
+}
+
+priv fn word(s: str) -> std.json.Value { ground.js.of(s.clone()) }
+priv fn object(fields: [(str, std.json.Value)]) -> std.json.Value { let v = ground.js.ours("{}"); for (k, value) in fields { v = core.shape.with(v, k, value) }; v }
+priv fn enc(s: str) -> str { core.content.encoded(s) }
+
+pub fn call_named(id: str) -> Option<Call> { for c in CALLS { if c.id.id() == id { return .Some(c.clone()) } }; .None }
+pub fn names_of_calls() -> str { let all: Vec<str> = [c.id.id() for c in CALLS]; std.text.join(all, ", ") }
+
+const NO_PRICING: str = "the home page links to no pricing page"
+priv fn send_page(url: str, f: Facts) -> Asking { .Send { request: .Page { url: url.clone(), country: f.country.clone() } } }
+priv fn send_search(query: str) -> Asking { .Send { request: .Search { query: query.clone(), limit: 6 } } }
+priv fn send_tool(tool: str, input: [(str, std.json.Value)]) -> Asking { .Send { request: .Tool { tool: tool.clone(), input: object(input) } } }
+/// An answer engine can only be asked what a buyer would ask.
+priv fn engine(f: Facts, tool: str, place: str) -> Asking {
+    let .Some(q) = f.question else { return .None { why: "no buyer's question is saved" } }
+    send_tool(tool, [("prompt", word(q)), (place.clone(), word(f.country))])
+}
+priv fn account(home: HomeFacts, n: Network, tool: str, input: |str, str| -> std.json.Value from { input }) -> Asking {
+    let .Some(at) = home.accounts.lookup(n.id()) else { return .None { why: "the home page links to no ${n.name()} account" } }
+    let parts = at.split("/")
+    .Send { request: .Tool { tool: tool.clone(), input: input(at, ground.text.without_start(parts[parts.len() - 1], "@")) } }
+}
+
+priv fn most_first(by: str) -> std.json.Value { object([(by.clone(), word("desc"))]) }
+
+pub fn Call.asks(c: Call, f: Facts) -> Asking {
+    let database = "g_${if f.country == "GB" { "uk" } else { std.text.ascii_lower_str(f.country) }}"
+    match c.id {
+        .Home => send_page("https://${f.domain}/", f)
+        .MetaAds => send_tool("adyntel/meta-ads/library/advertiser", [("company_domain", word(f.domain)), ("country_code", word(f.country))])
+        .GoogleAds => send_tool("adyntel/google/ads", [("company_domain", word(f.domain))])
+        .TiktokAds => send_tool("adyntel/tiktok-ads/company", [("company_domain", word(f.domain))])
+        .LinkedinAds => send_tool("adyntel/linkedin/company-ads", [("company_domain", word(f.domain))])
+        .SearchSize => { let all: Vec<str> = [b.domain.clone() for b in f.together]; send_tool("serpstat/domains/info", [("domains", core.shape.of(all)), ("se", word(database))]) }
+        .Keywords => send_tool("serpstat/domains/keywords", [("domain", word(f.domain)), ("se", word(database)), ("size", ground.js.number(45.0)), ("sort", most_first("traff")), ("filters", object([("position_to", ground.js.number(20.0))]))])
+        .TopPages => send_tool("serpstat/domains/top-pages", [("domain", word(f.domain)), ("se", word(database)), ("size", ground.js.number(15.0)), ("sort", most_first("traffic"))])
+        .Links => send_tool("serpstat/backlinks/summary", [("query", word(f.domain))])
+        .WhoLinks => send_tool("serpstat/backlinks/list", [("query", word(f.domain)), ("sort", word("domain_rank")), ("order", word("desc")), ("linkPerDomain", ground.js.number(1.0)), ("size", ground.js.number(45.0))])
+        .Chatgpt => engine(f, "cloro/answers/chatgpt", "country")
+        .GoogleAi => engine(f, "cloro/answers/ai-mode", "gl")
+        .Reddit => send_tool("scrapecreators/reddit/search-posts", [("query", word("\"${f.search}\"")), ("sort", word("relevance")), ("timeframe", word("year")), ("trim", ground.js.of(true))])
+        .Interest => { let names: Vec<str> = [f.together[i].search.clone() for i in 0..std.num.min(f.together.len(), 5)]; send_tool("firecrawl-trends/trends/interest_over_time", [("keywords", core.shape.of(names)), ("geo", word(f.country)), ("time", word("today 5-y"))]) }
+        .Story => send_search("${f.search} ${f.domain} founder interview how it grew")
+        .Emails => send_search("\"${f.search}\" email newsletter milled OR reallygoodemails")
+        .Headlines => .Collect { args: ["hero", "https://${f.domain}/", "--months", "12"] }
+        .Pages => .Collect { args: ["site", f.domain.clone()] }
+        .Tools => .Collect { args: ["experiments", f.domain.clone()] }
+        .Mail => .Collect { args: ["dns", f.domain.clone()] }
+        // The rest is known from the home page.
+        .Pricing | .Start | .Instagram | .Tiktok | .Youtube | .Linkedin | .Prices | .AppReviews => if f.home is .Some(h) { c.asks_after(f, h) } else { .Wait }
+    }
+}
+priv fn Call.asks_after(c: Call, f: Facts, h: HomeFacts) -> Asking {
+    match c.id {
+        .Pricing => if h.pricing is .Some(url) { send_page(url, f) } else { .None { why: NO_PRICING.clone() } }
+        .Start => if h.start is .Some(url) { send_page(url, f) } else { .None { why: "the home page has no button to start with" } }
+        .Prices => if h.pricing is .Some(url) { .Collect { args: ["history", url.clone(), "--months", "12"] } } else { .None { why: NO_PRICING.clone() } }
+        .Instagram => account(h, .Instagram, "scrapecreators/instagram/user-posts", { _at, handle => object([("handle", word(handle)), ("trim", ground.js.of(true))]) })
+        .Tiktok => account(h, .Tiktok, "scrapecreators/tiktok/user-videos", { _at, handle => object([("handle", word(handle)), ("sort_by", word("popular")), ("trim", ground.js.of(true))]) })
+        .Youtube => account(h, .Youtube, "scrapecreators/youtube/channel-videos", { at, handle =>
+            let is_channel = ground.rx.of(r"^UC[\w-]{20,}$", "").test(handle)
+            object([(if is_channel { "channelId" } else { "handle" }, word(if !is_channel && at.contains("/@") { "@$handle" } else { handle.clone() })), ("sort", word("popular"))])
+        })
+        .Linkedin => account(h, .Linkedin, "scrapecreators/linkedin/company-posts", { at, _handle => object([("url", word(at))]) })
+        _ => {
+            let id = if h.app is .Some(app) && ground.rx.of(r"\/id(\d+)", "").first(app, 0) is .Some(m) { m.text(app, 1) } else { return .None { why: "the home page links to no App Store page" } }
+            .Collect { args: ["reviews", "--app-id", id, "--country", std.text.ascii_lower_str(f.country)] }
+        }
+    }
+}
+
+priv fn google(words: str) -> str { "https://www.google.com/search?q=${enc(words)}" }
+priv fn account_of(f: Facts, n: Network) -> str { if f.home is .Some(h) && h.accounts.lookup(n.id()) is .Some(at) { at.clone() } else { google("${f.brand} ${n.id()}") } }
+/// Where a person can look when the call cannot be made.
+pub fn Call.look(c: Call, f: Facts) -> str {
+    let (pricing, start, app): (Option<str>, Option<str>, Option<str>) = if f.home is .Some(h) { (h.pricing.clone(), h.start.clone(), h.app.clone()) } else { (.None, .None, .None) }
+    let front = "https://${f.domain}/"
+    match c.id {
+        .Home => front
+        .Pricing => pricing ?? front
+        .Start => start ?? front
+        .MetaAds => "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=${f.country}&q=${enc(f.brand)}&search_type=keyword_unordered"
+        .GoogleAds => "https://adstransparency.google.com/?region=${f.country}&domain=${enc(f.domain)}"
+        .TiktokAds => "https://ads.tiktok.com/business/creativecenter/inspiration/topads/pc/en"
+        .LinkedinAds => "https://www.linkedin.com/ad-library/search?accountOwner=${enc(f.brand)}"
+        .SearchSize | .Keywords | .TopPages => google("site:${f.domain}")
+        .Links | .WhoLinks => google("\"${f.domain}\" -site:${f.domain}")
+        .Chatgpt => "https://chatgpt.com/"
+        .GoogleAi => "https://www.google.com/search?udm=50&q=${enc(f.question ?? f.brand)}"
+        .Instagram => account_of(f, .Instagram)
+        .Tiktok => account_of(f, .Tiktok)
+        .Youtube => account_of(f, .Youtube)
+        .Linkedin => account_of(f, .Linkedin)
+        .Reddit => "https://www.reddit.com/search/?q=${enc("\"${f.search}\"")}"
+        .Interest => { let all: Vec<str> = [enc(b.search) for b in f.together]; "https://trends.google.com/trends/explore?date=today%205-y&geo=${f.country}&q=${std.text.join(all, ",")}" }
+        .Story => google("${f.search} founder how we grew")
+        .Emails => "https://milled.com/search?q=${enc(f.brand)}"
+        .Headlines => "https://web.archive.org/web/*/${f.domain}"
+        .Prices => "https://web.archive.org/web/*/${pricing ?? f.domain}"
+        .Pages => "https://${f.domain}/sitemap.xml"
+        .Tools => "https://builtwith.com/${f.domain}"
+        .Mail => "https://mxtoolbox.com/SuperTool.aspx?action=txt%3a${f.domain}"
+        .AppReviews => app ?? google("${f.brand} app store reviews")
+    }
+}
+
+/// The answer, from words that a person copied. `.None` for a call that answers with numbers and lists, which words
+/// cannot stand in for.
+pub fn Call.from_words(c: Call, words: str) -> Option<std.json.Value> {
+    if c.via == .Page { return .Some(object([("markdown", word(words))])) }
+    if c.id == .Chatgpt || c.id == .GoogleAi { return .Some(object([("result", object([("text", word(words))]))])) }
+    .None
+}
+
+/// All that so many brands cost at most: the shared calls count once.
+@derive(Copy)
+pub struct Total { pub each: f64, pub shared: f64, pub all: f64 }
+pub fn price_for_all(brands: u64) -> Total {
+    let (each, shared): (f64, f64) = (0.0, 0.0)
+    for c in CALLS { if c.shared { shared += c.credits } else { each += c.credits } }
+    .{ each, shared, all: each * brands.to_f64() + shared }
+}

@@ -1,0 +1,64 @@
+namespace ground.programs
+
+test "the answer, what it said and its exit code" {
+    provide { std.sys.Host } {
+        let ran = run("/bin/sh", ["-c", "echo hello; echo bad >&2; exit 3"], 5_000, .None)
+        assert ran.code == Option.Some(3u8)
+        assert ran.out == "hello\n"
+        assert ran.err == "bad\n"
+        assert !ran.timed_out
+    }
+}
+
+test "a program that is not there has no code" {
+    provide { std.sys.Host } { assert run("/no/such/program", [], 1_000, .None).code is .None }
+}
+
+test "the limit stops the program and what it started" {
+    provide { std.sys.Host } {
+        let t = std.time.Timer.start()
+        let ran = run("/bin/sh", ["-c", "sleep 20 & echo started; sleep 20"], 300, .None)
+        assert ran.timed_out && ran.code is .None
+        assert ran.out == "started\n"
+        assert t.elapsed_ms() < 5_000
+    }
+}
+
+test "an environment of its own" {
+    provide { std.sys.Host } {
+        let ran = run("/bin/sh", ["-c", "echo $$HOME-$$WHO"], 5_000, .Some(["WHO=harbor"]))
+        assert ran.out == "-harbor\n"
+    }
+}
+
+test "lines come while the program runs, and false stops it" {
+    provide { std.sys.Host } {
+        let t = std.time.Timer.start()
+        let seen: Vec<str> = []
+        let code = follow("/bin/sh", ["-c", "echo one; echo two; sleep 20; echo three"], 30_000, { l => seen.push(l.clone()); seen.len() < 2 }) { false }?
+        assert code is .None && seen == ["one", "two"]
+        assert t.elapsed_ms() < 5_000
+        let all: Vec<str> = []
+        assert follow("/bin/sh", ["-c", "echo a; echo b; exit 7"], 5_000, { l => all.push(l.clone()); true }) { false }? == Option.Some(7u8)
+        assert all == ["a", "b"]
+    }
+}
+
+test "a limit and a stop end a program that says nothing" {
+    provide { std.sys.Host } {
+        let from = std.sys.Clock.now()
+        assert follow("/bin/sleep", ["20"], 300, { _l => true }) { false }? is .None
+        assert follow("/bin/sleep", ["20"], 20_000, { _l => true }) { true }? is .None
+        assert std.sys.Clock.now() - from < 3_000_000_000
+    }
+}
+
+test "what a program says on both ways is handed over, and only its last words are kept" {
+    provide { std.sys.Host } {
+        let lines: u64 = 0
+        let ran = heard("/bin/sh", ["-c", "seq 1 4000 >&2; echo out; printf 'no end'; exit 4"], 20_000, { _ => lines += 1 })
+        assert ran.code == .Some(4) && lines == 4_002 && ran.err.len() <= 10_000 && ran.err.ends_with("\n4000\nout\nno end\n") && !ran.timed_out
+        assert heard("/bin/sleep", ["20"], 300, { _ => () }).timed_out && heard("/no/such/program", [], 1_000, { _ => () }).code is .None
+        assert last_of("caf\u{e9}", 1) == "" && last_of("caf\u{e9}", 2) == "\u{e9}" && last_of("ab", 9) == "ab"
+    }
+}

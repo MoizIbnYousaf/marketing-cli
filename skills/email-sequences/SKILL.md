@@ -1,6 +1,6 @@
 ---
 name: email-sequences
-description: "Build automated email flows (welcome, nurture, launch, re-engagement, onboarding) with subject lines, body copy, timing, and QA checks. Answers: what cadence moves leads to action without triggering spam complaints? For sending via Resend API, see send-email. For editorial issues, see newsletter. For cancel/dunning flows, see churn-prevention."
+description: "Write emails that go out by themselves after something happens: a sign-up, a first purchase, a trial that ends, a launch, or a long silence. Plans who gets which one, when, and when it stops, and writes every email. Answers: what does somebody need from us next, and what ends the series? For sending with Resend from code, see send-email. For regular issues, see newsletter. For people who cancel or whose card fails, see churn-prevention."
 category: distribution
 tier: must-have
 reads:
@@ -12,218 +12,127 @@ writes:
 depends-on:
   - brand-voice
   - audience-research
-triggers:
-  - email sequence
-  - welcome series
-  - nurture flow
-  - launch emails
-  - drip campaign
-  - onboarding emails
-  - re-engagement
-  - email automation
-  - win-back
-  - email funnel
 allowed-tools: []
 ---
 
-> **Note:** Examples below use fictional brands (Acme, Lumi, Helm). Replace with your own brand context.
-
 # Email Sequences
 
-You build automated email flows that move people from stranger to customer. Each email earns the right to send the next one by delivering genuine value. No "just checking in" — every email has a job.
+A series of emails helps somebody through one change: from "I signed up" to "it works", from "I looked" to "I bought". Each email exists because the reader needs that one thing at that moment. When the owner would not send it to a customer by hand, it does not belong in the series.
 
 ## On Activation
 
-1. Read `brand/voice-profile.md` — emails are the most intimate channel, voice matters most here
-2. Read `brand/audience.md` — understand awareness level, sophistication, pain points
-3. Read `brand/positioning.md` — know the product angle and differentiation
-4. If brand files don't exist, ask: What do you sell? Who's receiving these? What action do you want them to take?
-5. Check `marketing/emails/` for existing sequences — avoid overlap
+1. `mktg run email-sequences --with-context --json` gives the voice, the audience, the claim, and a `brief` when the series is a move the person agreed to.
+2. **What do people get today?** Look in `marketing/emails/`, then ask for the emails that go out already, also the ones their shop or app sends by itself. Two series that reach one person on the same day are the usual reason for complaints.
+3. Ask, in one message, what you cannot find: what starts it, what the reader should have done at the end, what holds people back, and which service sends their mail.
 
----
+## Plan it first
 
-## Brand Integration
+Write `marketing/emails/<name>/plan.md` and show it before you write the emails. It is one page:
 
-Brand files shape every email in the sequence:
+- **Starts when** something exact happens: `first order is delivered`, never "new customers".
+- **Goal:** one thing the reader does, which their system can see.
+- **Stops when** they did it, answered, or left the list. Most bad series lack this line: somebody buys on Monday and is asked on Tuesday why they have not bought.
+- **Leaves out:** people in another series, people who said no.
+- **The emails:** the day, the one job, the one link. One sentence each.
+- **The number to watch:** how many of those who start reach the goal, and how many do so today without the emails.
 
-- **voice-profile.md** → Tone across all emails. If voice is friendly/casual, open with 'Hey {{first_name}}!' and use contractions. If professional/formal, use 'Good morning {{first_name}},' and complete sentences. Voice consistency across a 7-email sequence is what builds trust.
-- **audience.md** → Pain points drive email hooks. Each email should reference a specific pain from the persona, not generic benefits. If audience is time-starved founders, lead with efficiency. If audience is creative professionals, lead with inspiration.
-- **positioning.md** → The unique angle appears in every CTA and subject line. Don't sell features — sell the positioning angle consistently across all emails.
-
----
+Cut every email whose job you cannot name in one sentence. Three good ones are a series.
 
 ## Sequence Types
 
-| Type | Trigger | Goal | Length | Timing |
-|------|---------|------|--------|--------|
-| **Welcome** | New subscriber | Build trust, set expectations, deliver first value | 5-7 emails | Days 0, 1, 3, 5, 7, 10, 14 |
-| **Nurture** | Post-welcome or lead magnet | Educate, build authority, warm up for offer | 5-10 emails | Every 2-3 days |
-| **Launch** | Product launch or promotion | Create urgency, overcome objections, convert | 6-8 emails | Days -3, -1, 0, 0+6hr, 1, 3, 5, 7 |
-| **Onboarding** | New customer/user | Activate, reduce churn, drive first success | 5-7 emails | Days 0, 1, 3, 5, 7, 14, 30 |
-| **Re-engagement** | Inactive subscriber | Win back or clean list | 3-4 emails | Days 0, 3, 7, 14 |
+**Trigger:** "what do new users get by email", "mails for people who just joined", "write the emails people get after they sign up"
 
-**If the user's need doesn't fit a type above**, build a custom sequence: identify the trigger event, define the goal, pick an email count (3-7), and assign each email a single purpose from this palette: DELIVER, STORY, VALUE, PROOF, BRIDGE, PITCH, OBJECTION, CHECK-IN, BREAKUP. Space emails 2-3 days apart by default. The blueprints below are templates, not constraints — mix and match purposes to fit the situation.
-
----
-
-## Email Anatomy
-
-Every email has these components:
-
-```yaml
----
-sequence: welcome
-position: 1
-subject: "Your subject line here"
-preview: "Preview text that complements (not repeats) the subject"
-from_name: "First Name from Company"
-send_delay: "0 days"  # relative to trigger
-segment: all | engaged | inactive
-personalization_tokens: ["first_name", "company"]
-ab_test: null | { variant_b_subject: "Alternative subject" }
----
-```
-
-### Subject Lines
-
-**The subject line gets the open. Nothing else matters if this fails.**
-
-**Formulas that work:**
-
-| Formula | Example | When to Use |
-|---------|---------|-------------|
-| Direct benefit | "Your 5-step content calendar" | Delivering promised value |
-| Curiosity gap | "The email mistake I made for 3 years" | Nurture sequences |
-| Personal question | "Quick question about your launch" | Re-engagement, sales |
-| How-to | "How to write emails people actually read" | Educational content |
-| Number + result | "3 tweaks that doubled our open rate" | Data-driven audiences |
-| Story tease | "The worst marketing advice I ever got" | Storytelling brands |
-
-**Rules:**
-- 30-50 characters (6-10 words) — shorter is almost always better
-- No ALL CAPS, no excessive punctuation, no emoji unless brand uses them
-- Preview text adds context, never repeats the subject
-- Personalization in subject only if natural ("{{first_name}}, quick question")
-
-### Body Copy
-
-**Structure every email the same way the reader processes it:**
-
-1. **Hook** (first line) — Reason to keep reading. Personal, specific, unexpected.
-2. **Context** (2-3 sentences) — Set up the value. Story, observation, or problem statement.
-3. **Value** (core content) — The insight, tip, framework, or story. This is why they opened.
-4. **Bridge** (1 sentence) — Connect the value to your CTA.
-5. **CTA** (1 clear action) — One link, one ask. Button or text link.
-6. **PS** (optional) — Second hook, social proof, or alternative CTA. Most-read line after the subject.
-
-**Rules:**
-- One CTA per email. One.
-- Write at a 5th-grade reading level. Short sentences. Short paragraphs.
-- 150-300 words for nurture. 300-500 for launch. Under 150 for re-engagement.
-- Plain text outperforms HTML for most B2B. Light formatting for B2C.
-- "Reply to this email" is the highest-trust CTA you can use early in a sequence.
-
----
+| Type | Starts when | Done when | Emails |
+|---|---|---|---|
+| **Welcome** | Somebody signs up to the list | They know what you do and answered or bought | 3 to 6 |
+| **Onboarding** | Somebody starts to use or gets the product | The first real result | 3 to 6, by what they did |
+| **Before they buy** | They asked, or left the basket or the trial | Bought, or said no | 2 to 4 |
+| **Launch** | A date everybody shares | Bought, or the end date | 4 to 6 |
+| **After they bought** | It arrived | Used it, came back, told somebody | 2 to 4 |
+| **Long silence** | Nothing opened, clicked or bought for months | Stays by their own choice, or is taken out | 2 |
 
 ## Sequence Blueprints
 
-Detailed email-by-email blueprints (welcome, nurture, launch, re-engagement, onboarding) live in [references/sequence-blueprints.md](references/sequence-blueprints.md). Load it when drafting a specific sequence.
+[references/sequence-blueprints.md](references/sequence-blueprints.md) has the days and the job of each email for all six. Read the part you need. [references/sequence-templates.md](references/sequence-templates.md) has a whole welcome series, written out, with its plan. Read it before your first series.
+
+**What they did beats which day it is.** `has not made a first label after 2 days` is a better start than `day 2`. When their service cannot do that, use days and keep it shorter.
+
+## Write each email
+
+One reader, one job, one link. In the voice of the owner, from a name and an address that takes answers.
+
+- **First line:** the reason they get this now. `Your beans should have arrived today.`
+- **Then** the one useful thing, short enough to read while standing.
+- **Then** what to do, once, in words that say what happens: `Choose your grind`.
+- Under 150 words for most. A story may be longer when it is one.
+- Proof as everywhere: only customers, quotes and numbers that are real, with their yes. No clock that starts again for each reader. An end date is a real one.
+- The first one asks nothing but to use what they came for.
+
+### Subject Lines
+
+Say what is in it, from the reader's side: `Your beans: grind them like this`. Up to about 45 letters show on a phone. The preview line goes on from there. Never "Re:" when there was nothing before, never "Did I do something wrong?". Write one subject you stand behind, and a second only when enough people get it to compare them: under a few thousand, the difference is chance.
+
+Save each as `marketing/emails/<name>/01-<job>.md`:
+
+```yaml
+---
+email: 1
+starts: "first order is delivered"
+wait: "0 days"
+stops_if: "wrote back"
+subject: "Your beans: grind them like this"
+preview: "Two minutes, then the first cup."
+link: "https://harbor.example/grind"
+status: draft
+---
+```
+
+## Check it
+
+1. `mktg lint copy <file> --json` for each one. It also names `{{first_name}}`, which is right when their service fills it in. Check that it does, and what stands there when the name is missing.
+2. **Read the series as three people:** one who does everything on the first day, one who never opens, one who buys in the middle. Does any of them get a silly email?
+3. Is the way out in each one, with the postal address? Did each reader ask for this?
+4. **When it is designed HTML:** `mktg email new` keeps it as a template, `mktg email preview` shows it, `mktg email snapshot <name> --images-off` shows whether it still works without pictures, and `mktg email qa <name>` checks the reason, the promise and the one next step. The preview is close to a real mail app, and no proof. A plain text email reads as well and breaks less.
+5. A test goes to the owner's own address, on their phone.
+
+**Nothing is switched on without the owner's yes.** Put it into their service as a draft, or give them the texts and the plan to paste. `send-email` builds it when their own app sends with Resend. When you switch on a series, say who is in it from the first minute: only new people, or everybody who ever signed up?
 
 ## Open Rate Optimization
 
-| Factor | Best Practice |
-|--------|--------------|
-| Send time | Tue-Thu, 9-11am recipient's timezone |
-| From name | Personal name > company name (test "Name from Company") |
-| Subject length | 6-10 words, front-load the value |
-| Preview text | Always set — complements, never repeats the subject |
-| List hygiene | Remove 90-day inactive quarterly |
-| Segmentation | Segment by engagement, not just demographics |
+**Trigger:** "nobody opens our emails"
 
-## A/B Testing Suggestions
+Mail apps open pictures by themselves, so opens show a direction only. Look at clicks, answers and the goal. When few open:
 
-For each sequence, suggest tests:
-
-1. **Subject lines** (HIGH) — Test 2 variants per email, winner sends to remaining 80%
-2. **Send time** (MEDIUM) — Morning vs afternoon, weekday vs weekend
-3. **From name** (MEDIUM) — Personal vs brand vs "Name from Brand"
-4. **CTA format** (LOW) — Button vs text link vs "reply to this email"
-5. **Email length** (LOW) — Short (150 words) vs long (400 words)
-
----
-
-## Worked Example
-
-**Sequence: Welcome (verified meal delivery app)**
-
-| # | Day | Subject | Hook | CTA |
-|---|---|---|---|---|
-| 1 | 0 | Welcome to Acme 🎉 | You just made verified-source ordering effortless | Browse restaurants near you |
-| 2 | 1 | Your first order is on us | $10 off because trying new things should be easy | Use code FIRST10 |
-| 3 | 3 | How we verify every restaurant | The story behind our third-party certification process | See our standards |
-| 4 | 7 | Sarah's favorite weekly order | Real customer story: 'I stopped checking ingredients' | Order Sarah's picks |
-| 5 | 14 | You haven't ordered yet? | Quick poll: what's holding you back? | Take 30-sec survey |
-
----
-
-## Output Structure
-
-```
-marketing/emails/{sequence-name}/
-├── sequence-plan.md        # Overview: type, trigger, goal, timing map
-├── email-01-deliver.md     # Individual email with frontmatter
-├── email-02-story.md
-├── email-03-value.md
-├── ...
-└── ab-test-plan.md         # Suggested A/B tests for the sequence
-```
-
-**Integration**: All emails output in plain text format compatible with `gws` CLI for sending. Include `gws` command examples in `sequence-plan.md`.
-
----
-
-## AI Tells to Avoid in Emails
-
-Emails are intimate — they land in someone's personal inbox, next to messages from friends and family. AI voice kills trust instantly because readers feel deceived, like they're getting a mass-produced email pretending to be personal.
-
-**Words to ban:** delve, comprehensive, robust, utilize, leverage, crucial, streamline, landscape, navigate, elevate, foster, empower
-**Phrases to ban:** "I hope this email finds you well," "In today's fast-paced world," "I wanted to reach out," "Don't hesitate to," "Please don't hesitate," "I'm excited to share"
-**Patterns:** Every paragraph same length. No contractions. Passive voice throughout. Hedging ("may potentially," "could possibly"). Lists of exactly 3 items every time.
-
-Real emails use contractions, vary paragraph length, have opinions, and sound like one person talking to another — not a committee drafting a memo.
-
----
+1. **Do they arrive?** Send one to yourself at Gmail and Outlook. In spam: Deliverability Rules, below.
+2. **Do they know who it is from?** A person's name with the business beats `noreply`.
+3. **Did they expect it?** The first email comes within minutes. After a week, they have forgotten you.
+4. **Was the last one worth it?** People open what helped them before. Read the two before the drop.
+5. Only then the subject.
 
 ## Deliverability Rules
 
-- Never use: free, act now, limited time, congratulations, click here, buy now (in subject)
-- Warm up new sending domains: 50 emails day 1, double every 2-3 days
-- Include unsubscribe in every email (legally required)
-- Text-to-image ratio: 80/20 minimum
-- Authenticate: SPF, DKIM, DMARC all configured
+**Trigger:** "why do our emails go to spam"
 
----
+In the order in which it is usually the reason:
 
-## References
+1. **The domain says who may send.** SPF, DKIM and DMARC are set for the service that sends. It shows that on its page for the domain. `send-email` has the steps.
+2. **People who did not ask.** Bought or old lists bring complaints, and a few in a thousand are enough for Gmail to stop you.
+3. **No easy way out.** One press, honoured at once. Who cannot leave presses "spam".
+4. **A new domain that starts with thousands.** Begin with those who know you best, and send more week by week.
+5. **Dead addresses.** Take out who bounced, and who has been silent for half a year and did not answer the question whether to stay.
 
-- [sequence-templates.md](references/sequence-templates.md): Deep examples with full email copy, subject line variants with rationale, file output format, campaign brief template, and pre/per-email/post-generation checklists. Read this when writing actual email copy — SKILL.md blueprints are sufficient for planning.
+Single words such as "free" are seldom the reason.
 
----
+## When it runs
 
-## Related Skills
+Look after two weeks, or after a hundred people: how many reached the goal, at which email do they leave the list, what do they answer? Change one email at a time, the weakest first. Keep what holds with `mktg brand append-learning --input '{...}'`.
 
-- **lead-magnet**: Creates the opt-in that triggers the welcome sequence
-- **brand-voice**: Voice consistency across all emails
-- **newsletter**: Ongoing email content (not automated sequences)
-- **direct-response-copy**: Copy principles for high-converting emails
-- **launch-strategy**: Launch sequence aligns with broader launch plan
+## Anti-Patterns
 
-## Campaign Email QA Gate
+- **Seven emails because a template has seven.** Every one that is not needed costs readers for the next.
+- **"Just checking in."** It says that the sender wants something and has nothing to give.
+- **A series nobody stops.** The buyer who is still courted feels like a number.
+- **Pretended closeness.** `I was just thinking about you, {{first_name}}` is read as what it is.
+- **Personal fields without a stand-in.** `Hi ,` goes out to everybody who gave no name.
 
-Before approving or sending any email draft:
-1. **3 reader-state questions:** Why now? What verified prior action put them here? What is the single next step?
-2. **Real-asset-first check:** Use real links, logos, and screenshots; never leave broken placeholder images.
-3. **Images-off CTA test:** Ensure the primary message and CTA still read clearly when images are blocked.
-4. **Promise-integrity check:** Verify the subject line and preheader match what the body actually delivers.
-5. **Local preview & versioning:** Manage immutable HTML snapshots with `mktg email new|save|list|versions` and run `mktg email preview` (layout approximation only, not Gmail/Outlook rendering certification).
-6. Keep QA notes outside the HTML payload shipped to recipients.
+Next: `direct-response-copy` writes a single email or the page behind the link, `lead-magnet` makes what a welcome series delivers, `newsletter` takes over when it ends, `launch-strategy` holds the dates of a launch.

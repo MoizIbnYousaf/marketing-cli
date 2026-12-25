@@ -1,0 +1,34 @@
+/// Sixty changes a minute for one caller, so a program that runs wild is stopped before it does harm. The person and
+/// the agents are counted apart: no agent can use up what the person has.
+namespace server.limit
+
+const MOST: u64 = 60
+const MINUTE: u64 = 60_000
+
+pub shareable service Limit {
+    /// Counts one change. With one too many, the seconds to wait instead. `now`: in milliseconds.
+    fn take(caller: str, now: u64) -> Option<u64>
+}
+
+priv struct Caller { name: str, at: Vec<u64> }
+
+pub layer Limit.Kept: Limit {
+    let all: std.sync.Mutex<Vec<Caller>> = std.sync.Mutex.new<Vec<Caller>>([])
+
+    fn take(caller: str, now: u64) -> Option<u64> { std.sync.Mutex.with(all, { mut v => counted(mut v, caller, now) }) }
+}
+
+priv fn counted(mut all: Vec<Caller>, caller: str, now: u64) -> Option<u64> {
+    // Whoever was quiet for a minute is forgotten, so made-up names do not pile up.
+    let kept: Vec<Caller> = []
+    let mine = Caller { name: caller.clone(), at: [] }
+    for c in all {
+        let at = c.at.filter { t => t + MINUTE > now }
+        if c.name == caller { mine.at = at } else if at.len() > 0 { kept.push(Caller { name: c.name.clone(), at }) }
+    }
+    let wait: Option<u64> = .None
+    if mine.at.len() < MOST { mine.at.push(now) } else { wait = .Some(std.num.max((mine.at[0] + MINUTE - now + 999) / 1_000, 1)) }
+    kept.push(move mine)
+    all = kept
+    wait
+}

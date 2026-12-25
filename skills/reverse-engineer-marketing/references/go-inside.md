@@ -69,7 +69,7 @@ Without paying, push against the free limits: hit the usage cap, try a paid feat
 - Whether the price shown differs from the pricing page (a sign of a test or geo pricing)
 - Annual vs monthly framing and the default selection
 
-See **conversion-flow-cro** (paywalls) and **pricing-strategy** for what to compare against.
+See **conversion-flow-cro** (from trial to paid) and **pricing-strategy** (plans, and what is in each) for what to compare against.
 
 ## The Cancel Flow
 

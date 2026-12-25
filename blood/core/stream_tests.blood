@@ -1,0 +1,139 @@
+/// What an agent that listens hears: every line once, in the order it happened, whoever stops in the middle.
+namespace core.stream
+
+fn unsure(post: i64, words: str) -> core.doubts.New { core.doubts.New { post: .Some(post), words: words.clone(), why: "I have no source for it" } }
+fn hears(agent: str) -> str needs { core.World } fails { core.Refusal } {
+    let got = next(agent, false)?
+    if got.upto > 0 { core.stream.got(agent, got.upto)? }
+    said_in(got.lines)
+}
+fn said_in(lines: Vec<Line>) -> str { std.text.join([ "${l.n} ${l.kind}${if l.again is .Some(_) { " again" } else { "" }}: ${l.text}" for l in lines ], "; ") }
+
+test "every word and every press comes once, in its order, with what is needed to answer it" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("cmo", .None, .None, false)?
+        assert start("cmo", .None)? == Start { after: 0, owed: 0, new: 0 }
+        let post = core.ready(["x"])?
+        let _ = core.asks("Where are we?", .None)?
+        let _ = core.asks("Shorter, please", .Some(post.id))?
+        let _ = core.posts.edit(post.id, "x", "New teas. Come in", post.rev, core.YOU)?
+        let first = next("cmo", false)?
+        assert said_in(first.lines) == "1 message: Where are we?; 2 feedback: Shorter, please; 3 edited: changed the X words"
+        assert first.lines[1].post is .Some(p) && p.id == post.id && p.words[0].text == "New teas. Come in"
+        assert first.lines[2].change is .Some(c) && c.before == "New teas on x" && c.after == "New teas. Come in"
+        // It was offered and the agent stopped before it had it: the same lines once more, and they say so.
+        assert said_in(next("cmo", false)?.lines) == "1 message again: Where are we?; 2 feedback again: Shorter, please; 3 edited again: changed the X words"
+        got("cmo", first.upto)?
+        assert hears("cmo")? == ""
+        // It has them in its hands, so the person cannot take them back.
+        assert core.stored("SELECT seen_by FROM agent_requests ORDER BY id")? == "cmo; cmo"
+    } }
+}
+
+test "whoever comes back gets what came in between, and what still waits for an answer" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("cmo", .None, .None, false)?
+        let _ = start("cmo", .None)?
+        let one = core.asks("One", .None)?
+        let _ = core.asks("Two", .None)?
+        assert hears("cmo")? == "1 message: One; 2 message: Two"
+        let _ = core.requests.tell_person("cmo", "Done", .Some(one.id), [], false)?
+        let three = core.asks("Three", .None)?
+        let four = core.asks("Four", .None)?
+        let _ = core.requests.tell_person("cmo", "Said elsewhere", .Some(three.id), [], false)?
+        assert start("CMO", .None)? == Start { after: 2, owed: 1, new: 2 }
+        assert said_in(owed("cmo", 2)?) == "2 message again: Two"
+        assert hears("cmo")? == "4 message: Four"
+        // It counts for itself: everything after its number, also what is answered.
+        assert start("cmo", .Some(1))? == Start { after: 1, owed: 0, new: 3 }
+        // Restarting with --since while a message is already marked "Seen" keeps "Read your message", not "Waiting for you".
+        assert core.agents.cmo()?.cmo is .Some(lead) && lead.doing == "Read your message"
+        assert said_in(next("cmo", true)?.lines) == "2 message again: Two; 3 message again: Three; 4 message again: Four"
+        assert core.no((try start("cmo", .Some(9)))) == "INVALID_ARGS There is no line 9 yet. The newest one is 4"
+        // Somebody else takes the role. It gets what waits, and the one before hears that it is replaced.
+        let _ = core.agents.take("other", .None, .None, false)?
+        assert start("other", .None)? == Start { after: 4, owed: 2, new: 0 }
+        assert core.no((try next("cmo", false))).starts_with("REPLACED")
+        let _ = four
+    } }
+}
+
+test "a message that the person took back is never heard, and a dry run says nothing" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("cmo", .None, .None, false)?
+        let _ = start("cmo", .None)?
+        core.requests.press("Begin", .Some(core.requests.About { page: "plan", label: "A move", words: .None, post: .None }))?
+        core.requests.press_back("Begin", core.requests.About { page: "plan", label: "A move", words: .None, post: .None }, "Stop")?
+        let _ = core.requests.say(core.requests.Said { text: "Only to see" }, true)?
+        let post = core.approved(["x"])?
+        assert hears("cmo")?.contains("yes: approved it for")
+        let _ = core.posts.undo(post.id, core.YOU)?
+        assert hears("cmo")?.ends_with("back: took back the yes")
+    } }
+}
+
+test "a doubt stands at exact words, is answered by one press of the person, and is heard" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = core.agents.take("cmo", .None, .None, false)?
+        let _ = start("cmo", .None)?
+        let post = core.ready(["x"])?
+        let wrong = core.no((try core.doubts.mark("cmo", core.doubts.New { post: .Some(post.id), words: "Old teas", why: "" }, false)))
+        assert wrong.contains("Say in one short sentence why") && wrong.contains("\"Old teas\" does not stand there")
+        let d = core.doubts.mark("cmo", unsure(post.id, "New teas"), false)?
+        assert core.doubts.mark("cmo", unsure(post.id, "New teas"), false)?.id == d.id
+        assert core.no((try core.doubts.mark("other", unsure(post.id, "teas"), false))).starts_with("CONFLICT cmo is the CMO")
+        assert core.no((try core.doubts.answer(d.id, .Right, .None, core.by("cmo")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try core.doubts.answer(d.id, .Said, .Some(" "), core.YOU))).starts_with("INVALID_ARGS")
+        assert core.doubts.open()?.len() == 1
+        let _ = core.doubts.answer(d.id, .Wrong, .Some("They are old"), core.YOU)?
+        assert core.doubts.open()?.is_empty()
+        assert core.no((try core.doubts.answer(d.id, .Right, .None, core.YOU))).starts_with("CONFLICT")
+        let heard = next("cmo", false)?
+        assert said_in(heard.lines) == "1 doubt: They are old" && heard.lines[0].doubt is .Some(h) && h.words == "New teas" && h.answer == .Some(.Wrong) && heard.lines[0].post is .Some(_)
+        // Words that are gone have nothing left to ask.
+        let _ = core.doubts.mark("cmo", unsure(post.id, "teas on x"), false)?
+        let _ = core.posts.edit(post.id, "x", "Come in", post.rev, core.YOU)?
+        assert core.doubts.open()?.is_empty()
+    } }
+}
+
+/// The person writes, the agent hears, stops at any moment, comes back and answers. Nothing is lost, nothing comes
+/// twice without saying so, and the order is kept.
+/// The person writes, the agent hears, is stopped anywhere and comes back. Whether it had every message once, in order.
+fn stopped_anywhere(moves: Vec<u64>) -> bool needs { core.World } fails { core.Refusal } {
+    let _ = start("cmo", .None)?
+    let said: Vec<str> = []
+    let had: Vec<str> = []
+    let last: i64 = 0
+    let honest = true
+    for m in moves {
+        match m % 6 {
+            0 | 1 => { let text = "Message ${said.len()}"; let _ = core.asks(text, .None)?; said.push(text) }
+            2 | 3 => {
+                let n = next("cmo", false)?
+                for l in n.lines { if l.n > last { had.push(l.text.clone()); last = l.n } else { honest = honest && l.again is .Some(_) } }
+                // Or it is stopped here, before anybody writes down that it has them.
+                if m > 5 && n.upto > 0 { got("cmo", n.upto)? }
+            }
+            // It comes back, by its own count or by ours.
+            4 => { let _ = start("cmo", .Some(last))? }
+            _ => { let _ = start("cmo", .None)? }
+        }
+    }
+    let _ = start("cmo", .Some(last))?
+    for l in next("cmo", true)?.lines { had.push(l.text.clone()) }
+    honest && had == said
+}
+test "an agent that is stopped at any moment loses nothing, and what comes twice says so" {
+    verify.property(seed: 41, trials: 60) { mut t =>
+        let moves: Vec<u64> = [t.pick(18) for _ in 0..t.pick(40)]
+        provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+            let is_kept: Result<bool, core.Refusal> = try { core.tables.bring_up()?; let _ = core.agents.take("cmo", .None, .None, false)?; stopped_anywhere(moves)? }
+            is_kept == .Ok(true)
+        } }
+    }
+}

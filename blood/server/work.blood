@@ -1,0 +1,98 @@
+/// Work somebody asks for that is not about one post: the next idea, a skill, a playbook, and that an agent
+/// changed a brand file on disk. Studio runs no skill itself.
+namespace server.work
+
+bundle Here = { core.World, server.live.Shows, server.jobs.Jobs }
+
+/// What to do next, on the Activity page.
+pub fn suggest(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let skill = a.must("skill")
+    named(skill, "skill", "Use a name from GET /api/skills")?
+    let reason = a.must("reason")
+    if server.body.control_chars(.Str { value: reason.clone() }, "reason") is .Some(f) { fail server.body.strange(f) }
+    let first = core.shape.child(a.body, "prerequisites")
+    let priority = a.number("priority") ?? 0
+    if a.dry { return server.answer.dry() }
+    let r = core.sql.rows("INSERT INTO opportunities (skill, reason, priority, prerequisites, status) VALUES (?, ?, ?, ?, 'pending') RETURNING id", [
+        .Text(skill.clone()), .Text(reason.clone()), .Int(priority), if first is .Null { .Null } else { .Text(ground.js.compact(first)) }
+    ])?
+    let id = r.int(0, "id")
+    let idea = Idea { id, skill, reason, priority, prerequisites: first, created_at: core.now() }
+    server.live.show("opportunity-new", idea.clone())
+    with_id(a, id, idea)?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Idea { id: i64, skill: str, reason: str, priority: i64, prerequisites: std.json.Value, status: str = "pending", created_at: str }
+
+/// An agent changed a brand file itself, on disk. This puts it on the Activity page.
+pub fn note(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let file = a.must("file")
+    if server.body.control_chars(a.body, "file") is .Some(f) { fail server.body.strange(f) }
+    let _ = core.inside.find(core.Place.root(), file) catch { core.inside.No { why, .. } => fail core.invalid(why, ["Use a path inside the project, such as brand/voice-profile.md"]) }
+    let line = core.activity.Line {
+        kind: "brand-write", summary: "Brand file updated: $file", detail: .Some(ground.text.first_units(a.must("excerpt"), 4_000))
+        files_changed: core.shape.of([file.clone()]), meta: .Null
+    }
+    let written = core.activity.log(line, a.dry)?
+    if a.dry { return server.answer.dry() }
+    server.live.show("brand-file-changed", server.brand_files.OfFile { file })
+    with_id(a, written.id, written)?
+}
+
+/// The older address has the id beside `ok` too.
+priv fn with_id<T: std.Json + std.Clone>(a: server.asked.Asked, id: i64, row: T) -> http.Response fails { core.Refusal } {
+    if a.through_actions() { a.changed(200, std.json.encode(row))? } else { server.answer.of(200, Row { id, data: row.clone() }) }
+}
+@derive(std.Json, Copy)
+struct Row<T: std.Json> { ok: bool = true, id: i64, data: T }
+
+/// A job that somebody else does. The older address has only its id, beside `ok`.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Started { ok: bool = true, job_id: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Job { job_id: str, @std.Json(omit_empty) name: Option<str> = .None, @std.Json(omit_empty) playbook: Option<str> = .None }
+@derive(std.Json)
+struct Wanted { status: str = "queued", @std.Json(omit_empty) skill: Option<str> = .None, @std.Json(omit_empty) playbook: Option<str> = .None }
+@derive(std.Json)
+struct Named { name: str }
+
+/// The agent that has the skill says how it went with `POST /api/activity/log`.
+pub fn skill(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let name = a.must("name")
+    named(name, "skill", "Use a name from GET /api/skills")?
+    if a.dry { return a.older_dry(Named { name }) }
+    let id = server.jobs.queued(name, "Skill queued: $name. Run /cmo in your terminal to execute it.", Wanted { skill: .Some(name.clone()) })
+    if a.through_actions() { a.changed(200, std.json.encode(Job { job_id: id, name: .Some(name) }))? } else { server.answer.of(202, Started { job_id: id }) }
+}
+
+/// `mktg init`. The job is over when this answers; the address keeps what the command said.
+pub fn init(a: server.asked.Asked) -> http.Response needs { Here, server.command.Mktg } fails { core.Refusal } {
+    let args: Vec<str> = ["init"]
+    if a.maybe("from") is .Some(from) { args.push("--from"); args.push(from) }
+    args.push("--yes")
+    if a.dry { return a.older_dry(Job { job_id: "" }) }
+    let id = server.jobs.new_id()
+    server.jobs.begin(id, "mktg:init")
+    let began = std.sys.Clock.wall().ns
+    let (words, error): (str, Option<str>) = match server.command.Mktg.run(args, .None, 120_000) {
+        .Data(v) => (ground.js.compact(v), .None)
+        .No { message, .. } => (message.clone(), .Some(message))
+    }
+    server.jobs.end(id, "mktg:init", ["Running mktg init...", words.clone()], error, std.json.encode(words), (std.sys.Clock.wall().ns - began) / 1_000_000)
+    if a.through_actions() { a.changed(200, std.json.encode(Job { job_id: id }))? } else { server.answer.of(202, Started { job_id: id }) }
+}
+
+pub fn playbook(a: server.asked.Asked) -> http.Response needs { Here } fails { core.Refusal } {
+    let name = a.must("name")
+    if server.body.control_chars(.Str { value: name.clone() }, "playbook name") is .Some(f) { fail server.body.strange(f) }
+    if a.dry { return server.answer.dry() }
+    let id = server.jobs.queued("playbook:$name", "Playbook queued: $name. Run /cmo in your terminal to execute it.", Wanted { playbook: .Some(name.clone()) })
+    a.changed(200, std.json.encode(Job { job_id: id, playbook: .Some(name) }))?
+}
+
+priv fn named(name: str, what: str, fix: str) fails { core.Refusal } {
+    core.resource_id(name, what) catch { r => fail core.invalid(r.message, [fix.clone()]) }
+}

@@ -1,0 +1,163 @@
+/// Discord, through the link of one channel (an incoming webhook).
+///
+/// Facts, read on 2026-12-22 at docs.discord.com/developers: resources/webhook, resources/message, reference
+/// (uploading files, user agent), topics/rate-limits and topics/opcodes-and-status-codes. How to make the link:
+/// support.discord.com/hc/en-us/articles/228383668. The kinds of video:
+/// support.discord.com/hc/en-us/articles/25444343291031.
+///
+/// The link is the key: whoever has it can post there. Discord recognises no repeat on such a link.
+namespace core.discord
+
+const NAME: str = "Discord"
+const LETTERS: u64 = 2000
+/// For every file. A boosted server takes more, but a channel link does not say so.
+const FILE_BYTES: u64 = 20 * 1024 * 1024
+const POST_BYTES: u64 = 25 * 1024 * 1024
+const ALT_LETTERS: u64 = 1024
+const LINK: str = r"^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/(\d{15,25})\/([\w-]{20,})\/?$"
+const THREAD: str = r"^\d{15,25}$"
+
+pub fn about() -> core.senders.About {
+    .{
+        id: "discord", name: NAME, sign_in: .Key, takes: "2000 letters, with up to 10 pictures or one video of up to 20 MB"
+        fields: [
+            .{ name: "link", label: "Channel link", help: "Starts with https://discord.com/api/webhooks/. Whoever has it can post there.", secret: true }
+            .{ name: "channel", label: "Channel name", help: "What you call it, for example #launches. Only you see this." }
+        ]
+        steps: [
+            .{ does: "In Discord, open Server Settings, then Integrations, then Webhooks", page: .Some("https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks") }
+            .{ does: "Press New Webhook, choose the channel and press Copy Webhook URL" }
+            .{ does: "Paste it here, with the name of the channel" }
+        ]
+        options: [
+            ("ping_everyone", "true: @everyone and roles in the text are told. Otherwise they are only words")
+            ("link_preview", "false: no preview under a link")
+            ("thread", "the id of a thread in this channel to post in")
+            ("thread_name", "start a new thread or forum post with this title")
+        ]
+    }
+}
+
+pub fn size(text: str) -> core.platforms.Size { .{ letters: ground.text.units(text), most: .Some(LETTERS) } }
+
+/// The docs give no number for the pictures of a post. Ten is what the app takes.
+pub fn problem(draft: core.sending.Draft) -> Option<str> needs { std.os.Libc, std.sys.Fs } {
+    if about().odd_option(draft.options, ["ping_everyone", "link_preview"]) is .Some(wrong) { return .Some(wrong) }
+    let (thread, title) = (draft.options.get_view("thread"), draft.options.get_view("thread_name"))
+    if thread is .Some(t) && !ground.rx.of(THREAD, "").test(t.as_str() ?? "") { return .Some("$NAME: thread is the thread's id, a long number in quotes.") }
+    if title is .Some(t) && !(t.as_str() is .Some(s) && ground.text.trim(s) != "" && ground.text.units(s) <= 100) { return .Some("$NAME: thread_name is a title of up to 100 letters.") }
+    if thread is .Some(_) && title is .Some(_) { return .Some("$NAME: thread posts in one that exists and thread_name starts a new one. Choose one of them.") }
+    let letters = ground.text.units(draft.text)
+    if letters > LETTERS { return .Some("$NAME takes $LETTERS letters, and this has $letters.") }
+    if ground.text.trim(draft.text) == "" && draft.media.is_empty() { return .Some("This post has no text and no picture.") }
+    if core.parts.has_video(draft.media) { return core.parts.video_problem(NAME, draft.media, .{ types: ["video/mp4", "video/quicktime"], bytes: FILE_BYTES, alt: .Some(ALT_LETTERS) }) }
+    let picture = core.parts.picture_problem(NAME, draft.media, .{ most: 10, types: ["image/jpeg", "image/png", "image/webp", "image/gif"], bytes: FILE_BYTES, alt: .Some(ALT_LETTERS) })
+    if picture is .Some(_) { return picture }
+    let all = core.parts.bytes_in(draft.media)
+    // The words and the wrapping travel in the same request.
+    if all > POST_BYTES - 64 * 1024 { .Some("$NAME takes ${core.parts.up_to(POST_BYTES)} in one post, and these pictures are ${core.parts.megabytes(all)} together.") } else { .None }
+}
+
+// --- Asking
+
+priv struct Req { webhook: str, key: str, method: str, more: str }
+
+/// Discord turns away programs that do not say who they are in this form.
+priv fn ask(req: Req, send: core.calls.Send, timeout_ms: u64) -> core.calls.Came needs { core.calls.Calls, std.sys.Env } {
+    core.calls.Ask {
+        method: req.method.clone(), url: "${core.calls.base("discord", "https://discord.com/api/v10")}/webhooks/${req.webhook}/${req.key}${req.more}"
+        headers: [("User-Agent", "DiscordBot (${core.HOMEPAGE}, ${core.VERSION})")], send: send.clone(), timeout_ms
+    }.go()
+}
+priv fn done(came: core.calls.Came, status: u16) -> Option<std.json.Value> { if came is .Reply { reply } && reply.status == status { .Some(reply.json.clone()) } else { .None } }
+
+priv fn failed(came: core.calls.Came, harmless: bool) -> core.platforms.Sent needs { ground.text.Icu, core.calls.Keys, std.sys.Clock } {
+    let .Reply { reply } = came else { return core.calls.failure(NAME, came, .None, harmless) }
+    let code = core.calls.field(reply.json, ["code"]) ?? ""
+    // Unknown webhook, and an invalid key for one.
+    if code == "10015" || code == "50027" { return core.platforms.signed_out("$NAME no longer knows this link. Make a new one for the channel and connect it again.") }
+    core.calls.failure(NAME, came, core.calls.field(reply.json, ["message"]), harmless)
+}
+
+pub fn check(a: core.accounts.Account) -> core.platforms.SignIn needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let came = ask(.{ webhook: a.fact("webhook"), key: a.key("key"), method: "GET", more: "" }, .Nothing, 30_000)
+    if done(came, 200) is .Some(_) { .Works } else { failed(came, true).as_sign_in() }
+}
+
+pub fn connect(values: Map<str, str>) -> core.accounts.New needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } fails { core.accounts.No } {
+    let given = ground.text.trim(values.get_cloned("link") ?? "")
+    let .Some(link) = ground.rx.of(LINK, "").first(given, 0) else {
+        fail core.accounts.No { why: "That is not a Discord channel link. It starts with https://discord.com/api/webhooks/ and has two long parts after that." }
+    }
+    let (webhook, key) = (link.text(given, 1), link.text(given, 2))
+    core.calls.Keys.remember(key)
+    let name = core.senders.channel_name(values, key)?
+    let came = ask(.{ webhook: webhook.clone(), key: key.clone(), method: "GET", more: "" }, .Nothing, 30_000)
+    let there = done(came, 200) ?? .Null
+    let .Some(channel) = core.calls.field(there, ["channel_id"]) else { fail core.accounts.No { why: failed(came, true).why() } }
+    if core.calls.field(there, ["type"]) != .Some("1") { fail core.accounts.No { why: "That link is not for posting to a channel. Make one in Server Settings, then Integrations, then Webhooks." } }
+    core.accounts.New { id: "discord:$webhook", name, facts: core.senders.facts([("webhook", webhook), ("channel", channel), ("server", core.calls.field(there, ["guild_id"]) ?? "")]), keys: core.senders.key(key) }
+}
+
+pub fn stands_for(old: core.accounts.Account, new: core.accounts.Account) -> bool { old.fact("channel") == new.fact("channel") }
+
+// --- Sending
+
+@derive(std.Json)
+struct Told { parse: Vec<str> }
+@derive(std.Json)
+struct Attached {
+    id: u64, filename: str
+    @std.Json(omit_empty)
+    description: Option<str>
+}
+@derive(std.Json)
+struct Message {
+    content: str
+    allowed_mentions: Told
+    @std.Json(omit_empty)
+    flags: Option<u64>
+    @std.Json(omit_empty)
+    thread_name: Option<str>
+    @std.Json(omit_empty)
+    attachments: Option<Vec<Attached>>
+}
+/// No preview under a link.
+const SUPPRESS_EMBEDS: u64 = 4
+
+pub fn send(job: core.platforms.Job) -> core.platforms.Sent needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let draft = job.draft
+    let media = draft.media
+    let options = draft.options
+    let a = job.account
+    if core.parts.unready(NAME, media) is .Some(not_there) { return not_there }
+    let attached: Vec<Attached> = []
+    for i in 0..media.len() { attached.push(Attached { id: i, filename: core.parts.file_name(media[i].path), description: if media[i].alt == "" { .None } else { .Some(media[i].alt.clone()) } }) }
+    let message = ground.js.of(Message {
+        content: draft.text.clone(), thread_name: core.shape.text(options, "thread_name")
+        // Without this, a role could be told. Naming one person still tells that person.
+        allowed_mentions: Told { parse: if core.shape.yes(options, "ping_everyone") { ["users", "roles", "everyone"] } else { ["users"] } }
+        flags: if core.parts.is_off(options, "link_preview") { .Some(SUPPRESS_EMBEDS) } else { .None }
+        attachments: if media.is_empty() { .None } else { .Some(attached) }
+    })
+    let what: core.calls.Send = if media.is_empty() { .Json { value: message } } else {
+        let parts: Vec<ground.web.Part> = [.Text { name: "payload_json", value: ground.js.compact(message) }]
+        for i in 0..media.len() { parts.push(core.parts.part("files[$i]", media[i])) }
+        .Form { parts }
+    }
+    let thread = if core.shape.text(options, "thread") is .Some(t) { "&thread_id=$t" } else { "" }
+    let came = ask(.{ webhook: a.fact("webhook"), key: a.key("key"), method: "POST", more: "?wait=true$thread" }, what, if media.is_empty() { 30_000 } else { core.parts.upload_ms(core.parts.bytes_in(media)) })
+    let made = done(came, 200) ?? .Null
+    let .Some(id) = core.calls.field(made, ["id"]) else { return failed(came, false) }
+    let channel = core.calls.field(made, ["channel_id"]) ?? a.fact("channel")
+    let server = a.fact("server")
+    .Out { id: "$channel/$id", url: if server == "" { .None } else { .Some("https://discord.com/channels/$server/$channel/$id") } }
+}
+
+/// A post in a thread is found through the thread it is in.
+pub fn take_down(a: core.accounts.Account, id: str) -> Option<core.platforms.Cannot> needs { core.calls.Calls, ground.text.Icu, std.sys.Clock, std.sys.Env } {
+    let parts = id.split("/")
+    if parts.len() != 2 || !ground.text.is_digits(parts[0]) || !ground.text.is_digits(parts[1]) { return .Some(.{ detail: "$NAME has no post called $id." }) }
+    let came = ask(.{ webhook: a.fact("webhook"), key: a.key("key"), method: "DELETE", more: "/messages/${parts[1]}${if parts[0] == a.fact("channel") { "" } else { "?thread_id=${parts[0]}" }}" }, .Nothing, 30_000)
+    if done(came, 204) is .Some(_) { .None } else { .Some(.{ detail: failed(came, true).why() }) }
+}

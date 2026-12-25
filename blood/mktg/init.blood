@@ -1,0 +1,167 @@
+/// `mktg init`: the brand files, the skills in each agent app, and what is still missing. The rules are [[core.brand]],
+/// [[core.host_report]], [[core.doctor]] and [[core.from]].
+namespace mktg.init
+
+@derive(std.Json)
+struct Skills { hosts: Vec<core.host_report.Report> = [], plugins: Vec<core.host_report.Added> = [], copied: Vec<str> = [] }
+@derive(std.Json)
+struct Health { passed: bool, checks: Vec<core.doctor.Check>, summary: core.doctor.Summary, @std.Json(rename: "summaryText") line: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Key { env_var: str, detail: str, docs_url: Option<str>, required: bool }
+@derive(std.Json)
+struct Keys { configured: Vec<str> = [], missing: Vec<Key> = [] }
+@derive(std.Json)
+struct Program { name: str, install: Option<str>, required: bool }
+@derive(std.Json)
+struct Programs { installed: Vec<str> = [], missing: Vec<Program> = [] }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Setup { ready: bool, integrations: Keys, clis: Programs, brand_template_count: u64, next_steps: Vec<str> }
+/// `goal`: the one somebody typed. Nobody guesses one.
+@derive(std.Json)
+struct Project { name: str, goal: Option<str> }
+@derive(std.Json)
+struct Answer {
+    brand: core.brand.Begun, skills: Skills, doctor: Health, setup: Setup, project: Project
+    @std.Json(omit_empty) from: Option<core.from.Report>
+    @std.Json(omit_empty) scraped: Option<core.from.Page>
+}
+
+/// What a person does next, as long as the set-up is open.
+pub const TELL_YOUR_AGENT: str = "Tell your agent: set up the marketing."
+const FIRST: str = "Run /cmo and say \"set up the marketing for this\". It reads the app, writes the brand and gets the first post ready (mktg start --json)"
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.start.Way, std.sys.FsSys } fails { core.Refusal } {
+    c.no_more_than(1)?
+    let s = c.shared
+    let host = mktg.apps.asked(c, "auto") ?? fail core.invalid(core.hosts.wrong(), ["mktg init --yes --host claude", "mktg init --yes --host all"])
+    let url = c.text("--from") ?? ""
+    core.say.refuse_control(url, "URL")?
+    let (business, goal) = named(c)?
+    let project = Project { name: business ?? core.assess.name(s.cwd), goal }
+    if project.goal is .Some(said) && !s.dry { core.growth.remember_said(s.cwd, said)? }
+
+    let steps = Steps { all: if c.has("--skip-brand") { 0 } else { 1 } + if c.has("--skip-skills") { 0 } else { 1 } + 1 }
+    let brand = core.brand.Begun {}
+    if !c.has("--skip-brand") {
+        steps.next(s, "Scaffolding brand/ directory...")
+        brand = core.brand.begin(s.cwd, mktg.inside.beginning(mktg.inside.files()), s.dry)?
+        told(s, if brand.created.len() > 0 { "  ${s.green("\u{2713}")} Created ${brand.created.len()} brand files" } else { "  ${s.yellow("\u{25CF}")} brand/ already exists (${brand.skipped.len()} files skipped)" })
+    }
+    let (from, page) = read(c, url, brand)
+
+    let home = mktg.place.home()
+    let skills = Skills {}
+    if !c.has("--skip-skills") {
+        steps.next(s, "Checking the skills in your agent apps...")
+        skills = apps(c, host, home)?
+        for r in skills.hosts { told(s, "  ${if r.state == .Ready { s.green("\u{2713}") } else { s.yellow("\u{25CF}") }} ${r.detail}") }
+        for p in skills.plugins { if p.problem is .Some(why) { told(s, "  ${s.yellow("\u{25CF}")} ${p.name}: $why") } }
+    }
+
+    steps.next(s, "Running health check...")
+    let checks = core.doctor.every(mktg.doctor.look(s.cwd, "auto")?)
+    let setup = missing(checks)
+    let gone = skills.hosts.len() > 0 && skills.hosts.view_of().all({ r => r.state == .Missing })
+    // Without the skills there is no /cmo, so they come first.
+    let more: Vec<str> = []
+    let need: Vec<str> = [r.name.clone() for r in skills.hosts if r.needs_plugin()]
+    if need.len() > 0 { more.push("Add the marketing-cli plugin to ${mktg.apps.list(need)}: ${core.host_report.PLUGINS}") }
+    for r in skills.hosts { if r.commands.len() > 0 && !r.needs_plugin() { more.push("${r.detail}: ${std.text.join(r.commands, " && ")}") } }
+    setup.next_steps = if gone { joined(more, setup.next_steps) } else { joined(setup.next_steps, more) }
+    if from is .Some(f) && f.next is .Some(next) { setup.next_steps = joined([next.clone()], setup.next_steps) }
+
+    let summary = core.doctor.summary(checks)
+    if summary.failed == 0 { told(s, "  ${s.green("\u{2713}")} All checks pass") }
+    for one in checks { if one.status == .Fail && one.name != "skills" { told(s, "  ${s.yellow("\u{25CF}")} ${one.detail}") } }
+    let end: Vec<str> = [""]
+    if gone { end.push("  ${s.yellow(s.bold("Almost ready."))} The skills are still missing. Run ${s.bold(core.host_report.PLUGINS)}, then restart your agent app.") }
+    for step in setup.next_steps {
+        if !step.starts_with("Run /cmo") && !(gone && step.ends_with(core.host_report.PLUGINS)) { end.push("  ${s.dim("\u{2192} $step")}") }
+    }
+    end.push("  ${s.bold(TELL_YOUR_AGENT)}")
+    end.push("")
+    let answer = Answer { brand, skills, doctor: .{ passed: summary.failed == 0, line: summary.line(), checks, summary }, setup, project, from, scraped: page }
+    let help: Vec<str> = if s.json { ["mktg start --json", "mktg grow --json", "mktg status --json"] } else { [] }
+    .{ json: std.json.encode(answer), display: .Some("${std.text.join(end, "\n")}\n"), help }
+}
+
+/// What somebody at a screen sees while it goes on.
+priv fn told(s: mktg.call.Shared, line: str) needs { std.sys.Stdio } { if !s.json { mktg.output.aside(line) } }
+@derive(std.Copy)
+struct Steps { now: u64 = 0, all: u64 }
+priv fn Steps.next(mut steps: Steps, s: mktg.call.Shared, line: str) needs { std.sys.Stdio } {
+    steps.now += 1
+    told(s, "${s.bold("[${steps.now}/${steps.all}]")} $line")
+}
+
+priv fn joined(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = a.clone()
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+/// The name and the goal somebody gave along: with `--input`, or as the one word behind `init`.
+priv fn named(c: mktg.call.Call) -> (Option<str>, Option<str>) fails { core.Refusal } {
+    let given = c.input()? ?? mktg.call.json(c.words.get_cloned(0), "Invalid --input JSON: ", [])? ?? return (.None, .None)
+    if !core.shape.is_object(given) { fail core.invalid("--input must be a JSON object, such as {\"name\": \"value\"}", []) }
+    for key in ["business", "goal"] {
+        if !(core.shape.child(given, key) is .Str { .. } | .Null) { fail core.invalid("business and goal must be texts", ["mktg init --yes --input '{\"business\":\"Harbor Coffee\",\"goal\":\"20 orders a week\"}'"]) }
+    }
+    let goal = ground.text.trim(core.shape.said(given, "goal"))
+    (core.shape.text(given, "business"), if goal == "" { .None } else { .Some(goal) })
+}
+
+/// Reads the page of `--from`, or says why it did not.
+priv fn read(c: mktg.call.Call, url: str, brand: core.brand.Begun) -> (Option<core.from.Report>, Option<core.from.Page>) needs { mktg.start.Way, std.sys.Stdio } {
+    let s = c.shared
+    if url == "" { return (.None, .None) }
+    if c.has("--skip-brand") { return (.Some(core.from.report(s.cwd, url, .Skipped, .Some("--skip-brand leaves brand/ alone, so the page was not read"))), .None) }
+    if core.from.refused(url) is .Some(why) {
+        if s.dry { told(s, "  ${s.dim("dry-run: $why")}") } else { mktg.output.aside("warning: --from $url: $why. brand/ gets blank templates.") }
+        return (.Some(core.from.report(s.cwd, url, .Failed, .Some(why))), .None)
+    }
+    if s.dry {
+        told(s, "  ${s.dim("dry-run: would read $url")}")
+        let page = core.from.Page { url: url.clone(), title: "(dry-run)", description: "(dry-run)", headings_found: 0, files_populated: if brand.created.contains(core.from.FILLED) { [core.from.FILLED.clone()] } else { [] } }
+        return (.Some(core.from.report(s.cwd, url, .WouldRead, .None)), .Some(page))
+    }
+    told(s, "  Reading $url...")
+    let page = try { provide { mktg.start.Around(s.cwd.clone(), .None) } { core.start.read_page(url)? } } catch { r => {
+        mktg.output.aside("warning: --from $url: ${r.message}. brand/ gets blank templates.")
+        return (.Some(core.from.report(s.cwd, url, .Failed, .Some(r.message))), .None)
+    } }
+    told(s, "  ${s.green("\u{2713}")} Read ${if page.title == "" { url } else { page.title }}")
+    (.Some(core.from.report(s.cwd, url, .Read, .None)), .Some(page))
+}
+
+/// Each app's own installer adds the skills. Only an app without one gets copies, and only when it is named.
+priv fn apps(c: mktg.call.Call, host: str, home: str) -> Skills needs { ground.files.Turns, ground.text.Icu, mktg.apps.Look, std.sys.Process, std.sys.Stdio } fails { core.Refusal } {
+    let s = c.shared
+    let ours = mktg.apps.ours()?
+    let hosts = core.hosts.of(host, home)
+    let copied: Vec<str> = []
+    if host != "all" && host != "auto" && hosts[0].route == .Copy {
+        copied = if s.dry { core.copies.look(ours, home, hosts[0].copies) } else { core.copies.copy(ours, home, hosts[0].copies)? }.updated
+    }
+    let look = core.host_report.look(ours, home)
+    let before = look.of(hosts)
+    if s.dry || !c.has("--plugins") || !before.view_of().any({ r => r.needs_plugin() }) { return .{ hosts: before, copied } }
+    let plugins = mktg.apps.add(look, before, s)
+    .{ hosts: core.host_report.look(ours, home).of(hosts), plugins, copied }
+}
+
+/// What is still to do, from the checks of the doctor.
+priv fn missing(checks: [core.doctor.Check]) -> Setup {
+    let out = Setup { ready: true, integrations: .{}, clis: .{}, brand_template_count: 0, next_steps: [FIRST.clone()] }
+    for c in checks {
+        if ground.text.after(c.name, "integration-") is .Some(env) {
+            if c.status == .Pass { out.integrations.configured.push(env) } else { out.integrations.missing.push(.{ env_var: env.clone(), detail: c.detail.clone(), docs_url: core.services.docs(env), required: false }) }
+        } else if ground.text.after(c.name, "cli-") is .Some(name) {
+            if c.status == .Pass { out.clis.installed.push(name) } else { out.clis.missing.push(.{ name, install: c.fix.clone(), required: c.status == .Fail }) }
+        } else if c.name == "brand-content" && c.status == .Warn { out.brand_template_count = std.num.parse_u64(c.detail.split(" ")[0]) ?? 0 }
+    }
+    out.ready = out.clis.missing.view_of().all({ p => !p.required })
+    out
+}

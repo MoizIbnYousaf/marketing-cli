@@ -1,0 +1,9 @@
+namespace core.say
+
+test "text ends with one full stop, in any alphabet" {
+    for (given, want) in [
+        ("Two new teas", "Two new teas."), ("Two new teas.", "Two new teas."), ("Why?", "Why?"), ("\"Now!\"", "\"Now!\""), ("(so.)", "(so.)"), ("(so)", "(so)."), ("wait\u{2026}", "wait\u{2026}"),
+        ("\u{304a}\u{8336}\u{3002}", "\u{304a}\u{8336}\u{3002}"), ("\u{304a}\u{8336}\u{3002}\u{300d}", "\u{304a}\u{8336}\u{3002}\u{300d}"), ("\u{686}\u{627}\u{626}\u{6d4}", "\u{686}\u{627}\u{626}\u{6d4}"), ("\u{91a}\u{93e}\u{92f}\u{964}", "\u{91a}\u{93e}\u{92f}\u{964}"), ("5 cups \u{20ac}", "5 cups \u{20ac}.")
+    ] { std.test.assert_eq(sentence(given), sentence(given), want) }
+    for (given, want) in [("more cafes.", "more cafes"), ("more cafes", "more cafes"), ("\u{304a}\u{8336}\u{3002}", "\u{304a}\u{8336}"), ("why?", "why?")] { std.test.assert_eq(given, going_on(given), want) }
+}

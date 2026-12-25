@@ -1,0 +1,74 @@
+/// Can the readers that AI sends open the site? robots.txt first, and then the page itself, asked for in the name of
+/// each reader.
+namespace core.aeo
+
+struct Bot {
+    agent: str
+    of: str
+    engines: Vec<core.sources.Engine> = []
+    does: Does = .Answers
+    /// Where it says who it is. `.None`: only a word in robots.txt, never a visitor.
+    page: Option<str>
+    /// Firewalls let the real one in by its address, so a refusal of ours says nothing.
+    by_address: bool = false
+}
+priv fn bots() -> Vec<Bot> {
+    let openai: Option<str> = .Some("https://openai.com/bot")
+    let claude: Option<str> = .Some("https://support.anthropic.com")
+    let perplexity: Option<str> = .Some("https://perplexity.ai/perplexitybot")
+    let meta: Option<str> = .Some("https://developers.facebook.com/docs/sharing/webmasters/web-crawlers")
+    [
+        .{ agent: "OAI-SearchBot", of: "ChatGPT", engines: [.ChatGpt], page: openai.clone() }
+        .{ agent: "ChatGPT-User", of: "ChatGPT", engines: [.ChatGpt], page: openai.clone() }
+        .{ agent: "Claude-SearchBot", of: "Claude", engines: [.Claude], page: claude.clone() }
+        .{ agent: "Claude-User", of: "Claude", engines: [.Claude], page: claude.clone() }
+        .{ agent: "PerplexityBot", of: "Perplexity", engines: [.Perplexity], page: perplexity.clone() }
+        .{ agent: "Perplexity-User", of: "Perplexity", engines: [.Perplexity], page: perplexity }
+        .{ agent: "Googlebot", of: "Google and its AI answers", engines: [.Gemini, .AiOverview, .AiMode], page: .Some("http://www.google.com/bot.html"), by_address: true }
+        .{ agent: "Google-Extended", of: "Gemini", engines: [.Gemini], page: .None }
+        .{ agent: "Bingbot", of: "Copilot and Bing", engines: [.Copilot], page: .Some("http://www.bing.com/bingbot.htm"), by_address: true }
+        .{ agent: "meta-webindexer", of: "Meta AI", page: meta.clone() }
+        .{ agent: "meta-externalfetcher", of: "Meta AI", page: meta.clone() }
+        .{ agent: "GPTBot", of: "OpenAI", does: .Training, page: openai }
+        .{ agent: "ClaudeBot", of: "Anthropic", does: .Training, page: claude }
+        .{ agent: "meta-externalagent", of: "Meta", does: .Training, page: meta }
+    ]
+}
+
+/// The same page, after the site sent us on once or twice. `header`: in whose name, when it is not our own.
+priv fn open_page(mut v: core.site.visit.Visitor, address: str, header: Option<str>) -> core.site.visit.Visit needs { core.site.visit.Web } {
+    let got = if header is .Some(h) { v.visit_as(address, h) } else { v.visit(address) }
+    for _ in 0..2 { if got.moved_to is .Some(to) { got = if header is .Some(h) { v.visit_as(to, h) } else { v.visit(to) } } }
+    got
+}
+priv fn came(got: core.site.visit.Visit) -> bool { got.status >= 200 && got.status < 300 }
+priv fn is_fine(got: core.site.visit.Visit) -> bool { !got.refused && came(got) }
+priv fn what_came(got: core.site.visit.Visit) -> str { got.say.clone() ?? if came(got) { "It got a page that checks for a browser" } else { "It got an error, ${got.status}" } }
+
+/// `own`: the address is the person's own on their computer or network, and they said so.
+pub fn look_at_readers(site: str, own: Option<str>) -> Vec<Reader> needs { core.site.visit.Web } {
+    let v = core.site.visit.visitor(own)
+    let file = open_page(mut v, core.site.address.whole_from("/robots.txt", site) ?? site.clone(), .None)
+    // No file means everybody may read. An error means nobody can tell, and Google then stays away.
+    let robots: Option<core.site.rules.Robots> = if is_fine(file) { .Some(core.site.rules.robots(file.body, site)) } else { .None }
+    let is_missing = file.status >= 400 && file.status < 500 && file.status != 429 && !file.refused
+    let ours = open_page(mut v, site, .None)
+    let out: Vec<Reader> = []
+    for b in bots() {
+        let (state, say): (Door, str) = if robots is .Some(r) && !r.lets(b.agent, ours.address) { (.Closed, "robots.txt closes the site to it") }
+            else if robots is .None && !is_missing { (.Unsure, "robots.txt could not be read. ${what_came(file)}") }
+            else if b.page is .Some(page) {
+                if !is_fine(ours) { (.Unsure, "The site did not answer our own request either. ${what_came(ours)}") } else {
+                    let got = open_page(mut v, site, .Some("Mozilla/5.0 (compatible; ${b.agent}/1.0; +$page)"))
+                    if is_fine(got) { (.Open, "robots.txt lets it in, and so does the site") }
+                    else if b.by_address { (.Unsure, "A request in its name was refused. Firewalls know the real one by its address, so look in ${if b.agent == "Googlebot" { "Search Console" } else { "Bing Webmaster Tools" }}") }
+                    else { (.Refused, "robots.txt lets it in, and a request in its name was refused. ${what_came(got)}") }
+                }
+            } else { (.Open, "robots.txt lets it in") }
+        out.push(.{ agent: b.agent.clone(), of: b.of.clone(), engines: b.engines.clone(), does: b.does, state, say })
+    }
+    out
+}
+
+/// What it costs that the site keeps a reader out. How to let it in stands in the fix.
+pub fn Reader.shut_out(r: Reader) -> str { "Your site ${if r.state == .Refused { "sends ${r.of} away" } else { "does not let ${r.of} in" }}, so it cannot read your pages" }

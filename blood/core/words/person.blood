@@ -1,0 +1,49 @@
+/// Whether a yes comes from a person: a name of somebody, and words that say something.
+namespace core.person
+
+const NOT_A_PERSON: [str; 4] = [
+    "^(?:the |an? |your |my )?(?:ai |coding )?(?:agent|assistant|claude(?: code)?|codex|gemini|cursor|copilot|chatgpt|gpt[\\w. -]*|opencode|ai|bot|me|myself|cmo|reviewer)$$"
+    "^(?:the |an? |your |my |our )?(?:user|human|person|operator|customer|client|someone|somebody|anyone)$$"
+    "^mktg\\b|[\\w]-(?:agent|reviewer|assistant|bot|analyst)$$|^auto\\b|\\b(?:assumed|implied|simulated)\\b"
+    "^(?:not\\b.*|no|none|nobody|n\\/?a|pending|unknown|tbd|yes|approved|ok)$$"
+]
+/// "<paying members>" is a slot that nobody filled in. A link in angle brackets is none.
+const UNFILLED: str = "<(?!https?:)[a-z0-9][^<>]*>"
+const LONGEST: u64 = 600
+
+/// The same text for a person, and one that can be compared: without signs that nobody sees.
+pub fn without_unseen(text: str) -> str needs { ground.text.Icu } { ground.rx.of("\\p{Default_Ignorable_Code_Point}", "gu").replace_all(text, { _ => "" }) }
+
+/// No letter, no number and no picture: nobody said anything with it.
+pub fn says_nothing(text: str) -> bool needs { ground.text.Icu } { !ground.rx.of("[\\p{L}\\p{N}\\p{Extended_Pictographic}\u{2713}]", "u").test(without_unseen(text)) }
+
+/// On one line.
+pub fn flat(text: str) -> str { ground.rx.of("\\s+", "g").replace_all(ground.text.trim(text), { _ => " " }) }
+
+/// What is wrong with a text that somebody has to have written. `name`: the flag or the field. `hint`: what belongs there.
+pub fn trouble(name: str, text: str, hint: str) -> Vec<str> needs { ground.text.Icu } { trouble_within(name, text, hint, LONGEST) }
+
+/// The same for a field with a length of its own.
+pub fn trouble_within(name: str, text: str, hint: str, most: u64) -> Vec<str> needs { ground.text.Icu } {
+    if ground.text.trim(without_unseen(text)) == "" { return ["$name is missing: $hint"] }
+    let line = flat(text)
+    let long = ground.text.units(line)
+    if long > most { return ["$name is $long characters; keep it under $most"] }
+    let out: Vec<str> = []
+    if ground.rx.of(UNFILLED, "i").first(line, 0) is .Some(f) { out.push("$name still says ${f.text(line, 0)}, which is the example; write the real answer") }
+    core.say.refuse_control(line, name) catch { r => out.push(r.message.clone()) }
+    out
+}
+
+/// The same for the name of whoever said yes. An agent cannot say it for them.
+pub fn name_trouble(name: str, text: str, hint: str) -> Vec<str> needs { ground.text.Icu } {
+    let out = trouble(name, text, hint)
+    if !names_a_person(text) { out.push("$name must be the name of the person who said yes, not the agent. Show them and wait") }
+    out
+}
+
+/// False for an agent, a skill, and a word that stands for nobody.
+pub fn names_a_person(text: str) -> bool needs { ground.text.Icu } {
+    let line = without_unseen(flat(text))
+    !NOT_A_PERSON.any({ rule => ground.rx.of(rule, "i").test(line) })
+}

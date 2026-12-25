@@ -1,0 +1,21 @@
+namespace ground.inside
+
+fn answer(root: str, given: str) -> str needs { std.sys.Fs } {
+    try { path(root, given)? } catch { Outside { why } => why }
+}
+
+test "a path stays in the folder, and a link in any part of it is refused" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ground-inside")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        ground.files.make_folder("$root/brand", 0o755)?
+        std.sys.Fs.symlink("/etc", "$root/away")?
+        assert answer(root, "brand/voice.md") == "$root/brand/voice.md"
+        assert answer(root, "./new//deep/a.md") == "$root/new/deep/a.md"
+        assert answer(root, "/etc/passwd") == "Absolute paths are not allowed"
+        assert answer(root, "brand/../../x") == "Path traversal is not allowed"
+        assert answer(root, "away") == "Symlinks are not allowed"
+        assert answer(root, "away/passwd") == "Symlinks are not allowed"
+    }
+}

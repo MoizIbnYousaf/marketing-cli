@@ -1,0 +1,75 @@
+/// A card whose title is a sentence that is read whole, as the Notebook and the plan have it, and what
+/// stands in it: names with what is said beside each, and what somebody said back.
+namespace studio
+
+/// `side` says at the right how it stands. With something to press, its head opens or closes it. One
+/// with a number can have the keyboard.
+pub struct Whole { key: str, title: str, number: Option<u64> = .None, has_keys: bool = false, side: str = "", msg: Option<Msg> = .None, is_open: bool = true }
+
+/// The room of a number. One of three digits takes what it needs.
+const NUMBER: f32 = 20.0
+
+pub fn whole_card(s: Studio, mut v: ui.View<Msg>, of: Whole, wide: f32, body: |mut ui.View<Msg>, f32| -> ()) {
+    let look = s.look
+    let (left, right) = beside_it(v)
+    let inside = wide - 2.0 - left - right
+    let shape = v.style(ui.Style {
+        bg: .Some(look.paper), hover_bg: if of.is_open { .None } else { .Some(look.paper_over) }
+        border: .Some(look.line), border_w: 1.0, radius: 20.0, focus_for: v.scope_id().child(of.key).child("head"), fade_enter: true
+    })
+    let key = of.key.clone()
+    v.col(key, ui.Box { min_w: THING, style: shape, w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
+        let most = inside * (if v.vp().w <= SMALL { 0.38 } else { 0.45 })
+        let side = fitted(mut v, of.side, most, TEXT, 14.0)
+        let nth = if of.number is .Some(n) { std.f32.max(NUMBER, std.f32.ceil(v.measure_text("$n", ui.Font.sized(14.0, STRONG)))) } else { NUMBER }
+        let taken = (if of.number is .Some(_) { nth + 9.0 } else { 0.0 }) + (if side.is_empty() { 0.0 } else { 12.0 + v.measure_text(side, ui.Font.sized(14.0, TEXT)) }) + (if of.msg is .Some(_) { 12.0 + CHEVRON + 6.0 } else { 0.0 })
+        v.row("head", ui.Box { w: .Fill, h: .Hug, min_h: 47.0, gap: 12.0, pad: ui.Insets { left, top: 11.0, right, bottom: 11.0 } }) { mut v =>
+            if of.msg is .Some(msg) { v.on_click(msg.clone()); v.describe(if of.is_open { ui.EXPANDED } else { 0u8 }, "") }
+            v.row("what", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+                if of.number is .Some(n) { v.row("number", ui.Box { w: .Fixed(nth), h: .Fixed(24.0), align: .Center }) { mut v => words(mut v, "is", "$n", STRONG, 14.0, look.ink_3) } }
+                flow(mut v, "title", [Bit { text: of.title.clone(), ink: look.ink, face: STRONG }], inside - taken, 14.0, 24.0)
+            }
+            if !side.is_empty() { v.row("side", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center }) { mut v => words(mut v, "is", side, TEXT, 14.0, look.ink_3) } }
+            if of.msg is .Some(_) {
+                let shown = v.style(ui.Style { opacity: if of.has_keys { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true })
+                v.row("chevron", ui.Box { style: shown, w: .Fixed(CHEVRON + 6.0), h: .Hug, pad: ui.Insets { left: 0.0, top: 5.0, right: 0.0, bottom: 0.0 } }) { mut v => sign(mut v, "is", studio.signs.RIGHT, CHEVRON, look.ink_3) }
+            }
+        }
+        if of.number is .Some(_) { holds_keys(mut v) }
+        if !of.is_open { return }
+        line(mut v, "line", look)
+        v.col("in", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left, top: 16.0, right, bottom: 16.0 } }) { mut v => body(mut v, inside) }
+    }
+}
+
+/// How names and what is said beside them are set. In a narrow page each stands under its name:
+/// `inner` between the two, `between` before the next name, and `last` after all of them.
+@derive(Copy)
+pub struct Pairs { side: f32, gap: f32, high: f32, inner: f32 = 0.0, between: f32 = 12.0, last: f32 = 0.0 }
+
+pub fn pairs(mut v: ui.View<Msg>, look: Look, key: str, names: Vec<str>, how: Pairs, room: f32, is_stacked: bool, body: |mut ui.View<Msg>, u64, f32| -> ()) {
+    let beside = if is_stacked { room } else { room - how.side - 16.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: if is_stacked { how.between } else { how.gap }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if is_stacked { how.last } else { 0.0 } } }) { mut v =>
+        for i in 0..names.len() {
+            if is_stacked {
+                v.col(names[i], ui.Box { w: .Fill, h: .Hug, gap: how.inner }) { mut v =>
+                    flow(mut v, "name", [Bit { text: names[i].clone(), ink: look.ink_3 }], beside, 14.0, how.high)
+                    v.col("is", ui.Box { w: .Fill, h: .Hug }) { mut v => body(mut v, i, beside) }
+                }
+            } else {
+                v.row(names[i], ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                    v.col("side", ui.Box { w: .Fixed(how.side), h: .Hug }) { mut v => flow(mut v, "name", [Bit { text: names[i].clone(), ink: look.ink_3 }], how.side, 14.0, how.high) }
+                    v.col("is", ui.Box { w: .Fixed(beside), h: .Hug }) { mut v => body(mut v, i, beside) }
+                }
+            }
+        }
+    }
+}
+
+/// What somebody said back, in a soft box over the rest.
+pub fn said_back(mut v: ui.View<Msg>, look: Look, text: str, room: f32, high: f32) {
+    let shape = v.style(ui.Style { bg: .Some(look.soft), radius: 14.0 })
+    v.col("said", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { mut v =>
+        v.col("box", ui.Box { style: shape, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0) }) { mut v => flow(mut v, "is", [Bit { text: text.clone(), ink: look.ink_2 }], room - 28.0, 14.0, high) }
+    }
+}

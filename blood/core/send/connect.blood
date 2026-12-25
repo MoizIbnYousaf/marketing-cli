@@ -1,0 +1,628 @@
+/// Connecting one place, from the first question to the account.
+///
+/// [[connect]] prepares: it looks which road the place has, asks the platform for a sign-in page and keeps what is under
+/// way in a file. [[follow]] opens the page and waits. [[answer]] takes what the person pasted. Each gives the same
+/// answer, with one next step, and none waits without an end.
+///
+/// A post that waited for the sign-in goes out with it: they have read it and said yes before anybody asked for an
+/// account.
+///
+/// The page comes back to this computer. So [[connect]] leaves a small program behind that listens until then, for
+/// twenty minutes at most.
+namespace core.connecting
+
+/// What lies outside the files. `behind`: leaves a program running that calls [[listen]] for this sign-in, and comes back once it listens. `studio`: the
+/// address of the Studio that is open for this project.
+pub service World {
+    /// An optional opaque fingerprint of the chosen opener context. Never included in Answer.
+    fn opener() -> Option<str>
+    /// Reports acceptance by the opener. Only the callback can confirm a sign-in.
+    fn open(url: str) -> bool
+    fn behind(id: str)
+    fn studio() -> Option<str>
+}
+pub bundle Around = { core.calls.Keys, core.sending.Loop, core.signins.SignIns, ground.door.Opening, ground.text.Icu, std.sys.Env }
+pub bundle Way = { World, Around }
+
+/// What each command and Studio answer.
+@derive(std.Json)
+pub struct Answer {
+    pub connect: Option<str>, pub state: State, pub place: str, pub name: str, pub road: core.places.Road, pub post: Option<str>, pub opened: bool, pub link: Option<str>
+    pub until: Option<str>, pub account: Option<As>, pub why: Option<str>, pub next: core.next.Step
+}
+
+const MINUTE: i64 = 60_000
+const OPEN_FOR: i64 = 20 * MINUTE
+const SLOW_AFTER: i64 = 3 * MINUTE
+const TRY_AGAIN_AFTER: i64 = 10 * MINUTE
+const LOOK_EVERY: u64 = 200
+
+/// The command was wrong. It carries a next step all the same.
+priv fn stop(code: str, why: str, command: str) -> core.Refusal { stop_with(code, why, agent_only(command)) }
+priv fn agent_only(command: str) -> core.next.Step { .{ id: "connect", who: "agent", say: .None, do: [], command: .Some(command.clone()) } }
+priv fn stop_with(code: str, why: str, next: core.next.Step) -> core.Refusal {
+    core.Refusal { code: code.clone(), exit: if code == "NOT_FOUND" { 1 } else { 2 }, message: why.clone(), fixes: if next.command is .Some(c) { [c.clone()] } else { [] }, next: .Some(next.clone()) }
+}
+
+/// A request for direct posting can arrive before the person's developer app is connected.
+/// Keep the manual route and offer a read-only next step without starting a sign-in.
+priv fn unavailable(at: core.places.Place, asked: Option<core.places.Road>, ways: str) -> core.Refusal needs { std.sys.Env } {
+    let next = agent_only(ways)
+    if asked == .Some(.Direct) && core.senders.about(at.id) is .Some(sender) && sender.sign_in == .App {
+        next.say = .Some("Direct posting to ${at.name} requires a separate app connection. Signing in on the website only lets you post there yourself.")
+    }
+    stop_with("INVALID_ARGS", "${at.name} has no such road.", next)
+}
+priv fn gone(id: str) -> core.Refusal { stop("NOT_FOUND", "No sign-in is under way as ${std.json.encode(id)}. A newer one may have taken its place.", "mktg accounts --json") }
+
+/// `CI` alone does not count: some agent apps set it so that programs ask nothing.
+const BUILD_SERVERS: [str; 5] = ["GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILDKITE", "CIRCLECI"]
+priv fn nobody() -> bool needs { std.sys.Env } { BUILD_SERVERS.any({ name => std.sys.Env.var_non_empty(name) is .Some(_) }) }
+
+/// The port that the page comes back to. `None`: `MKTG_SIGN_IN_PORT` is no port that a program may use.
+pub fn port() -> Option<u16> needs { std.sys.Env } {
+    let asked = std.sys.Env.var_non_empty("MKTG_SIGN_IN_PORT") ?? core.signins.PORT
+    let n = if ground.text.is_digits(asked) { ground.text.count(asked) ?? 0 } else { 0 }
+    if n >= 1024 && n <= 65_535 { .Some(n.to_u16()) } else { .None }
+}
+
+priv fn is_as(a: core.accounts.Account) -> As { As { id: a.id.clone(), name: a.name.clone(), good_until: a.sign_in_until.clone() } }
+priv fn called(a: core.accounts.Account) -> core.sending.Name { .{ id: a.id.clone(), name: a.name.clone() } }
+
+/// Why this post cannot go to this place. When the person sends it, only its length and a missing picture count.
+pub fn problem_at(at: core.places.Place, road: core.places.Road, d: core.sending.Draft) -> Option<str> needs { core.platforms.Platforms, std.sys.Env } {
+    let has_sender = core.senders.about(at.id) is .Some(_)
+    if road == .Direct && has_sender { return core.platforms.Platforms.problem(at.id, d, .None) }
+    if at.needs_picture() && d.media.is_empty() { return .Some("${at.name} needs a picture or a video with every post.") }
+    if ground.text.trim(d.text) == "" { return .None }
+    // Every place counts letters its own way, and its sender knows how.
+    if !at.needs_picture() && has_sender { return core.platforms.Platforms.problem(at.id, .{ text: d.text.clone(), media: [], options: std.json.object().finish() }, .None) }
+    let (long, most) = (std.text.char_count(d.text), at.letters ?? u64.MAX)
+    if long > most { .Some("This is ${core.say.count(long - most, "letter", "letters")} too long for ${at.name}.") } else { .None }
+}
+
+// --- What is answered
+
+/// For a place that has nothing under way.
+priv fn plain(mut s: Point) -> Answer needs { std.sys.Clock, std.sys.Env } {
+    if s.state == .Ready && s.post is .Some(p) { s.link = core.by_hand.window(s.place.id, p.draft.text) }
+    .{
+        connect: .None, state: s.state, place: s.place.id.clone(), name: s.place.name.clone(), road: s.road, post: if s.post is .Some(p) { .Some(p.id.clone()) } else { .None }
+        opened: false, link: s.link.clone(), until: .None, account: s.account.clone(), why: s.why.clone(), next: s.next()
+    }
+}
+
+/// For a sign-in under way. `quiet` leaves out what was said before, and notes what is said now. The program that listens
+/// behind and a screen that looks on their own take no words away from it.
+priv fn answer_for(home: str, c: UnderWay, quiet: bool) -> Answer needs { Way } fails { core.Refusal } {
+    let place = core.places.of(c.place) ?? fail stop("NOT_FOUND", "There is no place called ${c.place}.", "mktg accounts --json")
+    let post: Option<core.sending.Post> = if c.post is .Some(id) { core.sending.one(home, id) } else { .None }
+    let slow = c.state == .Waiting && core.steps.left(c.since) < -SLOW_AFTER
+    let again: Option<core.sending.Name> = .None
+    if c.again is .Some(id) {
+        // The file of accounts is not needed for the answer, only for a name in it.
+        let known = core.accounts.all(home) catch { core.Refusal { .. } => [] }
+        again = .Some(if core.accounts.of(known, id) is .Some(a) { called(a) } else { .{ id: id.clone(), name: id.clone() } })
+    }
+    let others: u64 = 0
+    if c.is_open() { for p in core.sending.waiting_for(home, c.place, c.project, c.again)? { if c.post != .Some(p.id.clone()) && p.is_due() { others += 1 } } }
+    let told = "${std.json.encode(c.state)}|${c.asks ?? ""}|${c.why ?? ""}|${c.tries}|$slow|${if post is .Some(p) { p.state.word() } else { "" }}"
+    let is_known = quiet && c.told == .Some(told.clone())
+    if quiet && !is_known { let _ = change(home, c.id, { mut now => now.told = .Some(told.clone()); true })? }
+    let next = (Point {
+        id: .Some(c.id.clone()), place: place.clone(), road: .Direct, state: c.state, post, others, here: core.by_hand.has_screen(), link: c.link.clone(), asks: c.asks.clone(), why: c.why.clone()
+        account: c.account.clone(), again, tries: c.tries, slow
+    }).next()
+    if is_known { next.say = .None }
+    .{
+        connect: .Some(c.id.clone()), state: c.state, place: place.id.clone(), name: place.name.clone(), road: .Direct, post: c.post.clone(), opened: c.opened
+        link: if c.is_open() { c.link.clone() } else { .None }, until: if c.is_open() { .Some(c.until.clone()) } else { .None }, account: c.account.clone(), why: c.why.clone(), next
+    }
+}
+
+// --- Beginning
+
+/// Validates an OAuth authorization URL returned by a provider before storing or opening it.
+/// Fixed-host providers must match their first-party host unless an explicit loopback test stand-in is set.
+pub fn valid_provider_url(place: str, url: str) -> bool needs { std.sys.Env } {
+    if !ground.desktop.is_web_link(url, true) { return false }
+    let parsed = try std.url.parse(url)
+    let .Ok(u) = parsed else { return false }
+    let stand_in = core.calls.base(place, "")
+    if stand_in != "" { return core.address.origin(url) == core.address.origin(stand_in) }
+    if u.scheme != "https" || !ground.web.https_url(url) { return false }
+    match place {
+        "x" => u.host == "x.com" && u.port is .None
+        "youtube" => u.host == "accounts.google.com" && u.port is .None
+        "linkedin" => u.host == "www.linkedin.com" && u.port is .None
+        "bluesky" | "mastodon" => true
+        _ => false
+    }
+}
+
+/// Validates the stored `redirect_uri` target before trading a callback code.
+priv fn valid_back(place: str, back: str) -> bool {
+    if back == core.signins.SHOWN { return place == "mastodon" }
+    if !ground.web.local_http(back) { return false }
+    let parsed = try std.url.parse(back)
+    let .Ok(u) = parsed else { return false }
+    u.scheme == "http" && (u.host == "127.0.0.1" || u.host == "localhost") && u.port is .Some(p) && p >= 1024 && u.path == "/signed-in" && u.query is .None && u.fragment is .None
+}
+
+/// Validates a pasted OAuth callback URL before reading parameters from it.
+/// Rejects wrong schemes, userinfo, non-loopback HTTP, wrong loopback port/path and unexpected HTTPS hosts.
+pub fn valid_callback_url(place: str, back: str, text: str) -> bool {
+    if text.is_empty() || text.len() > 16_384 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b <= 32 || b == 127 || b == 92 { return false }
+    }
+    let parsed = try std.url.parse(text)
+    let .Ok(u) = parsed else { return false }
+    if u.userinfo != "" || u.port == .Some(0) { return false }
+    if u.scheme == "http" {
+        if !ground.web.local_http(text) || u.path != "/signed-in" { return false }
+        if !(u.host == "127.0.0.1" || u.host == "localhost") { return false }
+        if (try std.url.parse(back)) is .Ok(expected) && expected.scheme == "http" && expected.port is .Some(want_port) {
+            return u.port == .Some(want_port)
+        }
+        return u.port is .Some(_)
+    }
+    if u.scheme == "https" {
+        // Only Bluesky uses an HTTPS relay return page; every other browser provider returns to loopback HTTP.
+        return place == "bluesky" && core.address.is_public(text)
+    }
+    false
+}
+
+/// Asks the platform for its page, and writes into `c` what came of it.
+priv fn ask_for_page(mut c: UnderWay, sender: core.senders.About, at: core.places.Place) needs { Way } {
+    let here = core.by_hand.has_screen()
+    if !at.press {
+        c.state = .Key
+        c.link = if here && World.studio() is .Some(studio) && ground.web.local_http("$studio/accounts") { .Some("$studio/accounts") } else { .None }
+        return
+    }
+    for f in sender.fields {
+        if !f.with_key && f.usual is .None && c.values.lookup(f.name) is .None { c.state = .Paste; c.asks = .Some(f.name.clone()); return }
+    }
+    let chosen_port = port()
+    let comes_back = here && chosen_port is .Some(p) && is_free_soon(p)
+    let shows_code = c.place == "mastodon"
+    let back_url = if chosen_port is .Some(p) { core.signins.address("$p") } else { core.signins.address(core.signins.PORT) }
+    let (back, state) = (if !comes_back && shows_code { core.signins.SHOWN.clone() } else { back_url }, core.steps.chance(32))
+    let page = core.signins.SignIns.open(c.place, c.values, back, state)
+    c.since = core.now()
+    match page {
+        .Shut { asks: .Some(name), detail, .. } => { c.state = .Paste; c.asks = .Some(name.clone()); c.why = .Some(detail.clone()) }
+        .Shut { down, detail, .. } => { c.state = if down { .Down } else { .Refused }; c.why = .Some(detail.clone()); c.tries += 1 }
+        .Open { url, kept } => {
+            if !valid_provider_url(c.place, url) {
+                c.state = .Refused
+                c.why = .Some("${at.name} gave an address that is not safe to open.")
+                return
+            }
+            c.state = if comes_back { .Waiting } else { .Paste }
+            c.asks = if comes_back { .None } else if shows_code { .Some("code") } else { .Some("address") }
+            c.why = .None
+            c.link = .Some(url.clone())
+            c.opened = false
+            c.told = .None
+            c.until = core.steps.from_now(OPEN_FOR)
+            let known: Map<str, str> = Map.new()
+            for name in kept.keys() { known.insert(name.clone(), core.signins.held(kept, name)) }
+            c.secret = .Some(Secret { state, back, kept: known })
+        }
+    }
+}
+/// The one before may still be leaving.
+priv fn is_free_soon(port: u16) -> bool needs { ground.door.Opening } {
+    for i in 0..8 {
+        if move ground.door.open(port) is .Some(d) { d.close(); return true }
+        if i < 7 { core.steps.pause(LOOK_EVERY) }
+    }
+    false
+}
+
+priv fn proceed(home: str, mut c: UnderWay, sender: core.senders.About, at: core.places.Place) needs { Way } fails { core.Refusal } {
+    // First, so that the program behind the last sign-in lets go of the port.
+    start(home, c)?
+    ask_for_page(mut c, sender, at)
+    // Another one may have begun meanwhile. Then this one is over.
+    if change(home, c.id, { mut now => now = c.clone(); true })? is .None { fail gone(c.id) }
+    if c.state == .Waiting { World.behind(c.id) }
+}
+
+/// Starts a sign-in with what was filled in. For a place whose road is direct, and for an app of the person's own.
+pub fn begin(home: str, at: core.places.Place, project: str, post: Option<str>, again: Option<str>, values: Map<str, str>, expected: Option<str> = .None) -> Answer needs { Way } fails { core.Refusal } {
+    let sender = core.senders.about(at.id) ?? fail core.invalid(core.platforms.unknown(at.id), [])
+    if expected is .Some(want) && !accepts_identity(at.id, want) {
+        fail core.invalid("Give one public account ID starting with ${at.id}: or an @handle for X or Instagram.", ["mktg schema accounts --json"])
+    }
+    let c = UnderWay { id: new_id(), place: at.id.clone(), project: project.clone(), post: post.clone(), again: again.clone(), expected: expected.clone(), state: .Waiting, since: core.now(), until: core.steps.from_now(OPEN_FOR), values: values.clone() }
+    c.opener = World.opener()
+    proceed(home, mut c, sender, at)?
+    answer_for(home, c, true)?
+}
+
+/// `post`: the one it is for. `again`: an account to sign in to again, by its id. `another`: one more account, beside the
+/// one that is connected. `expected`: public identity constraint checked before saving or changing routes. `dry`: says
+/// what it would come to; nothing is asked for and nothing is written down.
+pub struct Asked {
+    pub place: str, pub project: str, pub post: Option<str> = .None, pub road: Option<core.places.Road> = .None, pub again: Option<str> = .None, pub expected: Option<str> = .None, pub another: bool = false, pub dry: bool = false
+}
+
+pub fn connect(home: str, a: Asked) -> Answer needs { Way } fails { core.Refusal } {
+    let at = core.places.of(a.place) ?? fail stop("INVALID_ARGS", "mktg knows no place called ${std.json.encode(a.place)}.", "mktg accounts --json")
+    let ways = "mktg accounts ways ${at.id} --json"
+    if a.expected is .Some(want) && !accepts_identity(at.id, want) {
+        fail stop("INVALID_ARGS", "Give one public account ID starting with ${at.id}: or an @handle for X or Instagram.", ways)
+    }
+    // Nobody named one: what waits for this sign-in goes out with it all the same, and they hear so.
+    let found: Option<core.sending.Post> = .None
+    if a.post is .Some(id) { found = .Some(core.sending.one(home, id) ?? fail stop("NOT_FOUND", "There is no post ${std.json.encode(id)} in the outbox.", "mktg outbox --json")) }
+    else { for p in core.sending.waiting_for(home, at.id, a.project, a.again)? { found = .Some(p.clone()); break } }
+    let all = core.accounts.all(home) catch { r => { r.next = .Some(agent_only("mktg accounts --json")); fail r } }
+    let account = meant([one.clone() for one in all if one.platform == at.id], found, a)
+    if a.again is .Some(id) && account is .None { fail stop("NOT_FOUND", "No ${at.name} account is connected as $id.", "mktg accounts --json") }
+
+    // A post belongs to one place. For another one it only tells whether it would fit.
+    let mine: Option<core.sending.Post> = if found is .Some(p) && p.platform == at.id { .Some(p.clone()) } else { .None }
+    let named: Option<str> = if mine is .Some(p) { .Some(p.id.clone()) } else { .None }
+    // Connected or not: what is theirs to send stays so.
+    let asked: Option<core.places.Road> = if a.road is .Some(_) { a.road } else if mine is .Some(p) && p.state == .Yours { .Some(.ByHand) } else { .None }
+    let road: core.places.Road = if a.again is .Some(_) { .Direct } else {
+        core.channels.road_for(at, core.channels.used(a.project, at.id), account is .Some(_), asked) ?? fail unavailable(at, asked, ways)
+    }
+    if a.road is .Some(_) && !a.dry { core.channels.choose(a.project, at.id, road, .None) catch { r => fail stop("CHANNELS_UNREADABLE", r.message, ways) } }
+    let here = core.by_hand.has_screen()
+    if found is .Some(p) && problem_at(at, road, p.draft) is .Some(why) { return plain(mut Point { place: at, road, state: .NotThisPost, post: found.clone(), here, why: .Some(why.clone()) }) }
+    if road != .Direct && !a.dry {
+        let _ = core.sending.to_hand(home, at.id, a.project, named, a.road is .Some(_))?
+        if named is .Some(id) { mine = core.sending.one(home, id) }
+    }
+    if road != .Direct || core.senders.about(at.id) is .None { return plain(mut Point { place: at, road, state: .Ready, post: mine, here }) }
+
+    if account is .Some(has) && a.again is .None && !has.has_ended() && matches_account(at.id, a.expected, has) {
+        if !a.dry {
+            send_on(home, has, if found is .Some(p) && p.project != "" { p.project.clone() } else { a.project.clone() }, named, [], .None)?
+            if named is .Some(id) { mine = core.sending.one(home, id) }
+        }
+        return plain(mut Point { place: at, road, state: .Connected, post: mine, here, account: .Some(is_as(has)) })
+    }
+    let same_target: Option<core.accounts.Account> = if account is .Some(has) && matches_account(at.id, a.expected, has) { account.clone() } else { .None }
+    if a.dry || nobody() { return plain(mut Point { place: at, road, state: .NeedsPerson, post: mine, here, again: if same_target is .Some(has) { .Some(called(has)) } else { .None } }) }
+    // The account knows its own server, and the app it came from. Nobody is asked for them twice.
+    let sender = core.senders.about(at.id) ?? fail core.invalid(core.platforms.unknown(at.id), [])
+    let values: Map<str, str> = Map.new()
+    if same_target is .Some(has) {
+        for f in sender.fields { if !f.with_key && has.fact(f.name) != "" { values.insert(f.name.clone(), has.fact(f.name)) } }
+        for (name, value) in kept_fields(sender, [has.clone()]).entries() { values.insert(name.clone(), value.clone()) }
+    }
+    begin(home, at, a.project, named, if same_target is .Some(has) { .Some(has.id.clone()) } else { .None }, values, a.expected)?
+}
+
+/// The account that a sign-in or a post is about: the one that was named, the post's own, or the newest there.
+priv fn meant(here: Vec<core.accounts.Account>, post: Option<core.sending.Post>, a: Asked) -> Option<core.accounts.Account> needs { std.sys.Clock } {
+    if a.again is .Some(id) { return core.accounts.of(here, id) }
+    if a.another { return .None }
+    let its: Option<core.accounts.Account> = if post is .Some(p) { core.accounts.of(here, p.account.id) } else { .None }
+    let newest: Option<core.accounts.Account> = .None
+    // What they connected after its sign-in ended may stand in for it. They are asked, as it is another account.
+    let since: Option<core.accounts.Account> = .None
+    for one in here {
+        if its is .Some(old) && old.has_ended() && !one.has_ended() && one.connected_at > (old.sign_in_until ?? "") { since = .Some(one.clone()) }
+        newest = .Some(one.clone())
+    }
+    if since is .Some(_) { since } else if its is .Some(_) { its } else { newest }
+}
+
+/// For an app of the person's own, the fields belong to the app and not to one account. What they gave last time still
+/// holds.
+pub fn kept_fields(sender: core.senders.About, accounts: [core.accounts.Account]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    if sender.sign_in != .App || !(core.places.of(sender.id) is .Some(p) && p.press) { return out }
+    let last: Option<core.accounts.Account> = .None
+    for a in accounts { if a.platform == sender.id { last = .Some(a.clone()) } }
+    let .Some(a) = last else { return out }
+    for f in sender.fields {
+        let value = if a.key(f.name) != "" { a.key(f.name) } else { a.fact(f.name) }
+        if value != "" { out.insert(f.name.clone(), value) }
+    }
+    out
+}
+
+// --- The answer of the page
+
+/// Lets go what waited for this sign-in, and sends what is due of it, the post they signed in for first. `sign_in`: the
+/// one that is done now. It says so as soon as its posts know their account, and before the first one leaves.
+priv fn send_on(home: str, a: core.accounts.Account, project: str, post: Option<str>, instead: Vec<str>, sign_in: Option<str>) needs { Way } fails { core.Refusal } {
+    let moved = try core.sending.to_account(home, called(a), a.platform, project, post, !core.start.is_stranger(project, a), instead)
+    if sign_in is .Some(id) { ended(home, id, .Connected, .None, .Some(is_as(a)))? }
+    let ids: Vec<str> = if post is .Some(id) { [id.clone()] } else { [] }
+    for id in moved? { if !ids.contains(id) { ids.push(id.clone()) } }
+    // Each post says itself what became of it, and what is still there goes with the next run of the outbox.
+    for id in ids { if core.sending.one(home, id) is .Some(p) && p.is_leaving() { let _ = core.sending.run(home, .Some(id.clone()), false)? } }
+}
+
+/// What a page or a person sent back.
+priv enum Brought { Code { code: str, iss: str }, No { why: str } }
+
+/// `None`: it belongs to another sign-in, or has duplicate security-critical parameters.
+priv fn came_in(fields: Vec<(str, str)>, state: str) -> Option<Brought> needs { core.calls.Keys, ground.text.Icu } {
+    let .Some(got_state) = single(fields, "state") else { return .None }
+    if !ground.hash.same(got_state, state) { return .None }
+    let (error, told) = (first(fields, "error"), first(fields, "error_description"))
+    if ground.rx.of("^(access_denied|user_cancelled_(login|authorize))$$", "").test(error) { return .Some(.No { why: "You said no on the sign-in page, so nothing was connected." }) }
+    if error != "" { return .Some(.No { why: "The sign-in page said no: ${core.calls.said(if told != "" { told } else { error })}" }) }
+    if has_param(fields, "code") && single(fields, "code") is .None { return .None }
+    if has_param(fields, "iss") && single(fields, "iss") is .None { return .None }
+    let code = single(fields, "code") ?? ""
+    if code == "" { return .Some(.No { why: "The sign-in page came back without an answer, so nothing was connected. Try again." }) }
+    .Some(.Code { code, iss: single(fields, "iss") ?? "" })
+}
+priv fn first(fields: Vec<(str, str)>, name: str) -> str {
+    for (n, value) in fields { if n == name { return value.clone() } }
+    ""
+}
+priv fn has_param(fields: Vec<(str, str)>, name: str) -> bool { fields.any({ pair => pair.0 == name }) }
+priv fn single(fields: Vec<(str, str)>, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for (n, value) in fields {
+        if n != name { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(value.clone())
+    }
+    found
+}
+
+/// A name on YouTube or LinkedIn is a display name. Only X and Instagram report a handle here.
+pub fn accepts_identity(place: str, expected: str) -> bool {
+    if place.is_empty() || expected.len() > 256 || ground.rx.of(r"[\s\x00-\x1f\x7f:]", "").test(place) { return false }
+    if core.accounts.has_provider_id(place, expected) { return true }
+    (place == "x" || place == "instagram") && ground.rx.of(r"^@[A-Za-z0-9_.]+$", "").test(expected)
+}
+pub fn matches_identity(place: str, expected: Option<str>, new: core.accounts.New) -> bool {
+    if !core.accounts.has_provider_id(place, new.id) { return false }
+    let .Some(want) = expected else { return true }
+    if !accepts_identity(place, want) { return false }
+    if want.starts_with("@") { std.text.ascii_lower_str(want) == std.text.ascii_lower_str(new.name) } else { want == new.id }
+}
+pub fn matches_account(place: str, expected: Option<str>, a: core.accounts.Account) -> bool {
+    if a.platform != place || !core.accounts.has_provider_id(place, a.id) { return false }
+    let .Some(want) = expected else { return true }
+    if !accepts_identity(place, want) { return false }
+    if want.starts_with("@") { std.text.ascii_lower_str(want) == std.text.ascii_lower_str(a.name) } else { want == a.id }
+}
+pub const DIFFERENT_ACCOUNT: str = "The provider returned a different account. No connection was saved. Review the account and the app permissions on the provider's site."
+pub const WRONG_PROVIDER: str = "The provider returned an account for a different platform. No connection was saved."
+
+/// Trades what came back for the account. The secret is taken out of the file first, under its lock, so the page and a
+/// pasted address cannot both be used.
+priv fn finish(home: str, id: str, came: Brought) needs { Way } fails { core.Refusal } {
+    let taken: Option<Secret> = .None
+    let before = change(home, id, { mut c => taken = c.secret.clone(); c.secret = .None; taken is .Some(_) })?
+    let (.Some(c), .Some(secret)) = (before, taken) else { return }
+    if !valid_back(c.place, secret.back) {
+        ended(home, id, .Refused, .Some("The sign-in callback address is not allowed. Start a new sign-in."), .None)?
+        return
+    }
+    let new = match came {
+        .No { why } => { ended(home, id, .Refused, .Some(why.clone()), .None)?; return }
+        .Code { code, iss } => {
+            let kept: Map<str, std.Redacted<str>> = Map.new()
+            for (name, value) in secret.kept.entries() { kept.insert(name.clone(), std.Redacted.new<str>(value.clone())) }
+            let got = try core.signins.SignIns.finish(c.place, kept, core.signins.Back { code: code.clone(), iss: iss.clone(), back: secret.back.clone() })
+            match move got { .Ok(new) => new, .Err(no) => { ended(home, id, .Refused, .Some(no.why.clone()), .None)?; return } }
+        }
+    }
+    if !core.accounts.has_provider_id(c.place, new.id) {
+        ended(home, id, .Refused, .Some(WRONG_PROVIDER), .None)?
+        return
+    }
+    // Never register a different identity, switch the project route or release work waiting for this sign-in.
+    if !matches_identity(c.place, c.expected, new) {
+        ended(home, id, .Refused, .Some(DIFFERENT_ACCOUNT), .None)?
+        return
+    }
+    let as_new = new.account(c.place)
+    if c.again is .Some(old) && new.id != old {
+        core.platforms.Platforms.sign_out(as_new)
+        ended(home, id, .WrongAccount, .None, .Some(is_as(as_new)))?
+        return
+    }
+    let saved = try core.accounts.save(home, c.place, new)
+    match saved {
+        .Err(r) => ended(home, id, .Refused, .Some(r.message.clone()), .None)?
+        .Ok(a) => {
+            // Only so that the next post knows the road at once: a place that is connected is used directly all the same.
+            let _noted = (try core.channels.note(c.project, c.place, .Direct, .Some(called(a)))).is_ok()
+            send_on(home, a, c.project, c.post, [], .Some(id.clone()))?
+        }
+    }
+}
+
+/// Nothing that was typed for it stays behind.
+priv fn ended(home: str, id: str, state: State, why: Option<str>, account: Option<As>) needs { ground.files.Turns } fails { core.Refusal } {
+    let _ = change(home, id, { mut now => { now.state = state; now.why = why.clone(); now.account = account.clone(); now.values = Map.new(); true } })?
+}
+
+/// A key was typed in, in Studio or in a terminal. Whoever waits for it goes on.
+pub fn key_arrived(home: str, a: core.accounts.Account, project: str) needs { Way } fails { core.Refusal } {
+    let c = waits_for_key(home, a.platform)
+    // A new link to the same channel takes over what waited for the old one.
+    let instead = core.accounts.take_over(home, a, { old => a.is_same_channel(old) })?
+    if c is .Some(one) { send_on(home, a, one.project, one.post, instead, .Some(one.id.clone()))? } else { send_on(home, a, project, .None, instead, .None)? }
+}
+priv fn core.accounts.Account.is_same_channel(a: core.accounts.Account, old: core.accounts.Account) -> bool {
+    match a.platform { "discord" => a.fact("channel") == old.fact("channel"), "slack" => a.fact("workspace") == old.fact("workspace") && a.name == old.name, _ => false }
+}
+
+// --- Waiting
+
+/// The page for one request, and what it brought when it was the answer to this sign-in.
+priv fn heard(r: ground.door.Request, port: u16, state: str) -> (ground.door.Page, Option<Brought>) needs { core.calls.Keys, ground.text.Icu } {
+    let only = "This address only takes sign-ins."
+    // A web page that points its own name at this computer still sends its own name.
+    if r.host != "127.0.0.1:$port" && r.host != "localhost:$port" { return (page(403, "Not here", "This address only takes sign-ins from this computer."), .None) }
+    let q = r.target.find("?") ?? r.target.len()
+    if r.target[0..q] != "/signed-in" { return (page(404, "Nothing here", only), .None) }
+    if r.method != "GET" { return (page(405, "Not like this", only), .None) }
+    let query = r.target[q..r.target.len()].clone()
+    let came = came_in(core.address.fields_in(ground.text.without_start(query, "?")), state)
+    let shown = match came {
+        .None => page(400, "This belongs to another sign-in", "Go back to where you started and try again. You can close this tab.")
+        .Some(.Code { .. }) => page(200, "You can close this tab", "The rest happens where you started.")
+        .Some(.No { .. }) => page(200, "Nothing was connected", "You can close this tab.")
+    }
+    (shown, came)
+}
+priv fn page(status: u16, title: str, text: str) -> ground.door.Page {
+    .{ status, html: "<!doctype html>
+<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>$title</title>
+<style>:root{color-scheme:light dark}body{font:17px/1.5 system-ui,sans-serif;max-width:26rem;margin:22vh auto 0;padding:0 1.5rem}h1{font-size:1.4rem;margin:0 0 .4rem}p{margin:0;opacity:.75}</style>
+</head><body><h1>$title</h1><p>$text</p></body></html>" }
+}
+
+/// One look at the door, and one at the file. The answer that belongs to this sign-in is taken once.
+priv fn look(home: str, id: str, mut door: ground.door.Door, state: str) needs { Way } fails { core.Refusal } {
+    let (port, came): (u16, Option<Brought>) = (door.port(), .None)
+    door.turn(LOOK_EVERY, { r =>
+        if came is .Some(_) { return page(410, "Already done", "You can close this tab.") }
+        let (shown, brought) = heard(r, port, state)
+        came = brought
+        shown
+    })
+    if came is .Some(c) { finish(home, id, c)? }
+}
+
+/// The sign-in as it is now, ended when its time is over.
+priv fn now_of(home: str, id: str) -> Option<UnderWay> needs { ground.files.Turns } fails { core.Refusal } {
+    let c = under_way(home, id) ?? return .None
+    if !c.is_over() { return .Some(c) }
+    change(home, id, { mut now => if now.is_over() { now.state = .Expired; now.secret = .None; now.values = Map.new(); true } else { false } })?
+}
+
+/// Opens the page of a sign-in, once.
+priv fn show(home: str, id: str, mut page: Option<str>) needs { Way } fails { core.Refusal } {
+    let .Some(url) = page.clone() else { return }
+    page = .None
+    let .Some(turn) = move opening(home, id)? else { return }
+    defer turn.release()
+    let current = now_of(home, id)? ?? fail gone(id)
+    if current.opened || current.link != .Some(url.clone()) || !current.is_open() || current.state == .Paste { return }
+    let allowed = if current.state == .Key { ground.web.local_http(url) } else { valid_provider_url(current.place, url) }
+    if !allowed {
+        fail stop("INVALID_ADDRESS", "Refused to open an unexpected sign-in address for ${current.place}.", "mktg accounts connect ${current.place} --json")
+    }
+    if current.opener is .Some(_) && current.opener != World.opener() {
+        fail stop("OPEN_FAILED", "Return to the original launcher and browser to retry this sign-in. Use --no-open to wait without opening a page.", "mktg accounts wait $id --no-open --json")
+    }
+    if !World.open(url) {
+        fail stop("OPEN_FAILED", "The browser could not open the sign-in page. Check your browser and retry this sign-in. Use --no-open to wait without opening a page.", "mktg accounts wait $id --json")
+    }
+    // The browser can call back before the opener exits. Only mark this same page.
+    if change(home, id, { mut now => {
+        if now.link != .Some(url.clone()) || now.opened { return false }
+        now.opened = true
+        true
+    } })? is .None { fail gone(id) }
+}
+
+/// Waits for the browser to come back, in this program, until something has happened or `ms` are over. Only one program
+/// has the door. The others look at the file, and one of them takes the door when that program is gone.
+///
+/// `page`: what the browser has to show. It opens once somebody listens: one that needs no press comes back at once.
+priv fn wait_for(home: str, id: str, ms: i64, page: Option<str>, is_done: |UnderWay| -> bool from { is_done }) -> UnderWay needs { Way } fails { core.Refusal } {
+    let until = core.steps.now_ms() + ms
+    let unseen = page.clone()
+    loop {
+        let c = now_of(home, id)? ?? fail gone(id)
+        if is_done(c) { return c }
+        if core.steps.now_ms() >= until {
+            if unseen is .None { return c }
+            show(home, id, mut unseen)?
+            continue
+        }
+        let (.Some(secret), .Some(p), true) = (c.secret, port(), c.state == .Waiting) else { show(home, id, mut unseen)?; core.steps.pause(LOOK_EVERY); continue }
+        let .Some(held) = move listening(home, id)? else { show(home, id, mut unseen)?; core.steps.pause(LOOK_EVERY); continue }
+        let .Some(door) = move ground.door.open(p) else { held.release(); show(home, id, mut unseen)?; core.steps.pause(LOOK_EVERY); continue }
+        let trouble: Option<core.Refusal> = .None
+        show(home, id, mut unseen) catch { r => { trouble = .Some(r) } }
+        while trouble is .None {
+            look(home, id, mut door, secret.state) catch { r => { trouble = .Some(r); break } }
+            let now = now_of(home, id) catch { r => { trouble = .Some(r); break } }
+            if !(now is .Some(c) && c.state == .Waiting && c.secret is .Some(_)) || core.steps.now_ms() >= until { break }
+        }
+        door.close()
+        held.release()
+        if trouble is .Some(r) { fail r }
+    }
+}
+
+/// For the program that [[connect]] leaves behind: listens for as long as the sign-in is open.
+pub fn listen(home: str, id: str) needs { Way } fails { core.Refusal } {
+    if under_way(home, id) is .None { return }
+    let _ = wait_for(home, id, OPEN_FOR + MINUTE, .None, { c => c.state != .Waiting })?
+}
+
+/// Opens the page the first time, and waits until something has happened. Says only what is new. `opens`: false for a
+/// screen, which opens the page itself and shows the words every time.
+pub fn follow(home: str, id: str, wait_ms: i64, opens: bool) -> Answer needs { Way } fails { core.Refusal } {
+    let c = under_way(home, id) ?? fail gone(id)
+    if c.state == .Down && core.steps.left(c.since) <= -TRY_AGAIN_AFTER && core.senders.about(c.place) is .Some(sender) && core.places.of(c.place) is .Some(at) {
+        // Back with the words first. The next call opens the page.
+        proceed(home, mut c, sender, at)?
+        return answer_for(home, c, opens)?
+    }
+    let page: Option<str> = if opens && c.is_open() && c.state != .Paste && !c.opened { c.link.clone() } else { .None }
+    let (state, asks) = (c.state, c.asks.clone())
+    let after = wait_for(home, id, wait_ms, page, { now =>
+        // Connected, and its post goes out in this moment: that is worth the wait.
+        if now.state == .Connected && now.post is .Some(p) && core.sending.one(home, p) is .Some(held) && held.is_leaving() { false } else { !now.is_open() || now.state != state || now.asks != asks }
+    })?
+    answer_for(home, after, opens)?
+}
+
+// --- What the person sent
+
+/// The names and values of a pasted address. They stand behind ? on this computer, and behind # on a page of ours before
+/// that.
+priv fn fields_of(text: str) -> Option<Vec<(str, str)>> {
+    let .Some(url) = (try std.url.parse(text)).ok() else { return .None }
+    let query = url.query ?? ""
+    .Some(core.address.fields_in(if query != "" { query } else { url.fragment ?? "" }))
+}
+
+/// What came does not fit, and the same is asked again.
+priv fn not_that(home: str, c: UnderWay, code: str, why: str) -> core.Refusal needs { Way } fails { core.Refusal } { stop_with(code, why, answer_for(home, c, false)?.next) }
+
+/// Takes what the person sent: their address on a place, the address a page ended on, or the code it showed.
+pub fn answer(home: str, id: str, pasted: str) -> Answer needs { Way } fails { core.Refusal } {
+    let c = now_of(home, id)? ?? fail gone(id)
+    let (.Some(sender), .Some(at)) = (core.senders.about(c.place), core.places.of(c.place)) else { fail gone(id) }
+    let (text, asks) = (ground.text.trim(pasted), (c.asks ?? "").clone())
+    if c.state != .Paste && c.state != .Waiting { fail not_that(home, c, "NOTHING_ASKED", "This sign-in does not wait for an address or a code.")? }
+    if text == "" { fail not_that(home, c, "INVALID_ARGS", "Nothing was sent.")? }
+    if c.state == .Paste && asks != "" && asks != "address" && asks != "code" {
+        c.values.insert(asks, text)
+        proceed(home, mut c, sender, at)?
+        return answer_for(home, c, false)?
+    }
+    let .Some(secret) = c.secret else { fail not_that(home, c, "NOTHING_ASKED", "This sign-in was already answered.")? }
+    let callback_ok = valid_callback_url(c.place, secret.back, text)
+    let fields: Option<Vec<(str, str)>> = if callback_ok { fields_of(text) } else { .None }
+    let came: Option<Brought> = if fields is .Some(f) { came_in(f, secret.state) }
+        else if asks == "code" && text.len() >= 4 && text.len() <= 2_000 && ground.rx.of(r"^[\w.~+/=-]+$", "").test(text) { .Some(.Code { code: text.clone(), iss: "" }) } else { .None }
+    let .Some(answer) = came else {
+        let parsed = fields_of(text)
+        let has_state = parsed is .Some(f) && f.any({ pair => pair.0 == "state" })
+        let wrong_state = parsed is .Some(f) && has_state && !ground.hash.same(single(f, "state") ?? "", secret.state)
+        fail not_that(home, c, "WRONG_ADDRESS", if wrong_state && (callback_ok || ground.web.local_http(text)) { "That address belongs to another sign-in. The one from the newest page is needed." }
+            else if parsed is .Some(_) && !callback_ok { "That callback address is not allowed for ${at.name}. Paste the expected sign-in callback address." }
+            else if has_state { "That address belongs to another sign-in. The one from the newest page is needed." }
+            else if asks == "code" { "That is not the code. It is one long word on the page." } else { "That is not the address. It is long, and holds the word code." })?
+    }
+    finish(home, id, answer)?
+    answer_for(home, under_way(home, id) ?? fail gone(id), false)?
+}

@@ -1,0 +1,346 @@
+/// The outbox: what was approved, to where and for when, on this computer. Every post is a folder in
+/// `~/.mktg/send/outbox` with `post.json` and a copy of its pictures. It is in no project: a folder that came from
+/// somebody else must never be able to post with this person's accounts.
+///
+/// Three turns keep two programs apart, and each has one door here: [[adding]] while posts come in, [[mine]] while
+/// one post is changed or sent, [[sending_to]] while something goes to one account.
+namespace core.sending
+
+/// `Yours`: the person sends it themselves. `SignIn`: it has their yes and waits until they sign in there.
+/// `Unclear`: it may be out, and a person has to look. `Late`: a person has to say if it may still go.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum State { Scheduled, Sending, Sent, Failed, Unclear, Late, Cancelled, Yours, SignIn }
+
+/// An account by what may be shown. Without one, the place stands in for it: [[nobody]].
+@derive(std.Eq, std.Json)
+pub struct Name { pub id: str, pub name: str = "" }
+pub fn nobody(place: str) -> Name { Name { id: place.clone(), name: "" } }
+
+@derive(std.Json)
+pub struct Media { pub path: str, pub mime: str, pub bytes: u64, pub sha256: str, pub alt: str = "" }
+
+/// What is posted. `options`: the agent's choices for this platform, by their names there.
+@derive(std.Json)
+pub struct Draft { pub text: str, pub title: Option<str> = .None, pub media: Vec<Media>, pub options: std.json.Value = .Null }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Post {
+    pub version: i64
+    pub id: str
+    /// The folder it was made in, with every link followed.
+    pub project: str = ""
+    pub campaign: str = ""
+    pub platform: str
+    pub account: Name
+    pub draft: Draft
+    pub send_at: str
+    pub created_at: str
+    pub state: State
+    pub tries: u64 = 0
+    /// An earlier try got no clear answer, and no person has looked since.
+    pub may_be_out: bool = false
+    /// After a try that may be repeated: not before this time.
+    pub next_try_at: Option<str>
+    pub detail: Option<str> = .None
+    /// What the platform calls it. Without one, only the platform itself can show it.
+    pub remote_id: Option<str> = .None
+    pub url: Option<str> = .None
+    pub changed_at: str
+    /// Of one that is theirs: when its page was last opened for them.
+    @std.Json(omit_empty)
+    pub opened_at: Option<str> = .None
+    /// The browser took responsibility for this one post. Written before opening a tab.
+    @std.Json(omit_empty)
+    pub browser_at: Option<str> = .None
+    /// A receipt is an observation by the CMO, never authorization to deliver.
+    @std.Json(omit_empty)
+    pub browser_receipt: Option<BrowserReceipt> = .None
+    /// It waited for a sign-in: when they pressed. It is late from then on, not from its own time.
+    @std.Json(omit_empty)
+    pub pressed_at: Option<str> = .None
+}
+
+const SECOND: i64 = 1_000_000_000
+const HOUR: i64 = 3_600 * SECOND
+const DAY: i64 = 24 * HOUR
+
+// --- Reading
+
+priv fn folder(home: str) -> str { "$home/.mktg/send/outbox" }
+pub fn folder_of(home: str, id: str) -> str { "${folder(home)}/$id" }
+priv fn file_of(home: str, id: str) -> str { "${folder_of(home, id)}/post.json" }
+
+/// The day and ten hex digits nobody else has.
+pub fn is_id(id: str) -> bool {
+    let b = std.bytes.of_str(id)
+    if b.len() != 19 || b[8] != '-' { return false }
+    for i in 0..8 { if b[i] < '0' || b[i] > '9' { return false } }
+    for i in 9..19 { if !((b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'f')) { return false } }
+    true
+}
+
+/// `damaged`: folders that cannot be read. They are never sent and never deleted.
+pub struct Read { pub posts: Vec<Post>, pub damaged: Vec<str> }
+
+/// All of it, by its time. A folder that is there and cannot be opened is a refusal.
+pub fn read(home: str) -> Read needs { std.sys.Fs } fails { core.Refusal } {
+    let dir = folder(home)
+    let all = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Read { posts: [], damaged: [] }
+        std.sys.IoError { kind, .. } => fail core.io(dir, "$dir cannot be read (${core.disk.why(kind)})")
+    }
+    let posts: Vec<Post> = []
+    let damaged: Vec<str> = []
+    for e in all {
+        if !is_id(e.name) { continue }
+        if one_known(home, e.name) is .Some(p) { posts.push(p) } else { damaged.push(e.name.clone()) }
+    }
+    posts.sort_by({ a, b => if a.send_at != b.send_at { std.text.cmp(a.send_at, b.send_at) } else { std.text.cmp(a.id, b.id) } })
+    damaged.sort()
+    Read { posts, damaged }
+}
+
+/// `None`: there is no such post, or its file is damaged. [[is_there]] tells which.
+pub fn one(home: str, id: str) -> Option<Post> needs { std.sys.Fs } {
+    if !is_id(id) { return .None }
+    one_known(home, id)
+}
+priv fn one_known(home: str, id: str) -> Option<Post> needs { std.sys.Fs } {
+    let .Some(text) = core.disk.text_or_none(file_of(home, id)) else { return .None }
+    post_of_text(text, id)
+}
+pub fn is_there(home: str, id: str) -> bool needs { std.sys.Fs } { is_id(id) && core.disk.is_folder(folder_of(home, id)) }
+
+/// Fast single-pass decode when reading from disk without mutating.
+priv fn post_of_text(text: str, id: str) -> Option<Post> {
+    let .Some(p) = ground.js.decoded<Post>(text) else { return .None }
+    if p.version != 1 || p.id != id { return .None }
+    if p.next_try_at is .None && !has_top_key(text, "nextTryAt") { return .None }
+    if !valid_times(p) { return .None }
+    .Some(p)
+}
+
+/// The times decide what leaves, so one that is no time damages it as much as a missing word.
+priv fn post_of(v: std.json.Value, id: str) -> Option<Post> {
+    let .Some(p) = ground.js.decoded<Post>(ground.js.compact(v)) else { return .None }
+    if p.version != 1 || p.id != id || v.get_view("nextTryAt") is .None { return .None }
+    if !valid_times(p) { return .None }
+    .Some(p)
+}
+
+priv fn valid_times(p: Post) -> bool {
+    if core.days.moment(p.send_at) is .None || core.days.moment(p.created_at) is .None || core.days.moment(p.changed_at) is .None { return false }
+    if p.next_try_at is .Some(at) && core.days.moment(at) is .None { return false }
+    if p.opened_at is .Some(at) && core.days.moment(at) is .None { return false }
+    if p.browser_at is .Some(at) && (core.days.moment(at) is .None || !(p.state is .Yours | .Sent | .Cancelled)) { return false }
+    if p.browser_receipt is .Some(r) && (p.state != .Sent || p.url != .Some(r.url.clone()) || p.browser_at != .Some(r.reserved_at.clone()) || core.days.moment(r.verified_at) is .None) { return false }
+    if p.pressed_at is .Some(at) && core.days.moment(at) is .None { return false }
+    true
+}
+
+/// Checks whether a valid JSON object contains `key` as a top-level field without allocating a DOM.
+priv fn has_top_key(text: str, key: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let k = std.bytes.of_str(key)
+    let i: u64 = 0
+    let depth: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '"' {
+            let start = i + 1
+            i += 1
+            let escaped = false
+            while i < b.len() {
+                let ch = b[i]
+                if escaped { escaped = false }
+                else if ch == '\\' { escaped = true }
+                else if ch == '"' { break }
+                i += 1
+            }
+            let end = i
+            i += 1
+            if depth == 1 && end - start == k.len() {
+                let matches = for j in 0..k.len() { if b[start + j] != k[j] { break false } } else { true }
+                if matches {
+                    let p = i
+                    while p < b.len() && (b[p] == ' ' || b[p] == '\t' || b[p] == '\n' || b[p] == '\r') { p += 1 }
+                    if p < b.len() && b[p] == ':' { return true }
+                }
+            }
+            continue
+        }
+        if c == '{' || c == '[' { depth += 1 }
+        else if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    false
+}
+
+/// What is said of a damaged one. Its file does not tell any more if it went out.
+pub fn unreadable(home: str, id: str) -> str {
+    "A post in the outbox cannot be read, so it is not sent: ${folder_of(home, id)}. It may have gone out before. Look there first, then delete that folder."
+}
+
+// --- What it is
+
+pub fn Post.is_nobodys(p: Post) -> bool { p.account.id == p.platform }
+
+priv fn left(at: str) -> i64 needs { std.sys.Clock } { if core.days.moment(at) is .Some(t) { t.ns - std.sys.Clock.wall().ns } else { 0 } }
+
+/// When it may leave, in nanoseconds since 1970. After the clock was put back, a wait that was set before that says
+/// nothing.
+pub fn Post.leaves_at(p: Post) -> i64 needs { std.sys.Clock } {
+    let own = moment_ns(p.send_at)
+    if p.next_try_at is .Some(at) && left(p.changed_at) <= 60 * SECOND { std.num.max(own, moment_ns(at)) } else { own }
+}
+/// How long until then; negative once it may.
+pub fn Post.leaves_in(p: Post) -> i64 needs { std.sys.Clock } { p.leaves_at() - std.sys.Clock.wall().ns }
+priv fn moment_ns(at: str) -> i64 { if core.days.moment(at) is .Some(t) { t.ns } else { 0 } }
+
+/// How long it may leave after its time. Later than that, a person decides.
+pub const LATE_AFTER: i64 = 3 * HOUR
+pub fn Post.is_late(p: Post) -> bool needs { std.sys.Clock } { p.state == .Scheduled && left(p.pressed_at ?? p.send_at) < -LATE_AFTER }
+
+/// Nothing happens to it by itself. A post that they send or sign in for is theirs from its day on.
+pub fn Post.is_their_turn(p: Post) -> bool needs { std.sys.Clock } {
+    match p.state {
+        .Failed | .Unclear | .Late => true
+        .Yours | .SignIn => day_of(p.send_at) <= core.days.today()
+        _ => false
+    }
+}
+priv fn day_of(at: str) -> str needs { std.sys.Clock } { if core.days.moment(at) is .Some(t) { core.days.local(t) } else { "" } }
+
+/// What leads the person on with it: to its page with the words they hear first, or to the sign-in it waits for.
+pub fn Post.leads_on(p: Post) -> str { "mktg accounts connect ${p.platform} --post ${p.id} --json" }
+
+/// Another post with the same words to the same account that has gone out, may have, or will. One that the person
+/// sends themselves is in no account's name and has no settings, so there the words decide.
+pub fn already_there(posts: [Post], campaign: str, platform: str, account: Name, draft: Draft) -> Option<Post> { twin(posts, "", campaign, platform, account, draft) }
+/// `of`: the id of the post itself, when it is in there already.
+fn twin(posts: [Post], of: str, campaign: str, platform: str, account: Name, draft: Draft) -> Option<Post> {
+    for p in posts {
+        if p.id == of || p.state is .Failed | .Cancelled { continue }
+        if p.campaign != campaign || p.platform != platform || !same_words(p.draft, draft) { continue }
+        if p.is_nobodys() || account.id == platform || (p.account.id == account.id && same_options(p.draft, draft)) { return .Some(p.clone()) }
+    }
+    .None
+}
+priv fn same_words(a: Draft, b: Draft) -> bool {
+    if a.text != b.text || a.title != b.title || a.media.len() != b.media.len() { return false }
+    for i in 0..a.media.len() { if a.media[i].sha256 != b.media[i].sha256 { return false } }
+    true
+}
+priv fn same_options(a: Draft, b: Draft) -> bool { ground.js.compact(a.options) == ground.js.compact(b.options) }
+
+// --- Changing it
+
+/// While somebody has this, nobody else sends to the account or renews its keys. One that is taken is not waited for.
+pub fn sending_to(home: str, account: str) -> ground.lock.Held needs { ground.files.Turns } fails { core.turns.NoTurn } {
+    core.turns.hold_in_send(home, "outbox/to-${ground.hash.sha256(std.bytes.of_str(account))[0..16]}", 0)?
+}
+
+/// One post while nobody else sends or changes it. It was read after it was taken: whoever has it decides on that,
+/// and not on what stood there before.
+pub linear struct Mine { priv held: ground.lock.Held, priv home: str, pub id: str }
+
+pub fn mine(home: str, id: str, wait_ms: u64) -> Mine needs { ground.files.Turns } fails { core.turns.NoTurn } {
+    // The name may come from anywhere, and it becomes a path.
+    if !is_there(home, id) { fail .Closed { why: "No post in the outbox is called $id." } }
+    let held = core.turns.hold_in_send(home, "outbox/$id/post", wait_ms)?
+    Mine { held: move held, home: home.clone(), id: id.clone() }
+}
+pub fn Mine.release(move m: Mine) needs { std.sys.Fs } {
+    let Mine { held, .. } = move m
+    held.release()
+}
+pub fn Mine.post(m: Mine) -> Option<Post> needs { std.sys.Fs } { one(m.home, m.id) }
+
+/// Writes down what is new, and answers the post as it stands then. Whoever sends writes `Sending` first: a program
+/// that stops in the middle leaves that mark, and the next one asks a person instead of posting twice.
+pub fn Mine.change(m: Mine, edit: |mut Post| -> () from { edit }) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    let path = file_of(m.home, m.id)
+    let was = ground.js.or_null(core.disk.text_or_none(path) ?? "")
+    let p = post_of(was, m.id) ?? fail core.Refusal { code: "OUTBOX_REFUSED", exit: 4, message: unreadable(m.home, m.id), fixes: ["mktg outbox --json"] }
+    edit(mut p)
+    p.changed_at = core.now()
+    let next = honest(p)
+    core.turns.put(path, written(was, next))?
+    next
+}
+
+/// Fields that only a newer version knows stay.
+priv fn written(was: std.json.Value, p: Post) -> str {
+    "${ground.js.pretty(core.shape.merged(was, ground.js.of(p.clone())))}\n"
+}
+
+const LOOK: str = "An earlier try may have put it out. Look there first."
+/// Four states say that nothing is out. A post that may be out is unclear instead, until a person has looked.
+priv fn honest(p: Post) -> Post {
+    if !p.may_be_out || !(p.state is .Failed | .Late | .Cancelled | .SignIn) { return p.clone() }
+    let next = p.clone()
+    next.state = .Unclear
+    next.next_try_at = .None
+    next.detail = .Some(if p.detail is .Some(d) { "$d $LOOK" } else { LOOK.clone() })
+    next
+}
+
+/// Nobody else puts posts in, or back in, while somebody has this: two that find an outbox without the same words
+/// would both send them.
+pub linear struct Adding { priv held: ground.lock.Held, priv home: str }
+
+pub fn adding(home: str) -> Adding needs { ground.files.Turns } fails { core.turns.NoTurn } {
+    let held = core.turns.hold_in_send(home, "outbox/add", core.turns.MOMENT_MS)?
+    Adding { held: move held, home: home.clone() }
+}
+pub fn Adding.release(move a: Adding) needs { std.sys.Fs } {
+    let Adding { held, .. } = move a
+    held.release()
+}
+pub fn Adding.there(a: Adding) -> Vec<Post> needs { std.sys.Fs } fails { core.Refusal } { read(a.home)?.posts }
+
+/// `state`: `Scheduled`, `Yours` or `SignIn`.
+pub struct New { pub project: str, pub campaign: str, pub platform: str, pub account: Name, pub draft: Draft, pub send_at: str, pub state: State }
+
+/// Copies the files first, so what goes out is what was approved even when the project changes. Either all of it is
+/// there, or none.
+pub fn Adding.add(a: Adding, new: New) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    let now = core.now()
+    let day = now.replace("-", "")
+    let id = "${day[0..8]}-${ground.hash.random_hex(5)}"
+    let dir = folder_of(a.home, id)
+    try { put_in(dir, id, new, now)? } catch {
+        r => {
+            // Without `post.json` it would stand there as a damaged post that may be out.
+            std.sys.Fs.remove_tree(dir) ?? ()
+            fail r
+        }
+    }
+}
+priv fn put_in(dir: str, id: str, new: New, now: str) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    ground.files.make_folder(dir, 0o700) catch { std.sys.IoError { kind, .. } => fail core.io(dir, core.disk.why(kind)) }
+    let draft = new.draft.clone()
+    for i in 0..draft.media.len() {
+        let from = draft.media[i].path.clone()
+        let to = "$dir/${i + 1}${extension(from)}"
+        if copied(from, to)? != draft.media[i].sha256 { fail core.conflict("$from changed while it was being copied.", "Look at it as it is now, and ask again") }
+        draft.media[i].path = to
+    }
+    let post = Post {
+        version: 1, id: id.clone(), project: new.project.clone(), campaign: new.campaign.clone(), platform: new.platform.clone(), account: new.account.clone()
+        draft, send_at: new.send_at.clone(), created_at: now.clone(), state: new.state, next_try_at: .None, changed_at: now.clone()
+    }
+    core.turns.put("$dir/post.json", "${ground.js.pretty(ground.js.of(post.clone()))}\n")?
+    post
+}
+priv fn extension(path: str) -> str { if std.path.extension_view(path) is .Some(e) { ".${std.text.ascii_lower_str(e.to_owned())}" } else { "" } }
+priv fn copied(from: str, to: str) -> str needs { ground.files.Turns } fails { core.Refusal } {
+    let open = ground.files.open(from) catch { std.sys.IoError { kind, .. } => fail uncopied(from, kind) }
+    let .Some(o) = move open else { fail uncopied(from, .NotFound) }
+    let sum = try o.copied(to)
+    o.close()
+    match move sum { .Ok(s) => s, .Err(e) => fail uncopied(from, e.kind) }
+}
+priv fn uncopied(from: str, kind: std.sys.IoKind) -> core.Refusal { core.io(from, core.disk.why(kind)) }

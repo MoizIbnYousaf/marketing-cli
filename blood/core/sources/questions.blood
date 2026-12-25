@@ -1,0 +1,79 @@
+/// Everything a source can be asked. A new question is a line in [[Question]], its name and its words. A source that can
+/// answer it says so in its own file.
+namespace core.sources
+
+/// A company, by its site and its name. The name may be "".
+pub struct Company { pub site: str, pub name: str }
+
+/// What a buyer asks. Claude is asked by the agent itself, and Perplexity through its API.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Engine { @std.Json(rename: "chatgpt") ChatGpt, Gemini, Copilot, @std.Json(rename: "google-ai-mode") AiMode, @std.Json(rename: "google-ai-overview") AiOverview, Claude, Perplexity }
+
+/// What can be asked about one company.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum About { Facts, Tools, Roles, News, Similar, Addresses, People }
+
+pub enum Question {
+    /// The words and links of a page.
+    Page { url: str, country: str }
+    /// What a web search finds.
+    Search { words: str, limit: u64 }
+    FoundFor { site: str, country: str, limit: u64 }
+    Ideas { words: str, country: str, limit: u64 }
+    /// Batch metrics (volume, KD, CPC, intent) for specific keywords.
+    KeywordMetrics { words: Vec<str>, country: str }
+    /// Domains competing in Google organic SERPs for the given seed keywords.
+    SerpCompetitors { words: Vec<str>, country: str, limit: u64 }
+    /// The normal results for one search, the first three pages.
+    Results { words: str, country: str }
+    LinkCount { site: str }
+    /// One link for each site that links there.
+    Links { site: str, limit: u64 }
+    Ai { engine: Engine, words: str, country: str }
+    /// `role` counts for `People` alone, and `limit` for `People` and `Similar`.
+    Company { about: About, company: Company, role: str, limit: u64 }
+    /// At least one of the three is not empty.
+    Companies { words: str, place: str, industry: str, limit: u64 }
+    News { words: str, limit: u64 }
+    /// Any tool of a source, by the name the source gives it. The answer is as it came.
+    Tool { tool: str, input: std.json.Value }
+}
+
+/// As the person's book of spending and the TypeScript program write it.
+pub fn Question.name(q: Question) -> str {
+    match q {
+        .Page { .. } => "web/page", .Search { .. } => "web/search"
+        .FoundFor { .. } => "search/found-for", .Ideas { .. } => "search/ideas", .KeywordMetrics { .. } => "search/metrics", .SerpCompetitors { .. } => "search/competitors", .Results { .. } => "search/results", .LinkCount { .. } => "links/count", .Links { .. } => "links/list"
+        .Ai { engine, .. } => engine.question(), .Company { about, .. } => about.question()
+        .Companies { .. } => "companies/find", .News { .. } => "news/find", .Tool { .. } => "tool/run"
+    }
+}
+pub fn Engine.question(e: Engine) -> str {
+    match e {
+        .ChatGpt => "ai/chatgpt", .Gemini => "ai/gemini", .Copilot => "ai/copilot", .AiMode => "ai/google-ai-mode", .AiOverview => "ai/google-ai-overview"
+        .Claude => "ai/claude", .Perplexity => "ai/perplexity"
+    }
+}
+pub fn About.question(a: About) -> str {
+    match a {
+        .Facts => "company/facts", .Tools => "company/tools", .Roles => "company/roles", .News => "company/news", .Similar => "company/similar"
+        .Addresses => "company/addresses", .People => "company/people"
+    }
+}
+
+/// Each question as a person would say it, by its name. Also what somebody did with other tools, such as `teardown`, may
+/// stand in the book: "".
+pub fn say(question: str) -> str {
+    match question {
+        "web/page" => "the words and links of a page", "web/search" => "what a web search finds"
+        "company/facts" => "what a company does, how big it is and where", "company/tools" => "the tools a company uses", "company/roles" => "the open roles of a company"
+        "company/news" => "the news about a company", "company/similar" => "companies like one you know", "company/addresses" => "work addresses a company published, with the page"
+        "company/people" => "who does a job at a company, with the page", "companies/find" => "companies of one kind, in one place", "news/find" => "the news on a topic", "tool/run" => "whatever one tool answers"
+        "search/found-for" => "the searches a site is found for", "search/ideas" => "what else people search for", "search/metrics" => "volume, difficulty and CPC for keywords", "search/competitors" => "domains competing in search for those keywords", "search/results" => "who comes up for a search"
+        "links/count" => "how many sites link to a site", "links/list" => "which sites link to a site"
+        "ai/chatgpt" => "what ChatGPT tells a buyer", "ai/gemini" => "what Gemini tells a buyer", "ai/copilot" => "what Copilot tells a buyer", "ai/google-ai-mode" => "what Google's AI Mode tells a buyer"
+        "ai/google-ai-overview" => "the AI answer above Google's results", "ai/claude" => "what Claude tells a buyer", "ai/perplexity" => "what Perplexity tells a buyer"
+        _ => ""
+    }
+}

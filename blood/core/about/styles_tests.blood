@@ -1,0 +1,56 @@
+namespace core.styles
+
+fn of(css: str, page: Classes) -> Looks { looks([Sheet { css: css.clone(), from: "a.css" }], page, []) }
+fn hex(f: Option<core.about.Found>) -> str { core.about.said(f) }
+
+test "the colours of a page are those it is painted with, and never a warning or its dark side" {
+    let l = of(
+        ":root{--brand:#1f6f5b;--ink:#141414}body{background:#fbfaf7;color:var(--ink);font-family:\"Instrument Sans\",sans-serif}h1{font-family:'Fraunces',serif}.alert{background:#ff0000}.dark body{background:#000}@media (prefers-color-scheme: dark){:root{--brand:#ff00ff}}.cta{background:#e07a3f}",
+        .{}
+    )
+    assert hex(l.colours.primary) == "#1f6f5b" && hex(l.colours.accent) == "#e07a3f" && hex(l.colours.background) == "#fbfaf7" && hex(l.colours.text) == "#141414"
+    assert hex(l.letters.headings) == "Fraunces" && hex(l.letters.body) == "Instrument Sans"
+    assert l.colours.primary is .Some(p) && p.from == "a.css, --brand"
+    assert l.more.len() == 0
+}
+
+test "a page in one grey has its own ink as a guess, and one without styles has nothing" {
+    let l = of("body{color:#222}", .{})
+    assert l.colours.primary is .Some(p) && p.is_guess() && p.value == "#222222"
+    assert of("", .{}).colours.primary is .None
+}
+
+test "variables lead to their colour, also with a spare one, and one that leads to itself says nothing" {
+    let l = of(":root{--a:var(--b);--b:var(--a);--brand:var(--c, #1f6f5b)}body{background:var(--a)}a{color:var(--none)}", .{})
+    assert hex(l.colours.primary) == "#1f6f5b" && l.colours.background is .None
+}
+
+test "only classes that stand on the page count, and a filled button counts most" {
+    let css = ".unused{background:#ff8800}.bg-teal{background-color:#0f766e}.text-rose{color:#be123c}"
+    let l = of(css, .{ used: .Some(["bg-teal", "text-rose"]), buttons: ["bg-teal"] })
+    assert hex(l.colours.primary) == "#0f766e" && hex(l.colours.accent) == "#be123c" && l.more.len() == 0
+}
+
+test "a family is said by its own name, and the letters of the system are nobody's" {
+    for (said, name) in [("__Fraunces_1a2b3c, serif", "Fraunces"), ("'Inter Variable', system-ui", "Inter"), ("Arial, 'Young Serif Fallback'", "Young Serif")] { assert family(said) == .Some(name.clone()) }
+    for none in ["Arial, Helvetica, sans-serif", "", "</style><script>"] { assert family(none) is .None }
+    assert weight("bold") == "700" && weight(" 100  900 ") == "100 900" && weight("1;}body{x") == "400"
+}
+
+test "type files are named with their letters, the upright ones only" {
+    let all = faces([Sheet { css: "@font-face{font-family:Fra;src:url(/f.woff2) format('woff2');font-weight:100 900;unicode-range:U+0000-00FF}@font-face{font-family:Fra;font-style:italic;src:url(/i.woff2)}@font-face{font-family:Geo;src:url(\"g.eot\"),url(\"g.ttf\");unicode-range:U+0400-045F}", from: "a" }])
+    assert all.len() == 2 && all[0].url == "/f.woff2" && all[0].weight == "100 900" && all[0].latin && all[1].url == "g.ttf" && !all[1].latin
+}
+
+/// However a sheet is made, it is read in one go.
+@budget(max_steps: 900_000_001)
+fn hard_ones() -> u64 {
+    let deep = ""
+    for i in 0..3_000 { deep.push(":root{--v$i:var(--v${i + 1}) var(--v${i + 1})}") }
+    let many = ""
+    for i in 0..6_000 { many.push(".c$i{color:rgb(${i % 250},${i % 90},${i % 40})}") }
+    let n: u64 = 0
+    for css in [deep, "a{".repeat(20_000), many, "a{b:url(((((((((".repeat(3_000), "/*".repeat(20_000), "var(".repeat(9_000)] { n += of(css, .{}).more.len() }
+    n
+}
+test "no sheet takes long, however it is made" { assert hard_ones() <= 36 }

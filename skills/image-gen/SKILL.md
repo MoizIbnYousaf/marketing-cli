@@ -1,6 +1,6 @@
 ---
 name: image-gen
-description: "Generate brand-grounded blog headers, hero visuals, social graphics, product shots, banners, and thumbnails via Gemini Nano Banana image models using brand/creative-kit.md. Answers: does this image match our visual identity and aspect ratio? For Higgsfield video or avatar models, see higgsfield-generate. For briefs only, see creative."
+description: "Make a picture that fits the brand, such as a blog header, hero image, social graphic, banner or thumbnail, and change one thing on a picture while the rest stays untouched. Answers: does this look like us, and did the edit change only what was asked? For ad concepts and briefs, see creative. For a moving picture or an AI presenter, see higgsfield-generate."
 reads:
   - brand/voice-profile.md
   - brand/positioning.md
@@ -9,260 +9,119 @@ reads:
 writes:
   - brand/assets.md
 depends-on: []
-triggers:
-  - generate image
-  - create image
-  - blog header
-  - social graphic
-  - product shot
-  - need an image
-  - make me an image
-  - visual for
-  - hero image
-  - banner
-  - thumbnail
 allowed-tools:
+  - Bash(uv run *)
   - Bash(python3 *)
 ---
 
-# /image-gen: On-Brand Image Generation
+# Pictures for the brand
 
-> **Real-UI Rule:** Never generate fake product UI screenshots with image-gen models. Capture real product screenshots or build deterministic code-rendered UI mockups instead. Preserve exact logos and real UI pixels.
+You decide what the picture shows, write the instruction for the model, and look at what comes back with the brand beside it. To change a picture that exists, go straight to [Image Editing](#image-editing).
 
-Describe what you need. Get an image that looks like your brand made it.
+**What is real stays real.** Never make up a product screen, a logo, a customer, a team member or a place that people will take for the real one. Take a screenshot, copy the logo file, ask for a photo. A made picture shows an idea or a mood.
 
-This skill reads your visual brand identity from `brand/creative-kit.md`, crafts a narrative prompt that bakes in your style constraints, and generates the image via Gemini API. No brand style defined yet? It still works, just at a lower enhancement level. Run `/creative` first for the best results.
+## Which tool makes it
 
----
+1. An image tool the agent app has, its own or a connected one.
+2. The Gemini API, when `GEMINI_API_KEY` is set.
+3. Neither: hand over the finished instruction and the size, so that the person can paste it into the tool they use. A key comes from https://aistudio.google.com/apikey. They put it in `.env.local` themselves. Never ask for it in the chat.
 
-## On Activation
-
-1. Check `GEMINI_API_KEY` environment variable.
-   - If missing: "Image generation requires a Gemini API key. Set GEMINI_API_KEY in your environment. Get one at ai.google.dev."
-   - Do not proceed without it.
-
-2. Read brand files in priority order:
-   - `brand/creative-kit.md` — look for `## Visual Brand Style` section
-   - `brand/voice-profile.md` — personality informs image tone
-   - `brand/positioning.md` — angles inform visual metaphors
-   - `brand/landscape.md` — Claims Blacklist (don't generate imagery that visually implies blacklisted claims)
-
-3. Determine enhancement level:
-
-| Level | Context available | Image quality |
-|-------|------------------|---------------|
-| L0 | No brand files | Good generic images — uses discovery questions + prompt craft |
-| L1 | voice-profile.md | Personality-aligned — playful brand gets warm/bright images |
-| L2 | + creative-kit.md colors/typography | Color-constrained — palette woven into prompts |
-| L3 | + Visual Brand Style section | Fully on-brand — style anchors, lighting, mood, composition all applied |
-
----
+Pictures cost money. Say how many, with which tool and about what they cost, and wait for a yes. One yes covers that number. On 23 December 2026 Gemini took about $0.05 for a 2K picture and $0.11 for 4K, with no free ones (https://ai.google.dev/gemini-api/docs/pricing).
 
 ## Phase 1: Discovery
 
-Use AskUserQuestion. Ask one at a time. Skip questions the user already answered in their request.
+**Trigger:** "make a picture for the website", "draw a cover image"
 
-**Question 1: Purpose**
-"What's this image for?"
-- Blog header / article illustration
-- Social media post (which platform?)
-- Product shot / marketing asset
-- Hero image / landing page
-- Presentation / slide deck
-- Something else (describe it)
+Read what there is of `brand/creative-kit.md` (above all its "Visual Brand Style"), `voice-profile.md`, `positioning.md` and the claims to avoid in `landscape.md`. Without them it still works: take colors and style from the website or the logo, and say that you did.
 
-This determines aspect ratio:
+Two things decide the picture. Ask only for what the request does not say, one at a time:
 
-| Use case | Default ratio | Resolution |
-|----------|---------------|------------|
-| Blog header | 16:9 | 2K |
-| Social square | 1:1 | 2K |
-| Social story | 9:16 | 2K |
-| Hero / banner | 21:9 | 2K |
-| Product shot | 4:3 | 4K |
-| Thumbnail | 16:9 | 1K |
+- **Where does it go?** That sets the shape.
+- **What should somebody think or feel when they see it?**
 
-**Question 2: Feeling**
-"What should someone feel when they see this?"
-(Free text — this drives the prompt's emotional anchor)
+| Goes to | Shape | Size |
+|---|---|---|
+| Blog header, thumbnail | 16:9 | 2K |
+| Wide banner | 21:9 | 2K |
+| Square post | 1:1 | 2K |
+| Feed post | 4:5 | 2K |
+| Story, cover of an upright video | 9:16 | 2K |
+| Print, or a crop will be taken from it | as needed | 4K |
 
-**Question 3: Style override** (only if L3 brand style exists)
-"Use your on-brand style, or something different?"
-- On-brand (default) — applies Visual Brand Style from creative-kit.md
-- Different — describe the style you want instead
+If a headline goes on top, keep that part of the picture empty and set the words with code. A model misspells words and prices.
 
-If user picks "different," their description overrides the brand style for this image only.
+## Phase 2: Write the instruction
 
-**Skip discovery when:** The user's request is specific enough. "Generate a 16:9 blog header showing a glowing terminal on a dark background, warm rim lighting" — don't ask what they want, they just told you.
+Brief it like an art director, in full sentences. A list of keywords gives the picture everybody has.
 
----
+Say in this order: what it is for, the scene, the one subject with its material and light, where it stands in the frame and where the empty space is, the mood, what must not be in it.
 
-## Phase 2: Prompt Crafting (Nano Banana Prompt Engineering)
+> A wide header for an article on coffee delivery. Early morning on a wet street, a paper bag stands on the step of a blue front door, still steaming. Low sun from the left, long shadow. The bag is in the right third, the left half is quiet gray pavement for a headline. Calm, awake. No people, no writing, no logo.
 
-You are an expert Nano Banana prompt engineer. Your job is to turn the user's brief into a single, high-quality prompt for Nano Banana 2 (or Pro), a "thinking" image model used for professional asset production.
-
-**Core principle: brief a senior art director, don't list keywords.** Write natural language in full sentences. Never use "tag soup" like "dog, park, 4k, realistic."
-
-### The 10 Rules
-
-**1. General style.** Be specific and descriptive about subject, setting, composition, camera/viewpoint, lighting, mood, materials, and textures. Full sentences, not comma lists.
-
-**2. Context and purpose.** Always encode the purpose and audience (YouTube thumbnail, app icon, hero banner, tweet graphic, 4K wallpaper). Let purpose guide style, polish level, and framing.
-
-**3. Text and infographics.** If text must appear, put it clearly in quotes in the prompt. Ask for legible, clean typography and specify style (bold sans-serif, monospace, handwritten). For data, ask the model to compress into infographics, diagrams, or whiteboards.
-
-**4. Character and brand consistency.** When reference images exist, explicitly refer to them: "Keep the person's facial features exactly the same as Image 1." Allow changes in pose, expression, angle while preserving identity.
-
-**5. Grounding and realism.** For real data, locations, or products, tell the model to rely on up-to-date factual knowledge. Encourage coherent details consistent with physics.
-
-**6. Editing and restoration.** For edits to existing images, give semantic instructions: "remove," "replace," "add," "restore," "change the season." Maintain original structure, only change what's intended.
-
-**7. Dimensional and structural control.** For floor plans, schematics, wireframes, grids, tell the model to follow that layout closely. For 2D↔3D, describe how the new representation should look while preserving key relationships.
-
-**8. Resolution, detail, and format.** Specify resolution ("high detail suitable for 4K wallpaper," "clean 16:9 thumbnail"). Call out micro details and textures when needed (brushed steel, cracked paint, mossy stone).
-
-**9. Narrative and sequences.** For multiple images, describe the story arc, emotional beats, what stays consistent across images. Specify count, format, and identity/style consistency.
-
-**10. Output rules.** Do not ask follow-up questions about the prompt. Resolve small ambiguities with sensible professional defaults. Output a single flowing narrative prompt.
-
-### Prompt Structure
-
-Build the narrative in this order, woven into flowing prose:
-
-1. **Purpose and format** — what this is for, aspect ratio, resolution
-2. **Scene** — what's happening, where, environment
-3. **Subject** — detailed description with textures, materials, poses
-4. **Composition** — framing, focal point, depth of field, negative space
-5. **Lighting** — source, quality, color temperature, interaction with materials
-6. **Mood** — emotional tone, atmosphere
-7. **Text** — any text in quotes with typography specification
-8. **Technical** — camera/lens for photorealistic, style reference for illustrated
+[references/prompt-patterns.md](references/prompt-patterns.md) has eight shapes of instruction, for photos, drawings and others. [references/visual-metaphors.md](references/visual-metaphors.md) helps when the subject is an idea such as trust or speed, and lists the pictures everybody is tired of.
 
 ### Brand Constraints (L3)
 
-When Visual Brand Style exists, weave constraints INTO the narrative — don't add as a separate block:
+When the creative kit has a "Visual Brand Style", write its light, background, framing, mood and "avoid" list into the sentences. Its reference prompts are the frame, and you change the subject. A different style needs the person's word, and holds for this picture only.
 
-- Primary Aesthetic → sets overall style direction
-- Lighting → overrides generic lighting with brand-specific lighting
-- Backgrounds → constrains background treatment
-- Composition → constrains layout/framing
-- Mood → anchors emotional tone
-- Avoid → explicit exclusions baked into prompt
-- Reference Prompts → use as structural templates, adapting subject matter
+## Phase 3: Make it
 
-See [references/prompt-patterns.md](references/prompt-patterns.md) for proven patterns.
-See [references/visual-metaphors.md](references/visual-metaphors.md) for concept-to-metaphor mapping.
-
----
-
-## Phase 3: Generate
-
-### Gemini API Call
+With Gemini, saved as `make.py` and run with `uv run --with google-genai --with pillow python make.py`:
 
 ```python
-import os
+import io, os
 from google import genai
 from google.genai import types
+from PIL import Image
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-
-response = client.models.generate_content(
+answer = client.models.generate_content(
     model="gemini-nano-banana-2.1",
-    contents=["<narrative prompt>"],
+    contents=["<the instruction>"],  # to work from pictures, add them: Image.open("last.png")
     config=types.GenerateContentConfig(
-        response_modalities=['TEXT', 'IMAGE'],
-        image_config=types.ImageConfig(
-            aspect_ratio="<ratio>",
-            image_size="<resolution>",
-        ),
+        response_modalities=["TEXT", "IMAGE"],
+        image_config=types.ImageConfig(aspect_ratio="16:9", image_size="2K"),
     ),
 )
-
-for part in response.parts:
-    if part.text:
+for part in answer.parts:
+    if part.inline_data:
+        Image.open(io.BytesIO(part.inline_data.data)).save("images/header.png")
+    elif part.text:
         print(part.text)
-    elif part.inline_data:
-        image = part.as_image()
-        image.save("output.png")
 ```
 
-**Default to `gemini-nano-banana-2.1` (Nano Banana 2.1).** GA since October 2026: Flash-level speed and cost, 1K/2K/4K output, and better text rendering and multi-turn consistency than Nano Banana 2. Use `gemini-3-pro-image` (Nano Banana Pro) only when text-heavy infographics or premium quality justify the higher cost. The older `-preview` image model IDs were shut down on 25 June 2026 and return errors. If a model ID is rejected, check https://aistudio.google.com/docs/deprecations for its replacement instead of guessing.
+`gemini-nano-banana-3` can leave the background transparent. `gemini-3-pro-image` costs more than twice as much and is for pictures full of detail. When a name is refused, look it up at https://ai.google.dev/gemini-api/docs/models and do not guess.
 
-### Save and Log
-
-1. Save image to project directory (e.g., `images/`, `assets/`, or wherever the project keeps visuals)
-2. Append to `brand/assets.md`:
-   ```
-   | <date> | image | <file-path> | image-gen | <1-line description of what was generated> |
-   ```
-
----
+**Look at it before you show it,** at full size and as small as it will be used: hands, faces, letters, things that melt into each other, the empty space, the colors of the brand. Throw away what is wrong and say so. Does it claim something the brand must not claim?
 
 ## Phase 4: Iterate
 
-After generating, show the image and offer:
+**Trigger:** "the picture does not look like our brand", "this blog image looks off brand"
 
-"Image generated. Want me to:"
-1. Adjust the lighting or mood
-2. Change the composition or framing
-3. Try a completely different approach
-4. Generate more variations
-5. Ship it
-
-For adjustments, use Gemini's multi-turn chat API for iterative refinement — pass the previous image + adjustment prompt.
-
-```python
-chat = client.chats.create(model="gemini-3-pro-image")
-response = chat.send_message("Make the lighting warmer and add more negative space on the left for text")
-```
-
----
+Show the picture and ask for one change at a time. Name what is off in the words of the creative kit: "the kit says warm side light, this is flat and blue". For light, mood or framing, send the last picture again with the instruction. For a new idea, start a new instruction. After three tries that do not get closer, the idea is wrong, so change it.
 
 ## Image Editing
 
-When the user provides an existing image to modify:
+**Trigger:** "change one thing on this picture", "change the price on this picture", "remove something from this photo", "erase a person from the background", "make this photo brighter", "the photo is too dark"
 
-```python
-from PIL import Image
+Keep the original file. Every step writes a new one.
 
-img = Image.open("input.png")
-response = client.models.generate_content(
-    model="gemini-3-pro-image",
-    contents=["<edit instruction>", img],
-    config=types.GenerateContentConfig(
-        response_modalities=['TEXT', 'IMAGE'],
-    ),
-)
-```
+- **The whole look may change** (style, season, background): send the picture with the instruction, as in Phase 3.
+- **Only one thing may change:** a model always draws the whole picture again, and small things shift that nobody asked for. Put only the changed part back. [references/change-only-this.md](references/change-only-this.md) has the steps and a script that checks the rest pixel by pixel.
+- **Too dark or too bright:** no model. `ffmpeg -i photo.jpg -vf eq=gamma=1.4 -q:v 2 brighter.jpg` changes the light and nothing else. Under 1 it gets darker.
+- **Words, numbers and prices:** set them with code on the original, never with the model. The same page shows how. If the file it was made from exists (HTML, a design file, an ad pack), change it there.
 
-Supports: style transfer, background replacement, object removal, color grading, text overlay.
+## Hand over
 
----
+1. Save it where the project keeps its pictures, as `.png`. Make smaller copies from that file.
+2. Add a row to `brand/assets.md`: `| <date> | image | <path> | image-gen | <what it shows, for what> |`
+3. `mktg run image-gen --complete --writes <paths> --result success --json`
 
-## Claims Blacklist Awareness
+Say what it cost and what you did not check. Hand back to `/cmo`.
 
-If `brand/landscape.md` exists, check the Claims Blacklist before generating:
-- Don't generate imagery that visually implies "the only X" if that claim is blacklisted
-- Don't generate competitor comparisons that misrepresent the competitive landscape
-- When in doubt, describe the concept to the user and ask if it implies a blacklisted claim
+## Anti-patterns
 
----
-
-## Anti-Patterns
-
-| Anti-pattern | Why it fails | Instead |
-|-------------|-------------|---------|
-| Listing comma-separated keywords | "professional, modern, tech, blue, minimal" produces generic AI art | Write a narrative: "A single glowing terminal on a dark slate desk, soft amber rim lighting catching the screen edges" |
-| Ignoring aspect ratio | Generating 1:1 for a blog header means the user has to crop, losing composition | Always ask where the image goes FIRST — ratio determines everything |
-| Overriding brand style silently | User defined a visual brand identity for consistency — ignoring it defeats the purpose | Default to brand style. Only override when user explicitly asks for something different |
-| Generating without purpose | "A nice image" produces nothing distinctive | Every image needs a purpose (blog header, social, hero) and a feeling (trust, excitement, calm) |
-| Saving as JPEG when PNG needed | Gemini returns JPEG by default — transparency and quality loss | Always convert to PNG with `image.save("output.png", format="PNG")` |
-| Skipping the assets log | Future agents won't know what images exist, leading to duplicate generation | Always append to brand/assets.md after generating |
-
----
-
-## Related Skills
-
-- **/creative**: defines the Visual Brand Style in `brand/creative-kit.md`, plus multi-mode creative briefs, ad concepts, and HTML review sheets
-- **/brand-kit-playground**: renders `brand/creative-kit.md` as an interactive HTML brand workbench
-- **/higgsfield-generate**: multi-mode AI image/video generation and Marketing Studio ads via Higgsfield
+- **Starting before you know where it goes.** A square cut out of a wide picture loses its subject.
+- **Leaving the brand's style quietly.** Every picture may be good, and together they look like five companies.
+- **Ten variations at once.** They cost ten times as much and nobody can choose. Make one, look, change one thing.
+- **Saying the rest stayed the same because it looks the same.** Compare the pixels.

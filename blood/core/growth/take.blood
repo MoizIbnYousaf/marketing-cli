@@ -1,0 +1,248 @@
+/// One step of `mktg grow`: read the newest state, apply it, write it with its pages. The command and Studio both come
+/// through here.
+namespace core.growth
+
+pub const PAGE: str = "marketing/GROWTH.md"
+pub const PLAN: str = "marketing/plan.json"
+pub const PLAN_PAGE: str = "marketing/plan.html"
+
+/// What a step has to know of the computer and the package. `blank`: the text that a new `brand/learnings.md` starts with.
+pub struct Around { pub home: str, pub skills: Vec<str>, pub blank: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Saved { pub saved: str, pub next: NextStep, pub dry_run: bool }
+
+/// What one step does besides changing the goal's file. `row`: for `brand/learnings.md`. `run`: for the log of the skills.
+priv struct Done { saved: str, row: Option<std.json.Value> = .None, run: Option<core.runs.Record> = .None }
+
+/// Two that save at once: one waits for the other, and neither is lost. The lock has the name that the TypeScript
+/// program takes too.
+pub fn change<T>(root: str, dry: bool, f: || -> T from { f } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    core.project.Turn { lock: ".mktg/growing", busy: "Somebody else is saving a step" }.run(root, dry, f)?
+}
+
+/// Keeps the words that somebody typed as a goal, until there is a real one with a number. The rest stays as it is.
+pub fn remember_said(root: str, goal: str) needs { ground.files.Turns } fails { core.Refusal } {
+    change(root, false, { =>
+        let now = core.project.read_json(root, FILE)? ?? ground.js.of(empty())
+        if core.shape.number(now, "version") != .Some(1.0) { fail core.project.damaged(FILE) }
+        if core.shape.is_object(core.shape.child(now, "goal")) { return }
+        let said = core.shape.with(now, "saidGoal", .Str { value: ground.text.first_units(ground.text.trim(goal), 300) })
+        core.project.write_json(root, FILE, std.json.encode(core.shape.with(said, "savedOn", .Str { value: core.days.today() })))?
+    })?
+}
+
+/// The goal's file as the step found it, and as it left it.
+pub struct Took { pub before: Growth, pub after: Growth, pub said: Saved }
+
+/// `id`: the move it is about, where the step takes one. A refusal names every fault, and gives the command to fill in.
+pub fn take(root: str, from: Around, step: Step, id: Option<str>, input: std.json.Value, dry: bool) -> Took
+    needs { ground.cmem.CMemory, core.Stock, ground.files.Turns, ground.text.Icu } fails { core.Refusal }
+{
+    let today = core.days.today()
+    change(root, dry, { =>
+        let before = load(root)?
+        let g = before.clone()
+        let done = g.applied(root, from, step, id, input, today) catch { r => fail r.with(step.command(id.clone())) }
+        if step == .Approve && !dry { g.mark(from.home)? }
+        if !dry {
+            // First what a second try finds and does not write again. The other way round, whoever is stopped between the
+            // two has the result and has lost what it taught.
+            if done.row is .Some(row) { learn_once(root, row, from.blank)? }
+            g.save(root, today)?
+            if done.run is .Some(run) { core.runs.add(root, run)? }
+        }
+        let said = Saved { saved: if dry { "Nothing was saved (dry run). It would say: ${done.saved}" } else { done.saved.clone() }, next: g.next_step(today), dry_run: dry }
+        Took { before, after: g, said }
+    })?
+}
+
+/// A refusal that names no way out gets the command to fill in.
+priv fn core.Refusal.with(move r: core.Refusal, command: str) -> core.Refusal { if r.fixes.len() == 0 && r.exit == 2 { r.fixes = [command.clone()] }; r }
+
+priv fn Growth.applied(mut g: Growth, root: str, from: Around, step: Step, id: Option<str>, input: std.json.Value, today: str) -> Done
+    needs { ground.cmem.CMemory, core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    g.apply(root, from, step, id, input, today) catch {
+        NotNow { why } => {
+            let now = load(root)?.next_step(today)
+            fail core.invalid("$why. The next step is ${now.step}", [now.command.clone() ?? "mktg grow --json"])
+        }
+        _ => ?
+    }
+}
+
+priv fn Growth.apply(mut g: Growth, root: str, from: Around, step: Step, id: Option<str>, input: std.json.Value, today: str) -> Done
+    needs { ground.cmem.CMemory, core.Stock, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal, NotNow }
+{
+    match step {
+        .Goal => { g.set_goal(input, today)?; return .{ saved: "The goal is saved" } }
+        .Numbers => { g.add_reading(input, today)?; return .{ saved: "The numbers are saved" } }
+        .Avoid => { g.avoid(input)?; return .{ saved: "Those words are ruled out" } }
+        .Focus => { g.set_focus(input, today)?; return .{ saved: "The focus is saved" } }
+        .Drop => { g.drop_move(id, input)?; return .{ saved: "The move is dropped" } }
+        .Move => { g.add_move(id, input, today, from.skills)?; return .{ saved: "The move is proposed" } }
+        .Plan | .Propose | .Answer => { return .{ saved: g.take_plan(root, step, id, input, today)? } }
+        .Message | .Agree | .Made | .Approve | .Live | .Progress | .Measure => {}
+    }
+    let i = g.move_for(step, id)?
+    let name = g.moves[i].id.clone()
+    match step {
+        .Message => { g.change_message(i, input)?; .{ saved: "The new message for '$name' is saved" } }
+        .Agree => { g.agree(i, input)?; .{ saved: "The message for '$name' is agreed" } }
+        .Made => g.make(root, i, input)?
+        .Approve => {
+            let files = g.moves[i].files.clone()
+            let claims = g.check_finished(root, files, g.moves[i].message.proof)?
+            g.approve(i, input, today, hashes(root, files), claims)?
+            .{ saved: "'$name' is approved" }
+        }
+        .Progress => {
+            g.note_news(i, input, today)?
+            let share: Option<str> = if g.moves[i].so_far is .Some(n) { g.moves[i].expect.share(n.got, n.count) } else { .None }
+            .{ saved: "The news about '$name' is saved${if share is .Some(s) { ": $s. Early numbers move a lot" } else { "" }}" }
+        }
+        .Live => { g.set_live(i, input, today)?; .{ saved: "'$name' is out" } }
+        _ => {
+            let r = g.measure(i, input, today)?
+            .{ saved: "'$name' ${r.verdict}${g.moves[i].explained(r)}", row: .Some(g.moves[i].learned(r, today)) }
+        }
+    }
+}
+
+/// Saved a second time, the same files are still one piece of work, and nothing new is logged.
+priv fn Growth.make(mut g: Growth, root: str, i: u64, input: std.json.Value) -> Done
+    needs { core.Stock, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let (files, review) = read_finished(input)?
+    let claims = g.check_finished(root, files, g.moves[i].message.proof)?
+    let n = claims.len()
+    let before = std.json.encode(g.moves[i])
+    let by = review.by.clone()
+    g.set_made(i, files, review, claims)
+    let m = g.moves[i].clone()
+    let run: Option<core.runs.Record> = if std.json.encode(m) == before { .None } else {
+        .Some(.{ skill: m.skill.clone() ?? "cmo", timestamp: core.now(), event: "completed", result: .Some("success"), writes: .Some(files), brand_files_changed: [], note: .Some("move ${m.id}, read by $by") })
+    }
+    .{ saved: "'${m.id}' is made and has no copy errors${if n > 0 { ". $n ${if n == 1 { "line makes a claim" } else { "lines make claims" }} the owner should judge" } else { "" }}", run }
+}
+
+priv fn Growth.take_plan(mut g: Growth, root: str, step: Step, id: Option<str>, input: std.json.Value, today: str) -> str
+    needs { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } fails { core.Refusal, NotNow }
+{
+    if step == .Answer {
+        let (said, title) = g.answer(id, input, today)?
+        return match said { .Yes => "The yes to \"$title\" is saved", .Feedback => "What to change about \"$title\" is saved", .Skip => "\"$title\" is left out" }
+    }
+    let before = g.clone()
+    let theirs = taken_apart(root)?
+    let saved = if step == .Propose { "'${g.propose(input, theirs, today)?}' is in the plan" } else {
+        let out = g.set_plan(input, theirs, today)?
+        "The plan is saved${if out.len() > 0 { ". Not in it any more: ${std.text.join(out, ", ")}" } else { "" }}"
+    }
+    // A gap is asked about in the Notebook, and comes into the plan with its yes.
+    if g.plan is .Some(plan) {
+        for p in plan.moves { if p.source == "gap" && before.in_plan(p.id) is .None { fail core.invalid("\"${p.title}\" is a new gap. Put it forward with mktg notebook write, so they are asked once", []) } }
+    }
+    saved
+}
+
+/// The row for `brand/learnings.md`. A cell of a table holds no line and no bar.
+priv fn Move.learned(m: Move, r: Result, today: str) -> std.json.Value {
+    let flat = ground.rx.of(r"[\r\n\t]+", "g")
+    let cell: Map<str, str> = Map.new()
+    let got = if r.got is .Some(n) { said_number(n) } else { "not known" }
+    let count = if r.count is .Some(n) { said_number(n) } else { "an unknown number" }
+    let cells: Vec<(str, str)> = [
+        ("date", today.clone()), ("action", m.name.clone()), ("result", "${r.verdict}: $got ${m.expect.what}, aimed for ${said_number(m.expect.to)} (from $count, ${r.source})")
+        ("learning", "${if r.strength == "clear" { "Clear" } else { "Early sign" }}: ${r.learned}"), ("nextStep", r.after.clone())
+    ]
+    for (name, text) in cells { cell.insert(name.clone(), flat.replace_all(text, { _ => " " }).replace("|", "/")) }
+    ground.js.of(cell)
+}
+
+priv fn learn_once(root: str, row: std.json.Value, blank: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let line = core.brand.learn(root, row, blank, true)?
+    let there = core.project.read_text(root, "brand/learnings.md")? ?? ""
+    for one in there.split("\n") { if ground.text.trim(one) == line { return } }
+    let _ = core.brand.learn(root, row, blank, false)?
+}
+
+/// The goal's file goes from project to project with its folder. The mark says that this yes was given on this computer.
+priv fn Growth.mark(mut g: Growth, home: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let .Some(i) = g.open() else { return }
+    let .Some(yes) = g.moves[i].approved.clone() else { return }
+    yes.mark = core.yes.mark_here(home, g.moves[i].agreed_here(yes))?
+    g.moves[i].approved = .Some(yes)
+}
+/// What the mark covers: this move, who said yes, when, and these files.
+pub fn Move.agreed_here(m: Move, yes: Approval) -> std.json.Value {
+    ground.js.list([ground.js.of("move"), ground.js.of(m.id), ground.js.of(yes.by), ground.js.of(yes.on), ground.js.of(yes.hashes)])
+}
+
+// --- The files
+
+/// What is written from the goal's file, for people and for Studio.
+priv fn Growth.pages(g: Growth, today: str) -> Vec<(str, str)> needs { ground.text.Icu } {
+    let out: Vec<(str, str)> = [(PAGE, g.page(today))]
+    if g.plan_view() is .Some(plan) { out.push((PLAN, core.project.pretty(std.json.encode(plan)))); out.push((PLAN_PAGE, plan.page())) }
+    out
+}
+/// Only those that say something else than the file on the disk.
+priv fn Growth.new_pages(g: Growth, root: str, today: str) -> Vec<(str, str)> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let out: Vec<(str, str)> = []
+    for (file, text) in g.pages(today) { if core.project.read_text(root, file)? != .Some(text.clone()) { out.push((file.clone(), text.clone())) } }
+    out
+}
+
+/// All of them or none, the goal's file last. Called with the turn.
+pub fn Growth.save(mut g: Growth, root: str, today: str) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    g.saved_on = .Some(today.clone())
+    let files = g.new_pages(root, today)?
+    files.push((FILE, core.project.pretty(std.json.encode(g))))
+    core.project.write_in_turn(root, files)?
+}
+
+/// Brings the pages up to date when a day passed or a file of a move changed. A project without a goal gets none.
+pub fn refresh(root: str, today: str) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    if !core.disk.is_file("$root/$FILE") || load(root)?.new_pages(root, today)?.len() == 0 { return }
+    change(root, false, { =>
+        let files = load(root)?.new_pages(root, today)?
+        if files.len() > 0 { core.project.write_in_turn(root, files)? }
+    })?
+}
+
+// --- Where things stand
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct GoalNow {
+    pub outcome: str, pub metric: str, pub by: str, pub now: f64, pub counted_on: str, pub target: f64, pub remaining: f64, pub days_left: i64
+    pub needed_per_week: Option<f64>, pub so_far_per_week: Option<f64>, pub reached: bool
+}
+@derive(std.Json)
+pub struct MoveNow { pub id: str, pub name: str, pub state: MoveState }
+@derive(std.Json)
+pub struct Waiting { pub id: str, pub name: str, pub due: str }
+@derive(std.Json)
+pub struct Files { pub data: str, pub page: str, pub plan: Option<str> }
+@derive(std.Json)
+pub struct View {
+    pub goal: Option<GoalNow>, pub focus: Option<Focus>, pub now: Option<MoveNow>, pub waiting: Vec<Waiting>, pub plan: Option<PlanView>
+    pub next: NextStep, pub files: Files
+}
+
+pub fn Growth.view(g: Growth, today: str) -> View needs { ground.text.Icu } {
+    let goal: Option<GoalNow> = if g.goal is .Some(own) && g.pace(today) is .Some(p) {
+        .Some(.{
+            outcome: own.outcome.clone(), metric: own.metric.clone(), by: own.by.clone(), now: p.now, counted_on: p.counted_on.clone(), target: p.target, remaining: p.remaining
+            days_left: p.days_left, needed_per_week: p.needed_per_week, so_far_per_week: p.so_far_per_week, reached: p.reached
+        })
+    } else { .None }
+    .{
+        goal, focus: g.focus.clone(), now: if g.open() is .Some(i) { .Some(.{ id: g.moves[i].id.clone(), name: g.moves[i].name.clone(), state: g.moves[i].state }) } else { .None }
+        waiting: [Waiting { id: m.id.clone(), name: m.name.clone(), due: m.expect.by.clone() } for m in g.live()], plan: g.plan_view(), next: g.next_step(today)
+        files: .{ data: FILE, page: PAGE, plan: if g.plan is .Some(_) { .Some(PLAN_PAGE) } else { .None } }
+    }
+}

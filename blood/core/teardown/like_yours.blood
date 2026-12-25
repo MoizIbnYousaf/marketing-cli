@@ -1,0 +1,97 @@
+/// `mktg teardown like-yours`: what to look for, and the brands that are kept.
+namespace core.teardown
+
+const KEEP: u64 = 3
+const YOURS: [str; 5] = ["brand/positioning.md", "brand/audience.md", "brand/voice-profile.md", "brand/competitors.md", "brand/creative-kit.md"]
+pub const LIKE_YOURS_SAVE: str = r#"mktg teardown like-yours --input '{"you":{"brand":"<your name>","what":"<what it is, in one line>","for":"<who buys it>","url":"<https://your-site.com or null>","say":"<the headline you use today, or null>","picture":"<https link to your own picture, or null>"},"question":"<what a buyer would ask before they know any brand>","country":"<two letters, or leave out for your own>","looked":[{"brand":"<name>","domain":"<name.com>","note":"<kept, or why not>"}],"keep":[{"brand":"<name>","domain":"<name.com>","place":"<step ahead|far ahead|other field>","why":"<one line: same thing, same people, and what they are good at>","url":"<the page that shows it>","search":"<what people type to find it, when the name is also an ordinary word, or leave out>"}]}' --json"#
+
+/// `home`: the country when nobody names one.
+pub fn read_like_yours(input: std.json.Value, home: str) -> LikeYours needs { ground.text.Icu, std.sys.Clock } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    let more: Vec<str> = []
+    f.within("you", "your own brand")
+    let you = You { brand: f.text("brand", "your brand's name"), what: f.text("what", "what it is, in one line"), buyers: f.text("for", "who buys it"), url: f.optional_link("url"), say: f.optional_text("say"), picture: f.optional_link("picture") }
+    f.leave()
+    let question = f.text("question", "what a buyer would ask before they know any brand")
+    let country = ground.text.upper(f.optional_text("country") ?? home)
+    if !ground.rx.of(r"^[A-Z]{2}$", "").test(country) { more.push("country must be two letters, such as US") }
+    let looked: Vec<LookedAt> = []
+    for i in 0..f.objects("looked", "every brand you looked at", 1, 30) { f.item("looked", i); looked.push(.{ brand: f.text("brand", "its name"), domain: site_in(mut f, mut more), note: f.text("note", "kept, or why not") }); f.leave() }
+    let keep: Vec<Kept> = []
+    let (sites, places): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..f.objects("keep", "the brands to take apart. Three is the aim: step ahead, far ahead, other field", 1, KEEP) {
+        f.item("keep", i)
+        let k = Kept {
+            brand: f.text("brand", "its name"), domain: site_in(mut f, mut more), place: PLACES[f.choice("place", PLACES)].clone(), why: f.text("why", "same thing, same people, and what they are good at")
+            url: f.link("url", "the page that shows it"), search: f.optional_text("search")
+        }
+        f.leave()
+        if sites.contains(k.domain) { more.push("keep names the same website twice") }
+        if places.contains(k.place) { more.push("each kept brand has its own place: one a step ahead, one far ahead, one from another field") }
+        sites.push(k.domain.clone())
+        places.push(k.place.clone())
+        keep.push(k)
+    }
+    refuse(f.problems(), more, 40, [LIKE_YOURS_SAVE.clone()])?
+    .{ version: 1, at: core.days.today(), you, question, country, looked, keep }
+}
+priv fn site_in(mut f: core.fields.Fields, mut problems: Vec<str>) -> str needs { ground.text.Icu } {
+    let typed = f.text("domain", "its website, such as name.com")
+    domain_in(typed) ?? { problems.push(no_domain(typed)); "" }
+}
+/// Every fault at once, each of them once.
+priv fn refuse(a: [str], b: [str], most: u64, fixes: Vec<str>) fails { core.Refusal } {
+    let all: Vec<str> = []
+    for list in [a, b] { for p in list { if !all.contains(p) && all.len() < most { all.push(p.clone()) } } }
+    if all.len() > 0 { fail core.invalid(std.text.join(all, "; "), fixes) }
+}
+
+pub fn save_like_yours(like: LikeYours) needs { core.Place, std.sys.Fs } fails { core.Refusal } { core.project.write_json(core.Place.root(), LIKE_YOURS, std.json.encode(like))? }
+
+pub fn brand_files() -> Vec<str> needs { core.Place, std.sys.Fs } { [file.clone() for file in YOURS if core.disk.exists("${core.Place.root()}/$file")] }
+
+@derive(std.Json)
+pub struct YourFiles { pub read: Vec<str>, pub missing: Vec<str> }
+/// `limit`: what to give run as --max-credits once the person said yes.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Price { pub each_brand: f64, pub shared: f64, pub all_brands: f64, pub spent: f64, pub limit: f64, pub say: str }
+@derive(std.Json)
+pub struct LikeYoursView { pub saved: Option<LikeYours>, pub yours: YourFiles, @std.Json(rename: "do") pub todo: Vec<str>, pub places: Map<str, str>, pub price: Price, pub connection: core.firecrawl.Connection, pub file: str, pub command: str }
+
+priv fn say_price(brands: u64, c: core.firecrawl.Connection, month: str) -> str {
+    let t = price_for_all(brands)
+    let (which, all, each) = (if brands == 1 { "one brand" } else { "$brands brands" }, ground.js.float_text(t.all), ground.js.float_text(t.each))
+    if c.level != .All { return "Nothing here costs money: pages, search and public records are free. Signed in to Firecrawl it would be at most $all credits for $which, about $each for each." }
+    let left = if c.credits_left is .Some(n) { ", and you have ${core.say.commas(n)}" } else { "" }
+    "Taking $which apart costs at most $all Firecrawl credits$left. Empty answers cost nothing, so it is often less.${if month == "" { "" } else { " $month." }}"
+}
+
+pub fn show_like_yours(saved: Option<LikeYours>, connection: core.firecrawl.Connection) -> LikeYoursView needs { Reads } fails { core.Refusal } {
+    let brands = if saved is .Some(l) && l.keep.len() > 0 { l.keep.len() } else { KEEP }
+    let t = if connection.level == .All { price_for_all(brands) } else { Total { each: 0.0, shared: 0.0, all: 0.0 } }
+    let already = spent()?
+    let here = brand_files()
+    let missing: Vec<str> = [file.clone() for file in YOURS if !here.contains(file)]
+    let places: Map<str, str> = Map.new()
+    places.insert(PLACES[0].clone(), "What they did in the last year is what you could do next month")
+    places.insert(PLACES[1].clone(), "Shows what works at size, and which channels lasted")
+    places.insert(PLACES[2].clone(), "Sells something else to the same people, so its ideas are new in your field")
+    let todo: Vec<str> = if saved is .Some(l) {
+        let kept: Vec<str> = ["${k.brand} (${k.place})" for k in l.keep]
+        ["Kept: ${std.text.join(kept, ", ")}. Take them apart one after the other, starting with the command below"]
+    } else { [
+        "Read what the project says about its own brand first. Write down what it is, who buys it and the headline it uses today."
+        "Find 8 to 12 brands that sold a very similar thing to similar people. Search the way a buyer would, read two or three round-ups, and look at who buys the ads on those searches."
+        "Firecrawl's leadsforge/companies/lookalike-preview lists companies like a website you name, for free, when you are signed in."
+        "Open each one, and search its name with the words shut down: a brand can close and leave its site up. Leave out those that closed, that sell something else, or that show no marketing you could learn from. Say why in its note."
+        "Keep $KEEP: one of each place below. Ask the person only when two are equally good."
+        "Tell the person the price once, for all three together, and wait for their yes before anything is paid for."
+    ] }
+    let month = left_this_month(t.all)?
+    .{
+        saved: saved.clone(), yours: .{ read: here, missing }, todo, places, connection: connection.clone(), file: LIKE_YOURS.clone()
+        price: .{ each_brand: t.each, shared: t.shared, all_brands: t.all, spent: already, limit: core.money.clean(already + t.all), say: say_price(brands, connection, month) }
+        command: if saved is .Some(l) && l.keep.len() > 0 { "mktg teardown plan ${l.keep[0].domain} --json" } else { LIKE_YOURS_SAVE.clone() }
+    }
+}

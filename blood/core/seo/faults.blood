@@ -1,0 +1,192 @@
+/// The faults a site can have: how bad each is, why it matters and what to do.
+/// The list comes from OpenSEO's audit-issues.ts (MIT, Copyright (c) 2026 Ben Senescu), see THIRD_PARTY_NOTICES.md. The
+/// words are ours.
+namespace core.seo
+
+/// `Stops`: people or search engines cannot get to it. `Hurts`: it costs visitors. `Tidy`: worth doing once the rest is
+/// done.
+@derive(std.Copy, std.Eq, std.Show)
+pub enum Level { Stops, Hurts, Tidy }
+pub fn Level.name(l: Level) -> str { match l { .Stops => "stops", .Hurts => "hurts", .Tidy => "tidy" } }
+pub fn Level.rank(l: Level) -> u64 { match l { .Stops => 0, .Hurts => 1, .Tidy => 2 } }
+
+pub struct Known { pub id: str, pub level: Level, pub what: str, pub why: str, pub fix: str }
+
+pub const FAULTS: [Known; 34] = [
+    .{
+        id: "site-closed", level: .Stops, what: "robots.txt tells search engines to stay away"
+        why: "Google does not read a site that is closed, so nobody can find it there."
+        fix: "Take the line \"Disallow: /\" out of robots.txt. It is often left over from before the launch."
+    }
+    .{
+        id: "home-hidden", level: .Stops, what: "The first page asks not to be in search"
+        why: "It carries \"noindex\", so Google leaves it out, also when people search for your name."
+        fix: "Take \"noindex\" out of the robots tag of the page, or out of the X-Robots-Tag header."
+    }
+    .{
+        id: "refused", level: .Stops, what: "The site turned this check away"
+        why: "A firewall or a sign-in stood in the way. Search engines and AI may be turned away too."
+        fix: "If the page is for everybody, let visitors that are not a browser in, at least for reading. In the firewall, allow the name mktg-health to check again."
+    }
+    .{
+        id: "rate-limited-page", level: .Hurts, what: "Pages that rate-limited this check (429)"
+        why: "The server answered 429 Too Many Requests, so this page could not be audited."
+        fix: "Raise the rate limit for crawlers or allowlist mktg-health, then check again with fewer pages."
+    }
+    .{
+        id: "broken-page", level: .Hurts, what: "Pages that return an error (4xx)"
+        why: "A crawled or listed URL returned a client error such as 404. Crawlers waste requests on it."
+        fix: "Restore the page if it should exist, or remove it from the sitemap and links and add a 301 redirect."
+    }
+    .{
+        id: "down", level: .Stops, what: "Pages that do not load"
+        why: "Visitors see an error. Google drops pages that keep failing."
+        fix: "Open the page and the log of the server, and repair what fails. If the page is gone for good, send it to the closest page that works."
+    }
+    .{
+        id: "dead-link", level: .Stops, what: "Links that lead nowhere"
+        why: "Somebody clicks and gets an error, and leaves."
+        fix: "Point each link to the right address, or take it out."
+    }
+    .{
+        id: "no-title", level: .Stops, what: "Pages without a title"
+        why: "The title is the line people click in search. Without one Google makes something up."
+        fix: "Write a title of 30 to 60 letters that says what the page is about."
+    }
+    .{
+        id: "needs-javascript", level: .Hurts, what: "Pages that are empty without JavaScript"
+        why: "Google reads them late, and most AI search does not read them at all."
+        fix: "Send the words in the page itself: render it on the server, or build it ahead of time."
+    }
+    .{
+        id: "not-https", level: .Hurts, what: "The site is not on https"
+        why: "Browsers call it not secure, and Google prefers sites that are."
+        fix: "Turn on https with your hosting, and send http there."
+    }
+    .{
+        id: "same-title", level: .Hurts, what: "Pages with the same title"
+        why: "They compete with each other, and people cannot tell them apart in search."
+        fix: "Give each page a title for what only that page has."
+    }
+    .{
+        id: "same-text", level: .Hurts, what: "Pages with the same words"
+        why: "Google shows one of them and drops the rest, and links to them count for less."
+        fix: "Keep one address and send the others there, or name the one to keep as canonical."
+    }
+    .{
+        id: "no-description", level: .Hurts, what: "Pages without a description"
+        why: "Search shows a loose piece of the page under the title instead of a reason to click."
+        fix: "Write a description of 70 to 160 letters: what is here, and why to open it."
+    }
+    .{
+        id: "same-description", level: .Hurts, what: "Pages with the same description"
+        why: "In search they all look like one page."
+        fix: "Write one for each page, or leave it out where you have nothing to add."
+    }
+    .{
+        id: "no-heading", level: .Hurts, what: "Pages without a main heading"
+        why: "The main heading (h1) tells people and search engines what the page is about."
+        fix: "Add one h1 that says it, close to the title."
+    }
+    .{
+        id: "wrong-canonical", level: .Hurts, what: "Pages that name the wrong page as the real one"
+        why: "Their canonical points to a page that is gone, moved or hidden, so Google may drop both."
+        fix: "Point canonical to a page that works, most often the page itself."
+    }
+    .{
+        id: "canonical-conflict", level: .Hurts, what: "Pages with conflicting canonical signals"
+        why: "The HTML canonical tag and the HTTP Link header name different URLs, so search engines may ignore both."
+        fix: "Pick one canonical URL and declare it in only one place, or make both match exactly."
+    }
+    .{
+        id: "canonicalized-page", level: .Tidy, what: "Pages that point canonical elsewhere"
+        why: "They tell search engines to index a different URL. That is fine when intentional, and wrong when this page should rank."
+        fix: "If this page should rank on its own, set its canonical to itself."
+    }
+    .{
+        id: "thin", level: .Hurts, what: "Pages with very few words"
+        why: "There is too little to be found for, or to be quoted by AI."
+        fix: "Answer what a visitor comes to this page to know. If nobody needs the page, join it with another."
+    }
+    .{
+        id: "no-alt", level: .Hurts, what: "Pictures without words"
+        why: "People who cannot see them miss them, and so do search engines."
+        fix: "Say in alt what each picture shows. For decoration use alt=\"\"."
+    }
+    .{
+        id: "not-for-phones", level: .Hurts, what: "Pages not made for phones"
+        why: "They show tiny on a phone, and Google looks at the phone page first."
+        fix: "Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">, and look at the page on a phone."
+    }
+    .{
+        id: "no-way-in", level: .Hurts, what: "Pages no other page links to"
+        why: "They are in the sitemap, but no visitor walks into them, and Google counts them as less important."
+        fix: "Link to them from the pages where they help, or take them out."
+    }
+    .{
+        id: "no-outgoing-links", level: .Hurts, what: "Pages with no outgoing links"
+        why: "The page is a dead end. Visitors and crawlers have nowhere to go next."
+        fix: "Add links to related pages, the parent section, or the home page in the initial HTML."
+    }
+    .{
+        id: "long-way-round", level: .Hurts, what: "Addresses that send people on more than once"
+        why: "Each stop costs time, and a circle never ends."
+        fix: "Send the first address straight to the last one."
+    }
+    .{
+        id: "redirect-loop", level: .Stops, what: "Addresses stuck in a redirect loop"
+        why: "The redirect points back to itself, so browsers and search engines never reach a page."
+        fix: "Break the cycle in your redirect rules so the chain ends at a live 200 page."
+    }
+    .{
+        id: "wrong-in-sitemap", level: .Hurts, what: "Wrong pages in the sitemap"
+        why: "The sitemap says \"look here\", and the page is gone, moved or hidden."
+        fix: "List only pages that load and may be found."
+    }
+    .{
+        id: "title-length", level: .Tidy, what: "Titles that are too long or too short"
+        why: "Search cuts a title after about 60 letters, and a very short one says too little."
+        fix: "Aim for 30 to 60 letters, the most important words first."
+    }
+    .{
+        id: "description-length", level: .Tidy, what: "Descriptions that are too long or too short"
+        why: "Search cuts them after about 160 letters, and often skips short ones."
+        fix: "Aim for 70 to 160 letters."
+    }
+    .{
+        id: "many-headings", level: .Tidy, what: "Pages with more than one main heading"
+        why: "It is less clear what the page is about."
+        fix: "Keep one h1. Make the others h2."
+    }
+    .{
+        id: "heading-order", level: .Tidy, what: "Headings that skip a step"
+        why: "Screen readers and search engines use the order to see how a page is built."
+        fix: "Go down one step at a time: h1, h2, h3."
+    }
+    .{
+        id: "slow", level: .Tidy, what: "Pages that answer slowly"
+        why: "The first answer took more than a second and a half, before anything can show."
+        fix: "Keep a ready copy of the page close to visitors (a cache), or build it ahead of time."
+    }
+    .{
+        id: "deep", level: .Tidy, what: "Pages that are many clicks away"
+        why: "Five or more clicks from the first page is far for people, and for Google."
+        fix: "Link to them from a page closer to the start."
+    }
+    .{
+        id: "no-sitemap", level: .Tidy, what: "There is no sitemap"
+        why: "Google finds new pages sooner with a list of them."
+        fix: "Let your framework or hosting make sitemap.xml, and name it in robots.txt."
+    }
+    .{
+        id: "hidden", level: .Tidy, what: "Pages that ask not to be in search"
+        why: "That is right for a thank-you page or an account page, and wrong for a page you want found."
+        fix: "Look through the list. Take \"noindex\" out of any page that should be found."
+    }
+]
+priv fn place_of(id: str) -> u64 {
+    for i in 0..FAULTS.len() { if FAULTS[i].id == id { return i } }
+    FAULTS.len()
+}
+/// An id that nobody described stops the program. A test looks each one up.
+pub fn known(id: str) -> Known { FAULTS[place_of(id)].clone() }

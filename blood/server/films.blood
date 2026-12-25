@@ -1,0 +1,80 @@
+/// Files that are too large to hold, such as a film: they go out piece by piece, as fast as whoever reads them, and
+/// only the next piece is ever in memory.
+///
+/// A worker opens the file and leaves it here under the connection it is for, see [[server.files.hand_out]]. The
+/// thread that answers everybody takes a piece whenever the last one is gone.
+namespace server.films
+
+const PIECE: u64 = 65_536
+/// Whoever hung up before the first piece never comes for it.
+const PATIENCE_NS: i64 = 30_000_000_000
+
+pub struct Film { pub file: ground.files.Kept, pub len: u64, pub facts: Vec<(str, str)> }
+struct Reel { conn: http.ConnId, film: Film, at: u64 = 0, since: std.time.Timestamp, is_on: bool = false }
+
+pub shareable service Films {
+    fn leave(conn: http.ConnId, film: Film)
+    /// What the answer says about it, once: from then on somebody reads it.
+    fn begins(conn: http.ConnId) -> Option<Vec<(str, str)>>
+    fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep
+    /// The connection is closed.
+    fn over(conn: http.ConnId)
+}
+
+pub layer Films.Kept: Films needs { std.sys.Clock, std.sys.Fs } {
+    let all: std.sync.Mutex<Vec<Reel>> = std.sync.Mutex.new<Vec<Reel>>([])
+
+    fn leave(conn: http.ConnId, film: Film) {
+        let now = std.sys.Clock.wall()
+        std.sync.Mutex.with(all, { mut v =>
+            let kept: Vec<Reel> = []
+            for r in v { if r.conn == conn || (!r.is_on && r.since.ns + PATIENCE_NS < now.ns) { r.film.file.close() } else { kept.push(r.clone()) } }
+            kept.push(Reel { conn, film: film.clone(), since: now })
+            v = kept
+        })
+    }
+    fn begins(conn: http.ConnId) -> Option<Vec<(str, str)>> {
+        std.sync.Mutex.with(all, { mut v =>
+            let out: Option<Vec<(str, str)>> = .None
+            for r in mut v { if r.conn == conn && !r.is_on { r.is_on = true; out = .Some(r.film.facts.clone()) } }
+            out
+        })
+    }
+    fn next(conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
+        std.sync.Mutex.with(all, { mut v =>
+            for r in mut v { if r.conn == conn { return piece(mut r, mut out) } }
+            .Abort
+        })
+    }
+    fn over(conn: http.ConnId) {
+        std.sync.Mutex.with(all, { mut v =>
+            for r in v { if r.conn == conn { r.film.file.close() } }
+            v.retain({ r => !(r.conn == conn) })
+        })
+    }
+}
+
+/// A file that became shorter meanwhile, or that cannot be read any more, ends in the middle and never as if it was whole.
+priv fn piece(mut r: Reel, mut out: std.bytes.Bytes) -> http.PullStep needs { std.sys.Fs } {
+    let len = std.num.min(PIECE, r.film.len - r.at)
+    let bytes = r.film.file.part(r.at, len) catch { std.sys.IoError { .. } => return .Abort }
+    if bytes.len() < len { return .Abort }
+    out.push_bytes(bytes)
+    r.at += len
+    if r.at == r.film.len { .Done } else { .More }
+}
+
+/// The answer, when a file was left for this connection.
+pub fn outcome(conn: http.ConnId) -> Option<http.Outcome> needs { Films } {
+    let .Some(facts) = Films.begins(conn) else { return .None }
+    let head = try head_of(facts)
+    match move head {
+        .Ok(head) => .Some(.Pull { head })
+        .Err(_) => { Films.over(conn); .Some(.Reply(server.answer.problem(500, "INTERNAL", "This file has a name that no answer can carry", "Rename it"))) }
+    }
+}
+priv fn head_of(facts: Vec<(str, str)>) -> http.ResponseHead fails { http.InvalidHeader } {
+    let head = http.ResponseHead.new(200u16)
+    for (name, value) in facts { head = head.with_header(name, value)? }
+    head
+}

@@ -1,5 +1,7 @@
 # Indie Hackers
 
+Notes from March 2026. The rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
+
 ## Quick Facts
 | Metric | Value |
 |--------|-------|
@@ -7,12 +9,11 @@
 | Monthly visitors | ~500K-1M |
 | Backlink | Dofollow product page |
 | Cost | Free |
-| Conversion quality | 23% per engaged post vs PH's 3% |
 | Time to results | Requires sustained community presence |
 | Best post day | Thursday (2x top-50 rate). Avoid Tuesday. |
 
 ## How It Works
-IH is not a launch platform. It's a community. Direct product promotion fails. Story-driven, value-first content with natural product mentions converts 22x better than announcements.
+IH is not a launch platform. It's a community. Direct product promotion fails. Story-driven, value-first content that mentions the product where it belongs does better than an announcement.
 
 ## How to Launch
 1. **Create account,** complete profile (photo, bio, link to product)
@@ -22,6 +23,9 @@ IH is not a launch platform. It's a community. Direct product promotion fails. S
 5. **Post format:** Story arc with real numbers, ending with a community question
 
 ## Post Format That Converts
+
+Only with what really happened to the owner. Ask them for the story and the numbers. Do not fill the gaps.
+
 ```
 [Hook with personal struggle]
 [The wrong path - what you tried that didn't work]
@@ -31,7 +35,7 @@ IH is not a launch platform. It's a community. Direct product promotion fails. S
 [Community question: "Has anyone else solved X?"]
 ```
 
-The question at the end is not optional. Posts with direct questions get 3-5x more engagement.
+The question at the end is not optional. It gives people something to answer.
 
 ## Title Formula
 `[Specific Number] + [Transformation] + [Timeframe]`
@@ -41,7 +45,7 @@ The question at the end is not optional. Posts with direct questions get 3-5x mo
 - 0% of top-50 titles were pure announcements.
 
 ## What Works
-- **90% value / 10% product mentions** (the proven ratio)
+- Mostly what others can use, and the product once
 - 15-20 minutes daily engagement is sufficient
 - Real revenue numbers (specific dollar amounts)
 - Post-mortems with honest failures
@@ -62,12 +66,6 @@ The question at the end is not optional. Posts with direct questions get 3-5x mo
 - **Groups:** Join SaaS, Marketing, Landing Page Feedback groups for niche audiences
 - **AMA eligibility** at $5K+ MRR
 - Optimal post length: 750-1,500 words
-
-## Real Results
-- Plausible Analytics: IH was #1 traffic source, credited for early growth to $500K ARR
-- One founder: 67 paying customers from IH vs 3 from Product Hunt (same product)
-- IH visitors convert at 23% vs PH's 3% (OpenHunts 2024 study)
-- 15-20 min/day for 4-6 months builds genuine distribution infrastructure
 
 ## Checklist
 - [ ] Profile complete (photo, bio, product link)

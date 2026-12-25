@@ -1,0 +1,122 @@
+/// Claims that need proof, and words that say nothing. One line at a time, nothing read or written.
+namespace core.claims
+
+const NUM: str = r"\d[\d,.]*\s*(?:k|m|thousand|million|billion|hundred)?\b\+?"
+const ABOUT: str = r"(?:over|more than|nearly|almost|about|around|some)\s+"
+const MANY: str = r"(?:tens of |hundreds of )?(?:dozens|hundreds|thousands|millions)\b"
+const PEOPLE: str = "customers|users|teams|companies|businesses|brands|subscribers|founders|creators|marketers|developers|agencies|clients|members"
+const SHOPS: str = "owners|shops|stores|restaurants|cafes|studios|schools|freelancers|startups|families"
+const RESULT_VERB: str = r"sav(?:e(?! rate)|es|ed|ing)|cut(?:s|ting)?|reduc(?:e|es|ed|ing)|increas(?:e|es|ed|ing)|boost(?:s|ed|ing)?|improv(?:e|es|ed|ing)|grow(?:s|ing)?|grew|lift(?:s|ed|ing)?|rais(?:e|es|ed|ing)|lower(?:s|ed|ing)?|slash(?:es|ed|ing)?"
+const EMPTY_WORDS: [str; 19] = [
+    r"here['\u2019]s (?:why|the thing)"
+    "let me explain"
+    // Not "I'll think about it".
+    r"(?<![\w'\u2019] )think about it"
+    "the reality is"
+    "in other words"
+    r"it(?:['\u2019]s| is) worth noting"
+    "at the end of the day"
+    "delv(?:e|es|ed|ing)"
+    "tapestry"
+    "nuanced"
+    "multifaceted"
+    "leverag(?:e|es|ed|ing)(?! ratio)"
+    "streamlin(?:e|es|ed|ing)"
+    "supercharg(?:e|es|ed|ing)"
+    "unleash(?:es|ed|ing)?"
+    "game[- ]chang(?:er|ers|ing)"
+    "cutting[- ]edge"
+    // Not "unlock the door" or a phone.
+    r"unlock(?:s|ed|ing)? (?:\w+ ){0,2}(?:growth|insights?|potential|value|power|success|revenue|opportunit\w+)"
+    // Not brand/landscape.md or its title, a page in landscape, or a real landscape.
+    r"(?:competitive|digital|marketing|business|industry|content|media|tech|technology|ai|modern|current|changing|evolving|today['\u2019]s) landscape(?![-./\w])"
+]
+
+/// The patterns, made once for a run.
+pub struct Patterns {
+    priv spelled: ground.rx.Pattern
+    priv endorsed: ground.rx.Pattern
+    priv used_by: ground.rx.Pattern
+    priv buyers_act: ground.rx.Pattern
+    priv headcount: ground.rx.Pattern
+    priv crowd: ground.rx.Pattern
+    priv limit_before: ground.rx.Pattern
+    priv limit_after: ground.rx.Pattern
+    priv result: ground.rx.Pattern
+    priv compared: ground.rx.Pattern
+    priv discount: ground.rx.Pattern
+    priv target: ground.rx.Pattern
+    priv money: ground.rx.Pattern
+    priv ratio: ground.rx.Pattern
+    priv empty: ground.rx.Pattern
+}
+
+pub fn patterns() -> Patterns {
+    let empty = ""
+    for phrase in EMPTY_WORDS { if empty != "" { empty.push("|") }; empty.push(r"\b"); empty.push(phrase); empty.push(r"\b") }
+    Patterns {
+        spelled: core.numbers.spelled()
+        // "Trusted by 5,000 cafes", "loved by thousands of founders".
+        endorsed: made(r"\b(?:trusted|loved|chosen|recommended|preferred)\s+by\s+(?:ABOUT)?(?:NUM|MANY)")
+        // "Used by 5,000 owners". Named buyers only: "used by 3 commands" is about software.
+        used_by: made(r"\b(?:used|picked|adopted|backed)\s+by\s+(?:ABOUT)?(?:NUM|MANY)\s+(?:of\s+)?(?:[a-z-]+\s+)?(?:PEOPLE|owners|people|shops|stores|restaurants|cafes|studios|schools|freelancers|startups|readers|families)\b")
+        // "40 Toronto cafes pay for it". Group 1 is what comes before the number, here and in the next two.
+        buyers_act: made(r"^(.*?)(?<![\d$.,-])(?!0\b)(?:NUM|MANY(?:\s+of)?)\s+(?:(?!(?:who|that|to|can|could|will|may|might|should|must)\b)[\w-]+\s+){1,4}?(?:trust|use|love|choose|chose|pay for|rely on|depend on|run on|switched to)\s+(?:us|it|this|our)\b")
+        // "340 teams", "12,000+ happy customers".
+        headcount: made(r"^(.*?)(?<![\d$.,-])(?!0\b)NUM\s+(?:[a-z-]+\s+)?(?:PEOPLE)\b(.*)$")
+        // "Hundreds of teams", "dozens of small studios".
+        crowd: made(r"^(.*?)\bMANY\s+of\s+(?:[a-z-]+\s+){0,2}(?:PEOPLE|SHOPS)\b(.*)$")
+        // A count that is a limit, an instruction or a step says nothing about who bought.
+        limit_before: made(r"\b(?:first|next|last|up to|under|below|fewer than|less than|at least|at most|minimum(?: of)?|maximum(?: of)?|per|every|each|for|of|to|with|from|find|get|reach|interview|ask|email|call|contact|recruit|invite|pick|choose|list|if|when|until|after|once|your|say|suppose|imagine|picture)\s+(?:your\s+|the\s+|our\s+)?(?:first\s+)?$|[<>=\u2264\u2265~]\s*$")
+        limit_after: made(r"^\s*(?:included|max\b|maximum|limit|per\b|or (?:fewer|less|more)|\/)")
+        // "saves cafes 30%", "cut food waste 18%".
+        result: made(r"\b(?:RESULT_VERB)\b[^.!?|]{0,40}?\b\d[\d.]*(?:%(?!\s+(?:confidence|power|sure))|x\b)")
+        // "25% more replies", "3x faster".
+        compared: made(r"\b\d[\d.]*(?:%|x)\s+(?:faster|cheaper|quicker|better|easier|more|less|fewer|higher|lower|longer|shorter)\b")
+        // "Save 20% when you pay yearly" is a price, "increase trials by 20%" under a goal is a target.
+        discount: made(r"\b(?:annual(?:ly)?|yearly|billed|discount|coupon|promo|code|checkout|off)\b")
+        target: made(r"\b(?:goal|target|objective|aim|hypothesis|threshold)\b")
+        // A sum as an outcome. A plain price ("$9 a month") is none.
+        money: made(r"\$\d[\d,.]*\s*(?:k|m|b|thousand|million|billion)\b|\b(?:earned|made|raised|saved|saves|saving)\b[^.!?|]{0,30}\$\d|\$\d[\d,.]*[^.!?|]{0,20}\b(?:revenue|mrr|arr|profit|in sales|saved|raised)\b")
+        ratio: made(r"\b\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?x\b")
+        empty: ground.rx.of(empty, "gi")
+    }
+}
+
+priv fn made(source: str) -> ground.rx.Pattern {
+    let full = source.replace("RESULT_VERB", RESULT_VERB).replace("ABOUT", ABOUT).replace("NUM", NUM)
+        .replace("MANY", MANY).replace("PEOPLE", PEOPLE).replace("SHOPS", SHOPS)
+    ground.rx.of(full, "i")
+}
+
+/// Words this small are often no counts: "one of them", "two ways".
+const SMALLEST_COUNT_IN_WORDS: u64 = 10
+
+/// Whether the line says how many customers there are.
+pub fn Patterns.counts_customers(p: Patterns, raw: str) -> bool {
+    let line = core.numbers.with_digits(raw, SMALLEST_COUNT_IN_WORDS, p.spelled)
+    if p.endorsed.test(line) || p.used_by.test(line) { return true }
+    let found: Option<ground.rx.Found> = if p.headcount.first(line, 0) is .Some(f) { .Some(f) } else { p.crowd.first(line, 0) }
+    if found is .Some(f) && !p.limit_before.test(f.text(line, 1)) && !p.limit_after.test(f.text(line, 2)) { return true }
+    p.buyers_act.first(line, 0) is .Some(act) && !p.limit_before.test(act.text(line, 1))
+}
+
+/// Whether the line states a customer count or a result as a fact. The caller looks for a source.
+pub fn Patterns.needs_proof(p: Patterns, line: str) -> bool {
+    p.counts_customers(line)
+        || (!p.discount.test(line) && !p.target.test(line) && (p.result.test(line) || p.compared.test(line)))
+}
+
+pub fn Patterns.has_number_claim(p: Patterns, line: str) -> bool {
+    (p.ratio.test(line) && !p.discount.test(line)) || p.money.test(line)
+}
+
+/// Every empty word on the line, in small letters, once each.
+pub fn Patterns.empty_words(p: Patterns, line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in p.empty.all(line) {
+        let word = std.text.ascii_lower_str(f.text(line, 0))
+        if !out.contains(word) { out.push(word) }
+    }
+    out
+}

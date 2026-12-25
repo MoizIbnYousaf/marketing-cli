@@ -1,0 +1,30 @@
+/// Memory that C owns, read and written by copying. With this no file of ours needs `std.Unsafe`.
+namespace ground.cmem
+
+pub shareable extern service CMemory {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn put(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn put_units(to: u64, @ptr from: [u16], n: u64) -> u64 = "memcpy"
+    fn take(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn take_words(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy"
+    fn length(s: u64) -> u64 = "strlen"
+}
+
+/// A copy of the `n` bytes at `at`.
+pub fn bytes_at(at: u64, n: u64) -> Vec<u8> needs { CMemory } {
+    let out = Vec.zeroed_u8(n)
+    if n > 0 { let _ = CMemory.take(mut out.slice_mut(0, n), at, n) }
+    out
+}
+
+/// A copy of a text that ends with a zero.
+pub fn text_at(at: u64) -> str needs { CMemory } {
+    if at == 0 { "" } else { std.text.from_utf8_lossy(bytes_at(at, CMemory.length(at))) }
+}
+
+pub fn word_at(at: u64) -> u64 needs { CMemory } {
+    let w: [u64; 1] = [0]
+    let _ = CMemory.take_words(mut w, at, 8)
+    w[0]
+}

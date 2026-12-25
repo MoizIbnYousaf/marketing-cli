@@ -1,0 +1,48 @@
+/// Which pages have something in them, and so a row in the side bar, and how many moves of the plan wait for the person.
+namespace server.awake
+
+/// What can give a page its row, or take it.
+pub const MOVES: [str; 11] = [
+    "notebook-changed", "marketing-plan-changed", "start-changed", "accounts-changed", "post-rules-changed", "post-changed", "post-results-changed", "seo-changed", "aeo-changed", "leads-changed", "made-changed"
+]
+
+@derive(std.Json, Eq)
+pub struct Open { pub awake: Vec<str>, pub moves: u64 }
+
+/// The rows as they were last read.
+pub shareable service Rows {
+    /// `.None` when they were read before so many moves were told.
+    fn kept(moves: u64) -> Option<Open>
+    fn keep(moves: u64, rows: Open)
+}
+pub layer Rows.Kept: Rows {
+    let last: std.sync.Mutex<Option<(u64, Open)>> = std.sync.Mutex.new<Option<(u64, Open)>>(.None)
+    fn kept(moves: u64) -> Option<Open> { std.sync.Mutex.with(last, { l => if l is .Some((at, rows)) && at == moves { .Some(rows.clone()) } else { .None } }) }
+    fn keep(moves: u64, rows: Open) { std.sync.Mutex.with(last, { mut l => l = .Some((moves, rows.clone())) }) }
+}
+
+pub bundle Reads = { Rows, core.Place, server.live.Audience, server.settings.Shell, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.text.Icu, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process }
+
+/// Every page is read when something moved, so that a page has its row as soon as what is in it is told.
+pub fn now() -> Open needs { Reads } {
+    // What is told while they are read is read again.
+    let moves = server.live.Audience.moves()
+    if Rows.kept(moves) is .Some(rows) { return rows }
+    let rows = provide { std.sys.Env.Fixed(server.settings.around()) } {
+        let growth = core.growth.load(core.Place.root()) catch { core.Refusal { .. } => core.growth.empty() }
+        Open { awake: core.notebook.awake(core.Place.root(), core.Place.home()), moves: growth.planned(.Shown).len() }
+    }
+    Rows.keep(moves, rows)
+    rows
+}
+
+/// Tells the screens when a page gets its row or loses it, until Studio stops.
+pub fn watch() needs { Reads, server.live.Shows } {
+    let before = now()
+    while !std.tasks.scope_cancelled() {
+        std.time.sleep(std.time.millis(100))
+        let rows = now()
+        if rows != before { server.live.show("awake-changed", rows.clone()) }
+        before = rows
+    }
+}

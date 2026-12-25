@@ -1,0 +1,162 @@
+namespace mktg.shell
+
+/// Nobody is there: a call that goes out fails the test.
+layer core.calls.Line.Cut: core.calls.Line {
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } { fail .Refused { why: "a test asked for ${r.url}" } }
+}
+
+layer std.sys.Dns.Cut: std.sys.Dns {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } { fail .NotFound { host: host.clone() } }
+}
+
+bundle Machine = {
+    core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.p256.Security, ground.programs.Family, ground.text.Icu, ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, ground.names.Cut, server.table.Inside,
+    std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks
+}
+struct Said { v: std.json.Value, exit: u8 }
+fn Said.code(s: Said) -> str { core.shape.said(core.shape.child(s.v, "error"), "code") }
+
+/// What an agent gets that types this in the folder `at`. `package`: where marketing-cli is.
+fn said_with(at: str, package: str, line: [str]) -> Said needs { Machine, std.tasks.Tasks } fails { std.Malformed } {
+    provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("STUDIO_PORT", "9")])?)
+    } {
+        provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(package.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+            match run(line, "$at/shop") {
+                .Say(p) => Said { v: ground.js.or_null(p.text), exit: p.exit }
+                _ => Said { v: .Null, exit: 255 }
+            }
+        }
+    }
+}
+
+fn said(at: str, line: [str]) -> Said needs { Machine, std.tasks.Tasks } fails { std.Malformed } { said_with(at, at, line)? }
+
+test "a registered Studio that does not answer is distinguished from a missing one" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-local")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let folder = "$root/home/.mktg/.runtime"
+        std.sys.Fs.make_dir_all("$root/shop")?
+        server.place.prepare(folder)?
+        assert said(root, ["cmo", "who"])?.code() == "STUDIO_NOT_OPEN"
+        // The shell fixture explicitly targets port 9. A different registration does not apply.
+        server.place.write(folder, "$root/shop", 4902)?
+        assert said(root, ["cmo", "who"])?.code() == "STUDIO_NOT_OPEN"
+        server.place.write(folder, "$root/shop", 9)?
+        for args in [["cmo", "who"], ["studio", "--close"]] {
+            let result = said(root, args)?
+            assert result.code() == "STUDIO_FAILED" && result.exit == 4
+            assert core.shape.said(core.shape.child(result.v, "error"), "message").contains("port 9")
+        }
+        server.place.forget(folder, "$root/shop")
+        assert said(root, ["cmo", "who"])?.code() == "STUDIO_NOT_OPEN"
+    }
+}
+
+test "each command says what it lacks, with an exit code and a call that works" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for f in ["note.md", "film.mp4", "marketing/page.html"] { ground.files.write_whole("${tmp.path()}/shop/$f", "Fresh every Monday.")? }
+        let lines: [([str], str, u8)] = [
+            (["show"], "INVALID_ARGS", 2), (["show", "note.md"], "INVALID_ARGS", 2), (["show", "none.html", "--as", "codex"], "NOT_FOUND", 1), (["show", "note.md", "--as", "codex"], "STUDIO_NOT_OPEN", 3), (["show", "note.md", "--loud"], "UNKNOWN_FLAG", 2)
+            (["ad"], "INVALID_ARGS", 2), (["ad", "init", "../x"], "INVALID_ARGS", 2), (["ad", "check", "none"], "NOT_FOUND", 1), (["lint", "copy"], "INVALID_ARGS", 2), (["lint", "copy", "../../etc/hosts"], "INVALID_ARGS", 2)
+            (["media", "probe"], "INVALID_ARGS", 2), (["media", "probe", "none.mp4"], "NOT_FOUND", 1), (["transcribe"], "INVALID_ARGS", 2), (["transcribe", "http://localhost/a"], "INVALID_ARGS", 2), (["voice", "say"], "INVALID_ARGS", 2)
+            (["setup", "--host", "emacs"], "INVALID_HOST", 2), (["setup", "now"], "INVALID_ARGS", 2), (["setup", "--dryrun"], "UNKNOWN_FLAG", 2), (["init", "--host", "emacs"], "INVALID_ARGS", 2), (["init", "{ half"], "INVALID_ARGS", 2), (["init", "{}", "two"], "INVALID_ARGS", 2), (["init", "--from", "--yes"], "INVALID_ARGS", 2)
+            (["doctor", "it"], "INVALID_ARGS", 2), (["doctor", "--host", "x"], "INVALID_ARGS", 2), (["cleanup", "all"], "INVALID_ARGS", 2), (["cleanup", "--uninstall", "--host", "x"], "INVALID_ARGS", 2), (["update", "me"], "INVALID_ARGS", 2), (["update", "--check"], "REGISTRY_UNREACHABLE", 5), (["update", "--upgrade"], "REGISTRY_UNREACHABLE", 5)
+            (["compete", "look"], "INVALID_ARGS", 2), (["compete", "watch"], "INVALID_ARGS", 2), (["compete", "watch", "http://127.0.0.1:4870"], "INVALID_ARGS", 2), (["compete", "watch", "https://user@"], "INVALID_ARGS", 2), (["compete", "diff", "https://harbor.example"], "NETWORK_ERROR", 5)
+            (["catalog"], "INVALID_ARGS", 2), (["catalog", "info"], "INVALID_ARGS", 2), (["catalog", "add", "../x", "--input", "{}"], "INVALID_ARGS", 2), (["catalog", "sell"], "INVALID_ARGS", 2), (["index", "query"], "INVALID_ARGS", 2), (["index", "query", "rye", "--type", "bread"], "INVALID_ARGS", 2)
+            (["index", "status", "now"], "INVALID_ARGS", 2), (["cleanup", "--confirm"], "MISSING_DEPENDENCY", 3), (["update", "--host", "cline"], "MISSING_DEPENDENCY", 3), (["doctor"], "MISSING_DEPENDENCY", 3), (["release"], "NOT_FOUND", 1), (["ship-check"], "MISSING_DEPENDENCY", 3), (["verify"], "MISSING_DEPENDENCY", 3), (["verify", "--parallel", "99"], "INVALID_ARGS", 2), (["verify", "--capture", "../out"], "INVALID_ARGS", 2), (["ship-check", "--fresh", "maybe"], "INVALID_ARGS", 2)
+        ]
+        let wrong: Vec<str> = []
+        for (line, code, exit) in lines {
+            let s = said(tmp.path(), line)?
+            let fixes = core.shape.texts(core.shape.child(s.v, "error"), "suggestions")
+            if s.code() != code || s.exit != exit || fixes.is_empty() { wrong.push("${std.text.join(line.to_vec(), " ")}: ${s.exit} ${ground.js.compact(s.v)}") }
+        }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong == []
+    }
+}
+
+test "a dry run says so and leaves nothing behind" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/shop/logo.svg", "<svg/>")?
+        let s = said(tmp.path(), ["ad", "init", "spring", "--direction", "Calm", "--brand-assets", "logo.svg", "--dry-run"])?
+        assert s.exit == 0 && core.shape.yes(s.v, "dryRun")
+        assert core.disk.names_or_none("${tmp.path()}/shop") == ["logo.svg"] && core.disk.names_or_none("${tmp.path()}/home").is_empty()
+        assert said(tmp.path(), ["ad", "init", "spring", "--direction", "Calm"])?.exit == 0 && core.disk.is_file("${tmp.path()}/shop/marketing/ads/spring/ad-pack.json")
+    }
+}
+
+test "setting up, watching, listing and adding write nothing on a dry run, and do write without one" {
+    provide { Machine } {
+        let wrong: Vec<str> = []
+        let package = std.path.normalize(std.path.join(std.sys.cwd()?, ".."))
+        let lines: [([str], str)] = [
+            (["setup", "--host", "claude"], "shop/.claude/settings.json"), (["init", "--yes", "--skip-skills"], "shop/brand/voice-profile.md"), (["init", "-y", "--skip-skills", "{\"goal\":\"More cafes\"}"], "shop/marketing/growth.json"), (["compete", "watch", "https://harbor.example"], "shop/.mktg/compete/watchlist.json")
+            (["index", "build"], "shop/.mktg/index.json"), (["update", "--host", "cline"], "home/.cline/skills/cmo/SKILL.md")
+        ]
+        for (line, file) in lines {
+            let tmp = std.r#test.TempDir.with_prefix("dry")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            for d in ["shop", "home/.cline"] { ground.files.make_folder("${tmp.path()}/$d", 0o777)? }
+            let dry = line.to_vec()
+            dry.push("--dry-run")
+            let first = said_with(tmp.path(), package, dry)?
+            let left = core.disk.names_or_none("${tmp.path()}/shop").len() + core.disk.names_or_none("${tmp.path()}/home/.cline").len()
+            let there = core.disk.is_file("${tmp.path()}/$file")
+            let then = said_with(tmp.path(), package, line)?
+            if first.exit != 0 || left > 0 || there || then.exit != 0 || !core.disk.is_file("${tmp.path()}/$file") { wrong.push("${std.text.join(line.to_vec(), " ")}: ${first.exit} $left ${then.exit} ${ground.js.compact(first.v)}") }
+        }
+        for w in wrong { std.sys.Stdio.eprintln(w) }
+        assert wrong == []
+    }
+}
+
+test "mktg cmo status --dry-run passes -- before the prompt after variadic --allowedTools" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-cmo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.make_folder("${tmp.path()}/shop", 0o777)?
+        let s = said(tmp.path(), ["cmo", "status", "--dry-run", "--json"])?
+        assert s.exit == 0
+        let cmd = core.shape.texts(core.shape.child(s.v, "preview"), "cmd")
+        assert cmd.len() >= 9
+        let tools_at = cmd.find_index({ a => a == "--allowedTools" }) ?? 99
+        let sep_at = cmd.find_index({ a => a == "--" }) ?? 99
+        assert tools_at < sep_at && sep_at + 1 == cmd.len() - 1 && cmd[sep_at + 1] == "/cmo status"
+    }
+}
+
+test "mktg outbox browser --dry-run previews without mutating and real run without Rex leaves post untouched" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("shell-outbox-browser")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        ground.files.make_folder("$at/shop", 0o777)?
+        let shop = ground.files.real("$at/shop")
+        let id = "20261224-ef01234567"
+        let stamp = "2026-01-01T12:00:00.000Z"
+        let file = "$at/home/.mktg/send/outbox/$id/post.json"
+        let post_json = "{\"version\":1,\"id\":\"$id\",\"project\":${std.json.encode(shop)},\"campaign\":\"launch\",\"platform\":\"x\",\"account\":{\"id\":\"x:1\",\"name\":\"@harbor\"},\"draft\":{\"text\":\"Fresh roast #tea\",\"title\":null,\"media\":[],\"options\":{}},\"sendAt\":\"$stamp\",\"createdAt\":\"$stamp\",\"state\":\"failed\",\"tries\":1,\"mayBeOut\":false,\"nextTryAt\":null,\"detail\":\"Provider declined.\",\"remoteId\":null,\"url\":null,\"changedAt\":\"$stamp\"}\n"
+        ground.files.write_whole(file, post_json)?
+
+        let dry = said(at, ["outbox", "browser", id.clone(), "--dry-run", "--json"])?
+        assert dry.exit == 0
+        assert !core.shape.yes(dry.v, "opened") && !core.shape.yes(dry.v, "copied")
+        assert core.shape.said(dry.v, "link") == "https://x.com/intent/post?text="
+        let handoff = core.shape.child(dry.v, "handoff")
+        assert core.shape.said(handoff, "expectedAccount") == "@harbor" && core.shape.yes(handoff, "dryRun")
+        assert !core.shape.yes(handoff, "automaticRetry") && core.shape.yes(handoff, "receiptRequired")
+        assert std.sys.Fs.read_text(file)? == post_json
+
+        // Without REX_BLOCK, a live handoff refuses before touching the post.
+        let no_rex = said(at, ["outbox", "browser", id, "--json"])?
+        assert no_rex.exit != 0 && std.sys.Fs.read_text(file)? == post_json
+    }
+}

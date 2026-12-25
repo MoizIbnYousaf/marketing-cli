@@ -1,0 +1,46 @@
+/// The ways a post gets to each place, the first one first. A dated list, read on 2026-12-22; the pages it was read on
+/// stand in `src/core/send/roads.ts`.
+namespace core.places
+
+/// `Window`: the place opens its own window with the post in it, and the person presses Post. `ByHand`: the words are
+/// copied and the page opens, and the person pastes and presses Post. `Direct`: connected once, and after that posts go
+/// out from this computer after a yes.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Road { Window, ByHand, Direct }
+pub fn road(name: str) -> Option<Road> { match name { "window" => .Some(.Window), "by-hand" => .Some(.ByHand), "direct" => .Some(.Direct), _ => .None } }
+
+/// `presses`: for the first post, from and to.
+@derive(std.Json)
+pub struct Way { pub road: Road, pub presses: Vec<u64>, pub lasts: str }
+
+priv fn by_hand(from: u64, to: u64) -> Way { Way { road: .ByHand, presses: [from, to], lasts: "no sign-in, so nothing ends" } }
+priv fn window() -> Way { Way { road: .Window, presses: [1, 1], lasts: "no sign-in, so nothing ends" } }
+priv fn direct(presses: u64, lasts: str) -> Way { Way { road: .Direct, presses: [presses, presses], lasts: lasts.clone() } }
+
+pub fn Place.roads(p: Place) -> Vec<Way> {
+    match p.id {
+        "x" | "threads" => [window()]
+        "bluesky" => [direct(1, "two weeks"), window()]
+        "mastodon" => [direct(1, "does not end"), by_hand(3, 4)]
+        "linkedin" => [by_hand(4, 4)]
+        "discord" => [direct(6, "does not end"), by_hand(3, 3)]
+        "telegram" => [direct(8, "does not end"), by_hand(3, 3)]
+        "slack" | "whatsapp" => [by_hand(3, 3)]
+        "hackernews" => [by_hand(2, 3)]
+        _ if p.needs_picture() => [by_hand(5, 7)]
+        _ => [by_hand(3, 4)]
+    }
+}
+
+/// A place that takes no words without a picture or a video.
+pub fn Place.needs_picture(p: Place) -> bool { p.id is "youtube" | "tiktok" | "pinterest" | "instagram" }
+
+/// What fits in one post there, in words, for whoever writes it.
+pub fn Place.takes_on(p: Place, road: Road) -> str needs { std.sys.Env } {
+    if road == .Direct && core.senders.about(p.id) is .Some(a) { return a.takes.clone() }
+    let parts: Vec<str> = []
+    if p.letters is .Some(n) { parts.push("$n letters") }
+    if p.needs_picture() { parts.push("a picture or a video with every post") }
+    if parts.is_empty() { "words, and pictures if you like" } else { std.text.join(parts, ", with ") }
+}

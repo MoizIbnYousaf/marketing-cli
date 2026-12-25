@@ -1,0 +1,792 @@
+/// Dedicated Review Stage (/review): Slack Catch Up + Tinder stacked deck + zoomed-in
+/// true-to-platform preview + Excalidraw-style callout markup + Superwhisper feedback composer.
+namespace studio
+
+/// Node id of the Review feedback input for keyboard focus (`c` shortcut).
+pub fn review_input_id() -> ui.Id {
+    under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "review", "stage", "dock", "composer-wrap", "composer", "row", "words"])
+}
+
+/// Posts waiting for first triage (NeedsYou, not parked in this session, no open revision request).
+pub fn Studio.to_review_ids(s: Studio) -> Vec<u64> {
+    let now = s.clock.now
+    let at = [i for i in 0..s.home.posts.len()
+        if s.home.posts[i].group(now) == .NeedsYou
+        && !s.review.left_pile.contains(s.home.posts[i].id)
+        && !s.home.posts[i].change_open]
+    at.sort_by { a, b => by_due(s.home.posts[a], s.home.posts[b]) }
+    [s.home.posts[i].id for i in at]
+}
+
+/// Posts parked left in this session OR waiting on CMO revisions (change_open).
+pub fn Studio.review_pile_ids(s: Studio) -> Vec<u64> {
+    let now = s.clock.now
+    let at = [i for i in 0..s.home.posts.len()
+        if s.home.posts[i].status != .Scheduled
+        && s.home.posts[i].status != .Posted
+        && s.home.posts[i].status != .Idea
+        && (s.review.left_pile.contains(s.home.posts[i].id)
+            || (s.home.posts[i].group(now) == .NeedsYou && s.home.posts[i].change_open))]
+    at.sort_by { a, b => by_due(s.home.posts[a], s.home.posts[b]) }
+    [s.home.posts[i].id for i in at]
+}
+
+/// Post ids in the currently selected deck.
+pub fn Studio.review_ids(s: Studio) -> Vec<u64> {
+    match s.review.deck {
+        .ToReview => s.to_review_ids()
+        .ReviewPile => s.review_pile_ids()
+    }
+}
+
+/// The active post in the Review deck.
+pub fn Studio.review_active_post(s: Studio) -> Option<Post> {
+    let ids = s.review_ids()
+    if ids.len() == 0 { return .None }
+    if s.review.active_post is .Some(id) && ids.contains(id) {
+        return s.post(id)
+    }
+    s.post(ids[0])
+}
+
+/// Next post in the Review deck (used for instant image preloading and stacked card visuals).
+pub fn Studio.review_next_post(s: Studio) -> Option<Post> {
+    let ids = s.review_ids()
+    let .Some(cur) = s.review_active_post() else { return .None }
+    let .Some(at) = ids.find_index({ id => id == cur.id }) else { return .None }
+    if at + 1 < ids.len() { s.post(ids[at + 1]) } else { .None }
+}
+
+/// Currently selected platform id for the active post.
+pub fn Studio.review_platform(s: Studio, post: Post) -> str {
+    let idx = s.shown(post)
+    if post.versions.get_view(idx) is .Some(w) { w.platform.clone() } else { post.first_place() }
+}
+
+/// Per-post media carousel index (always 0 outside Review or when single media).
+pub fn Studio.media_at(s: Studio, post: Post) -> u64 {
+    if post.media.len() < 2 { return 0 }
+    let raw = s.review.media_index.lookup(post.id) ?? 0
+    if raw < post.media.len() { raw } else { 0 }
+}
+
+/// Current media item shown for a post.
+pub fn Studio.media_of(s: Studio, post: Post) -> Option<Media> {
+    let idx = if s.here() == .Review { s.media_at(post) } else { 0 }
+    post.media.get_cloned(idx)
+}
+
+/// Safety check: can this post be approved right now from the Review Stage?
+pub fn Studio.review_can_approve(s: Studio, post: Post) -> (bool, str) {
+    if post.question is .Some(_) {
+        return (false, "Answer the CMO's question first")
+    }
+    if post.delivery.any({ d => d.needs is .Some("look") }) {
+        return (false, "Check if this post is already live first")
+    }
+    if post.delivery.any({ d => d.needs is .Some("post") }) {
+        return (false, "Open this thread to post it by hand")
+    }
+    if !s.acts(post).any({ a => a.msg is .Approve { .. } }) {
+        return (false, "Cannot approve from here yet")
+    }
+    (true, "")
+}
+
+/// Advance active card to the next post in the deck without deciding.
+pub fn Studio.review_step(mut s: Studio, by: i64) {
+    let ids = s.review_ids()
+    if ids.len() == 0 { s.review.active_post = .None; return }
+    let cur_idx: i64 = if s.review_active_post() is .Some(cur) { (ids.find_index({ id => id == cur.id }) ?? 0).to_i64() } else { 0 }
+    let len = ids.len().to_i64()
+    let next = ((cur_idx + by) % len + len) % len
+    s.review.active_post = .Some(ids[next.to_u64()])
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+    s.review.swipe_dx = 0.0
+    s.review.swipe_start_x = .None
+}
+
+/// Pick the post that follows `id` before removing `id` from the current deck.
+priv fn Studio.advance_after(mut s: Studio, id: u64) {
+    let ids = s.review_ids()
+    if ids.len() <= 1 { s.review.active_post = .None; return }
+    let .Some(at) = ids.find_index({ x => x == id }) else { s.review.active_post = .Some(ids[0]); return }
+    let next_idx = if at + 1 < ids.len() { at + 1 } else { at - 1 }
+    s.review.active_post = .Some(ids[next_idx])
+}
+
+/// Right action: approve via the existing `s.approve` safety path and advance smoothly.
+pub fn Studio.review_approve(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.review_active_post() else { return }
+    let (can, _) = s.review_can_approve(post)
+    if !can { return }
+    let id = post.id
+    s.advance_after(id)
+    s.approve(id, mut cmds)
+    if s.post(id) is .Some(after) && after.status == .Scheduled {
+        s.review.passed_count += 1
+        s.review.left_pile = [x for x in s.review.left_pile if x != id]
+    }
+    s.review.swipe_dx = 0.0
+    s.review.swipe_start_x = .None
+}
+
+/// Left action: park in Review pile (or send feedback + markups to CMO first if present).
+pub fn Studio.review_park(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.review_active_post() else { return }
+    let id = post.id
+    let platform = s.review_platform(post)
+    let draft = s.typed.lookup(REVIEW_FIELD) ?? ""
+    let has_marks = s.marks_for(id, platform).len() > 0
+    if !draft.trim().is_empty() || has_marks {
+        s.review_send_feedback()
+        return
+    }
+    let _ = cmds
+    s.advance_after(id)
+    if !s.review.left_pile.contains(id) {
+        s.review.left_pile.push(id)
+        s.review.piled_count += 1
+    }
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+    s.review.swipe_dx = 0.0
+    s.review.swipe_start_x = .None
+}
+
+/// Sends composed Superwhisper feedback + spatial markup summary via `s.reply`, parks in Review pile, and advances.
+pub fn Studio.review_send_feedback(mut s: Studio) {
+    let .Some(post) = s.review_active_post() else { return }
+    let id = post.id
+    let platform = s.review_platform(post)
+    let draft = s.typed.lookup(REVIEW_FIELD) ?? ""
+    let marks = s.marks_for(id, platform)
+    let body = compose_review_feedback(draft, platform, marks)
+    if body.is_empty() { return }
+    s.advance_after(id)
+    if !s.review.left_pile.contains(id) {
+        s.review.left_pile.push(id)
+        s.review.piled_count += 1
+    }
+    s.reply(id, body)
+    let _ = s.typed.remove(REVIEW_FIELD)
+    s.review.marks = [m.clone() for m in s.review.marks if !(m.post == id && m.platform == platform)]
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+    s.review.swipe_dx = 0.0
+    s.review.swipe_start_x = .None
+}
+
+pub fn Studio.on_review(mut s: Studio, what: ReviewMsg, mut cmds: ui.Cmds<Msg>) {
+    match what {
+        .Deck { which } => {
+            s.review.deck = which
+            s.review.active_post = .None
+            s.review.drag_start = .None
+            s.review.drag_now = .None
+            s.review.swipe_dx = 0.0
+            s.review.swipe_start_x = .None
+        }
+        .Tool { which } => {
+            s.review.tool = which
+            s.review.drag_start = .None
+            s.review.drag_now = .None
+            s.review.swipe_dx = 0.0
+            s.review.swipe_start_x = .None
+        }
+        .UndoMark => {
+            let .Some(post) = s.review_active_post() else { return }
+            let platform = s.review_platform(post)
+            let last_idx: Option<u64> = .None
+            for i in 0..s.review.marks.len() {
+                if s.review.marks[i].post == post.id && s.review.marks[i].platform == platform { last_idx = .Some(i) }
+            }
+            if last_idx is .Some(at) { let _ = (try s.review.marks.remove(at)).ok() }
+        }
+        .ClearMarks => {
+            let .Some(post) = s.review_active_post() else { return }
+            let platform = s.review_platform(post)
+            s.review.marks = [m.clone() for m in s.review.marks if !(m.post == post.id && m.platform == platform)]
+            s.review.drag_start = .None
+            s.review.drag_now = .None
+        }
+        .Step { by } => s.review_step(by)
+        .Park => s.review_park(mut cmds)
+        .Approve => s.review_approve(mut cmds)
+        .SendFeedback => s.review_send_feedback()
+        .Platform { idx } => {
+            let .Some(post) = s.review_active_post() else { return }
+            if post.versions.get_view(idx) is .Some(w) {
+                let _ = s.seen_as.insert(post.id, w.platform.clone())
+                s.review.drag_start = .None
+                s.review.drag_now = .None
+            }
+        }
+        .MediaStep { post, by } => {
+            let .Some(p) = s.post(post) else { return }
+            if p.media.len() < 2 { return }
+            let cur = s.media_at(p).to_i64()
+            let len = p.media.len().to_i64()
+            let next = ((cur + by) % len + len) % len
+            let _ = s.review.media_index.insert(post, next.to_u64())
+        }
+        .FocusInput => {
+            s.takes = .Some(review_input_id())
+        }
+        .StageDown { x, y, w, h } => s.handle_stage_down(x, y, w, h)
+        .StageMove { x, y, w, h } => s.handle_stage_move(x, y, w, h)
+        .StageUp { x, y, w, h } => s.handle_stage_up(x, y, w, h, mut cmds)
+        .StageLeave => {
+            if s.review.tool == .Select && s.review.swipe_start_x is .Some(_) {
+                s.review.swipe_start_x = .None
+                s.review.swipe_dx = 0.0
+            }
+        }
+        .ClearFeedback => { let _ = s.typed.remove(REVIEW_FIELD) }
+    }
+}
+
+/// Review Stage keyboard shortcuts (only registered when no text input or menu is focused).
+pub fn review_keys(s: Studio, mut v: ui.View<Msg>) {
+    v.key(.Right, ui.Mods {}, .Review { what: .Approve })
+    v.key(.Char { ch: 97u32 }, ui.Mods {}, .Review { what: .Approve })
+    v.key(.Left, ui.Mods {}, .Review { what: .Park })
+    v.key(.Char { ch: 114u32 }, ui.Mods {}, .Review { what: .Park })
+    v.key(.Down, ui.Mods {}, .Review { what: .Step { by: 1 } })
+    v.key(.Char { ch: 106u32 }, ui.Mods {}, .Review { what: .Step { by: 1 } })
+    v.key(.Up, ui.Mods {}, .Review { what: .Step { by: -1 } })
+    v.key(.Char { ch: 107u32 }, ui.Mods {}, .Review { what: .Step { by: -1 } })
+    v.key(.Char { ch: 99u32 }, ui.Mods {}, .Review { what: .FocusInput })
+    v.key(.Char { ch: 118u32 }, ui.Mods {}, .Review { what: .Tool { which: .Select } })
+    v.key(.Char { ch: 98u32 }, ui.Mods {}, .Review { what: .Tool { which: .Box } })
+    v.key(.Char { ch: 119u32 }, ui.Mods {}, .Review { what: .Tool { which: .Arrow } })
+    v.key(.Char { ch: 112u32 }, ui.Mods {}, .Review { what: .Tool { which: .Pin } })
+    for i in 0u64..9 {
+        v.key(.Char { ch: 49u32 + i.to_u32() }, ui.Mods {}, .Review { what: .Platform { idx: i } })
+    }
+    if s.review.tool != .Select {
+        v.key(.Escape, ui.Mods {}, .Review { what: .Tool { which: .Select } })
+    } else {
+        v.key(.Escape, ui.Mods {}, .Go { to: "/posts" })
+    }
+}
+
+/// Captures the exact rendered size of the active Review Stage card so markup coordinates align pixel-for-pixel.
+pub fn Studio.look_at_review(mut s: Studio, scene: ui.Scene<Msg>) {
+    if s.here() != .Review { return }
+    let card = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "review", "stage", "deck-scroll", "deck-center", "arena", "deck-offset", "card-stack", "front-pad", "active-card"])
+    let .Some(at) = scene.rect_of(card) else { return }
+    if std.f32.abs(at.w - s.review.stage_w) > 0.5 || std.f32.abs(at.h - s.review.stage_h) > 0.5 {
+        s.review.stage_w = at.w
+        s.review.stage_h = at.h
+        s.news += 1
+    }
+}
+
+/// Top-level Review Stage page (`/review`).
+pub fn review_page(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool) {
+    let to_ids = s.to_review_ids()
+    let pile_ids = s.review_pile_ids()
+    let active_ids = match s.review.deck { .ToReview => to_ids.clone(), .ReviewPile => pile_ids.clone() }
+    let active_post = s.review_active_post()
+    let look = s.look
+    let stage_bg = if look.light == .Day { hex(0xF1F3F6) } else { hex(0x0C0D10) }
+
+    v.col("review", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        review_top_bar(s, mut v, room, has_side, to_ids.len(), pile_ids.len(), active_ids, active_post)
+        in_column(mut v, "stage", ui.Box { style: v.style(ui.Style { bg: .Some(stage_bg), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: ROUND, bl: ROUND }), clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
+            if !s.home.has_posts {
+                in_column(mut v, "later", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(24.0, 26.0) }) { mut v => unread(s, mut v) }
+                return
+            }
+            if active_post is .Some(post) {
+                review_deck_stage(s, mut v, post, active_ids, room)
+            } else {
+                review_caught_up(s, mut v, pile_ids.len(), room)
+            }
+        }
+    }
+}
+
+/// Minimal gallery-grade top bar: deck toggle (left), progress counter (center), Open thread (right).
+priv fn review_top_bar(s: Studio, mut v: ui.View<Msg>, room: f32, has_side: bool, to_n: u64, pile_n: u64, active_ids: Vec<u64>, active_post: Option<Post>) {
+    let look = s.look
+    let is_compact = room < 760.0
+    bar(s, mut v, has_side) { mut v =>
+        review_deck_toggle(s, mut v, look, to_n, pile_n)
+        if !is_compact && active_ids.len() > 0 {
+            review_progress(s, mut v, to_n, pile_n, active_ids, active_post)
+        }
+        v.space()
+        if active_post is .Some(post) {
+            if room <= PHONE_WIDE_MAX {
+                thread_icon(mut v, look, post.id)
+            } else {
+                button(mut v, look, Act { key: "open-thread", name: "Open thread", msg: .Go { to: "/posts/${post.id}" }, is_small: true, is_quiet: true })
+            }
+        }
+    }
+}
+
+priv fn thread_icon(mut v: ui.View<Msg>, look: Look, id: u64) {
+    let shape = v.style(ui.Style { bg: .Some(look.soft), radius: 12.0 })
+    v.row("open-thread", ui.Box { style: shape, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Go { to: "/posts/$id" })
+        v.describe(0u8, "Open thread")
+        sign(mut v, "icon", studio.signs.LIST, 18.0, look.ink)
+    }
+}
+
+priv fn review_deck_toggle(s: Studio, mut v: ui.View<Msg>, look: Look, to_n: u64, pile_n: u64) {
+    let box_st = v.style(ui.Style { bg: .Some(look.soft), radius: 9.0, border: .Some(look.line), border_w: 1.0 })
+    v.row("deck-toggle", ui.Box { style: box_st, w: .Hug, h: .Fixed(if v.vp().w <= PHONE_WIDE_MAX { 48.0 } else { 32.0 }), gap: 2.0, align: .Center, pad: ui.Insets.all(2.0) }) { mut v =>
+        deck_tab(mut v, look, "to-review", "To review", to_n, s.review.deck == .ToReview, .ToReview)
+        deck_tab(mut v, look, "review-pile", "Review pile", pile_n, s.review.deck == .ReviewPile, .ReviewPile)
+    }
+}
+
+priv fn review_progress(s: Studio, mut v: ui.View<Msg>, to_n: u64, pile_n: u64, active_ids: Vec<u64>, active_post: Option<Post>) {
+    let look = s.look
+    let cur_pos = if active_post is .Some(p) { (active_ids.find_index({ id => id == p.id }) ?? 0) + 1 } else { 0 }
+    let deck_word = if s.review.deck == .ToReview { "to review" } else { "in pile" }
+    let total_done = s.review.passed_count + s.review.piled_count
+    let total_all = total_done + to_n
+    let frac = if total_all > 0 { std.f32.clamp(total_done.to_f32() / total_all.to_f32(), 0.0, 1.0) } else { 0.0 }
+    let summary = "$cur_pos of ${active_ids.len()} $deck_word \u{00B7} ${s.review.passed_count} passed \u{00B7} ${pile_n} in review pile"
+    v.space()
+    v.col("progress", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        words(mut v, "label", summary, TEXT, 12.0, look.ink_3)
+        v.row("track", ui.Box { style: v.style(ui.Style { bg: .Some(look.line), corners: .Capsule, clip_children: true }), w: .Fixed(164.0), h: .Fixed(4.0) }) { mut v =>
+            if frac > 0.0 {
+                let fill_ink = if look.light == .Day { hex(0x0C0E12) } else { hex(GO) }
+                v.rect("fill", ui.Box { style: v.style(ui.Style { bg: .Some(fill_ink), corners: .Capsule }), w: .Fixed(std.f32.max(6.0, 164.0 * frac)), h: .Fill })
+            }
+        }
+    }
+}
+
+priv fn review_platform_pills(s: Studio, mut v: ui.View<Msg>, post: Post, is_compact: bool) {
+    let look = s.look
+    let shown_idx = s.shown(post)
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let count = post.versions.len()
+    // On small screens every version must be reachable by touch.
+    if phone && count > 3 {
+        let i = std.num.min(count - 1, shown_idx)
+        v.row("platform-pills", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+            v.describe(0u8, "Platforms")
+            version_arrow(mut v, look, "Previous platform", studio.signs.LEFT, if i == 0 { count - 1 } else { i - 1 })
+            review_platform_pill(mut v, look, post.versions[i].platform, i, true)
+            words(mut v, "number", "${i+1}/$count", TEXT, 12.0, look.ink_2)
+            version_arrow(mut v, look, "Next platform", studio.signs.RIGHT, if i+1 == count { 0 } else { i+1 })
+        }
+        return
+    }
+    let max_pills = std.num.min(count, if is_compact { 3u64 } else { 5u64 })
+    v.row("platform-pills", ui.Box { w: .Hug, h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 4.0, align: .Center }) { mut v =>
+        v.describe(0u8, "Platforms")
+        for i in 0..max_pills {
+            review_platform_pill(mut v, look, post.versions[i].platform, i, i == shown_idx)
+        }
+    }
+}
+
+priv fn version_arrow(mut v: ui.View<Msg>, look: Look, label: str, symbol: str, idx: u64) {
+    v.row(label, ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.soft) }), w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Review { what: .Platform { idx } })
+        v.describe(0u8, label)
+        sign(mut v, "icon", symbol, 16.0, look.ink)
+    }
+}
+
+priv fn review_platform_pill(mut v: ui.View<Msg>, look: Look, plat: str, idx: u64, is_on: bool) {
+    let shape = v.style(ui.Style {
+        corners: .Capsule
+        bg: if is_on { .Some(look.paper) } else { .Some(look.soft) }
+        hover_bg: .Some(if is_on { look.paper } else { look.softer })
+        border: .Some(if is_on { look.line_strong } else { look.line })
+        border_w: 1.0
+        shadow_blur: if is_on { 6.0 } else { 0.0 }
+        shadow_dy: if is_on { 1.0 } else { 0.0 }
+        shadow_alpha: if is_on && look.light == .Day { 0.07 } else { 0.0 }
+    })
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let icon_only = phone && !is_on
+    v.row("plat-$plat", ui.Box { style: shape, w: if icon_only { .Fixed(44.0) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 28.0 }), gap: 5.0, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.Review { what: .Platform { idx } })
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, platform_name(plat))
+        platform(mut v, "icon", plat, if phone { 17.0 } else { 13.0 }, look)
+        if icon_only { return }
+        words(mut v, "name", platform_name(plat), if is_on { STRONG } else { TEXT }, 12.0, if is_on { look.ink } else { look.ink_2 })
+    }
+}
+
+priv fn deck_tab(mut v: ui.View<Msg>, look: Look, key: str, label: str, n: u64, is_on: bool, which: ReviewDeck) {
+    let shape = v.style(ui.Style {
+        radius: 7.0
+        bg: if is_on { .Some(look.paper) } else { .None }
+        hover_bg: .Some(if is_on { look.paper } else { look.softer })
+        shadow_blur: if is_on { 4.0 } else { 0.0 }
+        shadow_dy: if is_on { 1.0 } else { 0.0 }
+        shadow_alpha: if is_on && look.light == .Day { 0.08 } else { 0.0 }
+    })
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let visible = if v.vp().w <= 444.0 { if which == .ToReview { "Queue" } else { "Pile" } } else { label.clone() }
+    in_row(mut v, key, ui.Box { style: shape, w: .Hug, h: .Fixed(if phone { 44.0 } else { 26.0 }), gap: 5.0, align: .Center, pad: ui.Insets.xy(if phone { 7.0 } else { 10.0 }, 0.0) }) { mut v =>
+        v.on_click(.Review { what: .Deck { which } })
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, "$label, $n")
+        words(mut v, "name", visible, STRONG, 12.5, if is_on { look.ink } else { look.ink_2 })
+        words(mut v, "count", "$n", TEXT, 12.0, look.ink_3)
+    }
+}
+
+/// Center theater stage with meta row, platform pills + markup bar, stacked card deck, flanking actions, and docked composer.
+priv fn review_deck_stage(s: Studio, mut v: ui.View<Msg>, post: Post, active_ids: Vec<u64>, room: f32) {
+    let look = s.look
+    let version = post.versions.get_cloned(s.shown(post))
+    let platform = if version is .Some(w) { w.platform.clone() } else { post.first_place() }
+    let how = place_of(platform).how
+    let (can_approve, why_no) = s.review_can_approve(post)
+    let is_short = v.vp().h <= 880.0
+    let preview_w: f32 = match how {
+        .Photo => std.f32.min(if is_short { 300.0 } else { 380.0 }, std.f32.max(280.0, room - 320.0))
+        .Clip => std.f32.min(480.0, std.f32.max(320.0, room - 320.0))
+        _ => std.f32.min(540.0, std.f32.max(320.0, room - 320.0))
+    }
+    let phone = room <= PHONE_WIDE_MAX
+    let gutter: f32 = if phone { 12.0 } else { 24.0 }
+    if phone { preview_w = std.f32.min(room - 2.0 * gutter - 20.0, 460.0) }
+    let show_flanks = room >= preview_w + 300.0
+    let remaining = active_ids.len()
+
+    // Scrollable center theater area (keeps generous negative space around the card).
+    v.scroll("deck-scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        in_column(mut v, "deck-center", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: if is_short { 8.0 } else { 12.0 }, pad: ui.Insets { left: gutter, top: if is_short { 10.0 } else { 16.0 }, right: gutter, bottom: 14.0 } }) { mut v =>
+            // Quiet meta bar above the card: title, slot, rule badge, and centered one-line Why.
+            review_meta_row(s, mut v, post, std.f32.min(room - 2.0 * gutter, 820.0))
+
+            if room < 820.0 {
+                in_column(mut v, "stage-controls", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    review_platform_pills(s, mut v, post, true)
+                    draw_markup_bar(s, mut v, post.id, platform)
+                }
+            } else {
+                in_row(mut v, "stage-controls", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    review_platform_pills(s, mut v, post, false)
+                    draw_markup_bar(s, mut v, post.id, platform)
+                }
+            }
+
+            // Main row: [<- Review pile]  [Stacked Card Stage]  [Approve ->]
+            in_row(mut v, "arena", ui.Box { w: .Fill, h: .Hug, gap: 28.0, align: .Center, justify: .Center }) { mut v =>
+                if show_flanks {
+                    review_pile_button(mut v, look, false)
+                }
+                stacked_preview_card(s, mut v, post, version, platform, preview_w, remaining)
+                if show_flanks {
+                    approve_button(mut v, look, can_approve, why_no, false)
+                }
+            }
+
+            if !show_flanks && !s.shows_phone_bar(room) {
+                in_row(mut v, "inline-actions", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    review_pile_button(mut v, look, true)
+                    approve_button(mut v, look, can_approve, why_no, true)
+                }
+            }
+
+            if !can_approve && !why_no.is_empty() {
+                words(mut v, "why-blocked", why_no, TEXT, 12.0, look.ink_3)
+            }
+        }
+    }
+
+    // Docked Superwhisper-ready feedback composer pinned outside scroll so it is ALWAYS visible.
+    let dock_line = v.style(ui.Style { bg: .Some(look.line) })
+    let dock_bg = v.style(ui.Style { bg: .Some(if look.light == .Day { hex(0xF1F3F6) } else { hex(0x0C0D10) }) })
+    in_column(mut v, "dock", ui.Box { style: dock_bg, w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: gutter, top: 0.0, right: gutter, bottom: 10.0 } }) { mut v =>
+        v.rect("hair", ui.Box { style: dock_line, w: .Fill, h: .Fixed(1.0) })
+        v.spacer("sp", .Fill, .Fixed(4.0))
+        review_composer(s, mut v, post.id, platform, std.f32.min(room - 2.0 * gutter, 740.0))
+        if phone { return }
+        words(mut v, "hints", "← Review pile \u{00B7} → Approve \u{00B7} ↓ Next \u{00B7} 1-9 Platform \u{00B7} V B W P Markup \u{00B7} C Feedback", TEXT, 11.0, look.ink_3)
+    }
+}
+
+priv fn review_meta_row(s: Studio, mut v: ui.View<Msg>, post: Post, max_w: f32) {
+    let look = s.look
+    let known = s.rules_of(post)
+    let free = [() for r in known if r.mode == "auto"].len()
+    let rule = if known.len() == 0 { "Ask me first" } else if free == 0 { "Ask me first" } else if free == known.len() { "Auto" } else { "Mixed rule" }
+    let slot = post.when(s.clock)
+    in_column(mut v, "meta", ui.Box { w: .Fixed(max_w), h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        let own_line = max_w < 665.0
+        if own_line {
+            words(mut v, "title", fitted(mut v, post.title, max_w - 10.0, STRONG, 15.0), STRONG, 15.0, look.ink)
+        }
+        in_row(mut v, "title-row", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            if !own_line { words(mut v, "title", post.title, STRONG, 16.0, look.ink) }
+            if !slot.is_empty() {
+                in_row(mut v, "slot", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    words(mut v, "is", slot, TEXT, 11.5, look.ink_2)
+                }
+            }
+            in_row(mut v, "rule", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(look.softer) }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                words(mut v, "is", rule, STRONG, 11.0, look.ink_2)
+            }
+            if post.change_open && max_w >= 375.0 {
+                in_row(mut v, "rev", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(WAIT, 0.16)), border: .Some(ui.Color.from_rgb(WAIT, 0.45)), border_w: 1.0 }), w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    words(mut v, "is", "Waiting on CMO", STRONG, 11.0, if look.light == .Day { hex(0x7C4D00) } else { hex(0xFCD34D) })
+                }
+            }
+        }
+        if post.change_open && max_w < 375.0 {
+            words(mut v, "waiting", "Waiting on CMO", STRONG, 11.0, if look.light == .Day { hex(0x7C4D00) } else { hex(0xFCD34D) })
+        }
+        if post.note() is .Some(why) && !why.trim().is_empty() {
+            in_row(mut v, "why-wrap", ui.Box { w: .Hug, h: .Hug, justify: .Center }) { mut v =>
+                words(mut v, "why", fitted(mut v, why, max_w - 40.0, TEXT, 12.0), TEXT, 12.0, look.ink_3)
+            }
+        }
+    }
+}
+
+/// Visual Tinder stacked card deck with the highlighted true-to-platform preview and markup overlay.
+priv fn stacked_preview_card(s: Studio, mut v: ui.View<Msg>, post: Post, version: Option<Version>, platform: str, preview_w: f32, remaining: u64) {
+    let look = s.look
+    let dx = s.review.swipe_dx
+    let stack_depth: u64 = if remaining >= 3 { 2 } else if remaining == 2 { 1 } else { 0 }
+    let extra_pad = stack_depth.to_f32() * 10.0
+    let margin: f32 = if v.vp().w <= PHONE_WIDE_MAX { 0.0 } else { 20.0 }
+    let shift_left = std.f32.max(0.0, margin + dx)
+    let shift_right = std.f32.max(0.0, margin - dx)
+
+    in_row(mut v, "deck-offset", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: shift_left, top: 0.0, right: shift_right, bottom: extra_pad } }) { mut v =>
+        in_stack(mut v, "card-stack", ui.Box { w: .Fixed(preview_w + extra_pad), h: .Hug }) { mut v =>
+            // Back stack card #2 (when 3+ posts remain)
+            if stack_depth >= 2 {
+                in_column(mut v, "back-2", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 20.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("layer", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), border: .Some(look.line), border_w: 1.0, radius: 18.0, opacity: 0.72 }), w: .Fill, h: .Fill })
+                }
+            }
+            // Back stack card #1 (when 2+ posts remain)
+            if stack_depth >= 1 {
+                in_column(mut v, "back-1", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 10.0, top: 9.0, right: 10.0, bottom: 9.0 } }) { mut v =>
+                    v.rect("layer", ui.Box { style: v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line_strong), border_w: 1.0, radius: 18.0, opacity: 0.90 }), w: .Fill, h: .Fill })
+                }
+            }
+
+            // Active hero card with subtle elevated glow border
+            let ring_color = if dx >= SWIPE_STAMP_AT {
+                hex(GO)
+            } else if dx <= -SWIPE_STAMP_AT {
+                hex(0xE05246)
+            } else if look.light == .Day {
+                hex(0xCFD5DE)
+            } else {
+                hex(0x3D434F)
+            }
+            let card_shape = v.style(ui.Style {
+                bg: .Some(look.paper)
+                border: .Some(ring_color)
+                border_w: if std.f32.abs(dx) >= SWIPE_STAMP_AT { 2.5 } else { 1.5 }
+                radius: 18.0
+                clip_children: true
+                shadow_blur: 28.0
+                shadow_dy: 10.0
+                shadow_alpha: if look.light == .Day { 0.12 } else { 0.45 }
+            })
+            in_column(mut v, "front-pad", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: extra_pad, bottom: extra_pad } }) { mut v =>
+                in_stack(mut v, "active-card", ui.Box { style: card_shape, w: .Fixed(preview_w), h: .Hug }) { mut v =>
+                    if version is .Some(w) {
+                        in_column(mut v, "preview", ui.Box { w: .Fixed(preview_w), h: .Hug }) { mut v =>
+                            as_seen(s, mut v, post, w, preview_w)
+                        }
+                    } else {
+                        in_column(mut v, "no-version", ui.Box { w: .Fixed(preview_w), h: .Fixed(220.0), align: .Center, justify: .Center }) { mut v =>
+                            words(mut v, "is", "No preview copy yet", TEXT, 14.0, look.ink_3)
+                        }
+                    }
+
+                    // Excalidraw-style callout markup & drag surface over the preview.
+                    let est_h: f32 = if s.review.stage_h > 40.0 { s.review.stage_h } else {
+                        match place_of(platform).how {
+                            .Photo => preview_w * 1.25 + 150.0
+                            .Clip => 420.0
+                            _ => preview_w * 0.65 + 140.0
+                        }
+                    }
+                    let est_w: f32 = if s.review.stage_w > 40.0 { s.review.stage_w } else { preview_w }
+                    draw_markup_overlay(s, mut v, post.id, platform, est_w, est_h)
+
+                    // Directional swipe stamp when dragging left or right past threshold.
+                    if dx >= SWIPE_STAMP_AT {
+                        in_row(mut v, "stamp-approve", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(18.0), justify: .Start }) { mut v =>
+                            let st = v.style(ui.Style { bg: .Some(hex(GO)), border: .Some(hex(DAY)), border_w: 2.0, radius: 10.0 })
+                            in_row(mut v, "pill", ui.Box { style: st, w: .Hug, h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                                words(mut v, "is", "APPROVE", LOUD, 15.0, hex(DAY))
+                            }
+                        }
+                    } else if dx <= -SWIPE_STAMP_AT {
+                        in_row(mut v, "stamp-pile", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(18.0), justify: .End }) { mut v =>
+                            let st = v.style(ui.Style { bg: .Some(hex(0xE05246)), border: .Some(hex(0xFFFFFF)), border_w: 2.0, radius: 10.0 })
+                            in_row(mut v, "pill", ui.Box { style: st, w: .Hug, h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                                words(mut v, "is", "REVIEW PILE", LOUD, 15.0, hex(0xFFFFFF))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn review_pile_button(mut v: ui.View<Msg>, look: Look, is_inline: bool) {
+    let shape = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(look.paper)
+        hover_bg: .Some(look.softer)
+        border: .Some(look.line_strong)
+        border_w: 1.0
+        shadow_blur: if is_inline { 0.0 } else { 12.0 }
+        shadow_dy: if is_inline { 0.0 } else { 3.0 }
+        shadow_alpha: if look.light == .Day { 0.07 } else { 0.30 }
+        pressed_opacity: .Some(0.65)
+    })
+    in_row(mut v, "review-pile-btn", ui.Box { style: shape, w: .Hug, h: .Fixed(42.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.on_click(.Review { what: .Park })
+        v.describe(0u8, "Send to review pile")
+        sign(mut v, "arrow", studio.signs.LEFT, 14.0, look.ink_2)
+        words(mut v, "name", "Review pile", STRONG, 13.5, look.ink)
+    }
+}
+
+priv fn approve_button(mut v: ui.View<Msg>, look: Look, can_approve: bool, why_no: str, is_inline: bool) {
+    let shape = v.style(if can_approve {
+        ui.Style {
+            corners: .Capsule
+            bg: .Some(hex(GO))
+            hover_bg: .Some(hex(GO_PRESS))
+            shadow_blur: if is_inline { 0.0 } else { 16.0 }
+            shadow_dy: if is_inline { 0.0 } else { 4.0 }
+            shadow_alpha: if look.light == .Day { 0.16 } else { 0.28 }
+            pressed_opacity: .Some(0.65)
+        }
+    } else {
+        ui.Style {
+            corners: .Capsule
+            bg: .Some(look.softer)
+            border: .Some(look.line)
+            border_w: 1.0
+        }
+    })
+    let ink = if can_approve { hex(DAY) } else { look.off_ink }
+    in_row(mut v, "approve-btn", ui.Box { style: shape, w: .Hug, h: .Fixed(42.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        if can_approve {
+            v.on_click(.Review { what: .Approve })
+            v.describe(0u8, "Approve")
+        } else {
+            v.describe(ui.DISABLED, if why_no.is_empty() { "Approve unavailable" } else { why_no })
+        }
+        words(mut v, "name", "Approve", STRONG, 13.5, ink)
+        sign(mut v, "arrow", studio.signs.RIGHT, 14.0, if can_approve { hex(DAY_2) } else { look.off_ink })
+    }
+}
+
+/// Docked Superwhisper-ready feedback composer styled identically to Made for you's floating composer.
+priv fn review_composer(s: Studio, mut v: ui.View<Msg>, post_id: u64, platform: str, wide: f32) {
+    let look = s.look
+    let phone = v.vp().w <= PHONE_WIDE_MAX
+    let text = s.typed.lookup(REVIEW_FIELD) ?? ""
+    let marks = s.marks_for(post_id, platform)
+    let has_marks = marks.len() > 0
+    let is_ready = !text.trim().is_empty() || has_marks
+    let shape = v.style(ui.Style {
+        bg: .Some(look.paper)
+        border: .Some(look.line_strong)
+        border_w: 1.0
+        radius: 16.0
+        shadow_blur: 20.0
+        shadow_dy: 6.0
+        shadow_alpha: if look.light == .Day { 0.09 } else { 0.36 }
+    })
+    in_column(mut v, "composer-wrap", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+        in_column(mut v, "composer", ui.Box { style: shape, w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+            if has_marks {
+                let chip_bg = v.style(ui.Style {
+                    corners: .Capsule
+                    bg: .Some(ui.Color.from_rgb(0xFDE047, if look.light == .Day { 0.38 } else { 0.18 }))
+                    border: .Some(ui.Color.from_rgb(0xD99B00, 0.55))
+                    border_w: 1.0
+                })
+                let chip_ink = if look.light == .Day { hex(0x5B4100) } else { hex(0xFDE68A) }
+                in_row(mut v, "markup-chip-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    in_row(mut v, "chip", ui.Box { style: chip_bg, w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                        let label = "${marks.len()} ${if marks.len() == 1 { "callout" } else { "callouts" }} on ${platform_name(platform)} preview"
+                        words(mut v, "is", label, STRONG, 11.5, chip_ink)
+                    }
+                    cut(mut v, "coords", format_markup_summary(platform, marks), wide - 260.0, TEXT, 11.0, look.ink_3)
+                }
+            }
+            in_row(mut v, "row", ui.Box { w: .Fill, h: .Fixed(if phone { 44.0 } else { 38.0 }), gap: 8.0, align: .Center }) { mut v =>
+                words(mut v, "to", "@CMO", STRONG, 13.0, look.name)
+                let f_style = v.style(ui.Style {
+                    bg: .Some(look.paper)
+                    hover_bg: .Some(look.paper)
+                    corners: .Capsule
+                    font: ui.Font.sized(14.0, TEXT)
+                    color: .Some(if text.is_empty() { look.ink_3 } else { look.ink })
+                })
+                v.field("words", if phone { "Send feedback..." } else { "Talk with Superwhisper or type feedback over this preview..." }, text, ui.FieldSpec { w: .Fill, style: f_style }) { move t => .Typed { what: REVIEW_FIELD.clone(), text: t } }
+                v.on_key(.Enter, ui.Mods {}, .Review { what: .SendFeedback })
+                v.on_key(.Enter, ui.Mods { cmd: true }, .Review { what: .SendFeedback })
+                v.on_key(.Escape, ui.Mods {}, .Blur)
+                let send_shape = v.style(ui.Style {
+                    corners: .Capsule
+                    bg: .Some(if is_ready { look.ink } else { look.softer })
+                    hover_bg: if is_ready { .Some(look.ink_2) } else { .None }
+                })
+                in_row(mut v, "send-to-cmo", ui.Box { style: send_shape, w: if phone { .Fixed(44.0) } else { .Hug }, h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    if is_ready { v.on_click(.Review { what: .SendFeedback }) }
+                    v.describe(if is_ready { 0u8 } else { ui.DISABLED }, "Send to CMO")
+                    if !phone { words(mut v, "name", "Send to CMO", STRONG, 12.0, if is_ready { look.paper } else { look.off_ink }) }
+                    sign(mut v, "up", studio.signs.SEND, 13.0, if is_ready { look.paper } else { look.off_ink })
+                }
+            }
+        }
+    }
+}
+
+/// Clean "All caught up" state when the active deck reaches 0 posts.
+priv fn review_caught_up(s: Studio, mut v: ui.View<Msg>, pile_n: u64, room: f32) {
+    let look = s.look
+    let card_w = std.f32.min(500.0, room - 48.0)
+    let is_pile = s.review.deck == .ReviewPile
+    let shape = v.style(ui.Style {
+        bg: .Some(look.paper)
+        border: .Some(look.line)
+        border_w: 1.0
+        radius: 20.0
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: if look.light == .Day { 0.08 } else { 0.35 }
+    })
+    in_column(mut v, "caught-up-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+        in_column(mut v, "caught-up", ui.Box { style: shape, w: .Fixed(card_w), h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+            in_row(mut v, "check-ring", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(hex(GO)) }), w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+                sign(mut v, "is", studio.signs.CHECK, 22.0, hex(DAY))
+            }
+            words(mut v, "heading", if is_pile { "Review pile is empty" } else { "All caught up" }, TITLE, 24.0, look.ink)
+            let stats = "${s.review.passed_count} passed \u{00B7} ${pile_n} in review pile"
+            words(mut v, "summary", stats, TEXT, 14.0, look.ink_2)
+            in_row(mut v, "actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                if !is_pile && pile_n > 0 {
+                    button(mut v, look, Act { key: "open-pile", name: "Review pile ($pile_n)", msg: .Review { what: .Deck { which: .ReviewPile } }, is_go: true, is_small: true })
+                }
+                button(mut v, look, Act { key: "open-cal", name: "Calendar", msg: .Go { to: "/calendar" }, is_small: true })
+                ask_cmo(s, mut v, "Ask your CMO for more posts", ToAsk { text: ASK_POSTS.clone() }, is_pile || pile_n == 0)
+            }
+        }
+    }
+}

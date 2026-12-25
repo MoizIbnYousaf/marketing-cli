@@ -1,0 +1,418 @@
+/// The window of Studio, and Studio itself behind it, in one program. The window is the main thread, for the Mac asks
+/// for that; the server, its workers and what sends the posts run beside it, see [[server.near]]. `help` has the flags.
+/// The same program is `mktg`, when a command stands first.
+namespace studio
+
+const WIDE: f32 = 1280.0
+const HIGH: f32 = 860.0
+/// So long the CMO points at a card.
+const POINTS: std.time.Duration = std.time.Duration { ns: 2_400_000_000 }
+const SLOW: std.time.Duration = std.time.Duration { ns: 1_500_000_000 }
+const LOOKS: std.time.Duration = std.time.Duration { ns: 3_000_000_000 }
+/// The clock on the cards moves on this often, and the light of the Mac is looked at.
+const TICK: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+/// So often, and with so much time between, Studio is heard before there is a window.
+const EARLY: u64 = 120
+const STEP: std.time.Duration = std.time.Duration { ns: 3_000_000 }
+
+pub bundle Window = { Disk, Hand, server.near.Near, server.table.Inside, ground.cmem.CMemory, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, Views, Unseen, MacView }
+
+pub fn main() -> u8 {
+    provide {
+        std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
+        ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, HeadlessUi, RexWire, Views, Unseen, Ring, Sizes
+    } {
+        let args = std.os.args()
+        try {
+            let o = if is_command(mktg.called(), args) {
+                let next = provide { server.near.Near.Nobody } { mktg.begin() }
+                if next is .Pane { args: options } { started_with(options)? }
+                else { return provide { server.near.Near.Nobody } { mktg.finish(next) } }
+            } else { started_with(args)? }
+            if o.is_help || o.is_version {
+                std.sys.Stdio.write_out(if o.is_help { help() } else { "${server.version()}\n" }) ?? ()
+                return 0
+            }
+            let handle = if o.is_rex { RexWire.open(if o.text_only { 2 } else { 1 }) } else { 0u64 }
+            if o.is_rex && handle == 0 {
+                fail core.invalid("Marketing Studio needs an interactive terminal", ["In a Rex pane run mktg studio --rex", "For a web dashboard run mktg studio --no-open --json"])
+            }
+            let density = if o.scale_given { o.scale.to_u64() } else { 0u64 }
+            provide { OfTheMac, Rings, server.near.Near.Kept, InStudio, Disk.Beside, Kitty(handle, density) } {
+                defer {
+                    if o.is_rex && !RexSurface.finish() { std.sys.Stdio.eprintln("Studio could not restore the terminal.") }
+                }
+                if o.is_rex { terminal_studio(o)? } else { with_studio(o)? }
+            }
+        } catch { core.Refusal { message, fixes, exit, .. } => {
+            std.sys.Stdio.eprintln(message)
+            for fix in fixes { std.sys.Stdio.eprintln("  $fix") }
+            exit
+        } }
+    }
+}
+
+priv fn terminal_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, Sizes, mktg.Computer, server.near.Knock } fails { core.Refusal } {
+    let project = project_of(o)?
+    let sz = RexSurface.size()
+    let text = o.text_only
+    if !RexSurface.start(text) { return 1 }
+    let argv: Vec<str> = ["mktg", "studio", if o.text_only { "--tui" } else { "--rex" }, "--project", project.clone()]
+    if o.open_path is .Some(path) { argv.push("--page"); argv.push(path.clone()) }
+    if !RexSurface.set_resume(argv) { return 1 }
+    with_studio(Opening { text_only: text, wide: sz.wide().to_f32(), high: sz.high().to_f32(), scale: sz.scale.to_f32(), project: .Some(project), ..o.clone() })?
+}
+
+/// The Linux framebuffer and the terminal share the same project, clock and desk.
+pub fn Studio.from_opening(o: Opening) -> Studio needs { std.sys.Clock, std.sys.Fs } {
+    let clock = Clock.read()
+    if o.now is .Some(moment) { clock.now = moment }
+    let s = Studio {
+        home: Home {}, clock, look: look(o.light ?? .Day)
+        desk: Desk.new()
+        title_bar: 0.0
+        made_now: MadeNow.new()
+        seen_as: Map.new(), opened: Set.new(), stories: Map.new(), read: [], typed: Map.new(), misread: Map.new(), pictures: Map.new(), near: Set.new(), measuring: Set.new(), films: Set.new(), sights: Map.new()
+    }
+    if o.open_path is .Some(p) { s.path = p.clone() }
+    s.spoken_in = o.pictures.clone()
+    s
+}
+
+/// The window here, and Studio beside it until the window is closed.
+priv fn with_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, Sizes, mktg.Computer, server.near.Knock } fails { core.Refusal } {
+    if o.answers is .Some(_) { return provide { Disk.AtOnce } { if o.text_only { live_radar(o) } else if std.os.linux() { if o.is_asked { without_a_screen_headless(o) } else { live_headless(o) { _, _, _, _ => true } } } else if o.is_rex { live_mac_rex(o) } else if o.is_asked { without_a_screen(o) } else { live(o) { _, _ => true } } } }
+    let project = project_of(o)?
+    let .Some(mine) = the_only_one(project, o.is_rex)? else {
+        fail core.Refusal { code: "WINDOW_IS_OPEN", exit: 1, message: "A window is open for this project already", fixes: ["Look for Marketing Studio among the open windows", "Another project: studio --project <folder>"] }
+    }
+    let code: u8 = 0
+    let keep_open = o.is_rex
+    scope {
+        let disk = fork { provide { std.sys.Env.Snapshot } { serve_the_disk() } }
+        let studio = fork { provide { std.sys.Env.Snapshot, std.sys.Signals.Live } { hold(project, keep_open) } }
+        let here = Opening { pictures: "${mktg.place.home()}/.mktg/talk/${core.mark(project)}", ..o.clone() }
+        code = if here.text_only { live_radar(here) } else if std.os.linux() { if o.is_asked { without_a_screen_headless(here) } else { live_headless(here) { _, _, _, _ => true } } } else if here.is_rex { live_mac_rex(here) } else if o.is_asked { without_a_screen(here) } else { live(here) { _, _ => true } }
+        // The embedded server can exit the whole process once Near closes.
+        // Return the PTY and all image slots before requesting that shutdown.
+        if keep_open && !RexSurface.finish() { code = 1 }
+        server.near.Near.close()
+        Disk.close()
+        disk.join_ok()
+        studio.join_ok()
+        mine.release()
+    }
+    code
+}
+
+/// Headless Linux window driven over stdin/stdout JSON (`--asked` / `--unseen`).
+priv fn without_a_screen_headless(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface, server.near.Knock, std.sys.Stdio, std.tasks.Tasks } {
+    let code: u8 = 0
+    provide { Door.Open(o.is_unseen) } {
+        provide { OnPaper } {
+            scope {
+                let reader = fork { listen_at_the_door() }
+                let left: u64 = 0
+                let timed = Timed {}
+                // --day and --night choose the initial appearance. The Door can
+                // change it later in the same live window.
+                Door.put(Paper { is_night: o.light is .Some(.Night) })
+                code = live_headless(Opening { light: .None, ..o.clone() }) { host, mut scene, mut s, mut force_draw => at_the_door_headless(host, mut scene, mut s, mut left, mut timed, mut force_draw) }
+                reader.join_ok()
+            }
+        }
+    }
+    code
+}
+
+/// The window for somebody who asks from outside.
+priv fn without_a_screen(o: Opening) -> u8 needs { Window, server.near.Knock, std.sys.Stdio, std.tasks.Tasks } {
+    let code: u8 = 0
+    provide { Door.Open(o.is_unseen) } {
+        provide { OnPaper } {
+            scope {
+                let reader = fork { listen_at_the_door() }
+                let left: u64 = 0
+                let timed = Timed {}
+                code = live(o) { mut r, mut s => at_the_door(mut r, mut s, mut left, mut timed) }
+                reader.join_ok()
+            }
+        }
+    }
+    code
+}
+
+/// So long Studio rests before it tries to open again, at first and at most, in milliseconds.
+const REST_MS: u64 = 50
+const REST_MS_MAX: u64 = 4_000
+const REST_SLICE_MS: u64 = 50
+
+/// Studio itself. When it is over the program is. What kept it from opening may be gone in a moment, so it tries again.
+priv fn hold(project: str, keep_open: bool) needs { mktg.Studio } {
+    let wait_ms = REST_MS
+    while !server.near.Near.is_closed() {
+        let program = server.place.real(std.os.self_path() ?? "")
+        let package = mktg.place.around(program)
+        match provide { core.Stock.Own, core.calls.Https, core.calls.Kept, mktg.place.At(package, program.clone(), mktg.place.home(), std.sys.Env.var("TMPDIR") ?? "") } { mktg.studio.port_for_window(project, keep_open) } {
+            .Some(port) => provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("STUDIO_PORT", "$port") ?? std.sys.EnvPatch.new()) } { let _ = mktg.studio(project, server.opening.Asked { open: .Some(false), quiet: keep_open }) }
+            .None => {
+                server.near.Near.say(.Over { why: if keep_open { "This project is already open in Studio. Use its existing window." } else { "Another Studio has this project open, and does not close. Press Ctrl+C where it runs." } })
+                if keep_open { return }
+            }
+        }
+        let slices = std.num.max<u64>(1, wait_ms / REST_SLICE_MS)
+        for _ in 0..slices { if !server.near.Near.is_closed() { std.time.sleep(std.time.millis(REST_SLICE_MS.to_i64())) } }
+        wait_ms = std.num.min(wait_ms * 2, REST_MS_MAX)
+    }
+}
+
+/// The folder that was named, or this one. Opened from the Finder a program stands in no folder.
+priv fn project_of(o: Opening) -> str needs { std.sys.Env, std.sys.Fs, std.sys.FsSys } fails { core.Refusal } {
+    let at = server.place.real(o.project.clone() ?? std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? mktg.here())
+    if at == "/" { fail core.invalid("The window needs a project", ["Start it in the folder of the project: studio", "Or name the folder: studio --project <folder>"]) }
+    if !core.disk.is_folder(at) { fail core.invalid("There is no folder $at", ["studio --project <folder>"]) }
+    at
+}
+
+/// One window for each project, for as long as this program lives.
+priv fn the_only_one(project: str, pane: bool) -> Option<ground.lock.Held> needs { mktg.Computer } fails { core.Refusal } {
+    let folder = server.place.folder(mktg.place.home())
+    server.place.prepare(folder)?
+    // A disappearing Rex pane releases its frames before the server and disk
+    // finish. Give that owner a short turn to close. Never steal its lock.
+    let grace: u64 = if pane { 750 } else { 0 }
+    ground.lock.wait("$folder/window-${core.mark(project)}.lock", ground.lock.FOR_LIFE, grace) catch { std.sys.IoError { kind, .. } => fail core.io(folder, core.disk.why(kind)) }
+}
+
+/// Opens the window and stays until it is closed, or until `each`, which sees every turn, says false.
+pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| -> bool) -> u8 needs { Window } {
+    // Before anything else: whoever has something for the window rings here.
+    let views = Views.open()
+    let clock = Clock.read()
+    if o.now is .Some(moment) { clock.now = moment }
+    let s = Studio {
+        home: Home {}, clock, look: look(o.light ?? .Day)
+        desk: Desk.new()
+        title_bar: if o.is_framed || std.os.linux() { 0.0 } else { 22.0 }
+        made_now: MadeNow.new()
+        seen_as: Map.new(), opened: Set.new(), stories: Map.new(), read: [], typed: Map.new(), misread: Map.new(), pictures: Map.new(), near: Set.new(), measuring: Set.new(), films: Set.new(), sights: Map.new()
+    }
+    if o.open_path is .Some(p) { s.path = p.clone() }
+    s.spoken_in = o.pictures.clone()
+    let talk = Talk {}
+    if o.answers is .Some(_) { s.opens() }
+    MacView.made_script(std.bytes.of_str(server.table.in_page()).view_of())
+
+    if o.is_unseen { Unseen.quiet() }
+    let r = if o.is_asked && !o.is_unseen { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
+    defer r.close()
+    let fonts = o.fonts.clone() ?? own_fonts()
+    for (face, file) in [(TEXT, "text"), (STRONG, "strong"), (MARK, "mark"), (HELLO, "hello"), (TITLE, "title"), (LEAD, "lead"), (LOUD, "loud"), (SIGNS, "signs"), (SLANT, "slant"), (HIDDEN, "hidden")] { r.font(face, "$fonts/$file.ttf", 1) }
+    MacView.face(std.bytes.of_str("$fonts/text.ttf").view_of())
+
+    s.look = look(o.light ?? light_here())
+    // The Mac takes a while to make the first window of a program. It does so out of sight, while Studio opens.
+    s.ask_all(mut talk, o.answers)
+    r.wake_now()
+    let _ = turn(mut r, mut s, views, o.window(false))
+    if o.is_unseen { Unseen.unseen() }
+
+    // The first picture is a whole one. Nobody waits long for it.
+    for _ in 0..EARLY {
+        s.ask_all(mut talk, o.answers)
+        s.measure_pictures()
+        s.unpack()
+        if s.is_down || s.knows_home() { break }
+        std.time.sleep(STEP)
+        s.listen(mut talk)
+    }
+
+    let screen = Screen {}
+    let has_screen = false
+    let screen_news: u64 = 0
+    loop {
+        let before = s.news
+        if !turn(mut r, mut s, views, o.window(true)) { break }
+        if !has_screen || s.news != screen_news {
+            server.near.Near.set_screen(std.json.encode(window_in_words(mut r, s)))
+            has_screen = true
+            screen_news = s.news
+        }
+        s.listen(mut talk)
+        s.unpack()
+        s.hand_over()
+        s.arrive()
+        if o.answers is .None { s.recall_read(); s.keep_unsent() }
+        if s.open_post() is .Some(post) && s.picked() is .Some(_) { s.keep_read(post.id) }
+        s.ask_all(mut talk, o.answers)
+        if o.now is .None { s.tick(std.time.Timestamp { ns: std.time.wall_ns() }) }
+        let shown = o.light ?? light_here()
+        if s.look.light != shown { s.look = look(shown); s.news += 1 }
+        let reduced = o.is_asked || o.answers is .Some(_) || MacView.reduce_motion()
+        if s.reduce_motion != reduced { s.reduce_motion = reduced }
+        let at = s.look_around(mut r)
+        s.measure_pictures()
+        let _ = r.with_window(ui.app.MAIN) { mut w => s.ask_pictures(mut w) }
+        screen.follow(s, talk.port, at.page)
+        s.run_pages(talk.port, at.made)
+        s.lay_video(at.video)
+        s.lay_words(at.words)
+        s.pick_day(at.day)
+        s.pick_colour()
+        s.look_for_file()
+        s.save_files()
+        s.take_names_apart()
+        // This comes last, for what it changes has to be drawn before the keyboard can go there.
+        s.read_choice()
+        for line in heard_views() {
+            if line.starts_with("picture ") { let _ = r.with_window(ui.app.MAIN) { mut w => s.take_picture(mut w, line) }; continue }
+            if s.open_inline_picker(line) { continue }
+            if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }
+        }
+        if s.to_copy is .Some(text) { MacView.copy(std.bytes.of_str(text).view_of()); s.to_copy = .None }
+        if s.to_browse is .Some(url) { MacView.browse(std.bytes.of_str(url).view_of()); s.to_browse = .None }
+        if s.news != before {
+            r.invalidate_all()
+            // A turn draws and then waits. What lies over the window and what takes the keyboard need the
+            // new picture, so the next turn does not wait.
+            r.wake_now()
+        }
+        if !each(mut r, mut s) { break }
+    }
+    // What was pressed last is on its way before the window is gone. The program stays until it is done.
+    s.hand_over()
+    0
+}
+
+pub fn light_here() -> Light needs { MacView } { if MacView.is_dark() { .Night } else { .Day } }
+
+/// Whether Home can be drawn as it will stay. A picture is found once it is known where the project lies.
+pub fn Studio.knows_home(s: Studio) -> bool {
+    let finds_all = if s.home.project.root is .None { !s.home.posts.any({ p => p.picture() is .Some(_) }) } else { !s.wanted(false).any({ one => s.pictures.lookup(one.name) is .None }) }
+    s.home.is_read() && s.home.lead is .Some(_) && !s.home.project.name.is_empty() && finds_all
+}
+
+/// Puts every question there is, and the ones that an answer brings with it. Nobody waits for an answer.
+pub fn Studio.ask_all(mut s: Studio, mut talk: Talk, saved: Option<str>) needs { server.near.Near, std.sys.Fs } {
+    while !s.asks.is_empty() {
+        for ask in std.mem.replace(mut s.asks, []) {
+            if saved is .Some(folder) { s.take_in(saved_answer(folder, ask)) } else { talk.ask(ask) }
+        }
+    }
+}
+
+/// The words on the cards change with the minute and not with every moment, unless the time of a post has come.
+fn Studio.tick(mut s: Studio, now: std.time.Timestamp) {
+    let is_due = s.home.posts.any({ p => if p.due() is .Some(at) { at > s.clock.now && at <= now } else { false } })
+    let hold_moved = s.home.posts.any({ p => p.leaves_at is .Some(_) && p.hold_seconds(s.clock.now) != p.hold_seconds(now) })
+    if is_due || hold_moved || minute(now) != minute(s.clock.now) { s.news += 1 }
+    s.clock.now = now
+    // It may have to come back to the cards.
+    if is_due { s.lay_out() }
+}
+
+/// A post that is due before the clock moves on by itself: then it is their turn, or it goes out.
+pub fn Studio.next_due(s: Studio) -> Option<(u64, std.time.Duration)> {
+    let next: Option<(u64, std.time.Duration)> = .None
+    for p in s.home.posts {
+        let .Some(due) = p.due() else { continue }
+        let left = due.ns - s.clock.now.ns
+        if left <= 0 || left >= TICK.ns { continue }
+        if next is .Some((_, best)) && best.ns <= left { continue }
+        next = .Some((p.id, std.time.Duration { ns: left + 1_000_000 }))
+    }
+    next
+}
+
+/// A window that takes neither key nor mouse never brings its program to the front.
+priv fn Opening.window(o: Opening, is_shown: bool) -> ui.app.WindowKind {
+    let (size, min) = (ui.app.Size { w: o.wide, h: o.high }, Option.Some(ui.app.Size { w: 480.0, h: 400.0 }))
+    if o.is_unseen { .FloatingPanel { size, min, focus: .NoKey, ignores_mouse: true, visible: is_shown } } else { .Standard { initial_size: size, min, visible: is_shown } }
+}
+
+/// One turn of the window: draw what is known, wait for a hand, a key, Studio or a clock.
+priv fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Studio, views: i32, kind: ui.app.WindowKind) -> bool needs { ui.WindowHost, std.sys.Clock } {
+    r.next(mut s, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "Studio", ui.app.WindowSpec {
+            kind
+            theme: if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+            capacity: 2_000
+        })
+        if views >= 0 { sh.fd(views, .Wake) }
+        for item in s.window_wakes() { sh.every(item.name, item.delay, item.what.clone()) }
+    }, { _, s, mut v => draw(s, mut v) }, on)
+}
+
+/// Both hosts use the same deadlines. These are display notifications only.
+struct WindowWake { name: str, delay: std.time.Duration, what: Msg }
+
+fn Studio.window_wakes(s: Studio) -> Vec<WindowWake> needs { std.sys.Clock } {
+    let items: Vec<WindowWake> = []
+    items.push(WindowWake { name: "clock", delay: TICK, what: .Wake })
+    if s.home.posts.any({ p => p.leaves_at is .Some(_) && p.hold_seconds(s.clock.now) > 0 }) {
+        items.push(WindowWake { name: "countdown", delay: std.time.millis(200), what: .Wake })
+    }
+    if s.next_due() is .Some((post, left)) { items.push(WindowWake { name: "due-$post", delay: left, what: .Wake }) }
+    if s.misread.len() > 0 { items.push(WindowWake { name: "again", delay: AGAIN, what: .Again }) }
+    if s.made_now.pages.due(s.made_wants(), std.time.wall_ns().to_u64() / 1_000_000) is .Some(left) { items.push(WindowWake { name: "pages-${s.news}", delay: std.time.millis(left.to_i64()), what: .Wake }) }
+    if s.made_now.leads is .Some(_) { items.push(WindowWake { name: "led", delay: LED, what: .Made { what: .Led } }) }
+    if s.told is .Some(told) { items.push(WindowWake { name: "told-${told.nth}", delay: told.stays(), what: .Heard }) }
+    if s.pointed is .Some(post) { items.push(WindowWake { name: "pointed-$post", delay: POINTS, what: .Seen }) }
+    if s.here() == .Notebook && s.book.now is .Some(now) && now.looking { items.push(WindowWake { name: "looking", delay: LOOKS, what: .Reread }) }
+    if s.missing() is .Some(ask) && !s.is_slow { items.push(WindowWake { name: "slow-${ask.path()}", delay: SLOW, what: .Slow }) }
+    items
+}
+
+pub struct Seats { made: Option<ui.engine.SurfacePlacement> = .None, page: Option<ui.engine.SurfacePlacement> = .None, words: Option<ui.engine.SurfacePlacement> = .None, day: Option<ui.engine.SurfacePlacement> = .None, video: Option<ui.engine.SurfacePlacement> = .None }
+
+/// What was drawn, where the next turn needs it: how wide the window is, and the button of an open
+/// menu. Gives back the places for what lies over the window, while there are any.
+pub fn Studio.look_around_scene(mut s: Studio, mut scene: ui.Scene<Msg>) -> Seats {
+    scene.prefer(if s.reduce_motion { .Instant } else { .Full })
+    s.wide = scene.vp().w
+    if s.menu is .Some(open) {
+        let by = scene.rect_of(open.button(if s.open_post() is .Some(p) { p.id } else { 0 }, s.is_side_over))
+        if by != open.by { s.menu = .Some(Opened { by, ..open }); s.news += 1 }
+    }
+    s.lead_the_keyboard(scene.eph.focus)
+    s.give_keys(mut scene)
+    s.keep_over(mut scene)
+    let is_typing = scene.eph.caret is .Some(_)
+    if is_typing != s.is_typing { s.is_typing = is_typing; s.news += 1 }
+    s.land(scene)
+    s.use_page(scene)
+    s.look_at_cards(scene)
+    s.look_at_review(scene)
+    s.look_at_pictures(scene)
+    s.look_at_pointing(scene)
+    s.look_at_moves(scene)
+    s.look_at_canvas(scene)
+    s.look_along(scene)
+    s.look_for_yes(scene)
+    s.follow_words(mut scene)
+    if s.is_side_over { return Seats {} }
+    Seats { made: scene.surface(MADE_PLACE), page: scene.surface(SCREEN), words: scene.surface(WORDS), day: scene.surface(PICKED), video: scene.surface(VIDEO_PLACE) }
+}
+
+priv fn Studio.look_around(mut s: Studio, mut r: ui.app.Runner<ui.app.Main, Msg>) -> Seats {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return Seats {} }
+    let .Some(slot) = move r.take_slot(at) else { return Seats {} }
+    defer r.restore_slot(at, move slot)
+    s.look_around_scene(mut slot.session.scene)
+}
+
+/// Inside an app the fonts lie beside the program. A program that was only built finds them in the package around it.
+pub fn own_fonts() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let program = (try std.sys.Process.self_path()).ok() ?? ""
+    for there in [fonts_beside(program), "${mktg.place.around(program) ?? "."}/blood/app/fonts"] { if std.sys.Fs.exists(there) ?? false { return there.clone() } }
+    "fonts"
+}
+
+/// Where an app keeps the fonts for the program at this path.
+pub fn fonts_beside(program: str) -> str { std.path.join(std.path.parent(program) ?? ".", "../Resources/fonts") }
+
+/// What a running Studio answered once, kept in files by their address. What was not kept was not found.
+priv fn saved_answer(folder: str, ask: Ask) -> Said needs { std.sys.Fs } {
+    let body = (try std.sys.Fs.read_text("$folder/${ask.path()}.json")).ok()
+    Said { ask: ask.clone(), status: if body is .Some(_) { 200 } else { 404 }, body: body ?? "" }
+}

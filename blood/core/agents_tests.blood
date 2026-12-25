@@ -1,0 +1,116 @@
+namespace core.agents
+
+const TERMS: str = "SELECT agent, because, given, ended FROM cmo_terms ORDER BY id"
+priv fn holder() -> str needs { core.World } fails { core.Refusal } { match cmo()?.cmo { .Some(c) => "${c.agent} ${core.posts.name_of(c.state)}", .None => "nobody" } }
+const STOP: str = "REPLACED claude is the CMO now. Stop here and end your turn."
+
+test "one agent at a time is the CMO, and who held it stays written down" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        assert holder()? == "nobody"
+        let first = take("codex", .Some("Codex"), .Some("the person asked"), false)?
+        assert holder()? == "codex working" && first.agents.len() == 1
+        std.sys.Clock.TestControl.advance(std.time.seconds(5))
+        // Taking it again is no second term.
+        let again = take("Codex", .None, .None, false)?
+        assert core.stored("SELECT COUNT(*) FROM cmo_terms")? == "1"
+        assert again.cmo is .Some(c) && first.cmo is .Some(f) && c.since == f.since && c.app == .Some("Codex")
+        let _ = take("claude", .None, .None, false)?
+        assert leave("codex", false)?.cmo is .Some(c2) && c2.agent == "claude"
+        assert leave("claude", false)?.cmo is .None
+        assert core.stored(TERMS)? == "codex the person asked 0 replaced; claude - 0 left"
+        for name in ["You", "Studio", "..."] { assert core.no((try take(name, .None, .None, false))).starts_with("INVALID_ARGS") }
+        // The table itself allows only one, also when two Studios run on one project.
+        let _ = take("codex", .None, .None, false)?
+        assert core.no((try core.sql.run("INSERT INTO cmo_terms (agent, since) VALUES ('two', '')", []))) != "it went through"
+    } }
+}
+
+test "the person hands it over, also to one that has not called yet" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = take("codex", .None, .None, false)?
+        assert core.no((try give("gemini", .None, core.by("codex")))).starts_with("ONLY_THE_PERSON")
+        assert core.no((try give("gemini", .None, core.Ask { who: .Agent { name: .None } }))).starts_with("ONLY_THE_PERSON")
+        assert holder()? == "codex working"
+        let _ = give("gemini", .Some("Gemini CLI"), core.YOU)?
+        assert holder()? == "gemini quiet" && core.stored(TERMS)? == "codex - 0 replaced; gemini - 1 -"
+        assert core.no((try stop_for("codex"))).starts_with("REPLACED gemini is the CMO now")
+        stop_for("gemini")?
+    } }
+}
+
+test "the one before is refused every change it signs, and may take the role back" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let _ = take("codex", .None, .None, false)?
+        let asked = core.asks("Make it shorter", .Some(post.id))?
+        let _ = take("claude", .None, .None, false)?
+        let before = core.everything_stored()?
+        let id = post.id
+        assert core.no((try core.posts.create(core.posts.New { agent: "codex", ..core.draft(["x"]) }, false))) == STOP
+        assert core.no((try core.posts.update(id, core.posts.Update { agent: "codex", why: .To("x") }, false))) == STOP
+        assert core.no((try core.posts.ready(id, "codex", .None, .None, false))) == STOP
+        assert core.no((try core.posts.question(id, "codex", "x?", [], false))) == STOP
+        assert core.no((try core.posts.note(id, "codex", "action", "x", .None, false))) == STOP
+        assert core.no((try core.posts.delivered(id, core.posts.Report { agent: "codex", platform: "x", state: .Sent }, false))) == STOP
+        assert core.no((try core.rules.measured(core.rules.Reading { post_id: id, platform: "x", metric: "likes", value: 1.0, measured_at: "" }, "codex", false))) == STOP
+        assert core.no((try core.posts.approve(id, core.posts.Yes { rev: 1 }, core.passed_by("codex", "yes, post it")))) == STOP
+        assert core.no((try core.posts.moved_to(id, "1970-01-04T09:00:00Z", core.by("codex")))) == STOP
+        assert core.no((try core.posts.skip(id, [], core.by("codex")))) == STOP
+        assert core.no((try core.requests.answer(asked.id, "codex", .Taken, .None, [], false))) == STOP
+        assert core.no((try core.rules.learned("codex", "x", [], false))) == STOP
+        assert core.everything_stored()? == before
+        let _ = take("codex", .None, .None, false)?
+        let _ = core.posts.update(id, core.posts.Update { agent: "codex", why: .To("x") }, false)?
+        assert core.no((try core.posts.update(id, core.posts.Update { agent: "claude", why: .To("y") }, false))).starts_with("REPLACED codex")
+    } }
+}
+
+test "one that left, or never had the role, goes on helping" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let post = core.ready(["x"])?
+        let _ = take("codex", .None, .None, false)?
+        let _ = leave("codex", false)?
+        let _ = take("claude", .None, .None, false)?
+        for agent in ["codex", "Reviewer"] { let _ = core.posts.note(post.id, agent, "thought", "Reads well", .None, false)? }
+        assert core.stored("SELECT who FROM post_events WHERE kind = 'thought' ORDER BY id")? == "codex; Reviewer"
+        // Only the CMO waits for the person, and takes what they ask.
+        let r = core.asks("Shorter please", .None)?
+        assert core.no((try listens("Reviewer"))).starts_with("CONFLICT")
+        assert core.no((try core.requests.answer(r.id, "Reviewer", .Taken, .None, [], false))).starts_with("CONFLICT")
+        listens("claude")?
+        assert holder()? == "claude listening"
+        std.sys.Clock.TestControl.advance(std.time.seconds(61))
+        assert holder()? == "claude quiet"
+    } }
+}
+
+test "the work stays with the role" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        let _ = take("codex", .None, .None, false)?
+        let (first, second) = (core.asks("Say when we open", .None)?, core.asks("Add a picture", .None)?)
+        let _ = core.requests.answer(first.id, "codex", .Taken, .None, [], false)?
+        let writing = core.posts.create(core.posts.New { agent: "codex", doing: .Some("Writing the X version"), ..core.draft(["x"]) }, false)?
+        let others = core.posts.create(core.posts.New { agent: "Reviewer", ..core.draft(["x"]) }, false)?
+        let mine = core.posts.create(core.posts.New { agent: "codex", ..core.draft(["x"]) }, false)?
+        let _ = core.posts.ready(mine.id, "codex", .None, .None, false)?
+        let _ = take("claude", .None, .None, false)?
+        assert core.stored("SELECT id, state, agent, begun_by FROM agent_requests ORDER BY id")? == "${first.id} open - codex; ${second.id} open - -"
+        assert core.stored("SELECT agent, status, doing, rev FROM posts WHERE id = ${writing.id}")? == "claude working Writing the X version 1"
+        assert core.stored("SELECT who || ' ' || text FROM post_events WHERE post_id = ${writing.id} ORDER BY id DESC LIMIT 1")? == "claude took this over from codex"
+        assert core.stored("SELECT agent FROM posts WHERE id = ${others.id}")? == "Reviewer" && core.stored("SELECT status, rev FROM posts WHERE id = ${mine.id}")? == "needs_you 1"
+        assert core.no((try core.requests.answer(first.id, "codex", .Done, .None, [], false))) == STOP
+        let _ = core.requests.answer(first.id, "claude", .Taken, .None, [], false)?
+        assert core.requests.answer(first.id, "claude", .Done, .Some("Done"), [], false)?.reply == .Some("Done")
+
+        // Nobody is there. The person goes on asking, and it all waits for the next one.
+        let _ = core.requests.answer(second.id, "claude", .Taken, .None, [], false)?
+        let _ = leave("claude", false)?
+        let _ = core.asks("And one for Monday", .None)?
+        assert core.requests.list(.Some(.Open))?.len() == 2
+    } }
+}

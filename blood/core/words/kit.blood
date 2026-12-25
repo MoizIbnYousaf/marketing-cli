@@ -1,0 +1,83 @@
+/// The one reader of `brand/creative-kit.md`. A kit can come from the template, from `mktg start` or from
+/// somebody's own brand book, so labels and headings have more than one name. Prose is never read as a palette.
+namespace core.kit
+
+const COLOUR_HEADINGS: [str; 9] = ["brand colors", "colors", "brand colours", "colours", "color palette", "colour palette", "palette", "color system", "colour system"]
+const TYPE_HEADINGS: [str; 3] = ["typography", "typefaces", "fonts"]
+
+@derive(std.Json)
+pub struct Colors {
+    pub primary: Option<str>, pub secondary: Option<str>, pub accent: Option<str>, pub background: Option<str>
+    @std.Json(omit_empty) pub text: Option<str>
+}
+@derive(std.Json)
+pub struct Typography { pub headings: Option<str>, pub body: Option<str>, pub code: Option<str> }
+@derive(std.Json)
+pub struct Visual { pub mood: Option<str>, pub photography: Option<str>, pub icons: Option<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Style {
+    pub primary_aesthetic: Option<str>, pub lighting: Option<str>, pub backgrounds: Option<str>, pub composition: Option<str>
+    pub mood: Option<str>, pub avoid: Option<str>, pub reference_prompts: Option<str>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Kit { pub colors: Colors, pub typography: Typography, pub visual: Visual, pub visual_brand_style: Style }
+
+pub fn read(content: str) -> Kit needs { ground.text.Icu } {
+    let all = core.lines.of(content)
+    let type_ = core.lines.under(all, TYPE_HEADINGS)
+    let look = core.lines.under(all, ["visual style", "visual direction"])
+    let style = core.lines.under(all, ["visual brand style"])
+    let laid_out: Vec<str> = ["${l.head}${l.text}" for l in core.lines.under(all, ["composition"])]
+    Kit {
+        colors: .{
+            primary: shown(all, "primary"), secondary: shown(all, "secondary"), accent: shown(all, "accent")
+            background: shown(all, "background"), text: shown(all, "text")
+        }
+        typography: .{
+            headings: words(type_of(all, "headings")), body: words(type_of(all, "body"))
+            code: said(type_, ["code", "mono", "monospace"])
+        }
+        visual: .{ mood: said(look, ["mood"]), photography: said(look, ["photography"]), icons: said(look, ["icons", "icon", "iconography"]) }
+        visual_brand_style: .{
+            primary_aesthetic: said(style, ["primary aesthetic"]), lighting: said(style, ["lighting"]), backgrounds: said(style, ["backgrounds", "background"])
+            composition: if said(style, ["composition"]) is .Some(one) { .Some(one) } else if laid_out.len() > 0 { .Some(std.text.join(laid_out, "\n")) } else { .None }
+            mood: said(style, ["mood"]), avoid: said(style, ["avoid"]), reference_prompts: said(style, ["reference prompts", "reference prompt"])
+        }
+    }
+}
+
+priv fn said(lines: [core.lines.Line], labels: [str]) -> Option<str> { words(core.lines.labelled(lines, labels)) }
+priv fn words(line: Option<core.lines.Line>) -> Option<str> { if line is .Some(l) { .Some(l.text.clone()) } else { .None } }
+priv fn shown(all: [core.lines.Line], role: str) -> Option<str> { if colour(all, role) is .Some(l) { .Some(hex(l.text)) } else { .None } }
+
+/// The line that says this colour, and the one that says this type. `all`: every line of the kit.
+pub fn colour(all: [core.lines.Line], role: str) -> Option<core.lines.Line> {
+    let names: Vec<str> = match role {
+        "primary" => ["primary", "primary color", "primary colour"]
+        "secondary" => ["secondary", "secondary color", "secondary colour"]
+        "accent" => ["accent", "action accent", "working action accent", "working accent"]
+        "background" => ["background", "canvas", "working canvas", "background color", "background colour"]
+        _ => ["text", "foreground", "working text", "body text"]
+    }
+    let labels: Vec<str> = []
+    for before in ["", "website ", "web "] { for n in names { labels.push("$before$n") } }
+    core.lines.labelled(core.lines.under(all, COLOUR_HEADINGS), labels)
+}
+pub fn type_of(all: [core.lines.Line], role: str) -> Option<core.lines.Line> {
+    let labels: Vec<str> = if role == "headings" { ["headings", "heading", "heading font", "headline"] } else { ["body", "body font", "body text"] }
+    core.lines.labelled(core.lines.under(all, TYPE_HEADINGS), labels)
+}
+
+/// The colour itself where the line has one, else the words as they stand.
+pub fn hex(line: str) -> str {
+    if ground.rx.of(r"#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3})\b", "i").first(line, 0) is .Some(f) { f.text(line, 0) } else { line.clone() }
+}
+
+/// A colour or a type in new words, in its own line or in a new one. `of_type`: `role` is headings or body.
+pub fn changed(content: str, of_type: bool, role: str, words: str, mark: core.lines.Mark) -> str needs { ground.text.Icu } {
+    let all = core.lines.of(content)
+    if (if of_type { type_of(all, role) } else { colour(all, role) }) is .Some(line) { return core.lines.put(content, line, words, mark) }
+    core.lines.added(content, .{ heading: if of_type { "Typography" } else { "Brand Colors" }, label: core.about.big(role), words: words.clone(), mark: mark.clone() })
+}

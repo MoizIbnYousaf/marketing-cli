@@ -1,0 +1,31 @@
+namespace core.pictures
+
+fn joined(parts: [Vec<u8>]) -> Vec<u8> { core.clips.joined(parts) }
+fn jpeg(before: [Vec<u8>]) -> Vec<u8> { joined([[0xff, 0xd8], joined(before), [0xff, 0xc2, 0, 17, 8, 0x03, 0x00, 0x04, 0x00], core.clips.nothing(20)]) }
+fn part(marker: u8, body: u64) -> Vec<u8> { joined([[0xff, marker], core.clips.big_end(body + 2, 2), core.clips.nothing(body)]) }
+
+test "a picture says how large it is, and one that is broken or no picture says nothing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("core-pictures")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let png = joined([[0x89, 'P', 'N', 'G', 13, 10, 26, 10], core.clips.big_end(13, 4), std.bytes.of_str("IHDR"), core.clips.big_end(6100, 4), core.clips.big_end(70_000, 4)])
+        let gif = joined([std.bytes.of_str("GIF89a"), [0x40, 0x01, 0xf0, 0x00]])
+        let cases: Vec<(Vec<u8>, str)> = [
+            (png.clone(), "6100x70000"), (gif, "320x240"), (jpeg([]), "1024x768"), (jpeg([part(0xe1, 65_000), part(0xdb, 65), [0xff]]), "1024x768")
+            (png[0..20].to_vec(), ""), ([], ""), ([0xff], ""), (std.bytes.of_str("%PDF-1.7 and more than that"), ""), (joined([[0xff, 0xd8], part(0xe1, 100)]), "")
+            (joined([[0xff, 0xd8], [255 for _ in 0..100_000]]), "")
+        ]
+        for (data, says) in cases {
+            let m = core.clips.put(tmp.path(), "one", data, "image/png", "")?
+            assert (if size_of(m.path) is .Some(s) { "${s.width}x${s.height}" } else { "" }) == says
+        }
+        assert size_of("${tmp.path()}/none") is .None
+        // Whatever a file from somewhere else holds, looking at it comes to an end.
+        verify.property(seed: 71, trials: 150) { mut t =>
+            let data: Vec<u8> = [0xff, 0xd8]
+            for _ in 0..t.pick(60) { data.push([0xffu8, 0xff, 0, 0, 0xc0, 0xe1, t.draw<u8>()][t.pick(7)]) }
+            let there = (try core.clips.put(tmp.path(), "any", data, "image/jpeg", "")).ok()
+            there is .Some(m) && (size_of(m.path) is .Some(s) && s.width < 65_536 || size_of(m.path) is .None)
+        }
+    }
+}

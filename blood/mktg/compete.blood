@@ -1,0 +1,110 @@
+/// `mktg compete`: the pages of competitors that are watched, and what is new there. The rules are [[core.compete]].
+namespace mktg.compete
+
+const WATCH: str = "mktg compete watch <url>"
+const NOTHING: str = "No competitors tracked \u{2014} run $WATCH"
+const START: str = "$WATCH \u{2014} start tracking a competitor"
+const DETAILS: str = "mktg compete diff <url> --json \u{2014} detailed changes for one competitor"
+const FETCH: str = "mktg compete scan --json \u{2014} fetch + detect changes (network)"
+const SHOW: str = "mktg compete list --json \u{2014} show tracked URLs"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { added: str, @std.Json(omit_empty) note: Option<str> = .None, @std.Json(omit_empty) dry_run: Option<bool> = .None }
+
+@derive(std.Json)
+struct List { urls: Vec<std.json.Value>, total: u64, @std.Json(omit_empty) message: Option<str> = .None, help: Vec<str> }
+
+@derive(std.Json)
+struct Scan { results: Vec<core.compete.Result>, total: u64, changed: u64, new: u64, errors: u64, @std.Json(omit_empty) message: Option<str> = .None, help: Vec<str> }
+
+@derive(std.Json)
+struct Compared { diff: core.compete.Diff }
+
+/// Beside the answer: why a page could not be read, and with `--ndjson` one line for each page as soon as it was.
+layer Aside(along: bool): core.compete.Hears needs { std.sys.Stdio } {
+    fn read(r: core.compete.Result) { if along { mktg.output.event("scan-result", r.clone()) } }
+    fn missed(url: str, why: str) { mktg.output.aside("warning: $url could not be read: $why") }
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    // Without a word it shows the list. Only `scan` and `diff` ask anybody.
+    let what = c.words.get_cloned(0) ?? "list"
+    if !(what is "list" | "scan" | "watch" | "diff") { fail core.invalid("mktg compete does not know '$what'", ["mktg compete <list|scan|watch|diff>"]) }
+    c.no_more_than(if what is "watch" | "diff" { 2 } else { 1 })?
+    match what {
+        "watch" => watch(c)?
+        "diff" => {
+            let url = address(c, "diff")?
+            provide { Aside(false) } { .{ json: std.json.encode(Compared { diff: core.compete.diff(c.shared.cwd, url)? }) } }
+        }
+        "scan" => scan(c)?
+        _ => list(c.shared)?
+    }
+}
+
+priv fn address(c: mktg.call.Call, what: str) -> str fails { core.Refusal } {
+    let url = c.words.get_cloned(1) ?? ""
+    if url == "" { fail core.invalid("Missing URL", ["Usage: mktg compete $what <url>"]) }
+    core.say.refuse_control(url, "URL")?
+    if !url.starts_with("http://") && !url.starts_with("https://") { fail core.invalid("URL must start with http:// or https://", ["mktg compete $what https://$url"]) }
+    url
+}
+
+priv fn watch(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let url = address(c, "watch")?
+    // One that no look will ever be sent to is told now, and not at every scan.
+    let _ = core.public.url(url) catch { core.public.Closed { why } => fail core.invalid(why, ["mktg compete watch https://<their-site>"]) }
+    let dry = c.shared.dry
+    let a = Added { added: url.clone() }
+    if !core.compete.watch(c.shared.cwd, url, dry)? { a.note = .Some("Already tracked") } else if dry { a.dry_run = .Some(true) }
+    .{ json: std.json.encode(a) }
+}
+
+/// What a person reads instead of the data.
+priv fn page(lines: Vec<str>) -> Option<str> { if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } }
+
+priv fn list(s: mktg.call.Shared) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let urls = core.compete.watched(s.cwd)?
+    let lines: Vec<str> = []
+    if !s.json {
+        lines = ["", "  ${s.bold("mktg compete")} ${s.dim("\u{2014} ${urls.len()} tracked")}"]
+        if urls.is_empty() { lines.push("  ${s.dim(WATCH)}") }
+        for u in urls {
+            let when = if core.shape.text(u, "lastScan") is .Some(at) { " (last: ${at.split("T")[0]})" } else { " (never scanned)" }
+            lines.push("  ${s.green(">")} ${core.shape.said(u, "url")}${s.dim(when)}")
+        }
+        lines.push("")
+    }
+    let total = urls.len()
+    let l = List { urls, total, help: if total == 0 { [START, FETCH] } else { [FETCH, DETAILS] } }
+    if total == 0 { l.message = .Some(NOTHING) }
+    .{ json: std.json.encode(l), display: page(lines) }
+}
+
+priv fn scan(c: mktg.call.Call) -> mktg.output.Done needs { core.fetch.Web, mktg.shell.Here, std.tasks.Tasks } fails { core.Refusal } {
+    let s = c.shared
+    let results = provide { Aside(c.has("--ndjson")) } { core.compete.scan(s.cwd, s.dry)? }
+    let of = [0u64, 0, 0, 0]
+    let lines: Vec<str> = []
+    if !s.json { lines = ["", "  ${s.bold("mktg compete scan")} ${s.dim("\u{2014} ${results.len()} competitors")}", ""]; if results.is_empty() { lines.push("  ${s.dim(WATCH)}") } }
+    for r in results {
+        let (at, sign, word): (u64, str, str) = match r.status {
+            .Changed => (0, s.red("!"), "changed")
+            .New => (1, s.yellow("*"), "new")
+            .Error => (2, s.red("x"), "error")
+            .Unchanged => (3, s.green("="), "unchanged")
+        }
+        of[at] += 1
+        if s.json { continue }
+        lines.push("  $sign ${r.url} ${s.dim("[$word]")}")
+        for i in 0..std.num.min(r.changes.len(), 3) { lines.push("    ${s.dim(r.changes[i])}") }
+        if r.suggested_skill is .Some(skill) { lines.push("    ${s.dim("\u{2192} Run /$skill")}") }
+    }
+    if !s.json { lines.push("") }
+    let total = results.len()
+    let a = Scan { results, total, changed: of[0], new: of[1], errors: of[2], help: if total == 0 { [START, SHOW] } else { [DETAILS, SHOW] } }
+    if total == 0 { a.message = .Some(NOTHING) }
+    // When no page could be read, the command ran and its answer is that it failed.
+    .{ json: std.json.encode(a), display: page(lines), exit: if total > 0 && a.errors == total { 4 } else { 0 } }
+}

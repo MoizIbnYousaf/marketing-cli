@@ -1,0 +1,250 @@
+/// A post and how it got here, ending with what the person can do now.
+namespace studio
+
+/// So many of its steps are shown before the rest is asked for.
+const LATEST: u64 = 3
+/// Between the first line of a step and what stands under it, and under a step.
+const UNDER_LINE: f32 = 14.5
+const UNDER_STEP: f32 = 34.0
+
+/// An agent goes by its own name. The role has one too.
+fn agent_name(name: str) -> str { if std.text.ascii_lower_str(name) == "cmo" { "Your CMO" } else { capital(name) } }
+
+/// The page of a post. What stands in it takes the keyboard by its name from here.
+pub fn story_id(post: u64) -> ui.Id { under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "posts", "two", "story-$post"]) }
+pub fn in_story(post: u64, way: [str]) -> ui.Id { under(under(story_id(post), ["scroll", "middle", "post", "steps", "turn", "row", "in"]), way) }
+
+pub fn story(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
+    let is_one = v.vp().w <= NARROW
+    let column = if is_one { wide - 32.0 } else { std.f32.min(wide - 48.0, 632.0) }
+    v.stack("story-${post.id}", ui.Box { w: .Fixed(wide), h: .Fill }) { mut v =>
+        v.describe(0u8, post.title)
+        v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                v.col("post", ui.Box { w: .Fixed(column), h: .Hug, pad: ui.Insets { left: 0.0, top: if is_one { 28.0 } else { 56.0 }, right: 0.0, bottom: 78.0 } }) { mut v =>
+                    heading(s, mut v, post, column)
+                    if s.stories.lookup(post.id) is .Some(detail) { v.col("steps", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 30.5, right: 0.0, bottom: 0.0 } }) { mut v => steps(s, mut v, post, detail.events, column) } }
+                }
+            }
+        }
+        foot_field(s, mut v, post, std.f32.min(column, 504.0))
+    }
+}
+
+priv fn heading(s: Studio, mut v: ui.View<Msg>, post: Post, column: f32) {
+    let look = s.look
+    v.row("title", ui.Box { min_w: THING, w: .Fill, h: .Hug, gap: 13.0 }) { mut v =>
+        v.row("where", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center }) { mut v => places(mut v, look, post, 26.0) }
+        title(mut v, "is", post.title, look.ink)
+    }
+    let known = s.rules_of(post)
+    let free = [() for r in known if r.mode == "auto"].len()
+    let rule = if known.len() == 0 { "" } else if free == 0 { "Ask me first" } else if free == known.len() { "Goes out on its own" } else { "Asks for some" }
+    let left = post.hold_seconds(s.clock.now)
+    let stands = if left > 0 { "On hold · ${left}s" } else { post.state(s.clock) }
+    let font = ui.Font.sized(13.0, STRONG)
+    let widths: Vec<f32> = [37.0 + v.measure_text(stands, font)]
+    if !rule.is_empty() { widths.push(61.0 + v.measure_text(rule, font)) }
+    v.col("chips", ui.Box { w: .Fill, h: .Hug, gap: 9.0, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for (from, to) in rows_of(widths, 9.0, column) {
+            v.row(if to == 2 { "with-rule" } else { "alone" }, ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+                for i in from..to { if i == 0 { state_chip(mut v, look, post.signal(s.clock.now), stands) } else { rule_chip(mut v, look, rule) } }
+            }
+        }
+    }
+}
+
+priv fn state_chip(mut v: ui.View<Msg>, look: Look, signal: Signal, says: str) {
+    chip(mut v, look, "state", .None) { mut v =>
+        dot(mut v, look, signal)
+        words(mut v, "is", says, STRONG, 13.0, look.ink)
+    }
+}
+
+/// Whether it waits for a yes, which can be changed here.
+priv fn rule_chip(mut v: ui.View<Msg>, look: Look, says: str) {
+    chip(mut v, look, "rule", .Some(.Open { menu: .Rule })) { mut v =>
+        in_row(mut v, "who", ui.Box { w: .Fixed(11.0), h: .Hug, pad: ui.Insets { left: 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => sign(mut v, "is", studio.signs.PERSON, 13.0, look.ink_2) }
+        words(mut v, "is", says, STRONG, 13.0, look.ink)
+        sign(mut v, "opens", studio.signs.DOWN, 12.0, look.ink_2)
+    }
+}
+
+/// The rules of the places this post goes to.
+pub fn Studio.rules_of(s: Studio, post: Post) -> Vec<Rule> { [r.clone() for r in s.home.rules if post.is_on(r.platform)] }
+
+pub fn Post.signal(p: Post, now: std.time.Timestamp) -> Signal {
+    if p.needs_person(now) || p.is_stuck() { return .Wait }
+    match p.status { .Working => .New, .Scheduled | .Posted => .Good, _ => .Off }
+}
+
+/// What a line of the story says, and what it quotes.
+fn Event.says(e: Event) -> (str, Option<str>) {
+    if e.kind == "message" { return ("said", .Some(e.text.clone())) }
+    if e.kind == "question" { return ("asked", .Some(e.text.clone())) }
+    let letters = std.bytes.of_str(e.text)
+    let is_word = letters.len() > 1 && letters[0] >= 65 && letters[0] <= 90 && letters[1] >= 97 && letters[1] <= 122
+    (if is_word { "${std.text.ascii_lower_str(e.text[0..1].clone())}${e.text[1..e.text.len()]}" } else { e.text.clone() }, .None)
+}
+
+priv fn steps(s: Studio, mut v: ui.View<Msg>, post: Post, events: Vec<Event>, wide: f32) {
+    let look = s.look
+    let gap: f32 = if v.vp().w <= SMALL { 10.0 } else { 17.0 }
+    let room = wide - 26.0 - gap
+    let note = post.note()
+    // The note stands at the top already.
+    let past = [e.clone() for e in events if note != .Some(e.text.clone())]
+    let more = "steps-${post.id}"
+    let hidden = if s.opened.contains(more) || past.len() <= LATEST { 0 } else { past.len() - LATEST }
+    if note is .Some(said) {
+        step(s, mut v, "note", post.agent, [Bit { text: "tells you", ink: look.ink_3 }], post.created_at, room, gap, false) { mut v => quote(mut v, look, said, room) }
+    }
+    if hidden > 0 {
+        v.row("earlier", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 43.0, top: 0.0, right: 0.0, bottom: 24.0 } }) { mut v =>
+            link_of(mut v, "all", "Show $hidden earlier ${if hidden == 1 { "step" } else { "steps" }}", TEXT, 14.0, look.ink_2, .Toggle { what: more })
+        }
+    }
+    for i in hidden..past.len() {
+        let (does, said) = past[i].says()
+        step(s, mut v, "step-${past[i].id}", past[i].who, [Bit { text: does, ink: look.ink_3 }], past[i].created_at, room, gap, false) { mut v =>
+            if said is .Some(words) { quote(mut v, look, words, room) }
+        }
+    }
+    if post.versions.get_cloned(s.shown(post)) is .Some(version) {
+        let who = if version.edited_by == "you" { "you" } else { post.agent.clone() }
+        step(s, mut v, "words", who, [Bit { text: "wrote this for ${platform_name(version.platform)}", ink: look.ink_3 }], version.updated_at ?? "", room, gap, false) { mut v => doc(s, mut v, post, version, room) }
+    }
+    step(s, mut v, "turn", if post.status == .Working { post.agent.clone() } else { "you" }, s.turn_of(post), "", room, gap, true) { mut v => turn_now(s, mut v, post, room) }
+}
+
+/// One of them: who, what they did, when, and what it was.
+priv fn step(s: Studio, mut v: ui.View<Msg>, key: str, who: str, does: Vec<Bit>, when: str, room: f32, gap: f32, is_last: bool, body: |mut ui.View<Msg>| -> ()) {
+    let look = s.look
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if !is_last {
+            v.col("line", ui.Box { w: .Fixed(15.0), h: .Fill, pad: ui.Insets { left: 14.0, top: 32.5, right: 0.0, bottom: 7.5 } }) { mut v =>
+                v.rect("is", ui.Box { style: v.style(ui.Style { bg: .Some(look.line) }), w: .Fixed(1.0), h: .Fill })
+            }
+        }
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap, pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: UNDER_STEP } }) { mut v =>
+            v.col("who", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if who == "you" { me(mut v, "mark", s, 24.0, 12.0) } else { agent_mark(mut v, "mark", sign_of(who, s.home.agents()), 24.0, false, look) }
+            }
+            v.col("in", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let past = if when.is_empty() { "" } else { ago(when, s.clock) }
+                let time = if past.is_empty() || past == "now" { past } else { "$past ago" }
+                let aside = if time.is_empty() { 0.0 } else { 16.0 + v.measure_text(time, ui.Font.sized(13.0, TEXT)) }
+                let line: Vec<Bit> = [Bit { text: if who == "you" { "You" } else { agent_name(who) }, ink: look.ink, face: STRONG, after: 3.0 }, Bit { text: " ", ink: look.ink_3 }]
+                for bit in does { line.push(bit.clone()) }
+                v.row("said", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.col("what", ui.Box { w: .Fixed(room - aside), h: .Hug }) { mut v => flow(mut v, "is", line, room - aside, 14.0, OPEN_LINE) }
+                    if !time.is_empty() { v.row("when", ui.Box { w: .Fill, h: .Fixed(OPEN_LINE), align: .Center, justify: .End }) { mut v => words(mut v, "is", time, TEXT, 13.0, look.ink_3) } }
+                }
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// A box with words, as they were said.
+priv fn quote(mut v: ui.View<Msg>, look: Look, said: str, room: f32) {
+    v.spacer("over", .Fill, .Fixed(UNDER_LINE))
+    v.col("quote", ui.Box { style: framed(look, mut v), w: .Fill, h: .Hug, pad: ui.Insets { left: 19.0, top: 18.0, right: 19.0, bottom: 16.5 } }) { mut v => open_words(mut v, "says", said, room - 38.0, look.ink) }
+}
+
+priv fn framed(look: Look, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, radius: 16.0, clip_children: true }) }
+
+/// The post itself: where it goes, how it will look there, and its words to copy.
+priv fn doc(s: Studio, mut v: ui.View<Msg>, post: Post, version: Version, room: f32) {
+    let look = s.look
+    let text = if s.draft_of(post) is .Some(draft) { draft.text.clone() } else { version.text.clone() }
+    v.spacer("over", .Fill, .Fixed(UNDER_LINE))
+    v.col("doc", ui.Box { style: framed(look, mut v), w: .Fill, h: .Hug, pad: ui.Insets.all(1.0) }) { mut v =>
+        where_line(s, mut v, post, s.shown(post), room - 2.0, true)
+        line(mut v, "under", look)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, min_h: 87.0 }) { mut v => as_seen(s, mut v, post, version, room - 2.0) }
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+            let is_copied = s.copied == .Some(text.clone())
+            tool(mut v, look, if is_copied { "Copied" } else { "Copy" }, if is_copied { studio.signs.CHECK } else { studio.signs.COPY }, 16.0, .Some(.Copy { text: text.clone() }))
+            v.space()
+            words(mut v, "long", "${std.utf16.utf8_to_utf16(text).len()} characters", TEXT, 13.0, look.ink_3)
+        }
+    }
+    underlined(s, mut v, post, version, room)
+    since_you(s, mut v, post, version, room)
+    notes(mut v, look, version.notes)
+    doubt_notes(s, mut v, s.doubts_on_post(post.id), room, ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 })
+    if post.checks.len() == 0 { return }
+    let widths = [19.0 + v.measure_text(c, ui.Font.sized(13.0, TEXT)) for c in post.checks]
+    v.col("checks", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for (from, to) in rows_of(widths, 16.0, room) {
+            v.row("row-$from", ui.Box { w: .Fill, h: .Fixed(LINE), gap: 16.0, align: .Center }) { mut v =>
+                for i in from..to { v.row("check-$i", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v => sign(mut v, "is", studio.signs.CHECK, 14.0, look.ink_3); words(mut v, "what", post.checks[i], TEXT, 13.0, look.ink_3) } }
+            }
+        }
+    }
+}
+
+/// Whose turn it is. How the post stands is said once, under the title.
+fn Studio.turn_of(s: Studio, post: Post) -> Vec<Bit> {
+    let ink = s.look.ink_3
+    let said: str = match post.status {
+        .Working => if s.is_worked_on(post) { post.doing.clone() ?? "replying..." } else { "starts on this when it runs next" }
+        .Scheduled => "can still change it or say something"
+        .Posted => "can say something about it"
+        .Idea => "can ask for it with a word below"
+        _ => if post.question is .Some(_) { "can answer this" }
+            else if post.delivery.any({ d => d.needs is .Some("look") }) { "can look if it is there" }
+            else if post.status == .Failed { "can try again or change it" }
+            else if post.change_open { "asked for a change that is not here yet" }
+            else if post.due() is .Some(at) {
+                let when = in_sentence(post.when(s.clock))
+                if at.ns <= s.clock.now.ns { "can pick a new time. It was due $when." } else { "decide. It goes out $when." }
+            } else { "decide. It has no date yet." }
+    }
+    let out: Vec<Bit> = [Bit { text: said, ink }]
+    if post.status != .Posted { return out }
+    let there = [d.clone() for d in post.delivery if d.state == "sent" && (d.url ?? "").starts_with("https://")]
+    for i in 0..there.len() {
+        out.push(Bit { text: if i == 0 { ". See it on " } else if i + 1 == there.len() { " and " } else { ", " }, ink })
+        out.push(Bit { text: platform_name(there[i].platform), ink: s.look.ink, msg: .Some(.Browse { url: (there[i].url ?? "").clone() }) })
+    }
+    out
+}
+
+priv fn turn_now(s: Studio, mut v: ui.View<Msg>, post: Post, room: f32) {
+    let look = s.look
+    let (line, press) = s.in_the_way(post)
+    let (why, page) = s.trouble_of(post)
+    if line is .Some(line) { v.spacer("a", .Fill, .Fixed(10.0)); told_with(mut v, "stands", line, press, room, look.ink_2, look) }
+    if why is .Some(why) { v.spacer("b", .Fill, .Fixed(10.0)); told_with(mut v, "refused", why, page, room, look.bad, look) }
+    if s.desk.sending.lookup(post.id) is .Some(page) { v.spacer("d", .Fill, .Fixed(10.0)); by_hand(s, mut v, post, page, room) }
+    v.spacer("c", .Fill, .Fixed(15.0))
+    if s.desk.writing.lookup(post.id) is .Some(text) { say(s, mut v, post, text) } else { decide(s, mut v, post, room) }
+}
+
+/// Always there to say something, over the end of the page.
+priv fn foot_field(s: Studio, mut v: ui.View<Msg>, post: Post, wide: f32) {
+    let look = s.look
+    let what = "foot-${post.id}"
+    let text = s.typed.lookup(what) ?? ""
+    let is_ready = !text.trim().is_empty()
+    v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.stack("over", ui.Box { w: .Fill, h: .Fixed(78.0) }) { mut v =>
+            v.col("fade", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("in", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: look.sheet.with_alpha(0.0), to: look.sheet, vertical: true }) }), w: .Fill, h: .Fixed(27.0) })
+                v.rect("rest", ui.Box { style: v.style(ui.Style { bg: .Some(look.sheet) }), w: .Fill, h: .Fill })
+            }
+            v.row("middle", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 20.0 } }) { mut v =>
+                v.stack("both", ui.Box { w: .Fixed(wide), h: .Fixed(46.0) }) { mut v =>
+                    v.col("shadow", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(6.0) }) { mut v => v.rect("is", ui.Box { style: composer_shadow(look, mut v, 17.0), w: .Fill, h: .Fill }) }
+                    let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line), border_w: 1.0, corners: .Capsule })
+                    v.row("field", ui.Box { style: shape, w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v =>
+                        entry(mut v, look, "Reply to steer your CMO...", text, .Tell { post: post.id }, .Blur) { move text => .Typed { what: what.clone(), text } }
+                        send(mut v, look, 35.0, is_ready, .Tell { post: post.id })
+                    }
+                }
+            }
+        }
+    }
+}

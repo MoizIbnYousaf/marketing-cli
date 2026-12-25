@@ -55,7 +55,7 @@ The example intentionally produces one account warning. Review the connected Lin
 - Give `scheduledAt` a timezone offset or Z for planned and scheduled entries. Plain drafts have no date. Only scheduled entries count toward the scheduled date range and active days. A planned draft needs confirmation to publish.
 - Optional `media` is a file path or an array of file paths relative to the project root (`--cwd`). Only nonempty, regular files inside the project count. Run `mktg media check` separately to verify a video.
 - Findings include row numbers, reused openings and closely matching posts on the same channel, repeated IDs, duplicate time slots, missing media, length estimates and the copy checks from `mktg lint copy`. Review actual lengths in the composer, especially emoji, long links and account-specific limits.
-- The standard report returns `ok: false` for errors and reports warnings separately. Use `--strict` to exit 4 on any finding. Omit that flag for the complete list. Compare the readback with the intended text, times, profile and media IDs before calling the campaign verified.
+- The standard report returns `ok: false` for errors and reports warnings separately. Use `--strict` to exit 4 on any finding but `stock-phrase`, a phrase people know from AI: it can be a real quote. Omit that flag for the complete list. Compare the readback with the intended text, times, profile and media IDs before calling the campaign verified.
 
 ## Replace a soundtrack
 

@@ -1,0 +1,196 @@
+namespace core.sending
+
+fn draft(text: str) -> Draft { Draft { text: text.clone(), media: [], options: std.json.object().finish() } }
+fn new(home: str, text: str, at: str) -> New {
+    New { project: "$home/shop", campaign: "launch", platform: "x", account: Name { id: "x:1", name: "@harbor.example" }, draft: draft(text), send_at: at.clone(), state: .Scheduled }
+}
+fn put(home: str, new: New) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    let a = adding(home) catch { n => fail core.conflict(n.why(), "") }
+    let made = try a.add(new)
+    a.release()
+    made?
+}
+fn changed(home: str, id: str, edit: |mut Post| -> () from { edit }) -> Post needs { ground.files.Turns } fails { core.Refusal } {
+    let m = mine(home, id, 0) catch { n => fail core.conflict(n.why(), "") }
+    let made = try m.change(edit)
+    m.release()
+    made?
+}
+fn no<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(x) { x.message.clone() } else { "" } }
+fn in_hours(n: i64) -> str needs { std.sys.Clock } { ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + n * HOUR }) }
+const FAR: str = "2099-01-02T10:00:00.000Z"
+
+test "a post lies in the outbox as today's program writes it, with its own copy of the picture" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        ground.files.write_whole("$home/shop/Tea.PNG", "a picture")?
+        let n = new(home, "Two \"new\" teas \u{1f375}\n", FAR)
+        n.draft.media = [Media { path: "$home/shop/Tea.PNG", mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")), alt: "Tea" }]
+        let p = put(home, n)?
+        ground.files.write_whole("$home/shop/Tea.PNG", "another one")?
+        let dir = folder_of(home, p.id)
+        assert is_id(p.id) && p.created_at.replace("-", "").starts_with(p.id[0..8])
+        assert std.sys.Fs.read_text("$dir/1.png")? == "a picture"
+        assert std.sys.Fs.read_text("$dir/post.json")? == "{\n  \"version\": 1,\n  \"id\": \"${p.id}\",\n  \"project\": \"$home/shop\",\n  \"campaign\": \"launch\",\n  \"platform\": \"x\",\n  \"account\": {\n    \"id\": \"x:1\",\n    \"name\": \"@harbor.example\"\n  },\n  \"draft\": {\n    \"text\": \"Two \\\"new\\\" teas \u{1f375}\\n\",\n    \"title\": null,\n    \"media\": [\n      {\n        \"path\": \"$dir/1.png\",\n        \"mime\": \"image/png\",\n        \"bytes\": 9,\n        \"sha256\": \"${n.draft.media[0].sha256}\",\n        \"alt\": \"Tea\"\n      }\n    ],\n    \"options\": {}\n  },\n  \"sendAt\": \"$FAR\",\n  \"createdAt\": \"${p.created_at}\",\n  \"state\": \"scheduled\",\n  \"tries\": 0,\n  \"mayBeOut\": false,\n  \"nextTryAt\": null,\n  \"detail\": null,\n  \"remoteId\": null,\n  \"url\": null,\n  \"changedAt\": \"${p.changed_at}\"\n}\n"
+        for f in [".mktg/send", ".mktg/send/outbox", ".mktg/send/outbox/${p.id}"] { assert std.sys.Fs.stat("$home/$f")?.mode & 0o077 == 0 }
+        for f in ["1.png", "post.json"] { assert std.sys.Fs.stat("$dir/$f")?.mode & 0o777 == 0o600 }
+        let all = read(home)?
+        assert all.posts.len() == 1 && all.damaged.is_empty() && all.posts[0].draft.media[0].path == "$dir/1.png"
+    }
+}
+
+test "a picture that changed since the yes, or is gone, puts nothing in" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let tea = "$home/shop/tea.png"
+        ground.files.write_whole(tea, "a picture")?
+        let n = new(home, "Tea", FAR)
+        n.draft.media = [
+            Media { path: tea.clone(), mime: "image/png", bytes: 9, sha256: ground.hash.sha256(std.bytes.of_str("a picture")) }
+            Media { path: tea.clone(), mime: "image/png", bytes: 9, sha256: "0000" }
+        ]
+        assert no((try put(home, n))) == "$tea changed while it was being copied."
+        n.draft.media[1].path = "$home/shop/none.png"
+        assert no((try put(home, n))) == "File operation failed on '$home/shop/none.png': ${core.disk.why(.NotFound)}"
+        let all = read(home)?
+        assert all.posts.is_empty() && all.damaged.is_empty()
+    }
+}
+
+test "what may be out is never written down as not out, whoever changes it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let p = put(home, new(home, "Tea", FAR))?
+        for state in [State.Failed, .Late, .Cancelled, .SignIn] {
+            let next = changed(home, p.id, { mut p => p.state = state; p.may_be_out = true; p.detail = .Some("X said no."); p.next_try_at = .Some(FAR.clone()) })?
+            assert next.state == .Unclear && next.next_try_at is .None && next.detail == .Some("X said no. An earlier try may have put it out. Look there first.")
+        }
+        let sent = changed(home, p.id, { mut p => p.state = .Sent; p.detail = .None })?
+        assert sent.state == .Sent && one(home, p.id) is .Some(there) && there.state == .Sent
+        // Once a person has looked, it counts as not out.
+        let failed = changed(home, p.id, { mut p => p.state = .Failed; p.may_be_out = false })?
+        assert failed.state == .Failed
+    }
+}
+
+test "a field of a newer version stays, and a damaged post is named and left alone" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let p = put(home, new(home, "Tea", FAR))?
+        let path = "${folder_of(home, p.id)}/post.json"
+        let good = std.sys.Fs.read_text(path)?
+        ground.files.write_whole(path, good.replace("\"version\": 1,", "\"version\": 1, \"mood\": \"new\","))?
+        changed(home, p.id, { mut p => p.state = .Yours; p.opened_at = .Some(FAR.clone()) })?
+        let now = std.sys.Fs.read_text(path)?
+        assert now.contains("\"mood\": \"new\"") && now.contains("\"state\": \"yours\"") && now.contains("\"openedAt\": \"$FAR\"")
+        for (from, to) in [("\"version\": 1", "\"version\": 2"), (p.id.clone(), "20260101-0123456789"), ("\"scheduled\"", "\"flying\""), ("\"nextTryAt\": null,", ""), ("\"nextTryAt\": null", "\"nextTryAt\": \"soon\""), (FAR.clone(), "2099-13-40"), (p.created_at.clone(), ""), ("}", "")] {
+            let bad = good.replace(from, to)
+            ground.files.write_whole(path, bad)?
+            let all = read(home)?
+            assert all.posts.is_empty() && all.damaged == [p.id.clone()] && one(home, p.id) is .None && is_there(home, p.id)
+            assert no((try changed(home, p.id, { mut p => p.state = .Sent }))) == unreadable(home, p.id)
+            assert std.sys.Fs.read_text(path)? == bad
+            assert needs(home, "$home/shop")? == ["A post in the outbox cannot be read, so it is not sent: ${folder_of(home, p.id)}. It may have gone out before. Look there first, then delete that folder."]
+        }
+        assert one(home, "../../x") is .None && !is_there(home, "..")
+    }
+}
+
+test "one post, one account and the way in are each held by one program at a time" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let p = put(home, new(home, "Tea", FAR))?
+        for _ in 0..2 {
+            let first = try mine(home, p.id, 0)
+            let second = try mine(home, p.id, 0)
+            let (a, b) = (was_free(move first), was_free(move second))
+            assert a && !b
+        }
+        let one = try sending_to(home, "x:1")
+        let again = try sending_to(home, "x:1")
+        let two = try sending_to(home, "x:2")
+        let (a, b, c) = (gave_back(move one), gave_back(move again), gave_back(move two))
+        assert a && !b && c
+        // Nothing stands in the way of the next one, or as a post.
+        assert std.sys.Fs.list("$home/.mktg/send/outbox")?.len() == 1 && std.sys.Fs.list(folder_of(home, p.id))?.len() == 1
+    }
+}
+fn was_free(move r: Result<Mine, core.turns.NoTurn>) -> bool needs { std.sys.Fs } {
+    match move r { .Ok(m) => { m.release(); true }, .Err(n) => !(n is .Held { why } && why.starts_with("Another mktg publish run (pid ")) }
+}
+fn gave_back(move r: Result<ground.lock.Held, core.turns.NoTurn>) -> bool needs { std.sys.Fs } {
+    match move r { .Ok(m) => { m.release(); true }, .Err(_) => false }
+}
+
+test "the same words go to one account once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let me = Name { id: "x:1", name: "@harbor.example" }
+        let p = put(home, new(home, "Tea", FAR))?
+        assert found(home, "launch", me, draft("Tea"))? == p.id
+        assert found(home, "launch", nobody("x"), draft("Tea"))? == p.id
+        assert found(home, "launch", Name { id: "x:2", name: "" }, draft("Tea"))? == ""
+        assert found(home, "launch", me, draft("Tea."))? == "" && found(home, "spring", me, draft("Tea"))? == ""
+        let other = draft("Tea")
+        other.options = ground.js.or_null("{\"thread\":[\"more\"]}")
+        assert found(home, "launch", me, other)? == ""
+        for (state, counts) in [(State.Sent, true), (.Unclear, true), (.Late, true), (.Yours, true), (.Failed, false), (.Cancelled, false)] {
+            changed(home, p.id, { mut p => p.state = state })?
+            assert (found(home, "launch", me, draft("Tea"))? == p.id) == counts
+        }
+    }
+}
+fn found(home: str, campaign: str, account: Name, d: Draft) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    if already_there(read(home)?.posts, campaign, "x", account, d) is .Some(p) { p.id.clone() } else { "" }
+}
+
+test "a post leaves at its time or after the wait that was asked for, and a clock that was put back holds nothing up" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let p = put(home, new(home, "Tea", in_hours(-1)))?
+        assert p.leaves_in() < 0 && !p.is_late()
+        p.next_try_at = .Some(in_hours(1))
+        assert p.leaves_in() > 0
+        p.changed_at = in_hours(2)
+        assert p.leaves_in() < 0
+        p.send_at = in_hours(-4)
+        assert p.is_late()
+        p.pressed_at = .Some(in_hours(-2))
+        assert !p.is_late()
+        p.state = .SignIn
+        assert p.is_their_turn() && p.leads_on() == "mktg accounts connect x --post ${p.id} --json"
+        p.send_at = in_hours(48)
+        assert !p.is_their_turn()
+    }
+}
+
+test "a recorded run names an overdue post even without a built in timer" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-outbox")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        ground.files.make_folder("$home/shop", 0o700)?
+        let due = put(home, new(home, "Tea", in_hours(-1)))?
+        let later = put(home, new(home, "Cake", in_hours(1)))?
+        assert posting(home, "$home/shop")?.stuck.is_empty()
+        core.timer.note(home)?
+        let now = posting(home, "$home/shop")?
+        assert now.stuck.len() == 1 && now.stuck[0].0.id == due.id
+        assert !now.stuck.any({ pair => pair.0.id == later.id })
+        assert !core.timer.state(home).on
+    }
+}

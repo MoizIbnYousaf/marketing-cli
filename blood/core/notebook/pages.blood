@@ -1,0 +1,76 @@
+/// What a public page says, so that a quote can be checked against it. A page is read once a day, and one that turned us
+/// away is not asked again that day.
+namespace core.notebook
+
+const FOLDER: str = ".mktg/look"
+const BUDGET_MS: u64 = 15_000
+/// Fewer words than this and the page needs a browser to show what it says.
+const FEW_WORDS: u64 = 20
+const MOST_KEPT: u64 = 200_000
+/// Of one site at a time.
+const MOST_ASKED: u64 = 16
+
+/// `text` is `.None` when the site turned us away.
+@derive(std.Json)
+struct Kept { url: str, at: str, text: Option<str> }
+
+/// What a quote may differ in and still be one: a tag can stand inside a word and pages are set in curly quotes, so
+/// neither spaces nor the kind of a quote or a dash count.
+pub fn bare(text: str) -> str needs { ground.text.Icu } {
+    let flat = ground.text.lower(ground.text.normal(text, .Nfkc))
+    for (all, one) in [("\u{2018}|\u{2019}|\u{201b}", "'"), ("\u{201c}|\u{201d}|\u{201e}", "\""), ("[\u{2010}-\u{2015}]", "-"), (r"[\s\p{Cf}]+", "")] {
+        flat = ground.rx.of(all, "gu").replace_all(flat, { _ => one.clone() })
+    }
+    flat
+}
+
+/// Whether a page holds this quote: `.None` when there is too little on it to say no.
+pub fn holds(page: str, words: str) -> Option<bool> needs { ground.cmem.CMemory, ground.text.Icu } {
+    if bare(page).contains(bare(words)) { return .Some(true) }
+    if ground.text.words(page).len() < FEW_WORDS { .None } else { .Some(false) }
+}
+
+/// The words and the description, which people see in search.
+priv fn text_of(html: str) -> str needs { ground.text.Icu } {
+    let about = ""
+    for t in core.html.tags(html, ["meta"]) { if about == "" && std.text.ascii_lower_str(t.said("name")) == "description" { about = t.said("content") } }
+    let all = "${core.html.decode(core.html.without_tags(core.html.without_code(html), ""))} $about"
+    ground.text.first_units(ground.text.trim(ground.rx.of(r"\s+", "gu").replace_all(all, { _ => " " })), MOST_KEPT)
+}
+
+/// `closed`: the hosts that want to see a person. Where one of them turns us away, the others can still be read.
+pub struct Reader { priv root: str, priv today: str, priv keep: bool, priv until: u64, priv closed: Vec<str> = [], priv asked: Vec<str> = [] }
+/// With `keep` false nothing is written, and the page is read again the next time.
+pub fn reader(root: str, today: str, keep: bool) -> Reader needs { std.sys.Clock } { Reader { root: root.clone(), today: today.clone(), keep, until: std.sys.Clock.now() / 1_000_000 + BUDGET_MS } }
+
+pub bundle Pages = { core.fetch.Web, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Env, std.sys.Fs }
+
+/// Whether the page says these words. `.None` when the program could not read it.
+pub fn Reader.says(mut r: Reader, url: str, words: str) -> Option<bool> needs { Pages } fails { core.Refusal } {
+    let .Some(text) = r.read(url)? else { return .None }
+    holds(text, words)
+}
+priv fn Reader.read(mut r: Reader, url: str) -> Option<str> needs { Pages } fails { core.Refusal } {
+    let file = "$FOLDER/${ground.hash.sha256(url)[0..16]}.json"
+    // Read again when it is damaged: it is only a copy.
+    if ground.js.decoded<Kept>(core.disk.text_or_none("${r.root}/$file") ?? "") is .Some(k) && k.at == r.today && k.url == url { return k.text }
+    let host = core.address.origin(url)
+    let now = std.sys.Clock.now() / 1_000_000
+    let before: u64 = 0
+    for one in r.asked { if one == host { before += 1 } }
+    if r.closed.contains(host) || before >= MOST_ASKED || now >= r.until { return .None }
+    r.asked.push(host.clone())
+    let text: Option<str> = .None
+    try {
+        let got = core.fetch.get(url, .{ timeout_ms: std.num.min(8_000, r.until - now), max_bytes: 3_000_000, invented: core.fetch.invented() })?
+        text = .Some(text_of(got.text()))
+    } catch {
+        core.fetch.Missed { why, asks_for_a_person } => {
+            if asks_for_a_person { r.closed.push(host) }
+            // An answer that never came may come in a minute. A no stands for the day.
+            if !asks_for_a_person && !why.starts_with("HTTP 4") { return .None }
+        }
+    }
+    if r.keep { core.project.write_json(r.root, file, std.json.encode(Kept { url: url.clone(), at: r.today.clone(), text: text.clone() }))? }
+    text
+}

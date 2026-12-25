@@ -1,0 +1,30 @@
+/// `mktg init --from <address>`: what became of the page, said in the answer, so a page that was not read is never only a warning.
+namespace core.from
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Status { Read, Failed, WouldRead, Skipped }
+
+/// `reason`: why it was not read. `local_sources`: files here that describe the product and can be read instead.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report { pub url: str, pub status: Status, pub reason: Option<str>, pub local_sources: Vec<str>, pub next: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Page { pub url: str, pub title: str, pub description: str, pub headings_found: u64, pub files_populated: Vec<str> }
+
+/// What reading a page fills: the look comes from the page, the words from the agent.
+pub const FILLED: str = "creative-kit.md"
+
+pub fn report(root: str, url: str, status: Status, reason: Option<str>) -> Report needs { std.sys.Fs } {
+    let here: Vec<str> = [f.clone() for f in ["README.md", "index.html"] if core.disk.is_file("$root/$f")]
+    let next: Option<str> = if status != .Failed { .None } else if here.len() > 0 { .Some("$url was not read. Set up from ${std.text.join(here, " and ")} in this project instead: mktg start --json") }
+        else { .Some("$url was not read. Check the address and run mktg init --from <url> again, or start from the app's own folder: mktg start <folder> --json") }
+    .{ url: url.clone(), status, reason: reason.clone(), local_sources: here, next }
+}
+
+/// Why this address would be refused before anything is asked, or `.None`.
+pub fn refused(url: str) -> Option<str> {
+    try { let _ = core.public.url(url)?; .None } catch { core.public.Closed { why } => .Some("the address was refused: $why") }
+}

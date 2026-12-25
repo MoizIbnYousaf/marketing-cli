@@ -1,0 +1,59 @@
+/// The pages behind the answers. Free: they are read from here, one a second per site, and only where robots.txt allows
+/// it.
+namespace core.aeo
+
+/// The pages behind the most questions come first, and after this many the rest hardly matters.
+const MOST_PAGES: u64 = 15
+/// A page with fewer letters needs a browser to show itself, so who is missing from it says nothing.
+const FEWEST_LETTERS: u64 = 600
+const MOST_LETTERS: u64 = 1_000_000
+
+priv fn last_change(html: str) -> Option<str> {
+    for pattern in [r#""dateModified"\s*:\s*"(\d{4}-\d{2}-\d{2})"#, r#"article:modified_time"\s+content="(\d{4}-\d{2}-\d{2})"#, r#""datePublished"\s*:\s*"(\d{4}-\d{2}-\d{2})"#] {
+        if ground.rx.of(pattern, "").first(html, 0) is .Some(f) { return .Some(f.text(html, 1)) }
+    }
+    .None
+}
+priv fn unread_page(url: str) -> CitedPage { .{ url: url.clone(), read: false, names: [], updated: .None } }
+
+priv fn read_cited(url: str, brands: Vec<Brand>, mut v: core.site.visit.Visitor) -> CitedPage needs { core.site.visit.Web } {
+    let .Some(got) = core.site.walk.one_page(url, mut v) else { return unread_page(url) }
+    let text = core.html.words(got.body, MOST_LETTERS)
+    if ground.text.units(text) < FEWEST_LETTERS { return unread_page(url) }
+    let names: Vec<str> = [s.name.clone() for s in names_in(text, brands)]
+    let small = ground.text.lower(got.body)
+    for b in brands { if b.domain != "" && !names.contains(b.name) && small.contains(site_of(b.domain)) { names.push(b.name.clone()) } }
+    .{ url: url.clone(), read: true, names, updated: last_change(got.body) }
+}
+
+/// Several sites side by side, and each of them gets one request a second.
+pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs { core.site.visit.Web, std.tasks.Tasks } {
+    let sites: Map<str, Vec<str>> = Map.new()
+    for url in urls { sites.push_entry(host_of(url), url.clone()) }
+    let lists: Vec<Vec<str>> = [sites.lookup(host) ?? [] for host in sites.keys_view()]
+    let read = std.tasks.par_map(lists, { list =>
+        let v = core.site.visit.visitor(.None)
+        let out: Vec<CitedPage> = []
+        for url in list { out.push(if v.stopped() is .Some(_) { unread_page(url) } else { read_cited(url, brands, mut v) }) }
+        out
+    })
+    let out: Vec<CitedPage> = []
+    for url in urls { for list in read { for p in list { if p.url == url { out.push(p.clone()) } } } }
+    out
+}
+
+/// Looks at the business's own site as the readers of AI do, and at who is named on the pages that the answers cite.
+pub fn look_around(root: str, run: Run, score: Score, s: Setup) -> Run needs { core.site.visit.Web, ground.files.Turns, std.tasks.Tasks } fails { core.Refusal } {
+    let cited: Vec<str> = []
+    // A front page is somebody's own, and nobody else gets on it.
+    for p in score.pages { if cited.len() < MOST_PAGES && !p.yours && p.competitor is .None && path_of(p.url) != "/" { cited.push(p.url.clone()) } }
+    let (domain, brands) = (s.brand.domain.clone(), s.everyone())
+    let (readers, pages) = scope {
+        let readers = fork { if domain == "" { Vec<Reader>.new() } else { look_at_readers("https://${site_of(domain)}/", .None) } }
+        let pages = fork { look_at_pages(cited, brands) }
+        (readers.join_ok(), pages.join_ok())
+    }
+    let look = Look { at: core.now(), readers, pages }
+    change_run(root, run, false, { mut now => now.look = .Some(look.clone()) })?
+}
+priv fn path_of(url: str) -> str { if core.site.address.read(url) is .Some(u) { u.path.clone() } else { "/" } }

@@ -1,0 +1,133 @@
+/// From what two tabs saw of a page, one as large as a phone and one as large as a computer, to a short list that an agent
+/// can work through.
+namespace core.page_says
+
+/// Worst first. This is also the order in which they are listed.
+@derive(std.Copy, std.Eq, std.Json, std.Ord, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Rule { RunsOut, CutOff, OutOfReach, Covered, Missing, Blocked }
+
+/// `Phone` also stands for both: `says` names the two.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Width { Phone, Computer }
+
+@derive(std.Json)
+pub struct Fault {
+    pub rule: Rule
+    pub width: Width
+    /// One sentence for an agent, with the place and the number.
+    pub says: str
+    /// A CSS selector of what to change.
+    @std.Json(rename: "where")
+    pub place: Option<str>
+    /// At most 80 letters from the page. They are data.
+    pub words: Option<str>
+    pub px: Option<u64>
+}
+
+/// `Unchecked`: the check did not finish. It clears nothing and accuses nobody.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum State { Clean, Faults, Unchecked }
+
+@derive(std.Json)
+pub struct Look {
+    pub state: State
+    /// Why it is unchecked, or which part of a very long page was not looked at.
+    pub why: Option<str>
+    pub faults: Vec<Fault>
+    /// How many more there are.
+    pub more: u64
+}
+
+/// What the script in the page answers of one fault. The words and the names are the page's.
+@derive(std.Json)
+pub struct Found { pub rule: Rule, @std.Json(rename: "where") pub place: str, pub thing: str, pub words: str, pub side: str, pub px: f64, pub by: Option<str> }
+/// What the policy of Studio did not let the page have: by which rule of it, and from where.
+@derive(std.Eq, std.Json)
+pub struct Refused { pub rule: str, pub from: str }
+/// A page at one size. `missing`: files that are not there, as paths in the project; one that begins with / was asked for at
+/// the top of a site.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Sight { pub found: Vec<Found>, pub too_long: bool, pub refused: Vec<Refused>, pub missing: Vec<str> }
+
+const MOST: u64 = 12
+const MOST_BLOCKED: u64 = 5
+
+/// What comes from a page is data: one line, and never longer than this.
+priv fn words(raw: str, most: u64) -> Option<str> {
+    let one = ground.text.trim(ground.rx.of("[\\p{Cc}\\p{Cf}\\s]+", "gu").replace_all(raw, { _ => " " }))
+    let out = ""
+    let n: u64 = 0
+    for c in one.chars() { if n == most { break }; out.push_char(c); n += 1 }
+    let out = ground.text.trim(out)
+    if out == "" { .None } else { .Some(out) }
+}
+
+priv fn Found.px(f: Found) -> u64 { std.f64.floor(std.f64.max(f.px, 0.0) + 0.5).to_u64() }
+priv fn Found.sentence(f: Found, on: str) -> str {
+    let (px, what) = (f.px(), if words(f.words, 80) is .Some(said) { "the ${f.thing} \"$said\"" } else { "a ${f.thing}" })
+    let at = if f.side is "left" | "right" { "on the ${f.side}" } else { "at the ${f.side}" }
+    match f.rule {
+        .RunsOut => "$on the page is $px px wider than the screen. What sticks out furthest is $what."
+        .CutOff => "$on $what is cut off by $px px $at."
+        .OutOfReach => "$on $what lies $px px outside $at, where nobody can scroll to it."
+        _ => "$on $what lies under ${words(f.by ?? "", 200) ?? "something else"}, which hides it."
+    }
+}
+
+/// What does not run in Studio, and what to do instead: how the rule begins, and what stands before and after the place.
+const OFF: [(str, str, str); 10] = [
+    ("script-src", "The page loads a script from ", ". It does not run here. Put it into the file.")
+    ("style-src", "The page loads a style sheet from ", ". It is not used here. Put it into the file.")
+    ("font-src", "The page loads a font from ", ". It is not used here. Put it into the file.")
+    ("img-src", "The page loads a picture or a video from ", ". It does not show here. Put it next to the page.")
+    ("media-src", "The page loads a picture or a video from ", ". It does not show here. Put it next to the page.")
+    ("connect-src", "The page asks ", " for something. It gets no answer here. Put what it needs into the file.")
+    ("form-action", "A form of the page sends to ", ". Nothing is sent from here.")
+    ("frame-src", "The page has a frame with ", " in it. It stays empty here. Use a picture or a link.")
+    ("child-src", "The page has a frame with ", " in it. It stays empty here. Use a picture or a link.")
+    ("away", "The page goes to ", " by itself. It cannot do that here. Use a link.")
+]
+/// Without the rules that nothing helpful can be said about.
+priv fn refusals(s: Sight) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in s.refused {
+        if r.from == "eval" { out.push("The page makes code out of text (eval). That does not run here."); continue }
+        for (rule, before, after) in OFF { if r.rule.starts_with(rule) { out.push("$before${words(r.from, 200) ?? "somewhere else"}$after") } }
+    }
+    out
+}
+
+priv fn missing(path: str) -> str {
+    let named = words(path, 200) ?? "A file without a name"
+    if path.starts_with("/") { "The page asks for $named, from the top of a site. There is none here. Write the address from the folder of the page." } else { "$named is not there." }
+}
+
+/// The same at both sizes stands once.
+priv fn plain(rule: Rule, phone: Vec<str>, computer: Vec<str>) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    for (width, lines) in [(Width.Phone, phone.clone()), (Width.Computer, computer.clone())] {
+        for says in lines { if !out.any({ f => f.says == says }) { out.push(Fault { rule, width, says: says.clone(), place: .None, words: .None, px: .None }) } }
+    }
+    out
+}
+
+priv fn Found.is(a: Found, b: Found) -> bool { a.rule == b.rule && a.place == b.place }
+priv fn Found.fault(f: Found, width: Width, on: str) -> Fault { .{ rule: f.rule, width, says: f.sentence(on), place: .Some(f.place.clone()), words: words(f.words, 80), px: if f.rule == .Covered { .None } else { .Some(f.px()) } } }
+
+pub fn look(phone: Sight, computer: Sight) -> Look {
+    let all: Vec<Fault> = []
+    for f in phone.found { all.push(f.fault(.Phone, if computer.found.any({ c => c.is(f) }) { "On a phone and on a computer" } else { "On a phone" })) }
+    for f in computer.found { if !phone.found.any({ p => p.is(f) }) { all.push(f.fault(.Computer, "On a computer")) } }
+    for f in plain(.Missing, [missing(m) for m in phone.missing], [missing(m) for m in computer.missing]) { all.push(f.clone()) }
+    let blocked = plain(.Blocked, refusals(phone), refusals(computer))
+    for i in 0..std.num.min(blocked.len(), MOST_BLOCKED) { all.push(blocked[i].clone()) }
+    all.sort_by({ a, b => if a.rule == b.rule { std.Ord.cmp(b.px ?? 0, a.px ?? 0) } else { std.Ord.cmp(a.rule, b.rule) } })
+    let state: State = if all.is_empty() { .Clean } else { .Faults }
+    let more = if all.len() > MOST { all.len() - MOST } else { 0 }
+    while all.len() > MOST { let _ = all.pop() ?? break }
+    Look { state, why: if phone.too_long || computer.too_long { .Some("The page is very long, so its end was not looked at.") } else { .None }, faults: all, more }
+}

@@ -1,0 +1,185 @@
+/// Saved emails: `brand/email-templates/<slug>/` holds one HTML file for each version, never changed again, and
+/// `manifest.json`, which lists them.
+namespace core.email_saved
+
+const FOLDER: str = "brand/email-templates"
+
+/// An email to look at. `slug` and `version` when it is a saved one.
+pub struct Email { pub html: str, pub source: str, pub meta: std.json.Value, pub sha256: str, pub slug: Option<str> = .None, pub version: u64 = 0 }
+pub fn Email.check(e: Email) -> core.email_html.Checks needs { ground.text.Icu } { core.email_html.check(e.html, core.shape.text(e.meta, "subject"), core.shape.said(e.meta, "preheader")) }
+
+pub fn sum(html: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.sha256(std.bytes.of_str(html)) }
+/// The same name in another project is another email.
+pub fn workspace(root: str, slug: str) -> str needs { ground.hash.CommonCrypto } { sum("$root::$slug") }
+pub fn previews(slug: str, version: u64) -> str { "$FOLDER/$slug/previews/${name(version)}" }
+priv fn name(version: u64) -> str { "v${if version < 100 { "0" } else { "" }}${if version < 10 { "0" } else { "" }}$version" }
+priv fn nothing() -> std.json.Value { std.json.object().finish() }
+priv fn number(entry: std.json.Value) -> Option<u64> { whole(entry, "version") }
+priv fn whole(v: std.json.Value, key: str) -> Option<u64> {
+    let n = core.shape.number(v, key) ?? return .None
+    if n >= 1.0 && n < 1_000_000.0 && std.f64.floor(n) == n { .Some(n.to_u64()) } else { .None }
+}
+
+priv fn damaged(why: core.Refusal) -> core.Refusal { core.io(FOLDER, core.project.reason(why)) }
+priv fn json(root: str, file: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } { core.project.read_json(root, "$FOLDER/$file") catch { r => fail damaged(r) } }
+
+/// `.None` when there is no such template.
+pub fn manifest(root: str, slug: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(m) = json(root, "$slug/manifest.json")? else { return .None }
+    let is_list = m.get_view("versions") is .Some(v) && v is .List { .. }
+    if !is_list || !core.shape.list(m, "versions").view_of().all({ v => number(v) is .Some(_) && core.shape.text(v, "file") is .Some(_) }) { fail damaged(core.project.damaged("$FOLDER/$slug/manifest.json")) }
+    .Some(m)
+}
+
+/// An HTML file, or a saved template: its latest version unless `version` names another.
+pub fn read(root: str, target: str, version: Option<str>) -> Email needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let path = core.project.resolve(root, target)
+    if core.disk.is_file(path) {
+        let html = core.disk.text(path)? ?? fail core.not_found("email file or template: $target", [])
+        return Email { sha256: sum(html), html, source: path, meta: nothing() }
+    }
+    let saved = if (try core.resource_id(target, "email template")) is .Ok(_) { manifest(root, target)? } else { Option<std.json.Value>.None }
+    let m = saved ?? fail core.not_found("email file or template: $target", [])
+    let all = core.shape.list(m, "versions")
+    let entry = (if version is .Some(v) { find(all, v) } else { last(all) }) ?? fail core.not_found("version ${version ?? "latest"} for template: $target", [])
+    let n = number(entry) ?? 0
+    let html = html_of(root, target, entry)?
+    Email { sha256: core.shape.text(entry, "sha256") ?? sum(html), html, source: "$root/$FOLDER/$target/${core.shape.said(entry, "file")}", meta: meta_of(root, target, entry)?, slug: .Some(target.clone()), version: n }
+}
+priv fn last(all: Vec<std.json.Value>) -> Option<std.json.Value> { if all.is_empty() { .None } else { all.get_cloned(all.len() - 1) } }
+priv fn find(all: Vec<std.json.Value>, version: str) -> Option<std.json.Value> {
+    let n = ground.text.count(version) ?? return .None
+    for v in all { if number(v) == .Some(n) { return .Some(v.clone()) } }
+    .None
+}
+priv fn html_of(root: str, slug: str, entry: std.json.Value) -> str needs { std.sys.Fs } fails { core.Refusal } {
+    let file = "$FOLDER/$slug/${core.shape.said(entry, "file")}"
+    core.project.read_text(root, file)? ?? fail core.io(file, "$file is gone. Bring it back, or save the email again")
+}
+priv fn meta_of(root: str, slug: str, entry: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let file = core.shape.text(entry, "metaFile") ?? return nothing()
+    let v = json(root, "$slug/$file")? ?? return nothing()
+    if !core.shape.is_object(v) { fail damaged(core.project.damaged("$FOLDER/$slug/$file")) }
+    v
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Row { pub slug: str, pub latest_version: u64, pub version_count: u64, pub sha256: Option<str>, pub subject: Option<str>, pub versions: Vec<std.json.Value> }
+
+pub fn list(root: str) -> Vec<Row> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let slugs: Vec<str> = [n.clone() for n in core.disk.names("$root/$FOLDER")? if core.disk.is_folder("$root/$FOLDER/$n")]
+    ground.text.sort_names(mut slugs)
+    let out: Vec<Row> = []
+    for slug in slugs {
+        let .Some(m) = manifest(root, slug)? else { continue }
+        let versions = core.shape.list(m, "versions")
+        let last = last(versions) ?? .Null
+        out.push(Row { slug: slug.clone(), latest_version: latest(m), version_count: versions.len(), sha256: core.shape.text(last, "sha256"), subject: core.shape.text(last, "subject"), versions })
+    }
+    out
+}
+/// The number that the next one follows on, also where the manifest forgot to say it.
+priv fn latest(m: std.json.Value) -> u64 {
+    let n = whole(m, "latestVersion") ?? 0
+    for v in core.shape.list(m, "versions") { n = std.num.max(n, number(v) ?? 0) }
+    n
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Diff { pub slug: str, pub from: u64, pub to: u64, pub diff: str, pub sha_from: str, pub sha_to: str }
+
+/// `range`: as `1..2`.
+pub fn diff(root: str, slug: str, m: std.json.Value, range: str) -> Diff needs { std.sys.Fs } fails { core.Refusal } {
+    let ends = range.split("..")
+    if ends.len() != 2 || !ends.view_of().all({ e => ground.text.is_digits(e) }) { fail core.invalid("Invalid --diff format; expected <a>..<b> (e.g. 1..2)", []) }
+    let all = core.shape.list(m, "versions")
+    let (a, b) = (find(all, ends[0]), find(all, ends[1]))
+    match (a, b) {
+        (.Some(a), .Some(b)) => .{
+            slug: slug.clone(), from: number(a) ?? 0, to: number(b) ?? 0, diff: changed(html_of(root, slug, a)?, html_of(root, slug, b)?), sha_from: core.shape.said(a, "sha256"), sha_to: core.shape.said(b, "sha256")
+        }
+        _ => fail core.not_found("versions ${ends[0]} or ${ends[1]} in template '$slug'", [])
+    }
+}
+/// Line by line, without the lines at the start and at the end that stayed: one line more does not move all the others.
+pub fn changed(a: str, b: str) -> str {
+    let (left, right) = (a.replace("\r\n", "\n").split("\n"), b.replace("\r\n", "\n").split("\n"))
+    let (head, tail): (u64, u64) = (0, 0)
+    let least = std.num.min(left.len(), right.len())
+    while head < least && left[head] == right[head] { head += 1 }
+    while tail < least - head && left[left.len() - 1 - tail] == right[right.len() - 1 - tail] { tail += 1 }
+    let out: Vec<str> = []
+    for i in head..std.num.max(left.len(), right.len()) - tail {
+        let (old, new) = (i < left.len() - tail, i < right.len() - tail)
+        if old && new && left[i] == right[i] { continue }
+        if old { out.push("- ${i + 1}: ${left[i]}") }
+        if new { out.push("+ ${i + 1}: ${right[i]}") }
+    }
+    std.text.join(out, "\n")
+}
+
+// --- Saving one
+
+/// `meta`: only what was given. What the version before says stays otherwise.
+pub struct New { pub slug: str, pub html: str, pub text: Option<str>, pub meta: std.json.Value, pub key: Option<str>, pub is_first: bool, pub expected_version: Option<u64>, pub expected_sha: Option<str> }
+pub struct Saved { pub version: u64, pub sha256: str, pub is_replayed: bool, pub file: str = "", pub checks: Option<core.email_html.Checks> = .None }
+
+/// The next version. One at a time, so that nobody takes the number of another.
+pub fn save(root: str, new: New, dry: bool) -> Saved needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    core.resource_id(new.slug, "email template")?
+    core.project.in_turn(root, "$FOLDER/${new.slug}/manifest.json", dry, { => next(root, new, dry)? })?
+}
+
+priv fn next(root: str, new: New, dry: bool) -> Saved needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let slug = new.slug
+    let hash = sum(new.html)
+    let old = manifest(root, slug)?
+    let m = old.clone() ?? ground.js.of(First { slug: slug.clone(), workspace_scope: workspace(root, slug) })
+    let keys = core.shape.child(m, "idempotencyKeys")
+    if new.key is .Some(key) && keys.get_view(key) is .Some(before) {
+        if core.shape.said(before, "sha256") != hash {
+            fail core.Refusal { code: "IDEMPOTENCY_CONFLICT", exit: 2, message: "Idempotency key '$key' already used with different content", fixes: ["Use a new --idempotency-key or retry with identical HTML."] }
+        }
+        return Saved { version: number(before) ?? 0, sha256: hash, is_replayed: true }
+    }
+    let versions = core.shape.list(m, "versions")
+    let newest = latest(m)
+    if old is .Some(_) && new.is_first { fail core.invalid("Template '$slug' already exists. Use 'mktg email save $slug'.", []) }
+    if new.expected_version is .Some(n) && n != newest { fail moved(slug, "Version conflict: expected $n, latest is $newest") }
+    let last = last(versions) ?? .Null
+    if new.expected_sha is .Some(s) && s != core.shape.said(last, "sha256") { fail moved(slug, "SHA conflict: expected $s, latest is ${if versions.is_empty() { "nothing" } else { core.shape.said(last, "sha256") }}") }
+
+    let version = newest + 1
+    let v = name(version)
+    let meta = core.shape.merged(if last is .Null { nothing() } else { meta_of(root, slug, last)? }, new.meta)
+    let entry = Entry { version, file: "$v.html", meta_file: "$v.meta.json", text_file: if new.text is .Some(_) { .Some("$v.txt") } else { .None }, sha256: hash.clone(), saved_at: core.now(), bytes: new.html.len(), subject: core.shape.text(meta, "subject") }
+    // The words without HTML belong to one version. The next one does not have them by itself.
+    let others: Vec<str> = [n.clone() for n in core.shape.names(meta) if n != "textFile"]
+    meta = if entry.text_file is .Some(f) { core.shape.with(meta, "textFile", ground.js.of(f)) } else { core.shape.picked(meta, others) }
+    if !dry {
+        let files: Vec<(str, str)> = [("$FOLDER/$slug/$v.html", new.html.clone())]
+        if new.text is .Some(t) { files.push(("$FOLDER/$slug/$v.txt", t.clone())) }
+        files.push(("$FOLDER/$slug/$v.meta.json", "${ground.js.pretty(meta)}\n"))
+        versions.push(ground.js.of(entry))
+        m = core.shape.with(core.shape.with(m, "latestVersion", ground.js.of(version)), "versions", ground.js.list(versions))
+        if new.key is .Some(key) { m = core.shape.with(m, "idempotencyKeys", core.shape.with(if core.shape.is_object(keys) { keys } else { nothing() }, key, ground.js.of(Before { version, sha256: hash.clone() }))) }
+        files.push(("$FOLDER/$slug/manifest.json", "${ground.js.pretty(m)}\n"))
+        core.project.write_all(root, files)?
+    }
+    let checks = core.email_html.check(new.html, core.shape.text(meta, "subject"), core.shape.said(meta, "preheader"))
+    Saved { version, sha256: hash, is_replayed: false, file: "$v.html", checks: .Some(checks) }
+}
+priv fn moved(slug: str, message: str) -> core.Refusal { core.Refusal { code: "VERSION_CONFLICT", exit: 2, message: message.clone(), fixes: ["Read latest: mktg email get $slug --json"] } }
+
+@derive(std.Copy, std.Json)
+struct None {}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct First { slug: str, workspace_scope: str, latest_version: u64 = 0, versions: Vec<str> = [], idempotency_keys: None = None {} }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Entry { version: u64, file: str, meta_file: str, @std.Json(omit_empty) text_file: Option<str>, sha256: str, saved_at: str, bytes: u64, @std.Json(omit_empty) subject: Option<str> }
+@derive(std.Json)
+struct Before { version: u64, sha256: str }

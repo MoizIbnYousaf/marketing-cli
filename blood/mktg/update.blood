@@ -1,0 +1,74 @@
+/// `mktg update`: how each agent app gets the skills and what to run next, or a newer mktg from npm. The rules are
+/// [[core.host_report]], [[core.copies]] and [[core.upgrade]].
+namespace mktg.update
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+/// `now`: what the person does now, in words.
+struct Answer { mode: str, host: str, hosts: Vec<core.host_report.Report>, plugins: Vec<core.host_report.Added>, skills: core.copies.Copies, total_skills: u64, next: Vec<str>, now: Vec<str> }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { core.calls.Line, mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let s = c.shared
+    if c.has("--check") && c.has("--upgrade") {
+        fail core.invalid("Pass either --check or --upgrade, not both.", ["`--check` is read-only; `--upgrade` runs the install. Pick one.", "Examples: `mktg update --check --json`, `mktg update --upgrade`"])
+    }
+    let version = mktg.inside.version(mktg.inside.files())
+    if c.has("--upgrade") {
+        let (n, u) = core.upgrade.upgrade(version, s.dry)?
+        let below = if u.executed { "${s.green("  \u{2713} upgraded - npm exited 0")}\n${s.dim("  Your apps get their skills from their own plugin. Run mktg update to see what each one needs.")}" } else if n.upgrade_available {
+            "${s.yellow("  would run: ${core.host_report.UPGRADE}")}\n${s.dim("  (dry run - npm not invoked)")}"
+        } else { s.dim("  = already at latest version, nothing to upgrade") }
+        return .{ json: ground.js.compact(core.shape.merged(ground.js.of(n), ground.js.of(u))), display: .Some(versions("mktg update --upgrade${if s.dry { " --dry-run" } else { "" }}", n, below, s)), help: if u.executed && s.json { ["mktg update --json"] } else { [] } }
+    }
+    if c.has("--check") {
+        let n = core.upgrade.newest(version, "check")?
+        let below = if n.upgrade_available { "${s.green("  \u{2191} Upgrade available - run: ${core.host_report.UPGRADE}")}\n${s.dim("     or: mktg update --upgrade")}" } else { s.dim("  = up to date") }
+        return .{ json: std.json.encode(n), display: .Some(versions("mktg update --check", n, below, s)) }
+    }
+
+    let host = mktg.apps.asked(c, "auto") ?? fail core.Refusal { code: "INVALID_HOST", exit: 2, message: core.hosts.wrong(), fixes: ["mktg update --host auto --json", "mktg update --host all --json"] }
+    let ours = mktg.apps.ours()?
+    let home = mktg.place.home()
+    let hosts = core.hosts.of(host, home)
+    // An app with a plugin never gets copies, and one without gets them only when it is named.
+    let skills = if host != "all" && host != "auto" && hosts[0].route == .Copy {
+        if s.dry { core.copies.look(ours, home, hosts[0].copies) } else { core.copies.copy(ours, home, hosts[0].copies)? }
+    } else { core.copies.Copies {} }
+    let look = core.host_report.look(ours, home)
+    let reports = look.of(hosts)
+    let plugins: Vec<core.host_report.Added> = []
+    if c.has("--plugins") && !s.dry {
+        plugins = mktg.apps.add(look, reports, s)
+        if plugins.len() > 0 { look = core.host_report.look(ours, home); reports = look.of(hosts) }
+    }
+    // What an app of another name still has from an older version shows up twice there too.
+    let old = look.cleanup.remove.len()
+    let next = core.host_report.next(reports)
+    if old > 0 && !next.contains(core.host_report.CLEANUP) { next.push(core.host_report.CLEANUP.clone()) }
+    let now: Vec<str> = []
+    let added: Vec<str> = [p.name.clone() for p in plugins if p.added]
+    if added.len() > 0 { now.push("Close ${mktg.apps.list(added)} and open ${if added.len() == 1 { "it" } else { "them" }} again. Only then the new skills are there.") }
+    if old > 0 { now.push("${if old == 1 { "1 old file of marketing-cli is" } else { "$old old files of marketing-cli are" }} left in the app folders, and skills can show up twice. To take them away: ${core.host_report.CLEANUP}") }
+    let a = Answer { mode: "sync", host, hosts: reports, plugins, skills, total_skills: ours.skills().len(), next: next.clone(), now }
+    .{ json: std.json.encode(a), display: .Some(shown(a, s)), help: next }
+}
+
+priv fn versions(title: str, n: core.upgrade.Newest, below: str, s: mktg.call.Shared) -> str { "${s.bold(title)}\n\n  installed: ${n.current}\n  latest:    ${n.latest}\n\n$below\n" }
+
+priv fn shown(a: Answer, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = [s.bold("mktg update (${a.host})"), ""]
+    for r in a.hosts { lines.push("  ${if r.state == .Ready { s.green("\u{2713}") } else { s.yellow("!") }} ${r.detail}.") }
+    for p in a.plugins { if p.problem is .Some(why) { lines.push("  ${s.yellow("!")} ${p.name}: $why.") } }
+    if a.skills.updated.len() > 0 { lines.push(""); lines.push("  ${if s.dry { "Would copy" } else { "Copied" }} ${a.skills.updated.len()} skills.") }
+    if a.skills.kept.len() > 0 {
+        lines.push("")
+        lines.push("  Left alone:")
+        for k in a.skills.kept { lines.push("    ${k.path}: ${k.reason}") }
+    }
+    if a.now.len() > 0 {
+        lines.push("")
+        for what in a.now { lines.push("  ${s.bold(what)}") }
+    } else if a.skills.updated.is_empty() && a.next.is_empty() && a.hosts.view_of().all({ r => r.state == .Ready }) { lines.push(""); lines.push(s.dim("  Nothing to do.")) }
+    std.text.join(lines, "\n")
+}

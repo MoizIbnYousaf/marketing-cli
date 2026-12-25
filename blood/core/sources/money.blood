@@ -1,0 +1,36 @@
+/// An amount of money or credits as a person reads it, and what fits into what is left.
+namespace core.money
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Unit { Credits, Usd }
+
+/// Dollars to the cent, and below ten cents to a hundredth of one. What costs something never shows as nothing.
+priv fn shown(n: f64, unit: Unit) -> f64 {
+    if unit == .Credits || n == 0.0 { n } else if n >= 0.1 { fixed(n, 2) } else { std.f64.max(0.0001, fixed(n, 4)) }
+}
+/// `Number(n.toFixed(places))`.
+priv fn fixed(n: f64, places: u64) -> f64 { ground.text.number(std.text.fmt_f64_fixed(n, places)) ?? n }
+
+/// By the numbers a person sees: a limit of exactly the price is enough.
+pub fn fits(most: f64, left: f64, unit: Unit) -> bool { shown(most, unit) <= shown(left, unit) }
+
+pub fn amount(n: f64, unit: Unit) -> str {
+    let seen = shown(n, unit)
+    match unit {
+        .Credits => "${core.say.commas(seen)} ${if seen == 1.0 { "credit" } else { "credits" }}"
+        .Usd => "$$${if seen == 0.0 || seen >= 0.1 { std.text.fmt_f64_fixed(seen, 2) } else { ground.js.float_text(seen) }}"
+    }
+}
+
+/// "$0.01 of $0.07 is left this month".
+pub fn left_of(left: f64, limit: f64, unit: Unit) -> str {
+    let start = if unit == .Credits { "${core.say.commas(left)} of ${amount(limit, unit)} are" } else { "${amount(left, unit)} of ${amount(limit, unit)} is" }
+    "$start left this month"
+}
+
+/// Dollars come in tiny parts, and adding those makes dust.
+pub fn clean(n: f64) -> f64 { std.f64.round(n * 1.0e6) / 1.0e6 }
+
+/// What an amount or a count can be.
+pub fn is_amount(n: f64) -> bool { n.is_finite() && n >= 0.0 }

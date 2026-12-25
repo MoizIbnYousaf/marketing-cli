@@ -1,0 +1,138 @@
+/// How it got here: interest over time, its own story, its headline and prices in old copies, the tools it uses and the
+/// emails it sends.
+namespace core.teardown.read
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const YEAR: u64 = 52
+
+priv fn average(values: [f64]) -> f64 { let n = 0.0; for v in values { n += v }; if values.len() == 0 { 0.0 } else { n / len(values) } }
+/// The last `most`, without the last `skip`.
+priv fn last_of(values: [f64], most: u64, skip: u64) -> Vec<f64> { let end = if values.len() > skip { values.len() - skip } else { 0 }; [values[i] for i in (if end > most { end - most } else { 0 })..end] }
+
+priv fn interest(answer: std.json.Value, about: About) -> Option<Read> {
+    let names = texts(answer, "keywords")
+    let own: Option<u64> = .None
+    for i in 0..names.len() { if names[i] == about.facts.search { own = .Some(i); break } }
+    let .Some(mine) = own else { return .None }
+    // For each name its line, and the month of each point.
+    let lines: Vec<Vec<f64>> = [Vec.new() for _ in names]
+    let months: Vec<u64> = []
+    for p in core.shape.list(answer, "points") {
+        if core.shape.yes(p, "partial") { continue }
+        if !(p.get_view("values") is .Some(.List { .. })) { continue }
+        let .Some(at) = day(p, "time") else { continue }
+        let values = core.shape.list(p, "values")
+        for i in 0..names.len() { lines[i].push(if i < values.len() && values[i].as_f64() is .Some(n) && n >= 0.0 { n } else { 0.0 }) }
+        months.push(ground.text.count(at[5..7]) ?? 1)
+    }
+    if months.is_empty() { return .None }
+    let (now, before) = (average(last_of(lines[mine], YEAR, 0)), average(last_of(lines[mine], YEAR, YEAR)))
+    if now < 1.0 && before < 1.0 { return .None }
+    let findings: Vec<Draft> = []
+    if before > 0.0 {
+        let change = std.f64.round((now - before) / before * 100.0)
+        let size = std.f64.abs(change)
+        findings.push(.{ text: if size < 10.0 { "Searches for its name are as many as a year ago" } else { "Searches for its name are ${size.to_i64()}% ${if change > 0.0 { "up" } else { "down" }} on the year before" }, seen: false, url: about.look.clone() })
+    }
+    let (best, best_now): (u64, f64) = (0, -1.0)
+    for i in 0..names.len() { let n = average(last_of(lines[i], YEAR, 0)); if n > best_now { best = i; best_now = n } }
+    if names[best] != about.facts.search && best_now >= 2.0 * now && now >= 1.0 { findings.push(.{ text: "People search for ${quoted(names[best], QUOTE)} about ${count(std.f64.round(best_now / now), "time", "times")} as often", seen: false, url: about.look.clone() }) }
+    let (month, high): (u64, f64) = (0, -1.0)
+    for m in 0..12 { let of_month: Vec<f64> = [lines[mine][i] for i in 0..months.len() if months[i] == m + 1]; let n = average(of_month); if n > high { month = m; high = n } }
+    let usual = average(lines[mine])
+    if high >= 3.0 && high >= 1.4 * usual { findings.push(.{ text: "Over five years its name is searched most in ${MONTHS[month]}, about ${ground.js.float_text(std.f64.round(high / usual * 10.0) / 10.0)} times a usual month", seen: false, url: about.look.clone() }) }
+    .Some(.{ findings })
+}
+
+/// A search can name one page twice, with another tracking code behind it.
+priv fn without_codes(url: str) -> str { if ground.rx.of(r"[?&](?:srsltid|utm_\w+|gclid|fbclid)=", "").test(url) { ground.rx.of(r"\?.*$", "").replace_all(url, { _ => "" }) } else { url.clone() } }
+/// One card for each page that a search found.
+priv fn results(label: str, answer: std.json.Value) -> Vec<DraftPiece> {
+    let out: Vec<DraftPiece> = []
+    for r in core.shape.list(answer, "web") {
+        let .Some(known) = link(r, "url") else { continue }
+        let url = without_codes(known)
+        let .Some(title) = text(r, "title", 140) else { continue }
+        if out.any({ p => p.url == url }) { continue }
+        let words = flat(ground.rx.of(r"[#*_`[\]]+", "g").replace_all(core.shape.said(r, "description"), { _ => " " }), 300)
+        out.push(.{ label: label.clone(), title, words, url: url.clone(), picture: picture([core.shape.said(r, "imageUrl")]), at: day(r, "date"), facts: [core.site.address.site_of(url)] })
+    }
+    out
+}
+
+priv fn story(answer: std.json.Value, about: About) -> Option<Read> {
+    // Pages about any app, where nobody tells how one grew.
+    let stores = ground.rx.of(r"^(?:play\.google|apps\.apple|trustpilot|(?:.+\.)?softonic)\.com$", "")
+    let pieces: Vec<DraftPiece> = [p.clone() for p in results("Its story", answer) if !stores.test(core.site.address.site_of(p.url))]
+    if pieces.is_empty() { return .None }
+    let ends = ground.rx.of(r"\b(?:farewell|sunset(?:ting)?|shut(?:s|ting)?\s+down|clos(?:ed|ing) (?:its|our) doors|discontinued|no longer (?:available|operating)|winding down)\b", "i")
+    let findings: Vec<Draft> = []
+    // Only its own site can say so. Others write about brands that closed on pages that sell something.
+    for p in pieces {
+        if core.site.address.site_of(p.url) != about.facts.domain || !ends.test("${p.title} ${p.words ?? ""}") { continue }
+        findings.push(.{ text: "Its own site says it is closing or has closed: ${quoted(p.words ?? p.title, 160)}", seen: true, url: p.url.clone() })
+        break
+    }
+    .Some(.{ findings, pieces })
+}
+priv fn emails(answer: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
+    // Only pages of an archive of emails hold emails. The rest is about the brand.
+    let archives = ground.rx.of(r"^(?:.+\.)?(?:milled|reallygoodemails|emailtuna|mailcharts)\.com$", "")
+    let name = ground.text.lower(about.facts.search)
+    let pieces: Vec<DraftPiece> = [p.clone() for p in results("Email", answer) if archives.test(core.site.address.site_of(p.url)) && ground.text.lower("${p.title} ${p.words ?? ""}").contains(name)]
+    if pieces.is_empty() { .None } else { .Some(.{ pieces }) }
+}
+
+/// What a page said in one month, from the Internet Archive.
+struct Then { url: str, month: str, words: str }
+
+priv fn headlines(answer: std.json.Value, about: About) -> Option<Read> {
+    let all: Vec<Then> = []
+    for c in core.shape.list(answer, "changes") {
+        let .Some(url) = link(c, "capture") else { continue }
+        let .Some(words) = or(text(c, "h1", 120), text(c, "title", 120)) else { continue }
+        let .Some(month) = text(c, "month", 7) else { continue }
+        if all.len() == 0 || all[all.len() - 1].words != words { all.push(.{ url, month, words }) }
+    }
+    if all.is_empty() { return .None }
+    let (old, last) = (all[0].clone(), all[all.len() - 1].clone())
+    if all.len() == 1 { return .Some(.{ findings: [.{ text: "Its headline has been ${quoted(last.words, QUOTE)} in every capture since ${last.month}, ${count(num(answer, "snapshots"), "capture", "captures")} in all", seen: true, url: last.url.clone() }] }) }
+    let pieces: Vec<DraftPiece> = []
+    for i in (if all.len() > 4 { all.len() - 4 } else { 0 })..all.len() { let c = all[i].clone(); pieces.push(.{ label: "Headline then", title: c.words.clone(), url: c.url.clone(), at: .Some("${c.month}-01"), facts: [c.month.clone()] }) }
+    .Some(.{ findings: [.{ text: "Its headline changed ${count(len(all) - 1.0, "time", "times")} since ${old.month}: from ${quoted(old.words, 80)} to ${quoted(last.words, 80)}", seen: true, url: last.url.clone() }], pieces })
+}
+
+priv fn prices(answer: std.json.Value) -> Option<Read> {
+    let all: Vec<Then> = []
+    for c in core.shape.list(answer, "changes") {
+        let (shown, url, month) = (texts(c, "prices"), link(c, "capture"), text(c, "month", 7))
+        if url is .Some(u) && month is .Some(m) && shown.len() > 0 { all.push(.{ url: u.clone(), month: m.clone(), words: joined(shown, 3) }) }
+    }
+    if all.is_empty() { return .Some(left_out("No copy of its pricing page in the last year shows a price")) }
+    let now = all[all.len() - 1].clone()
+    let text = if all.len() == 1 { "Its prices are the same in every copy since ${now.month}: ${now.words}" } else { "Its prices changed in ${now.month}: from ${all[all.len() - 2].words} to ${now.words}" }
+    .Some(.{ findings: [.{ text, seen: true, url: now.url.clone() }] })
+}
+
+priv fn tools(answer: std.json.Value, about: About) -> Option<Read> {
+    let named = texts(answer, "tools")
+    if named.is_empty() { .None } else { .Some(.{ findings: [.{ text: "It tests versions of its pages with ${joined(named, 3)}", seen: false, url: "https://${about.facts.domain}/" }] }) }
+}
+
+/// Public records name the services a domain was connected to. They show a tool, not how it is used.
+priv fn mail(answer: std.json.Value, about: About) -> Option<Read> {
+    let seen = texts(answer, "mail")
+    for s in core.shape.list(answer, "subdomains") { for t in [text(s, "tool", 40), text(s, "cname", 120)] { if t is .Some(name) { seen.push(name.clone()) } } }
+    let sends = services(seen, r"iterable|klaviyo|braze|customer\.io|mailchimp|hubspot|marketo|sendgrid|sparkpost|postmark|mailgun|activecampaign|convertkit|kit\.com|beehiiv|attentive|sailthru")
+    let builds = services(seen, r"unbounce|instapage|leadpages|webflow|framer")
+    let findings: Vec<Draft> = []
+    if sends.len() > 0 { findings.push(.{ text: "Its records connect it to ${std.text.join(sends, ", ")}, so it sends email and messages by itself", seen: false, url: about.look.clone() }) }
+    if builds.len() > 0 { findings.push(.{ text: "It builds separate pages for its ads with ${std.text.join(builds, ", ")}", seen: false, url: about.look.clone() }) }
+    if findings.is_empty() { .None } else { .Some(.{ findings }) }
+}
+priv fn services(seen: [str], known: str) -> Vec<str> {
+    let find = ground.rx.of(known, "i")
+    let all: Vec<str> = []
+    for s in seen { if find.first(s, 0) is .Some(f) { all.push(capital(std.text.ascii_lower_str(f.text(s, 0)))) } }
+    once(all)
+}

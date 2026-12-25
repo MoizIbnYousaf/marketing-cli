@@ -1,0 +1,62 @@
+namespace core.removal
+
+/// Who was signed out at their place.
+shareable service Gone { fn all() -> Vec<str> }
+layer Quiet: core.platforms.Platforms, Gone {
+    let out: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn problem(_: str, _: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { .None }
+    fn size(_: str, _: str, _: Option<core.accounts.Account>) -> core.platforms.Size { .{ letters: 0, most: .None } }
+    fn repeats(_: str) -> bool { false }
+    fn send(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> { .{ answer: core.platforms.no("Not here.") } }
+    fn look_up(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> { .{ answer: .NotThere } }
+    fn take_down(_: core.accounts.Account, _: str) -> core.platforms.Told<Option<core.platforms.Cannot>> { .{ answer: .None } }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { .{ answer: core.platforms.Reading {} } }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { .{ answer: .Works } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(a: core.accounts.Account) { std.sync.Mutex.with(out, { mut all => all.push("${a.id} ${a.key("token")}") }) }
+    fn all() -> Vec<str> { std.sync.Mutex.with(out, { o => o.clone() }) }
+}
+
+fn typed(said: str) -> core.gate.Typed {
+    .{ argv: ["accounts", "remove", "x:1"], input: .None, is_json: true, passed: if said == "" { .None } else { .Some(.{ by: "Ana", said: said.clone() }) } }
+}
+fn lay(home: str) needs { ground.files.Turns } fails { core.Refusal } {
+    let draft = core.sending.Draft { text: "We open at nine", media: [], options: std.json.object().finish() }
+    let outbox = core.sending.adding(home) catch { n => fail core.conflict(n.why(), "") }
+    defer outbox.release()
+    let _ = outbox.add(core.sending.New { project: "$home/shop", campaign: "launch", platform: "x", account: .{ id: "x:1", name: "@harbor.example" }, draft, send_at: "2031-03-01T09:00:00Z", state: .Scheduled })?
+}
+fn ids(home: str) -> str needs { std.sys.Fs } fails { core.Refusal } { std.text.join([a.id.clone() for a in core.accounts.all(home)?], " ") }
+
+test "an account goes after their yes to it and to what waits for it, once, and its place hears of it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Quiet } {
+        let tmp = std.r#test.TempDir.with_prefix("core-removal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for (id, name) in [("x:1", "@harbor.example"), ("x:2", "@roastery.example")] {
+            let keys: Map<str, std.Redacted<str>> = Map.new()
+            keys.insert("token", std.Redacted.new<str>("key of $id"))
+            core.accounts.save(home, "x", core.accounts.New { id: id.clone(), name: name.clone(), keys })?
+        }
+        lay(home)?
+        assert std.json.encode(look(home, "x:1")?).ends_with("\"dryRun\":true,\"waitingPosts\":1}") && !std.json.encode(look(home, "x:1")?).contains("key of")
+
+        // Nobody said anything, or nothing. Another post came after they saw it.
+        let asked = (try remove(home, "x:1", typed(""))).err()
+        assert asked is .Some(r) && r.code == "NEEDS_YES" && r.exit == 2 && r.yes is .Some(y) && y.leaves[0].what == "@harbor.example on X" && y.leaves[0].parts.lookup("posts that wait for it") == .Some("1")
+        lay(home)?
+        let later = (try remove(home, "x:1", typed("yes, away with it"))).err()
+        assert later is .Some(r) && r.message.contains("Changed: @harbor.example on X: posts that wait for it.")
+        assert (try remove(home, "x:1", typed("..."))).is_err() && ids(home)? == "x:1 x:2" && Gone.all().is_empty()
+
+        let gone = remove(home, "x:1", typed("yes, away with it"))?
+        assert !gone.dry_run && gone.waiting_posts == 2 && gone.removed.id == "x:1" && ids(home)? == "x:2" && Gone.all() == ["x:1 key of x:1"]
+        let all = core.yes.all(.Computer { home: home.clone() })?
+        assert all.len() == 1 && all[0].who == "Ana" && all[0].said == "yes, away with it" && all[0].about == ["Remove @harbor.example"] && all[0].outcome == "It is removed"
+
+        assert (try remove(home, "x:1", typed("yes, away with it"))).err() is .Some(r) && r.code == "NOT_FOUND" && r.exit == 1
+        // Its keys cannot be read: nobody is asked, and nothing is written over.
+        ground.files.write_whole(core.accounts.file(home), "{")?
+        assert (try remove(home, "x:2", typed("yes"))).err() is .Some(r) && r.code == "ACCOUNTS_UNREADABLE" && std.sys.Fs.read_text(core.accounts.file(home))? == "{"
+    }
+}

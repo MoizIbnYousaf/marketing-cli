@@ -1,0 +1,45 @@
+/// `marketing/notebook.json`, written, and beside it the same page for people and the parts they said no to, for the
+/// brief.
+namespace core.notebook
+
+pub const PAGE: str = "marketing/NOTEBOOK.md"
+/// The lock that the TypeScript program takes too.
+priv fn turn() -> core.project.Turn { .{ lock: ".mktg/notebook-lock", busy: "Somebody else is saving the Notebook. Try again in a moment" } }
+
+/// The areas that a no to this part is a no to. Whoever wants no posts wants no accounts to post from either.
+priv fn areas_of(p: Part) -> Vec<str> { if p.area == "" { [] } else if p.part == "posts" { ["posts", "accounts"] } else { [p.area.clone()] } }
+
+/// Their nos as the brief reads them, or `.None` when there are none. One to an area that the Notebook has no part for
+/// stays as it is.
+priv fn Page.refusals(p: Page, root: str) -> Option<str> needs { std.sys.Fs } fails { core.Refusal } {
+    let old = core.project.read_json(root, core.areas.NOT_FOR_US)?
+    if old is .Some(v) && !core.shape.is_object(v) { fail core.project.damaged(core.areas.NOT_FOR_US) }
+    let out: ground.by_name.ByName<std.json.Value> = ground.by_name.ByName.new()
+    if old is .Some(v) { for area in core.shape.names(v) { if !PARTS.any({ one => areas_of(one).contains(area) }) { out.insert(area.clone(), core.shape.child(v, area)) } } }
+    let ours = false
+    for one in PARTS {
+        let .Some(a) = p.answers.lookup(one.part) else { continue }
+        if a.choice != .NotForUs { continue }
+        let no = ground.js.of(core.areas.NotForUs { why: a.said.clone() ?? "", since: a.on.clone() })
+        for area in areas_of(one) { out.insert(area.clone(), no.clone()); ours = true }
+    }
+    if old is .None && !ours { .None } else { .Some(core.project.pretty(std.json.encode(out))) }
+}
+
+/// All are replaced or none is, and the file that counts is the last. Called with the turn.
+pub fn Page.save(p: Page, root: str, a: Around) needs { ground.files.Turns } fails { core.Refusal } {
+    let files: Vec<(str, str)> = [(PAGE.clone(), p.view(a).drawn(.Markdown, false))]
+    if p.refusals(root)? is .Some(no) { files.push((core.areas.NOT_FOR_US.clone(), no)) }
+    files.push((FILE.clone(), core.project.pretty(std.json.encode(p))))
+    core.project.write_in_turn(root, files)?
+}
+
+/// The page for people shows today's numbers, so it is written again when one of them moved. Read anew under the lock,
+/// so that a page which somebody saves at this moment is never replaced with the one before it.
+pub fn refresh_page(root: str, a: Around) needs { ground.files.Turns, ground.text.Icu } fails { core.Refusal } {
+    let .Some(now) = load(root)? else { return }
+    if core.disk.text_or_none("$root/$PAGE") == .Some(now.view(a).drawn(.Markdown, false)) { return }
+    turn().run(root, false, { =>
+        if load(root)? is .Some(p) { core.project.write_in_turn(root, [(PAGE.clone(), p.view(a).drawn(.Markdown, false))])? }
+    })?
+}

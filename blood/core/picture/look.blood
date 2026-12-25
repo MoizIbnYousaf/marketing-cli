@@ -1,0 +1,132 @@
+/// The brand's look, ready to draw with. It is read from brand/creative-kit.md, so a colour the person changes changes
+/// every picture.
+namespace core.picture
+
+pub bundle Seeing = { ground.text.Icu, std.os.Libc, std.sys.Fs }
+
+const MOTIFS: [str; 4] = ["rules", "blocks", "grid", "arcs"]
+/// What a picture stands on.
+pub const GROUNDS: [str; 3] = ["paper", "colour", "dark"]
+
+@derive(std.Copy, std.Eq)
+enum Letters { Serif, Sans, Mono, Round }
+fn Letters.pick<T>(l: Letters, move serif: T, move sans: T, move mono: T, move round: T) -> T { match l { .Serif => serif, .Sans => sans, .Mono => mono, .Round => round } }
+
+struct Face { family: Option<str>, letters: Letters }
+struct FontFile { family: str, weight: str, url: str }
+struct Logo { url: str, ratio: f64, wordmark: bool, file: str }
+pub struct Look {
+    name: str, address: Option<str>, paper: str, ink: str, primary: str, accent: Option<str>
+    headings: Face, body: Face, fonts: Vec<FontFile>, motif: str, logo: Option<Logo>
+}
+
+const ROUND: str = r"round|nunito|quicksand|varela|comfortaa|fredoka|baloo|dosis|m plus"
+const SERIF: str = r"serif(?!.*sans)|fraunces|playfair|lora\b|merriweather|garamond|baskerville|caslon|bodoni|didot|georgia|cormorant|spectral|crimson|newsreader|tiempos|canela|literata|petrona|gloock|young|recoleta|cooper|times|bitter|vollkorn|alegreya|libre book|palatino|charter|domine|zilla|roboto slab|slab"
+priv fn letters_of(family: str) -> Letters {
+    if says(family, r"mono|\bcode\b|courier|console|typewriter") { .Mono } else if says(family, ROUND) { .Round } else if says(family, SERIF) && !says(family, "sans") { .Serif } else { .Sans }
+}
+priv fn says(text: str, words: str) -> bool { ground.rx.of(words, "i").test(text) }
+/// The typefaces that stand in, the nearest first.
+fn Letters.stack(l: Letters) -> str {
+    l.pick(
+        "\"Iowan Old Style\", \"Palatino Linotype\", Palatino, \"Noto Serif\", Georgia, serif", "\"Helvetica Neue\", \"Segoe UI\", \"Noto Sans\", Arial, sans-serif"
+        "ui-monospace, \"SF Mono\", Menlo, Consolas, \"DejaVu Sans Mono\", monospace", "\"SF Pro Rounded\", ui-rounded, \"Arial Rounded MT Bold\", \"Segoe UI\", sans-serif"
+    ).clone()
+}
+
+/// A file of the project, as an address that holds all of it, so drawing fetches nothing.
+struct Held { url: str, kind: str, path: str, text: str }
+fn held(root: str, file: str) -> Option<Held> needs { Seeing } {
+    let path = ground.inside.path(root, file) catch { ground.inside.Outside { .. } => return .None }
+    let bytes = core.disk.bytes_or_none(path) ?? return .None
+    let kind = core.kinds.of(bytes) ?? return .None
+    let mime = match kind { "svg" => "image/svg+xml", "jpg" => "image/jpeg", "png" | "webp" | "gif" => "image/$kind", "ico" => return .None, _ => "font/$kind" }
+    let text = if kind == "svg" { std.text.from_utf8_lossy(bytes) } else { "" }
+    if kind == "svg" && !core.kinds.is_plain_svg(text) { return .None }
+    .Some(Held { url: "data:$mime;base64,${std.enc.base64_str(bytes, .Standard)}", kind, path, text })
+}
+
+priv fn family(line: Option<core.lines.Line>) -> Option<str> {
+    let l = line ?? return .None
+    let name = ground.text.trim(ground.rx.of("[,;(]", "").split(l.text)[0].replace("\"", "").replace("'", ""))
+    if name == "" || ground.rx.of("system|own type|not known|none", "i").test(name) || !ground.rx.of(r"^[\p{L}\d][\p{L}\d .&+-]{1,40}$", "u").test(name) { .None } else { .Some(name) }
+}
+
+priv fn or(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(_) { a.clone() } else { b.clone() } }
+priv fn value(f: Option<core.about.Found>) -> Option<str> { if f is .Some(one) { .Some(one.value.clone()) } else { .None } }
+priv fn colour(kit: [core.lines.Line], role: str, read: Option<core.about.Found>) -> Option<str> { if core.kit.colour(kit, role) is .Some(l) { core.colour.read(core.kit.hex(l.text)) } else { value(read) } }
+
+/// `kit`: the kit of the brand. Without one, what was read on their page counts.
+pub fn look(root: str, kit: Option<str>, facts: core.about.Facts, name: str) -> Look needs { Seeing } {
+    let all = core.lines.of(kit ?? "")
+    // What the kit says counts, also when it says nothing about a colour.
+    let read = if kit is .None { facts.clone() } else { core.about.Facts {} }
+    let paper = colour(all, "background", read.colours.background) ?? "#ffffff"
+    let text = colour(all, "text", read.colours.text)
+    let ink = if text is .Some(t) && core.colour.contrast(t, paper) >= 4.5 { t.clone() } else if core.colour.is_dark(paper) { "#ffffff" } else { "#161616" }
+    let primary = colour(all, "primary", read.colours.primary) ?? ink.clone()
+    let accent = colour(all, "accent", read.colours.accent)
+    let headings = or(family(core.kit.type_of(all, "headings")), value(read.letters.headings))
+    let body = or(family(core.kit.type_of(all, "body")), value(read.letters.body))
+    let fonts: Vec<FontFile> = []
+    for f in facts.font_files {
+        let is_used = [headings.clone(), body.clone()].any({ h => h is .Some(one) && ground.text.lower(one) == ground.text.lower(f.family) })
+        if is_used && held(root, f.file) is .Some(got) { fonts.push(.{ family: f.family.clone(), weight: core.styles.weight(f.weight), url: got.url.clone() }) }
+    }
+    let letters = letters_of(headings ?? body ?? "")
+    let wanted = if core.lines.labelled(all, ["shape", "motif"]) is .Some(l) { std.text.ascii_lower_str(l.text) } else { "" }
+    let motif = letters.pick("rules", "blocks", "grid", "arcs").clone()
+    for m in MOTIFS { if wanted.starts_with(m) { motif = m.clone(); break } }
+    let logo: Option<Logo> = .None
+    for (label, own) in [("logo", read.logo.clone()), ("icon", read.icon.clone())] {
+        let file = if core.lines.labelled(all, [label.clone()]) is .Some(l) { l.text.clone() } else if own is .Some(k) { k.file.clone() } else { continue }
+        let got = held(root, file) ?? continue
+        let size: Option<(f64, f64)> = if got.kind == "svg" { core.kinds.size(got.text) } else if core.pictures.size_of(got.path) is .Some(s) { .Some((s.width.to_f64(), s.height.to_f64())) } else { .None }
+        // A small icon blown up looks worse than the name alone.
+        let is_large = got.kind == "svg" || (size is .Some((w, h)) && std.f64.min(w, h) >= 88.0)
+        if !is_large { continue }
+        let ratio = if size is .Some((w, h)) { w / h } else { 1.0 }
+        let folders = file.split("/")
+        logo = .Some(Logo { url: got.url.clone(), ratio, wordmark: ratio >= 2.2, file: folders[folders.len() - 1].clone() })
+        break
+    }
+    let address: Option<str> = if core.lines.labelled(all, ["address"]) is .Some(l) { .Some(l.text.clone()) } else { value(facts.address) }
+    let bare: Option<str> = if address is .Some(a) && a != "" { .Some(ground.rx.of(r"^https?:\/\/(?:www\.)?|\/$", "g").replace_all(a, { _ => "" })) } else { .None }
+    let second: Option<str> = if accent is .Some(a) && core.colour.distance(a, primary) > 0.12 { .Some(a.clone()) } else { .None }
+    Look { name: name.clone(), address: bare, paper, ink, primary, accent: second, body: .{ letters: letters_of(body ?? headings ?? ""), family: body }, headings: .{ letters, family: headings }, fonts, motif, logo }
+}
+
+/// `pop`: for one large word or figure, at least 3 to 1 on the ground. `fill`: the filled part of a motif or a panel, and
+/// `on_fill` the ink on it.
+struct Paints { ground: str, ink: str, soft: str, line: str, pop: str, fill: str, on_fill: str, second: str }
+
+priv fn first_of(wanted: Vec<str>, ok: |str| -> bool from { ok }) -> Option<str> { for w in wanted { if ok(w) { return .Some(w.clone()) } }; .None }
+fn Look.paints(l: Look, stands_on: str) -> Paints {
+    let is_plain = core.colour.strength(l.primary) < 0.08 && core.colour.contrast(l.primary, l.paper) < 1.6
+    let primary = if is_plain { l.ink.clone() } else { l.primary.clone() }
+    let is_night = core.colour.is_dark(l.paper)
+    let night = if core.colour.is_dark(l.ink) { core.colour.mix(l.ink, "#000000", 0.12) } else if is_night { l.paper.clone() } else { core.colour.mix(primary, "#000000", 0.78) }
+    let at = match stands_on { "paper" => l.paper.clone(), "colour" => primary.clone(), _ => night }
+    let inks: Vec<str> = if stands_on == "paper" { [l.ink.clone()] } else { [if is_night { l.ink.clone() } else { l.paper.clone() }, l.ink.clone(), "#ffffff", "#111111"] }
+    let ink = core.colour.ink_on(at, inks, 4.5)
+    let accents: Vec<str> = if l.accent is .Some(a) { [a.clone()] } else { [] }
+    let ranked: Vec<str> = if stands_on == "colour" { [] } else { [primary.clone()] }
+    ranked.append_cloned(accents)
+    ranked.push(primary.clone())
+    let pop = first_of(ranked, { c => core.colour.contrast(c, at) >= 3.0 }) ?? ink.clone()
+    let softer: Vec<str> = []
+    for share in [0.62f64, 0.72, 0.82, 0.92] { softer.push(core.colour.mix(at, ink, share)) }
+    let soft = first_of(softer, { c => core.colour.contrast(c, at) >= 4.6 }) ?? ink.clone()
+    let fill = if stands_on == "colour" {
+        first_of(accents, { c => core.colour.contrast(c, at) >= 1.25 }) ?? core.colour.mix(at, if core.colour.is_dark(at) { "#ffffff" } else { "#000000" }, 0.16)
+    } else {
+        let two: Vec<str> = [primary.clone()]
+        two.append_cloned(accents)
+        first_of(two, { c => core.colour.contrast(c, at) >= 1.4 }) ?? core.colour.mix(at, ink, 0.86)
+    }
+    let others = accents.clone()
+    others.push(l.paper.clone())
+    others.push(core.colour.mix(fill, at, 0.55))
+    let second = first_of(others, { c => core.colour.distance(c, fill) > 0.1 && core.colour.distance(c, at) > 0.08 }) ?? core.colour.mix(fill, at, 0.5)
+    Paints { line: core.colour.mix(at, ink, 0.24), on_fill: core.colour.ink_on(fill, [l.paper.clone(), l.ink.clone(), "#ffffff", "#111111"], 4.5), ground: at, ink, soft, pop, fill, second }
+}

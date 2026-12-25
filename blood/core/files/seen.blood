@@ -1,0 +1,169 @@
+/// The brand and the plan as the person last said they had seen them, line by line, in `.mktg/seen.json`. What is
+/// different now is what the CMO changed since.
+namespace core.seen
+
+pub const PAGES: [str; 2] = ["brand", "plan"]
+const FILE: str = ".mktg/seen.json"
+/// 2,000 lines of one name against 2,000. Above it only what is the same at both ends is held against each other.
+const MOST: u64 = 4_000_000
+
+/// One line of a page. Lines with the same key are the same thing.
+@derive(std.Json, std.Show)
+pub struct Fact { pub key: str, pub name: str, pub text: str }
+/// `before` is `.None` for a line that is new, `after` for one that is gone.
+@derive(std.Eq, std.Json, std.Show)
+pub struct Shift { pub name: str, pub before: Option<str>, pub after: Option<str> }
+
+@derive(std.Json)
+pub struct Look { pub at: str, pub facts: Vec<Fact> }
+@derive(std.Json)
+struct Looks { @std.Json(omit_empty) brand: Option<Look>, @std.Json(omit_empty) plan: Option<Look> }
+const NEVER: Looks = Looks { brand: .None, plan: .None }
+
+priv fn Looks.of(l: Looks, page: str) -> Option<Look> { if page == "brand" { l.brand.clone() } else { l.plan.clone() } }
+priv fn Looks.with(l: Looks, page: str, look: Option<Look>) -> Looks {
+    if page == "brand" { Looks { brand: look.clone(), plan: l.plan.clone() } } else { Looks { brand: l.brand.clone(), plan: look.clone() } }
+}
+
+// --- What is written down
+
+/// `.None` when they never looked. A damaged file says that too: it is no work of theirs, and the next look makes it whole.
+pub fn last(root: str, page: str) -> Option<Look> needs { std.sys.Fs } { read(root).of(page) }
+
+priv fn read(root: str) -> Looks needs { std.sys.Fs } {
+    let looks = try {
+        let text = core.project.read_text(root, FILE)? ?? "{}"
+        std.json.decode<Looks>(text)?
+    } catch { core.Refusal { .. } => NEVER, std.json.Bad { .. } => NEVER }
+    for page in PAGES { if looks.of(page) is .Some(l) && ground.dates.moment(l.at) is .None { return NEVER } }
+    looks
+}
+
+/// They have seen all of the page. `.None`: there is nothing on it to have seen.
+pub fn mark(root: str, page: str, facts: Option<Vec<Fact>>) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, FILE, false, { =>
+        let look: Option<Look> = if facts is .Some(all) { .Some(Look { at: core.now(), facts: all.clone() }) } else { .None }
+        core.project.write_json(root, FILE, std.json.encode(read(root).with(page, look)))?
+    })?
+}
+
+/// They put one line to other words themselves, or take it out with "". That is no news to them, and the rest still is.
+/// `now`: what the page says before that. A line that is not on it yet has the text "".
+pub fn mark_own(root: str, page: str, now: [Fact], line: Fact, to: str) needs { ground.files.Turns } fails { core.Refusal } {
+    core.project.in_turn(root, FILE, false, { =>
+        let looks = read(root)
+        let .Some(look) = looks.of(page) else { return }
+        // The CMO can have changed it before, so they saw it with other words.
+        let was: Option<str> = .Some(line.text.clone())
+        let (then, today) = ([f.clone() for f in look.facts if f.key == line.key], [f.clone() for f in now if f.key == line.key])
+        for s in shifts(then, today) {
+            if (s.after.clone() ?? "") == line.text { was = s.before.clone(); break }
+        }
+        let facts: Vec<Fact> = []
+        let is_new = true
+        for f in look.facts {
+            if !is_new || f.key != line.key || !(was is .Some(w) && plain(w) == plain(f.text)) { facts.push(f.clone()); continue }
+            is_new = false
+            if to != "" { facts.push(Fact { key: line.key.clone(), name: line.name.clone(), text: to.clone() }) }
+        }
+        if is_new && to != "" { facts.push(Fact { key: line.key.clone(), name: line.name.clone(), text: to.clone() }) }
+        core.project.write_json(root, FILE, std.json.encode(looks.with(page, .Some(Look { at: look.at.clone(), facts }))))?
+    })?
+}
+
+// --- What is different
+
+/// Blanks are no words.
+priv fn plain(text: str) -> str { ground.rx.of(r"\s+", "g").replace_all(ground.text.trim(text), { _ => " " }) }
+
+/// Which lines came, went or have other words, in the order of the page. One that is gone stands after the line that
+/// stood before it.
+pub fn shifts(before: [Fact], after: [Fact]) -> Vec<Shift> {
+    let was = [f.clone() for f in before if plain(f.text) != ""]
+    let now = [f.clone() for f in after if plain(f.text) != ""]
+    // For each line of before the one of now that it is, and the other way round.
+    let (known, from): (Vec<Option<u64>>, Vec<Option<u64>>) = (Vec.filled(was.len(), .None), Vec.filled(now.len(), .None))
+    let keys: Set<str> = Set.new()
+    for f in now {
+        if !keys.insert(f.key.clone()) { continue }
+        let old = [i for i in 0..was.len() if was[i].key == f.key]
+        let new = [i for i in 0..now.len() if now[i].key == f.key]
+        let (texts, others) = ([plain(was[i].text) for i in old], [plain(now[i].text) for i in new])
+        for (o, n) in alike(texts, others) {
+            known[old[o]] = .Some(new[n])
+            from[new[n]] = .Some(old[o])
+        }
+    }
+    let gone: Vec<Vec<Shift>> = [[] for _ in 0..=now.len()]
+    let at: u64 = 0
+    for o in 0..was.len() {
+        if known[o] is .Some(n) { at = n + 1; continue }
+        gone[at].push(Shift { name: was[o].name.clone(), before: .Some(was[o].text.clone()), after: .None })
+    }
+    let out = gone[0].clone()
+    for n in 0..now.len() {
+        let old: Option<str> = if from[n] is .Some(o) { .Some(was[o].text.clone()) } else { .None }
+        if !(old is .Some(text) && plain(text) == plain(now[n].text)) { out.push(Shift { name: now[n].name.clone(), before: old, after: .Some(now[n].text.clone()) }) }
+        for s in gone[n + 1] { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Which line of `a` is which of `b`, all of one key: what stayed in its order, then the same words further up or
+/// down, then what stands in the same place.
+priv fn alike(a: [str], b: [str]) -> Vec<(u64, u64)> {
+    let stayed = common(a, b)
+    let (left, right): (Vec<bool>, Vec<bool>) = (Vec.filled(a.len(), true), Vec.filled(b.len(), true))
+    let out = stayed.clone()
+    for (o, n) in stayed { left[o] = false; right[n] = false }
+    // The first line with these words that is still free, and for each the next one with the same words.
+    let (first, next): (Map<str, u64>, Vec<Option<u64>>) = (Map.new(), Vec.filled(a.len(), .None))
+    for i in 1..=a.len() { let o = a.len() - i; if left[o] { next[o] = first.lookup(a[o]); first.insert(a[o].clone(), o) } }
+    for n in 0..b.len() {
+        if !right[n] { continue }
+        let .Some(o) = first.lookup(b[n]) else { continue }
+        if next[o] is .Some(more) { first.insert(b[n].clone(), more) } else { let _ = first.remove(b[n]) }
+        left[o] = false; right[n] = false
+        out.push((o, n))
+    }
+    let (o, n): (u64, u64) = (0, 0)
+    let ends = stayed.clone()
+    ends.push((a.len(), b.len()))
+    for (to_o, to_n) in ends {
+        while o < to_o && n < to_n {
+            if !left[o] { o += 1 } else if !right[n] { n += 1 } else { out.push((o, n)); o += 1; n += 1 }
+        }
+        o = to_o + 1
+        n = to_n + 1
+    }
+    out
+}
+
+/// The longest run both have in common, in order.
+priv fn common(a: [str], b: [str]) -> Vec<(u64, u64)> {
+    let most = std.num.min(a.len(), b.len())
+    let (start, end): (u64, u64) = (0, 0)
+    while start < most && a[start] == b[start] { start += 1 }
+    while end < most - start && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    let out = [(i, i) for i in 0..start]
+    let (tall, wide) = (a.len() - start - end, b.len() - start - end)
+    if tall * wide <= MOST {
+        // How long the run is from this pair to the end.
+        let row = wide + 1
+        let run: Vec<u32> = Vec.filled((tall + 1) * row, 0)
+        for down in 1..=tall {
+            let i = tall - down
+            for back in 1..=wide {
+                let j = wide - back
+                run[i * row + j] = if a[start + i] == b[start + j] { run[(i + 1) * row + j + 1] + 1 } else { std.num.max(run[(i + 1) * row + j], run[i * row + j + 1]) }
+            }
+        }
+        let (i, j): (u64, u64) = (0, 0)
+        while i < tall && j < wide {
+            if a[start + i] == b[start + j] { out.push((start + i, start + j)); i += 1; j += 1 }
+            else if run[(i + 1) * row + j] >= run[i * row + j + 1] { i += 1 } else { j += 1 }
+        }
+    }
+    for back in 0..end { out.push((a.len() - end + back, b.len() - end + back)) }
+    out
+}

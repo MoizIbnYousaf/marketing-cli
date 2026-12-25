@@ -1,0 +1,104 @@
+/// A video file, known without loading it: how long it is and how large its picture is.
+///
+/// Facts, read on 2026-12-22 at developer.apple.com/documentation/quicktime-file-format: atoms, movie_atom,
+/// movie_header_atom and track_header_atom. MP4 is built from the same parts. The longer form of the movie header,
+/// version 1, is from ISO/IEC 14496-12.
+namespace core.clips
+
+/// What the file says about itself. `size`: as it is shown, so a phone's upright video is taller than wide. `early`:
+/// its description comes before its pictures, so it can start before all of it has arrived.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Clip { pub seconds: Option<f64>, pub size: Option<Size>, pub early: bool }
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Size { pub width: u64, pub height: u64 }
+
+/// The description of a long video is a few megabytes. More than this is not one.
+const MOST_HEADER: u64 = 64_000_000
+
+/// `None` when the file is gone, or is no MP4 or MOV that says anything.
+pub fn of(path: str) -> Option<Clip> needs { std.os.Libc, std.sys.Fs } {
+    let open = ground.files.open(path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(o) = move open else { return .None }
+    let clip = try in_file(o)
+    o.close()
+    match move clip { .Ok(c) => c, .Err(_) => .None }
+}
+
+priv fn in_file(o: ground.files.Open) -> Option<Clip> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (at, early): (u64, bool) = (0, true)
+    while at < o.there.len {
+        let part = part_at(o.part(at, 16)?, at, o.there.len)?
+        if part.called == "mdat" { early = false }
+        if part.called == "moov" { return if part.to - part.from > MOST_HEADER { .None } else { in_header(o.part(part.from, part.to - part.from)?, early) } }
+        at = part.to
+    }
+    .None
+}
+
+priv fn in_header(data: [u8], early: bool) -> Option<Clip> {
+    let movie = Part { called: "moov", from: 0, to: data.len() }
+    .Some(Clip { seconds: if first(data, movie, "mvhd") is .Some(h) { seconds_in(data, h) } else { .None }, size: size_in(data, movie), early })
+}
+
+// --- The parts
+
+struct Part { called: str, from: u64, to: u64 }
+
+/// Eight or four bytes, the large end first. `None` past the end.
+priv fn number(data: [u8], at: u64, bytes: u64) -> Option<u64> {
+    if at + bytes > data.len() { return .None }
+    let n: u64 = 0
+    for i in at..at + bytes { n = (n << 8) | data[i].to_u64() }
+    .Some(n)
+}
+priv fn name_at(data: [u8], at: u64) -> str { if at + 4 > data.len() { "" } else { std.text.from_utf8_lossy(data[at..at + 4]) } }
+
+/// Each part starts with its length and its name. Length 1 means that the real length follows, and 0 that it is the
+/// last one. A length that leads out of the part around it is no length.
+priv fn part_at(head: [u8], at: u64, end: u64) -> Option<Part> {
+    let short = number(head, 0, 4)?
+    let long = if short == 1 { number(head, 8, 8)? } else if short == 0 { end - at } else { short }
+    let start: u64 = if short == 1 { 16 } else { 8 }
+    if head.len() < 8 || long < start || long > end - at { return .None }
+    .Some(Part { called: name_at(head, 4), from: at + start, to: at + long })
+}
+
+/// The parts of this name directly inside another one.
+priv fn inside(data: [u8], around: Part, called: str) -> Vec<Part> {
+    let found: Vec<Part> = []
+    let at = around.from
+    while at < around.to {
+        let .Some(part) = part_at(data[at..std.num.min(at + 16, around.to)], at, around.to) else { break }
+        at = part.to
+        if part.called == called { found.push(move part) }
+    }
+    found
+}
+priv fn first(data: [u8], around: Part, called: str) -> Option<Part> {
+    let all = inside(data, around, called)
+    if all.is_empty() { .None } else { (try all.remove(0)).ok() }
+}
+
+/// The first byte of a header says whether its times take 4 bytes or 8.
+priv fn seconds_in(data: [u8], h: Part) -> Option<f64> {
+    let wide = number(data, h.from, 1)? == 1
+    let at = h.from + if wide { 20 } else { 12 }
+    let (scale, long) = (number(data, at, 4)?, number(data, at + 4, if wide { 8 } else { 4 })?)
+    // Zero is a live recording that was never closed. All ones means that nobody knows.
+    let unknown = long == 0 || long == if wide { 0xffff_ffff_ffff_ffff } else { 0xffff_ffff }
+    if scale == 0 || unknown { .None } else { .Some(long.to_f64() / scale.to_f64()) }
+}
+
+priv fn size_in(data: [u8], movie: Part) -> Option<Size> {
+    for track in inside(data, movie, "trak") {
+        let .Some(media) = first(data, track, "mdia") else { continue }
+        let .Some(kind) = first(data, media, "hdlr") else { continue }
+        let .Some(h) = first(data, track, "tkhd") else { continue }
+        if name_at(data, kind.from + 8) != "vide" || h.to - h.from < 44 { continue }
+        // It ends with nine numbers that say how it is turned, then its width and height.
+        let (width, height) = (number(data, h.to - 8, 4)? >> 16, number(data, h.to - 4, 4)? >> 16)
+        let on_its_side = number(data, h.to - 44, 4)? == 0 && number(data, h.to - 40, 4)? != 0
+        if width > 0 && height > 0 { return .Some(if on_its_side { Size { width: height, height: width } } else { Size { width, height } }) }
+    }
+    .None
+}

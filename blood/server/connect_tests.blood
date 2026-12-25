@@ -1,0 +1,91 @@
+namespace server.connect
+
+layer Mktg.Fixed(list_json: str, told_json: str): server.command.Mktg {
+    fn run(_: Vec<str>, _: server.command.Yes, _: u64) -> server.command.Said { .Data(ground.js.or_null(list_json)) }
+    fn told(_: Vec<str>, _: server.command.Given, _: u64) -> server.command.Said { .Data(ground.js.or_null(told_json)) }
+    fn start(_: Vec<str>, _: server.command.Yes, _: u64) -> server.command.Said { .Data(ground.js.or_null(told_json)) }
+}
+
+test "server.connect validates place/road/again and refuses unsafe opener links from mktg" {
+    provide {
+        std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("server-connect-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all("$project/.mktg")?
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, ground.db.Db.Open(core.tables.file(project))
+            server.live.Screens, core.Place.At(project.clone(), project.clone()), core.Seal.With(std.Redacted.new<str>("test"))
+            core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.bell.Bell.Silent, server.ways.Ways.Kept
+            server.command.Callers.Kept, Shown.Kept
+        } {
+            core.tables.bring_up()?
+            provide { Mktg.Fixed("{}", "{\"connect\":\"cn_abcd\",\"state\":\"waiting\",\"place\":\"x\",\"link\":\"https://x.com/i/oauth2/authorize?state=1\"}") } {
+                for bad_body in [
+                    "{\"place\":\"--evil\"}"
+                    "{\"place\":\"x\",\"road\":\"invalid\"}"
+                    "{\"place\":\"x\",\"again\":\"--with-key\"}"
+                    "{\"place\":\"x\",\"again\":\"x:1 2\"}"
+                ] {
+                    let refused = (try start(server.asked.own(bad_body))).err()
+                    assert refused is .Some(r) && r.code == "INVALID_ARGS"
+                }
+                let ok = start(server.asked.own("{\"place\":\"x\"}"))?
+                assert ok.status == 200
+            }
+
+            // Unsafe links returned by upstream mktg must never be passed to Studio clients.
+            for bad_link in ["javascript:alert(1)", "file:///etc/passwd", "http://evil.example/oauth", "https://user@x.com/oauth"] {
+                let body = "{\"connect\":\"cn_abcd\",\"state\":\"waiting\",\"place\":\"x\",\"link\":${std.json.encode(bad_link)}}"
+                provide { Mktg.Fixed("{}", body) } {
+                    let refused = (try start(server.asked.own("{\"place\":\"x\"}"))).err()
+                    assert refused is .Some(r) && r.code == "UPSTREAM_FAILED"
+                }
+            }
+
+            // Loopback Studio /accounts link is permitted.
+            provide { Mktg.Fixed("{}", "{\"connect\":\"cn_abcd\",\"state\":\"key\",\"place\":\"discord\",\"link\":\"http://127.0.0.1:3001/accounts\"}") } {
+                let ok = start(server.asked.own("{\"place\":\"discord\"}"))?
+                assert ok.status == 200
+            }
+        }
+    }
+}
+
+test "server.accounts.connect refuses a mismatched provider returned by mktg" {
+    provide {
+        std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("server-accounts-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = "${tmp.path()}/shop"
+        std.sys.Fs.make_dir_all("$project/.mktg")?
+        let platforms = "{\"platforms\":[{\"id\":\"instagram\",\"name\":\"Instagram\",\"signIn\":\"app\",\"howTo\":\"Use key\",\"fields\":[{\"name\":\"key\",\"env\":\"MKTG_INSTAGRAM_KEY\",\"secret\":true}]}]}"
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, ground.db.Db.Open(core.tables.file(project))
+            server.live.Screens, core.Place.At(project.clone(), project.clone()), core.Seal.With(std.Redacted.new<str>("test"))
+            core.Ways.None, core.Stock.None, core.Leftovers.None, core.Sender.None, server.bell.Bell.Silent, server.ways.Ways.Kept
+            server.command.Callers.Kept, server.accounts.SigningIn.Kept
+        } {
+            core.tables.bring_up()?
+            let req = server.asked.own("{\"values\":{\"key\":\"secret-token\"}}")
+            // Wrong platform or wrong provider ID prefix is rejected.
+            for bad in [
+                "{\"connected\":{\"id\":\"x:123\",\"platform\":\"x\",\"name\":\"@harbor\"}}"
+                "{\"connected\":{\"id\":\"x:123\",\"platform\":\"instagram\",\"name\":\"@harbor\"}}"
+                "{\"connected\":{\"id\":\"instagram:\",\"platform\":\"instagram\",\"name\":\"@harbor\"}}"
+            ] {
+                provide { Mktg.Fixed(platforms, bad) } {
+                    let refused = (try server.accounts.connect(req, "instagram")).err()
+                    assert refused is .Some(r) && r.code == "UPSTREAM_FAILED"
+                }
+            }
+            // Matching platform and ID prefix succeeds.
+            provide { Mktg.Fixed(platforms, "{\"connected\":{\"id\":\"instagram:123\",\"platform\":\"instagram\",\"name\":\"@harbor\"}}") } {
+                let ok = server.accounts.connect(req, "instagram")?
+                assert ok.status == 200
+            }
+        }
+    }
+}

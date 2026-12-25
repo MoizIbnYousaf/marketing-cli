@@ -1,0 +1,214 @@
+/// A page requested by the person at this terminal. Run one opener and
+/// wait for its exit. Never treat the existence of a URL as a successful open.
+namespace ground.desktop
+
+pub fn in_pane() -> bool needs { std.sys.Env } {
+    let anchor = std.sys.Env.var_non_empty("REX_BLOCK") ?? ""
+    if !anchor.starts_with("block:") || anchor.len() <= 6 || anchor.len() > 256 { return false }
+    for i in 6..anchor.len() {
+        let b = anchor.byte(i)
+        if b <= 32 || b == 127 || b == '/' || b == 92 { return false }
+    }
+    true
+}
+
+/// Validates a URL before handing it to an opener. Only HTTPS is accepted unless
+/// `account` is true, which also permits strict loopback HTTP for local Studio or test stand-ins.
+pub fn is_web_link(link: str, account: bool = false) -> bool {
+    if account && ground.web.local_http(link) { return true }
+    ground.web.https_url(link)
+}
+
+priv fn resolve_on_path(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if program.is_empty() || program.contains("/") { return program.clone() }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let full = "$dir/$program"
+        if (try std.sys.Fs.stat(full)) is .Ok(st) && st.kind is .File && (st.mode & 0o111) != 0 { return full }
+    }
+    program.clone()
+}
+
+/// An opaque SHA-256 fingerprint of the Rex / operator opener context when one is active.
+/// Persisting only the hash binds retries to the original launcher, Rex destination, opener mode
+/// and resolved opener executable without storing or trusting destinations on disk.
+pub fn opener_fingerprint() -> Option<str> needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs } {
+    let mode = std.sys.Env.var_non_empty("MKTG_ACCOUNT_OPENER") ?? ""
+    let context = std.sys.Env.var_non_empty("MKTG_OPENER_CONTEXT") ?? ""
+    let rex_server = std.sys.Env.var_non_empty("REX_SERVER") ?? ""
+    let rex_session = std.sys.Env.var_non_empty("REX_SESSION") ?? ""
+    let rex_block = std.sys.Env.var_non_empty("REX_BLOCK") ?? ""
+    if mode == "" && context == "" && rex_server == "" && rex_session == "" && rex_block == "" { return .None }
+    let effective_mode = if mode == "" { "auto" } else { mode.clone() }
+    let program = if effective_mode == "system" { if std.os.macos() { "open" } else { "xdg-open" } }
+        else if in_pane() { "terminal-browser" }
+        else { if std.os.macos() { "open" } else { "xdg-open" } }
+    let chosen: Vec<str> = [effective_mode, context, rex_server, rex_session, rex_block, resolve_on_path(program)]
+    .Some(ground.hash.sha256(std.bytes.of_str(std.json.encode(chosen))))
+}
+
+pub fn open_page(link: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let .Some((program, args, shell)) = plan_page(link) else { return false }
+    ground.programs.run(program, args, 10_000, .Some(shell)).code == .Some(0)
+}
+
+/// A provider page, or the field on the local Studio. A missing pane in
+/// a Rex environment is ambiguous. Never open a different desktop there.
+pub fn open_account(link: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let .Some((program, args, shell)) = plan_account(link) else { return false }
+    ground.programs.run(program, args, 10_000, .Some(shell)).code == .Some(0)
+}
+
+priv fn plan_page(link: str) -> Option<(str, Vec<str>, Vec<str>)> needs { std.sys.Env } {
+    if !is_web_link(link, false) { return .None }
+    .Some(plan_launch(link))
+}
+
+priv fn plan_account(link: str) -> Option<(str, Vec<str>, Vec<str>)> needs { std.sys.Env } {
+    if !is_web_link(link, true) { return .None }
+    let rex = std.sys.Env.var("TERM_PROGRAM") == .Some("rex") || ["REX_BLOCK", "REX_SESSION", "REX_SERVER"].any({ key => std.sys.Env.var_non_empty(key) is .Some(_) })
+    if rex && !in_pane() { return .None }
+    // A trusted operator can supply a validating xdg-open on its own PATH.
+    // No project may select this route, and it is never a fallback on error.
+    match std.sys.Env.var_non_empty("MKTG_ACCOUNT_OPENER") ?? "auto" {
+        "auto" => .Some(plan_launch(link))
+        "system" => .Some(plan_system(link))
+        _ => .None
+    }
+}
+
+priv fn plan_launch(link: str) -> (str, Vec<str>, Vec<str>) needs { std.sys.Env } {
+    if in_pane() {
+        // new-tab chooses the single browser beside this pane or, with
+        // piped stdio, opens one to its right. Never guess between two.
+        let keep = [
+            "HOME", "LANG", "PATH", "USER", "SHELL", "TMPDIR", "TERM"
+            "REX_BLOCK", "REX_SESSION", "REX_SERVER", "REX_BIN_DIR", "REX_RUNTIME_DIR", "REX_CONFIG"
+            "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"
+        ]
+        let shell: Vec<str> = []
+        for (key, value) in std.sys.Env.vars() {
+            if keep.any({ k => k == key }) { shell.push("$key=$value") }
+        }
+        return ("terminal-browser", ["new-tab", link.clone()], shell)
+    }
+    plan_system(link)
+}
+
+priv fn plan_system(link: str) -> (str, Vec<str>, Vec<str>) needs { std.sys.Env } {
+    // Preserve the operator's window selection and desktop environment.
+    // Strip mktg's provider fields and the terminal's resume token.
+    let shell: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key.starts_with("MKTG_") || key.starts_with("OSC7577_") || key.ends_with("_TOKEN") || key.ends_with("_SECRET") || key.ends_with("_KEY") || key.ends_with("_PASSWORD") { continue }
+        shell.push("$key=$value")
+    }
+    let program = if std.os.macos() { "open" } else { "xdg-open" }
+    (program, [link.clone()], shell)
+}
+
+test "typed web links and the fixed draft URL can open as an argument" {
+    assert is_web_link("https://x.com/intent/post?text=Coffee%20%26%20tea")
+    assert is_web_link("https://harbor.example/faq#brew")
+    assert !is_web_link("https:///")
+    assert !is_web_link("https://")
+    assert !is_web_link("file:///menu.html")
+    assert !is_web_link("https://harbor.example/\n")
+    assert !is_web_link("https://name@harbor.example")
+    assert !is_web_link("javascript:alert(1)")
+    assert !is_web_link("data:text/html,hi")
+}
+
+test "only account pages may open Studio or a plain HTTP provider on loopback" {
+    assert is_web_link("https://sign.example/authorize?scope=post&state=abc", true)
+    assert is_web_link("http://127.0.0.1:3000/accounts", true)
+    assert is_web_link("http://localhost:7210/sign-in", true)
+    assert is_web_link("http://[::1]:7210/", true)
+    assert !is_web_link("http://127.0.0.1:3000/accounts")
+    for bad in [
+        "http://localhost.example/", "http://127.0.0.1:123@sign.example/", "http://sign.example/"
+        "https://user@sign.example", "http://localhost/\n", "http://127.0.0.1:0/accounts", "http://127.0.0.1:99999/accounts"
+        "file:///accounts", "javascript:alert(1)", "ftp://127.0.0.1/a", "--help"
+    ] {
+        assert !is_web_link(bad, true)
+    }
+}
+
+test "open_account fails closed on malformed URLs, unknown opener mode, ambiguous Rex env and routes terminal-browser cleanly" {
+    provide { std.sys.Host } {
+        let opener = if std.os.macos() { "open" } else { "xdg-open" }
+        // Ambiguous Rex session without a valid REX_BLOCK must never fall back to the desktop opener.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("TERM_PROGRAM", "rex"), ("REX_SESSION", "session:1")])?) } {
+            assert plan_account("https://x.com/i/oauth2/authorize?state=s1") is .None
+            assert !open_account("https://x.com/i/oauth2/authorize?state=s1")
+        }
+        // Malformed REX_BLOCK fails closed.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("REX_BLOCK", "block:bad/path")])?) } {
+            assert plan_account("https://x.com/i/oauth2/authorize?state=s1") is .None
+            assert !open_account("https://x.com/i/oauth2/authorize?state=s1")
+        }
+        // Unknown MKTG_ACCOUNT_OPENER fails closed.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("MKTG_ACCOUNT_OPENER", "custom")])?) } {
+            assert plan_account("https://x.com/i/oauth2/authorize?state=s1") is .None
+            assert !open_account("https://x.com/i/oauth2/authorize?state=s1")
+        }
+        // Malformed URLs and plain-HTTP page opens fail closed before spawning any process.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+            for bad in ["http://evil.example/oauth", "javascript:alert(1)", "file:///etc/passwd", "--help"] {
+                assert plan_account(bad) is .None && !open_account(bad)
+            }
+            assert plan_page("http://127.0.0.1:3000/accounts") is .None && !open_page("http://127.0.0.1:3000/accounts")
+        }
+        // Inside a valid Rex pane, terminal-browser backup path preserves Rex targeting and strips secrets.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+            ("REX_BLOCK", "block:01a2"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock")
+            ("MKTG_X_CLIENTSECRET", "canary-secret"), ("GH_TOKEN", "canary-gh"), ("OSC7577_TOKEN", "canary-osc")
+        ])?) } {
+            let .Some((prog, args, env)) = plan_account("https://x.com/i/oauth2/authorize?state=s1") else { assert false; return }
+            assert prog == "terminal-browser" && args == ["new-tab", "https://x.com/i/oauth2/authorize?state=s1"].to_vec()
+            let joined = std.text.join(env, "\n")
+            assert joined.contains("REX_BLOCK=block:01a2") && joined.contains("REX_SESSION=session:01a2") && joined.contains("REX_SERVER=unix:///tmp/r.sock")
+            assert !joined.contains("canary-")
+        }
+        // Valid system opener preserves operator window env while stripping provider secrets and tokens.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+            ("HARBOR_WINDOW", "w1"), ("MKTG_X_CLIENTSECRET", "canary-secret"), ("GH_TOKEN", "canary-gh"), ("OSC7577_TOKEN", "canary-osc"), ("API_KEY", "canary-key")
+        ])?) } {
+            let .Some((prog, args, env)) = plan_account("http://127.0.0.1:3000/accounts") else { assert false; return }
+            assert prog == opener && args == ["http://127.0.0.1:3000/accounts"].to_vec()
+            let joined = std.text.join(env, "\n")
+            assert joined.contains("HARBOR_WINDOW=w1") && !joined.contains("canary-")
+        }
+        // Opener context fingerprint binds retries to the original Rex / operator launcher and opener program.
+        provide { ground.hash.CommonCrypto } {
+            let tmp = std.r#test.TempDir.with_prefix("desktop-fp")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let opener_name = if std.os.macos() { "open" } else { "xdg-open" }
+            let bin_a = "${tmp.path()}/a"
+            let bin_b = "${tmp.path()}/b"
+            for dir in [bin_a.clone(), bin_b.clone()] {
+                ground.files.write_whole("$dir/$opener_name", "#!/bin/sh\nexit 0\n")?
+                assert ground.programs.run("/bin/chmod", ["700", "$dir/$opener_name"], 5_000, .None).code == .Some(0)
+            }
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { assert opener_fingerprint() is .None }
+            let one = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+                ("PATH", bin_a.clone()), ("MKTG_ACCOUNT_OPENER", "system"), ("REX_BLOCK", "block:01a2"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock"), ("MKTG_OPENER_CONTEXT", "win-1")
+            ])?) } { opener_fingerprint() }
+            let same = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+                ("PATH", bin_a.clone()), ("MKTG_ACCOUNT_OPENER", "system"), ("REX_BLOCK", "block:01a2"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock"), ("MKTG_OPENER_CONTEXT", "win-1")
+            ])?) } { opener_fingerprint() }
+            let changed_pane = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+                ("PATH", bin_a.clone()), ("MKTG_ACCOUNT_OPENER", "system"), ("REX_BLOCK", "block:01a3"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock"), ("MKTG_OPENER_CONTEXT", "win-1")
+            ])?) } { opener_fingerprint() }
+            let changed_bin = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+                ("PATH", bin_b.clone()), ("MKTG_ACCOUNT_OPENER", "system"), ("REX_BLOCK", "block:01a2"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock"), ("MKTG_OPENER_CONTEXT", "win-1")
+            ])?) } { opener_fingerprint() }
+            let changed_mode = provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+                ("PATH", bin_a.clone()), ("MKTG_ACCOUNT_OPENER", "auto"), ("REX_BLOCK", "block:01a2"), ("REX_SESSION", "session:01a2"), ("REX_SERVER", "unix:///tmp/r.sock"), ("MKTG_OPENER_CONTEXT", "win-1")
+            ])?) } { opener_fingerprint() }
+            assert one is .Some(h) && !h.contains("block:01a2") && !h.contains("win-1") && !h.contains(bin_a)
+            assert one == same && one != changed_pane && one != changed_bin && one != changed_mode
+        }
+    }
+}

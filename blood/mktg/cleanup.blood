@@ -1,0 +1,62 @@
+/// `mktg cleanup`: the skill copies and agent files that older versions left in the folders of the agent apps. It lists
+/// them, and takes them away with `--confirm`. The rules are [[core.cleanup]].
+namespace mktg.cleanup
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer { dry_run: bool, remove: Vec<core.cleanup.Item>, removed: Vec<core.cleanup.Item>, kept: Vec<core.cleanup.Kept>, in_use: Vec<core.cleanup.InUse>, next: Vec<str> }
+
+/// One, then many.
+const REASONS: [(core.cleanup.Why, str, str); 4] = [
+    (.Retired, "skill marketing-cli no longer has", "skills marketing-cli no longer has"), (.Duplicate, "copy of a skill the plugin already gives", "copies of skills the plugin already gives")
+    (.OldAgent, "agent file the skills no longer use", "agent files the skills no longer use"), (.Uninstall, "skill copy", "skill copies")
+]
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    c.no_more_than(0)?
+    let host = mktg.apps.asked(c, "all") ?? fail core.invalid(core.hosts.wrong(), ["mktg cleanup --json"])
+    let (home, uninstall, dry) = (mktg.place.home(), c.has("--uninstall"), c.shared.dry || !c.has("--confirm"))
+    let ours = mktg.apps.ours()?
+    let plan = core.cleanup.plan(ours, home, core.hosts.of(host, home), uninstall)
+    let (removed, more): (Vec<core.cleanup.Item>, Vec<core.cleanup.Kept>) = if dry { ([], []) } else { core.cleanup.apply(ours, plan.remove) }
+    // The plugin goes in first, so no app is left without skills.
+    let next: Vec<str> = []
+    for use in plan.in_use { for command in use.commands { next.push(command.clone()) } }
+    if next.len() > 0 || dry && plan.remove.len() > 0 {
+        next.push("mktg cleanup${if host == "all" { "" } else { " --host $host" }}${if uninstall { " --uninstall" } else { "" }} --confirm")
+    }
+    let kept = plan.kept.clone()
+    for k in more { kept.push(k.clone()) }
+    let a = Answer { dry_run: dry, remove: plan.remove.clone(), removed, kept, in_use: plan.in_use.clone(), next }
+    .{ json: std.json.encode(a), display: .Some(shown(a, c.shared)), help: if c.shared.json { a.next } else { [] } }
+}
+
+priv fn shown(a: Answer, s: mktg.call.Shared) -> str {
+    let lines: Vec<str> = [s.bold("mktg cleanup"), ""]
+    let items = if a.dry_run { a.remove } else { a.removed }
+    for (why, one, many) in REASONS {
+        let group = [i.path.clone() for i in items if i.why == why]
+        if group.is_empty() { continue }
+        lines.push("  ${if a.dry_run { s.yellow("-") } else { s.green("\u{2713}") }} ${mktg.apps.count(group.len(), one, many)}")
+        for path in group { lines.push(s.dim("      $path")) }
+    }
+    if items.is_empty() { lines.push(s.dim("  Nothing to remove.")) }
+    if a.kept.len() > 0 {
+        lines.push("")
+        lines.push("  Kept, because marketing-cli cannot prove they are its own unchanged files. Delete the ones you do not want:")
+        for k in a.kept { lines.push("    ${k.path}: ${k.reason}") }
+    }
+    for use in a.in_use {
+        let apps = std.text.join(use.apps, " and ")
+        let why = if use.commands.len() > 0 { "$apps has no plugin yet" } else if apps != "" { "$apps uses them" } else { "no app here has the plugin" }
+        lines.push("")
+        lines.push("  Kept ${mktg.apps.count(use.count, "copy", "copies")} in ${use.folder}: $why.")
+    }
+    if a.next.len() > 0 {
+        lines.push("")
+        lines.push("  Next:")
+        for command in a.next { lines.push("    $command") }
+    }
+    if a.dry_run && items.len() > 0 { lines.push(""); lines.push(s.dim("  Nothing was changed.")) }
+    "${std.text.join(lines, "\n")}\n"
+}

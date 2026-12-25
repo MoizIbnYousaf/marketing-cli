@@ -1,0 +1,46 @@
+/// What the project behind a service says: its newest release on GitHub, and whether the service answers.
+namespace core.upstream
+
+pub struct Release { pub tag: str, pub url: Option<str> }
+
+/// `key`: a token for GitHub, which answers more often with one.
+pub fn latest(repo_url: str, key: Option<std.Redacted<str>>, invented: str) -> Release needs { core.fetch.Web, ground.text.Icu } fails { core.fetch.Missed } {
+    let repo = on_github(repo_url) ?? fail core.fetch.Missed { why: "Unsupported repo_url (expected https://github.com/<owner>/<repo>): $repo_url" }
+    let headers = ["Accept: application/vnd.github+json", "User-Agent: marketing-cli/catalog-sync"].to_vec()
+    let got = core.fetch.get("https://api.github.com/repos/$repo/releases/latest", .{ headers, key: key.clone(), timeout_ms: 8_000, max_bytes: 1_048_576, invented: invented.clone() })?
+    let v = ground.js.or_none(got.text()) ?? fail core.fetch.Missed { why: "Invalid GitHub JSON" }
+    let tag = ground.text.trim(core.shape.said(v, "tag_name"))
+    if tag == "" { fail core.fetch.Missed { why: "GitHub release payload missing tag_name" } }
+    .{ tag, url: core.shape.text(v, "html_url") }
+}
+
+/// `owner/repo` of an address on GitHub, as it stands in another address.
+priv fn on_github(url: str) -> Option<str> {
+    let at = (try std.url.parse(ground.text.trim(url))).ok() ?? return .None
+    if at.host != "github.com" && at.host != "www.github.com" { return .None }
+    let parts: Vec<str> = [p.clone() for p in at.path.split("/") if p != ""]
+    if parts.len() < 2 { return .None }
+    let repo = ground.rx.of(r"\.git$", "i").replace_all(parts[1], { _ => "" })
+    if repo == "" { return .None }
+    let out = ""
+    std.url.encode_component(mut out, parts[0])
+    out.push("/")
+    std.url.encode_component(mut out, repo)
+    .Some(out)
+}
+
+pub struct Probe { pub healthy: bool, pub latency_ms: u64, pub status: Option<u16> = .None, pub detail: str }
+
+/// Whether a service answers at its address. Any answer below 500 counts.
+pub fn probe(base: str) -> Probe needs { core.fetch.Web, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let answer = try core.fetch.status(base, .{ timeout_ms: 5_000 })
+    let ms = (std.sys.Clock.now() - started) / 1_000_000
+    match answer {
+        .Ok(status) => {
+            let healthy = status >= 200 && status < 500
+            .{ healthy, latency_ms: ms, status: .Some(status), detail: "${if healthy { "reachable" } else { "unhealthy" }} (HTTP $status in ${ms}ms)" }
+        }
+        .Err(core.fetch.Missed { why, .. }) => .{ healthy: false, latency_ms: ms, detail: if why.starts_with("Fetch failed: ") { "unreachable: ${ground.text.without_start(why, "Fetch failed: ")}" } else { "probe blocked: $why" } }
+    }
+}

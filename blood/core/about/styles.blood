@@ -1,0 +1,307 @@
+/// Which colours and typefaces a stylesheet really uses, and for what. Not a full CSS parser: it reads plain rules,
+/// custom properties and `@font-face`, and leaves out anything meant for a dark theme.
+namespace core.styles
+
+pub struct Sheet { pub css: str, pub from: str }
+pub struct Face { pub family: str, pub weight: str, pub url: str, pub latin: bool }
+/// A colour named outside a stylesheet: theme-color, a manifest, the icon.
+pub struct Hint { pub value: str, pub from: str, pub score: f64 }
+/// Which classes stand where on the page. Without `used`, every rule counts.
+pub struct Classes { pub root: Vec<str> = [], pub heading: Vec<str> = [], pub used: Option<Vec<str>> = .None, pub buttons: Vec<str> = [] }
+pub struct Looks { pub colours: core.about.Colours, pub more: Vec<core.about.Found>, pub letters: core.about.Type }
+
+struct Rule { selector: str, says: Vec<(str, str)>, from: str }
+
+const MOST_RULES: u64 = 20_000
+/// Nobody writes a colour or a typeface in more letters, or uses more colours.
+const LONGEST: u64 = 1_000
+const MOST_COLOURS: u64 = 1_000
+const DEEPEST: u64 = 40
+const DARK: str = "\\bdark\\b|data-(?:theme|mode)=[\"']?(?:dark|night)"
+
+/// Every innermost block, without those in a `@media (prefers-color-scheme: dark)`. One way through, however broken it is.
+priv fn rules(sheets: [Sheet]) -> Vec<Rule> {
+    let says_dark = ground.rx.of(r"prefers-color-scheme:\s*dark", "i")
+    let out: Vec<Rule> = []
+    for sheet in sheets {
+        let css = without_remarks(sheet.css)
+        let (from, body, depth, dark, ours): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+        // The block that began last, for as long as no other began in it.
+        let open = ""
+        for i in 0..css.len() {
+            let c = css.byte(i)
+            if c == '{' {
+                depth += 1
+                open = head_of(css[from..i])
+                if dark == 0 && std.text.ascii_lower_str(open).starts_with("@media") && says_dark.test(open) { dark = depth }
+                from = i + 1
+                body = i + 1
+            } else if c == '}' {
+                if open != "" && dark == 0 && ours < MOST_RULES { out.push(.{ selector: open, says: declarations(css[body..i]), from: sheet.from.clone() }); ours += 1 }
+                open = ""
+                if depth == dark { dark = 0 }
+                depth = if depth > 0 { depth - 1 } else { 0 }
+                from = i + 1
+            }
+        }
+    }
+    out
+}
+priv fn head_of(text: str) -> str { let parts = text.split(";"); ground.text.trim(parts[parts.len() - 1]) }
+priv fn without_remarks(css: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while ground.text.place_from(css, "/*", at) is .Some(from) {
+        out.push(css[at..from])
+        out.push(" ")
+        at = if ground.text.place_from(css, "*/", from + 2) is .Some(to) { to + 2 } else { css.len() }
+    }
+    out.push(css[at..css.len()])
+    out
+}
+/// A ";" in round brackets, as in `url(data:font/woff2;base64,...)`, ends nothing.
+priv fn declarations(body: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let from: u64 = 0
+    let inside = false
+    for i in 0..body.len() + 1 {
+        let c = if i < body.len() { body.byte(i) } else { ';' }
+        if c == '(' { inside = true } else if c == ')' { inside = false }
+        if !(c == ';' && !inside) && i < body.len() { continue }
+        let one = body[from..std.num.min(i, body.len())]
+        if ground.text.place(one, ":") is .Some(at) && at > 0 { out.push((std.text.ascii_lower_str(ground.text.trim(one[0..at])), ground.text.trim(one[at + 1..one.len()]))) }
+        from = i + 1
+        if from > body.len() { break }
+    }
+    out
+}
+
+const GENERIC: str = "^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[\\w-]+|math|emoji|none|inherit|initial|unset|revert|-apple-system|blinkmacsystemfont|segoe ui|roboto|helvetica neue|helvetica|arial|apple color emoji|segoe ui emoji|segoe ui symbol|noto color emoji|noto sans|liberation sans|sfmono-regular|menlo|monaco|consolas|liberation mono|courier new|cambria|times new roman|times)$$"
+
+/// What the names of typefaces are told by, made once.
+struct Names { hashed: ground.rx.Pattern, name: ground.rx.Pattern, generic: ground.rx.Pattern, size: ground.rx.Pattern }
+priv fn names() -> Names {
+    .{ hashed: ground.rx.of(r"^__(.+?)_(?:Fallback_)?[\da-f]{6}$", "i"), name: ground.rx.of(r"^[\p{L}\d][\p{L}\d .&+-]{1,40}$", "u"), generic: ground.rx.of(GENERIC, ""), size: ground.rx.of(r"^.*?\d(?:px|rem|em|%)(?:\/\S+)?\s+", "") }
+}
+/// "__Fraunces_1a2b3c", "Fraunces Fallback" and '"Fraunces"' are all Fraunces. `.None` when only the system's own type is named.
+pub fn family(value: str) -> Option<str> { family_in(names(), value) }
+priv fn family_in(n: Names, value: str) -> Option<str> {
+    for raw in value.split(",") {
+        let name = ground.text.trim(raw)
+        for q in ["\"", "'"] { name = ground.text.without_end(ground.text.without_start(name, q), q) }
+        if name.starts_with("__") && n.hashed.first(name, 0) is .Some(f) { name = f.text(name, 1) }
+        name = name.replace("_", " ")
+        for end in [" fallback", " variable"] { if std.text.ascii_lower_str(name).ends_with(end) { name = name[0..name.len() - end.len()].clone() } }
+        name = ground.text.trim(name)
+        if n.name.test(name) && !n.generic.test(std.text.ascii_lower_str(name)) { return .Some(name) }
+    }
+    .None
+}
+/// "bold", "400" or "100 900", in numbers. It is written into a stylesheet, so whatever else stands there is dropped.
+pub fn weight(said: str) -> str {
+    let small = std.text.ascii_lower_str(ground.rx.of(r"\s+", "g").replace_all(ground.text.trim(said), { _ => " " }))
+    let numbers = match small { "normal" => "400", "bold" => "700", _ => small }
+    if ground.rx.of(r"^\d{1,4}(?: \d{1,4})?$", "").test(numbers) { numbers } else { "400" }
+}
+
+/// What the page says of itself, with everything that is looked at again and again made once.
+struct Reading {
+    rules: Vec<Rule>
+    variables: std.BTreeMap<str, (str, str)>
+    /// In the order in which they were first named.
+    names: Vec<str>
+    solved: std.BTreeMap<str, str>
+    dark: ground.rx.Pattern
+    uses: ground.rx.Pattern
+    schemes: ground.rx.Pattern
+    inner: ground.rx.Pattern
+    families: Names
+}
+priv fn is_root(selector: str, dark: ground.rx.Pattern) -> bool {
+    selector.split(",").view_of().any({ one => std.text.ascii_lower_str(ground.text.trim(one)) is ":root" | "html" | "body" | ":host" | "*" }) && !dark.test(selector)
+}
+
+priv fn reading(sheets: [Sheet]) -> Reading {
+    let r = Reading {
+        rules: rules(sheets), variables: std.BTreeMap.new<str, (str, str)>(), names: [], solved: std.BTreeMap.new<str, str>()
+        dark: ground.rx.of(DARK, "i"), uses: ground.rx.of(r"var\(\s*(--[\w-]+)\s*(?:,([^()]*(?:\([^()]*\)[^()]*)*))?\)", "g")
+        schemes: ground.rx.of(r"light-dark\(\s*([^,]+),[^)]*\)", "gi"), inner: ground.rx.of(r"(?:#[\da-f]{3,8}\b|(?:rgba?|hsla?|oklch|oklab)\([^()]*\))", "i")
+        families: names()
+    }
+    for rule in r.rules {
+        if !rule.says.view_of().any({ s => s.0.starts_with("--") }) { continue }
+        let root = is_root(rule.selector, r.dark)
+        if !root && r.dark.test(rule.selector) { continue }
+        for (name, value) in rule.says {
+            if !name.starts_with("--") { continue }
+            let known = r.variables.contains(name)
+            if !known { r.names.push(name.clone()) }
+            if root || !known { r.variables.insert(name.clone(), (value.clone(), rule.from.clone())) }
+        }
+    }
+    r
+}
+
+/// A value with its variables filled in. Each is worked out once. One that leads back to itself says nothing.
+priv fn Reading.resolve(mut r: Reading, value: str, depth: u64) -> str {
+    if depth > DEEPEST || ground.text.units(value) > LONGEST { return "none" }
+    let text = if value.contains("light-dark(") { r.schemes.replace_all(value, { f => f.text(value, 1) }) } else { value.clone() }
+    if !text.contains("var(") { return text }
+    let out = ""
+    let at: u64 = 0
+    for f in r.uses.all(text) {
+        let .Some(span) = f.at(0) else { continue }
+        out.push(text[at..span.lo])
+        at = span.hi
+        let key = std.text.ascii_lower_str(f.text(text, 1))
+        if r.variables.get_cloned(key) is .Some((known, _)) {
+            if !r.solved.contains(key) {
+                r.solved.insert(key.clone(), "none")
+                let whole = r.resolve(known, depth + 1)
+                r.solved.insert(key.clone(), whole)
+            }
+            out.push(r.solved.get_cloned(key) ?? "none")
+        } else { out.push(if f.at(2) is .Some(_) { r.resolve(f.text(text, 2), depth + 1) } else { "none" }) }
+        // What grows and grows is no colour. It ends here, before it fills the memory.
+        if out.len() > 4 * LONGEST { break }
+    }
+    out.push(text[at..text.len()])
+    ground.text.first_units(out, LONGEST)
+}
+priv fn Reading.colour(mut r: Reading, value: str) -> Option<str> {
+    let solved = ground.text.trim(r.resolve(value, 0))
+    if core.colour.read(solved) is .Some(whole) { return .Some(whole) }
+    let small = std.text.ascii_lower_str(solved)
+    if small.contains("gradient") || small.contains("url(") { return .None }
+    if r.inner.first(solved, 0) is .Some(f) { core.colour.read(f.text(solved, 0)) } else { .None }
+}
+/// `font: 500 1rem/1.5 "Inter", serif` names it last.
+priv fn Reading.family(mut r: Reading, value: str) -> Option<str> {
+    let bare = r.families.size.replace_all(ground.text.first_units(value, LONGEST), { _ => "" })
+    family_in(r.families, r.resolve(bare, 0))
+}
+
+@derive(Copy)
+enum Wanted { Colour, Family }
+/// The last matching rule wins, as in a browser.
+priv fn Reading.last(mut r: Reading, names: str, classes: [str], properties: [str], wanted: Wanted) -> Option<core.about.Found> {
+    let shape = ground.rx.of(names, "i")
+    let own = [".${ground.rx.of(r"[^\w-]", "g").replace_all(c, { f => "\\${f.text(c, 0)}" })}" for c in classes]
+    let best: Option<core.about.Found> = .None
+    for i in 0..r.rules.len() {
+        let rule = r.rules[i].clone()
+        if !rule.says.view_of().any({ s => properties.any({ p => p == s.0 }) }) || r.dark.test(rule.selector) { continue }
+        if !rule.selector.split(",").view_of().any({ one => let bare = ground.text.trim(one); shape.test(bare) || own.contains(bare) }) { continue }
+        for (name, value) in rule.says {
+            if !properties.any({ p => p == name }) { continue }
+            let got = match wanted { .Colour => r.colour(value), .Family => r.family(value) }
+            if got is .Some(one) { best = .Some(.{ value: one, from: "${rule.from}, ${shown(rule.selector)}" }) }
+        }
+    }
+    best
+}
+priv fn shown(selector: str) -> str { ground.text.first_units(ground.text.trim(selector.split(",")[0].replace("\\", "")), 40) }
+priv fn Reading.named(mut r: Reading, shape: str) -> Option<core.about.Found> {
+    let p = ground.rx.of(shape, "i")
+    for name in r.names.clone() {
+        if !p.test(name) { continue }
+        let (value, from) = r.variables.get_cloned(name) ?? continue
+        if family_in(r.families, r.resolve(value, 0)) is .Some(one) { return .Some(.{ value: one, from: "$from, $name" }) }
+    }
+    .None
+}
+
+/// How much each colour is used. Two that look the same count as the one that came first.
+struct Scores { all: Vec<Score>, nearest: std.BTreeMap<str, u64>, background: Option<str> }
+struct Score { hex: str, rgb: core.colour.Rgb, score: f64, from: str, best: f64, uses: u64 }
+priv fn Scores.add(mut s: Scores, hex: Option<str>, score: f64, from: str) {
+    let .Some(one) = hex else { return }
+    if core.colour.strength(one) < 0.14 || (s.background is .Some(b) && core.colour.distance(one, b) < 0.12) { return }
+    if !s.nearest.contains(one) {
+        if s.nearest.len() >= MOST_COLOURS { return }
+        let rgb = core.colour.rgb(one)
+        let near = s.all.len()
+        for i in 0..s.all.len() { if core.colour.apart(s.all[i].rgb, rgb) < 0.04 { near = i; break } }
+        if near == s.all.len() { s.all.push(.{ hex: one.clone(), rgb, score: 0.0, from: from.clone(), best: score, uses: 0 }) }
+        s.nearest.insert(one.clone(), near)
+    }
+    let i = s.nearest.get_cloned(one) ?? return
+    if s.all[i].uses < 12 || s.all[i].uses == 0 { s.all[i].score += score }
+    if score > s.all[i].best { s.all[i].best = score; s.all[i].from = from.clone() }
+    s.all[i].uses += 1
+}
+
+const ROOT: str = "^(?:html|body|:root)$$"
+/// Colours that say "wrong" or "done" are signals, not a brand.
+const SIGNAL: str = "destructive|danger|error|invalid|success|warn|alert|\\binfo\\b|critical|\\bvalid\\b"
+const PRIMARY: str = "^--(?:tw-|wp-|color-|colour-|clr-|c-|bs-|theme-)*(primary|brand|main|theme|accent|key|signature)(?:-(?:colou?r|default|base|500|600))?$$"
+
+pub fn looks(sheets: [Sheet], page: Classes, hints: [Hint]) -> Looks {
+    let r = reading(sheets)
+    let background = r.last(ROOT, page.root, ["background-color", "background"], .Colour)
+    let text = r.last(ROOT, page.root, ["color"], .Colour)
+    let s = Scores { all: [], nearest: std.BTreeMap.new<str, u64>(), background: if background is .Some(b) { .Some(b.value.clone()) } else { .None } }
+    let primary_name = ground.rx.of(PRIMARY, "i")
+    for name in r.names.clone() {
+        let f = primary_name.first(name, 0) ?? continue
+        let (value, from) = r.variables.get_cloned(name) ?? continue
+        s.add(r.colour(value), if std.text.ascii_lower_str(f.text(name, 1)) is "primary" | "brand" { 6.0 } else { 3.0 }, "$from, $name")
+    }
+    score_rules(mut r, mut s, page)
+    for h in hints { s.add(core.colour.read(h.value), h.score, h.from) }
+
+    let ranked = s.all.clone()
+    ranked.sort_by({ a, b => core.rank.falling(a.score, b.score) })
+    let (primary, accent, more): (Option<core.about.Found>, Option<core.about.Found>, Vec<core.about.Found>) = (.None, .None, [])
+    for one in ranked {
+        let it = core.about.Found { value: one.hex.clone(), from: one.from.clone() }
+        let .Some(p) = primary else { primary = .Some(it); continue }
+        if accent is .None && core.colour.distance(it.value, p.value) > 0.3 { accent = .Some(it) } else if more.len() < 6 { more.push(it) }
+    }
+    if primary is .None && text is .Some(t) { primary = .Some(core.about.guessed(t.value, t.from)) }
+    let body = core.about.either(r.last(ROOT, page.root, ["font-family", "font"], .Family), r.named("^--(?:default-)?font-(?:sans|body|text|base|family)"))
+    let headings = core.about.either(r.last(r"^(?:.*\s)?h1$|^h[12]$", page.heading, ["font-family", "font"], .Family), r.named("^--font-(?:heading|headline|display|title|serif)"))
+    .{ colours: .{ primary, accent, background, text }, more, letters: .{ headings: core.about.either(headings, body), body } }
+}
+
+priv fn score_rules(mut r: Reading, mut s: Scores, page: Classes) {
+    let used: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    if page.used is .Some(all) { for c in all { used.insert(c.clone(), true) } }
+    let (signal, class, painted) = (ground.rx.of(SIGNAL, "i"), ground.rx.of(r"\.((?:[\w-]|\\.)+)", "g"), ground.rx.of("^(?:background(?:-color)?|color|fill|stroke|border(?:-color)?)$$", ""))
+    let (button, quiet, link) = (ground.rx.of(r"(?:^|[\s,.])(?:button|btn|cta)\b|\.(?:btn|button|cta)", "i"), ground.rx.of("ghost|outline|secondary|:disabled", "i"), ground.rx.of(r"(?:^|,)\s*a(?::\w+)?\s*(?:,|$)", "i"))
+    for i in 0..r.rules.len() {
+        let rule = r.rules[i].clone()
+        if !rule.says.view_of().any({ say => painted.test(say.0) }) || r.dark.test(rule.selector) || signal.test(rule.selector) || is_root(rule.selector, r.dark) { continue }
+        let classes = [f.text(rule.selector, 1).replace("\\", "") for f in class.all(rule.selector)]
+        if page.used is .Some(_) && classes.len() > 0 && !classes.view_of().any({ c => used.contains(c) }) { continue }
+        let pressed = classes.view_of().any({ c => page.buttons.contains(c) }) || (button.test(rule.selector) && !quiet.test(rule.selector))
+        for (name, value) in rule.says {
+            if !painted.test(name) { continue }
+            let under = name.starts_with("background")
+            let score = if pressed && under { 3.0 } else if name == "color" && link.test(rule.selector) { 2.0 } else if under { 0.5 } else { 0.25 }
+            // `.bg-\[\#28c840\]`: a value written once for one spot, such as the buttons of a drawn window. A brand's colour has a name.
+            s.add(r.colour(value), if rule.selector.contains("\\[") { score / 10.0 } else { score }, "${rule.from}, ${shown(rule.selector)}")
+        }
+    }
+}
+
+/// The type files that the sheets name.
+pub fn faces(sheets: [Sheet]) -> Vec<Face> {
+    let out: Vec<Face> = []
+    for rule in rules(sheets) {
+        if std.text.ascii_lower_str(rule.selector) != "@font-face" { continue }
+        let own = family(rule.says_of("font-family")) ?? continue
+        if ground.rx.of("italic|oblique", "i").test(rule.says_of("font-style")) { continue }
+        let src = rule.says_of("src")
+        let urls = [ground.text.trim("${f.text(src, 1)}${f.text(src, 2)}${f.text(src, 3)}") for f in ground.rx.of(r#"url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()]*))"#, "gi").all(src)]
+        let url: Option<str> = .None
+        for shape in [r"\.woff2(?:$|\?)", r"\.(?:woff|ttf|otf)(?:$|\?)", "^data:font\\/woff2"] { for u in urls { if url is .None && ground.rx.of(shape, "i").test(u) { url = .Some(u.clone()) } } }
+        let .Some(from) = url else { continue }
+        let range = rule.says_of("unicode-range")
+        let bold = rule.says_of("font-weight")
+        out.push(.{ family: own, weight: weight(if bold == "" { "400" } else { bold }), url: from, latin: range == "" || ground.rx.of(r"U\+0{0,4}(?:0?0?00|20|0)-(?:0{0,2}FF|0{0,2}7[EF]|52F)", "i").test(range) })
+    }
+    out
+}
+/// The last one wins, as in a browser.
+priv fn Rule.says_of(r: Rule, name: str) -> str { let out = ""; for (n, value) in r.says { if n == name { out = value.clone() } }; out }

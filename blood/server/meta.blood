@@ -1,0 +1,32 @@
+/// What Studio says about itself, and the login of the screens.
+namespace server.meta
+
+pub fn health(app: server.routes.App) -> http.Response needs { http.SseHub, std.sys.Clock } {
+    server.answer.of(200, Health { version: app.table.version.clone(), ts: core.now(), subscribers: server.live.listeners() })
+}
+@derive(std.Json)
+struct Health { ok: bool = true, version: str, ts: str, subscribers: u64 }
+
+pub fn schema(a: server.asked.Asked, app: server.routes.App) -> http.Response fails { core.Refusal } {
+    let route = a.text("route")
+    if route is .Some(r) && server.body.control_chars(std.json.Value.Str { value: r.clone() }, "route") is .Some(_) {
+        fail core.invalid("route contains control characters. Tabs and new lines are the only ones allowed", ["Remove the control characters from route"])
+    }
+    let lines = app.table.lines(if route == .Some("") { .None } else { route })
+    if lines.len() == 0 {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "Route not registered: ${route ?? ""}", fixes: ["Call GET /api/schema with no query to list every registered path"] }
+    }
+    // Each line is JSON text already, as `server/api.ts` wrote it.
+    server.answer.json(200, "{\"ok\":true,\"routes\":[${std.text.join(lines, ",")}]}")
+}
+
+pub fn help(app: server.routes.App) -> http.Response { server.answer.done(app.table.help) }
+
+@derive(std.Json, Copy)
+struct In { authenticated: bool = true }
+
+/// Open to every page Studio answers to, so it is only as closed as the addresses it listens on. No
+/// script can read the cookie.
+pub fn login() -> http.Response needs { server.guard.Door } {
+    server.answer.of(200, server.answer.Good { data: In {} }).with_header("Set-Cookie", server.guard.Door.cookie())
+}

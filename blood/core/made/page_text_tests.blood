@@ -1,0 +1,76 @@
+/// What stands in the text of a page.
+namespace core.page_text
+
+test "our script stands behind the doctype, and first where there is none" {
+    let ours = "<script>ours</script>"
+    for (html, want) in [
+        ("<!doctype html><html lang=en>", "<!doctype html>$ours<html lang=en>")
+        ("\n <!-- a > b --> <!-- c -->\n<!DOCTYPE html PUBLIC \"x\">\n<p>", "\n <!-- a > b --> <!-- c -->\n<!DOCTYPE html PUBLIC \"x\">$ours\n<p>")
+        ("<html><!doctype html>", "$ours<html><!doctype html>"), ("<!-- open <!doctype html>", "$ours<!-- open <!doctype html>"), ("", ours.clone())
+    ] { assert with_script(html, "ours") == want }
+}
+
+test "a page that is made to be slow is not" {
+    provide { std.sys.Host } {
+        let begin = std.sys.Clock.now()
+        let n: u64 = 0
+        let _ = with_script("<!--a-->".repeat(100_000), "s")
+        addresses("${"url(a".repeat(200_000)}${"<img a=".repeat(50_000)}", { _ => n += 1 })
+        for bad in ["<p>a<a>", "<p>a</b>", "<a x=\"", "<a x='<a y=\"", "<", "</", "<!--", "<b", "<i <i"] {
+            let html = bad.repeat(100_000)
+            let _ = facts(html)
+            let _ = title(html)
+            addresses(html, { _ => n += 1 })
+        }
+        assert std.sys.Clock.now() - begin < 20_000_000_000
+    }
+}
+
+test "its name is its title, in one plain line" {
+    assert title("<head><title>\n Harbor &amp; Co\u{202e}  </title>") == .Some("Harbor & Co")
+    assert title("<title></title>") == .None && title("<title>cut off he") == .None && title("") == .None
+    assert title("<title>${"long ".repeat(60)}</title>") == .Some("${"long ".repeat(23)}long\u{2026}")
+}
+
+test "its words, each once, under what they are" {
+    let html = r#"<!doctype html><title>No</title><nav><a href="/">Home</a> <a href="/shop">Shop</a></nav><h1>Coffee &amp;
+ more</h1><p>Read <a href="x.html">our story</a> now.<br>Yes.</p>
+      <ul><li>One<li>Two <b>bold</b></ul><div>$12</div><div><button>Order</button></div><a href="/o"><img src="a.png" alt="Cup"></a><img src="data:x"><table><tr><td>1<td>2</table>
+      <script>if (a < b) "<p>no</p>"</script><style>p{}</style><svg><title>s</title></svg><input type=submit value="Send it">"#
+    let said = ["${f.name}: ${f.text}" for f in facts("$html<p>${"long ".repeat(100)}</p>")]
+    assert said == [
+        "Link: Home", "Link address: /", "Link: Shop", "Link address: /shop", "Heading: Coffee & more", "Text: Read our story now. Yes.", "Link: our story", "Link address: x.html"
+        "Text: One", "Text: Two bold", "Text: $$12", "Button: Order", "Link: /o", "Picture: Cup", "Picture file: a.png", "Text: 1", "Text: 2", "Button: Send it", "Text: ${"long ".repeat(60)}"
+    ]
+}
+
+test "the hosts it names, and none on this computer or its network" {
+    let text = "https://fonts.googleapis.com/css2 https://127.0.0.1/a https://0x7f.1/ https://[::1]/ https://box.local https://a.localhost:3 https://db.internal https://localhost http://plain.example https://cdn.example:8443/x https://CDN.example https://a.example; script-src * https://x.example"
+    assert hosts([text]) == ["fonts.googleapis.com", "fonts.gstatic.com", "cdn.example", "a.example", "x.example"]
+    assert hosts([std.text.join(["https://h$n.example" for n in 0u64..90], " ")]).len() == 40
+}
+
+test "what it loads, also what a script of it writes" {
+    let out: Vec<str> = []
+    addresses("<link rel=\"stylesheet\" href=\"s.css\"><link rel=canonical href=no><a href=no><img src=\"l.png?v=2\" srcset=\"l.png 1x, 2x.png 2x\"><video poster='p.png'></video><p style=\"background:url(&quot;i.png&quot;)\"><script>say('<img src=\"w.png\">', a<b)</script>", { a => out.push(a.clone()) })
+    assert out == ["s.css", "l.png?v=2", "l.png", "2x.png", "p.png", "w.png", "i.png"]
+}
+
+const BITS: [str; 34] = [
+    "<", ">", "</", "/>", "<!--", "-->", "<!doctype html>", "<p>", "</p>", "<a href=\"/x\">", "</a>", "<script>", "</script>", "<title>", "</title>", "<svg>", "</svg>", "<img src=a.png alt='", "'", "\"", "="
+    "words", " ", "\n", "&amp;", "&#x0;", "&#1114112;", "\u{202e}", "\u{1f375}", "\u{e9}", "\0", "url(", "srcset=\"a, b\"", "<li"
+]
+test "no text is too odd for it" {
+    verify.property(seed: 41, trials: 1500) { mut t =>
+        let html = ""
+        for _i in 0..t.pick(40) { html.push(BITS[t.pick(34)]) }
+        addresses(html, { _ => () })
+        let _ = title(html)
+        let fine = facts(html).all({ f => f.text != "" && f.name != "" && ground.text.units(f.text) <= MOST_LETTERS && !f.text.contains("\n") })
+        // Whatever stands there, ours comes once, and nothing of the page is lost.
+        let ours = "<script>ours</script>"
+        let with_ours = with_script(html, "ours")
+        let place = with_ours.find(ours) ?? return false
+        fine && "${with_ours[0..place]}${with_ours[place + ours.len()..with_ours.len()]}" == html
+    }
+}

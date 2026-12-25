@@ -1,0 +1,66 @@
+/// Answers as they came, in `.mktg/answers/<month>/` of the project, so that nothing is paid for twice. Each part keeps
+/// what it made of them in its own files. The TypeScript program finds the same ones under the same names.
+namespace core.answers
+
+pub const FOLDER: str = ".mktg/answers"
+const KEEP_MONTHS: u64 = 3
+
+/// `data` is null when the source said there was nothing, and `say` has its words then.
+@derive(std.Json)
+pub struct Saved { pub source: str, pub call: core.sources.Call, pub at: str, pub data: std.json.Value, pub say: Option<str> }
+
+/// The same call always has the same name. An accent can be typed as one sign or as two, so `call` has the short form.
+pub fn name(source: str, call: core.sources.Call) -> str needs { ground.hash.CommonCrypto } {
+    let text = ground.js.compact(ground.js.list([ground.js.of(source.clone()), ground.js.of(call.tool.clone()), call.input.clone()]))
+    "$source-${ground.hash.sha256(std.bytes.of_str(text))[0..24]}"
+}
+
+/// The newest first.
+priv fn months() -> Vec<str> needs { core.Place, std.sys.Fs } {
+    let is_month = ground.rx.of(r"^\d{4}-\d{2}$", "")
+    let out: Vec<str> = [m.clone() for m in core.disk.names_or_none("${core.Place.root()}/$FOLDER") if is_month.test(m)]
+    out.sort_by({ a, b => b.cmp(a) })
+    out
+}
+
+/// The newest answer to this call, when it is at most `days` old. One that cannot be read is no answer.
+pub fn saved(name: str, days: u64) -> Option<Saved> needs { core.Place, std.sys.Clock, std.sys.Fs } {
+    for month in months() {
+        let text = core.project.read_text(core.Place.root(), "$FOLDER/$month/$name.json") catch { core.Refusal { .. } => continue }
+        let .Some(one) = ground.js.decoded<Saved>(text ?? continue) else { continue }
+        let .Some(at) = ground.dates.moment(one.at) else { continue }
+        let age = std.sys.Clock.wall().ns - at.ns
+        return if age <= days.to_i64() * 86_400_000_000_000 { .Some(one) } else { .None }
+    }
+    .None
+}
+
+pub fn save(name: str, one: Saved) needs { core.Place, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let month = core.days.today()[0..7].clone()
+    core.project.write_json(core.Place.root(), "$FOLDER/$month/$name.json", std.json.encode(one))?
+    let old = months()
+    for i in KEEP_MONTHS..std.num.max(old.len(), KEEP_MONTHS) {
+        // An old answer that stays does no harm: it is too old to be used.
+        let path = "${core.Place.root()}/$FOLDER/${old[i]}"
+        for file in core.disk.names_or_none(path) { ground.files.clear("$path/$file") }
+        ground.files.clear(path)
+    }
+}
+
+/// How long one question may take, with a little room. After that the next one no longer waits for it.
+const LONGEST_MINUTES: u64 = 4
+/// How long the second of two waits where the source charges once for the same call. After that both may be out.
+const ALONGSIDE_MS: u64 = 2_000
+
+/// One at a time for one question, so that the second of two finds what the first has paid for. That it can take its
+/// turn also shows that an answer can be kept, before anything is paid. `once`: the source knows the call by its name and
+/// charges once for it, so nobody stands still behind a program that hangs.
+pub fn in_turn<T>(name: str, once: bool, f: || -> T from { f } fails E) -> T needs { core.Place, ground.files.Turns } fails { core.Refusal, E } {
+    let lock = "$FOLDER/.$name.asking"
+    ground.files.Turn { lock: "${core.Place.root()}/$lock", minutes: LONGEST_MINUTES, ms: if once { ALONGSIDE_MS } else { LONGEST_MINUTES * 60_000 } }.run(f) catch {
+        std.sys.IoError { kind: .TimedOut, .. } if once => f()?
+        std.sys.IoError { kind: .TimedOut, .. } => fail core.io(lock, "Another agent is asking the same just now. Ask again in a few minutes")
+        std.sys.IoError { kind, .. } => fail core.io(FOLDER, "$FOLDER cannot be written (${core.disk.why(kind)}), so an answer could not be kept. Nothing was asked")
+        _ => ?
+    }
+}

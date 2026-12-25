@@ -1,0 +1,232 @@
+/// Brand: a line is changed where it is read, a guess becomes a fact with one press, and whatever is
+/// written in the files is read here.
+namespace studio
+
+const HARBOR: str = """
+{"ok":true,"data":{"begun":true,"name":"Harbor Coffee","state":"draft","agreedAt":null,"logo":"marketing/brand/logo.svg","icon":null,"guesses":2,
+"parts":[{"part":"who","card":[{"field":"name","name":"Name","text":"Harbor Coffee","from":"harbor.example","guess":false,"why":null},{"field":"promise","name":"Promise","text":null,"from":null,"guess":false,"why":null}],
+"lines":[{"file":"positioning.md","name":"What it is","text":"Hand grinders","from":"codex, 2026-12-22","guess":true,"why":null},{"file":"positioning.md","name":"What it is","text":"Fresh beans","from":"harbor.example/shop","guess":false,"why":null}]}],
+"colours":[{"field":"colours.primary","name":"Primary","text":"#0f766e","from":"harbor.example","guess":false,"why":null}],"pictures":[],
+"files":[{"file":"voice-profile.md","purpose":"How the brand sounds","state":"fresh","ageDays":0,"again":true},{"file":"stack.md","purpose":"","state":"missing","ageDays":null,"again":false}]}}
+"""
+
+/// A stand-in for the brand files, which are the store here.
+priv service Files { fn lines() -> Vec<str> }
+priv layer Folder: Files, Hand {
+    let held: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>(["Hand grinders", "Fresh beans"])
+    fn lines() -> Vec<str> { std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(held, |mut all: Vec<str>| -> Vec<str> { all.clone() }) }
+    fn decide(what: Decision) -> Option<Word> {
+        let .Brand { what: one } = what else { return .Some(.No { why: "This is no brand" }) }
+        let .Line { was, text, .. } = one else { return .Some(.No { why: "The database is locked" }) }
+        std.sync.Shared.with_mutex<Vec<str>, Option<Word>>(held, |mut all: Vec<str>| -> Option<Word> {
+            let .Some(at) = all.find_index({ l => l == was }) else { return .Some(.Changed) }
+            if text.is_empty() { let _ = (try all.remove(at)).ok() } else { all[at] = text.clone() }
+            .Some(.Kept { problem: .None })
+        })
+    }
+    fn late() -> Vec<(Decision, Word)> { [] }
+}
+
+priv fn branded() -> Studio {
+    let s = studio()
+    s.path = "/brand"
+    s.arrive()
+    s.take_in(Said { ask: .Brand, status: 200, body: HARBOR })
+    s.asks = []
+    s
+}
+priv fn at_brand(mut s: Studio, move what: BrandMsg) { on(mut s, .Brand { what }, mut ui.Cmds.new<Msg>()) }
+priv fn fact_at(s: Studio, i: u64) -> BrandLine { if s.brand.now is .Some(now) { now.parts[0].lines[i].clone() } else { BrandLine { name: "", guess: false } } }
+
+test "words are changed where they are read, and the files say so afterwards" {
+    provide { Folder } {
+        let s = branded()
+        at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+        s.typed_line("  Grinders\n for  the hand ")
+        assert Files.lines()[0] == "Hand grinders"
+        s.leave_line()
+        s.hand_over()
+        assert Files.lines() == ["Grinders for the hand", "Fresh beans"]
+        assert fact_at(s, 0).text == .Some("Grinders for the hand") && fact_at(s, 0).whence(s.clock) == "You said so" && s.open_line() is .None
+        s.arrive()
+        assert s.asks.contains(.Brand)
+    }
+}
+
+test "nothing is decided when nothing was changed, and Escape puts the words back" {
+    let s = branded()
+    for text in ["Hand grinders", " Hand  grinders ", "", "   "] {
+        at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+        s.typed_line(text)
+        s.leave_line()
+        assert s.decided.len() == 0 && s.brand.edits.len() == 0
+    }
+    at_brand(mut s, .Edit { line: fact_at(s, 0), by_hand: true })
+    s.typed_line("Something else")
+    s.drop_line()
+    assert s.decided.len() == 0 && fact_at(s, 0).text == .Some("Hand grinders") && s.edit_of(fact_at(s, 0)) is .None
+}
+
+test "refused words stay where they were written, and can be written on" {
+    provide { Folder } {
+        let s = branded()
+        if s.brand.now is .Some(now) { at_brand(mut s, .Edit { line: now.parts[0].card[1].clone(), by_hand: false }) }
+        s.typed_line("Fresh on Friday")
+        // The line that is left for another is saved.
+        at_brand(mut s, .Edit { line: fact_at(s, 1), by_hand: false })
+        s.hand_over()
+        assert s.told is .Some(_) && (if s.open_line() is .Some(open) { open.text == "Fresh beans" } else { false })
+        if s.brand.now is .Some(now) {
+            let line = now.parts[0].card[1].clone()
+            assert line.text is .None && (if s.edit_of(line) is .Some(edit) { edit.stage == .Rests && edit.text == "Fresh on Friday" } else { false })
+            at_brand(mut s, .Edit { line, by_hand: false })
+            assert (if s.open_line() is .Some(open) { open.text == "Fresh on Friday" } else { false })
+        }
+    }
+}
+
+test "a guess becomes a fact, and a line that is taken out asks first" {
+    provide { Folder } {
+        let s = branded()
+        let line = fact_at(s, 0)
+        assert line.whence(s.clock) == "A guess by codex, 22 December"
+        on(mut s, .Decide { what: .Brand { what: line.put("Hand grinders") } }, mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert !fact_at(s, 0).guess && Files.lines().len() == 2
+        let out = Decision.Brand { what: line.put("") }
+        let (name, press) = s.asks_first("x", "Take it out", "Yes, take it out", out)
+        assert name == "Take it out" && s.decided.len() == 0
+        on(mut s, press, mut ui.Cmds.new<Msg>())
+        let (sure, again) = s.asks_first("x", "Take it out", "Yes, take it out", out)
+        assert sure == "Yes, take it out" && Files.lines().len() == 2
+        on(mut s, again, mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert Files.lines() == ["Fresh beans"] && fact_at(s, 0).text == .Some("Fresh beans")
+    }
+}
+
+test "a line that changed in the file since is not written over" {
+    provide { Folder } {
+        let s = branded()
+        let old = BrandLine { text: .Some("Something older"), ..fact_at(s, 0) }
+        s.decide(.Brand { what: old.put("New") }, .None)
+        s.hand_over()
+        assert Files.lines() == ["Hand grinders", "Fresh beans"] && (if s.told is .Some(told) { told.is_bad } else { false })
+    }
+}
+
+test "a colour is read from its letters, and nothing else is one" {
+    assert colour_in("#0f766e") == .Some(0x0F766E) && colour_in(" #FFF ") == .Some(0xFFFFFF) && colour_in("#a1b") == .Some(0xAA11BB)
+    for text in ["", "#", "0f766e", "#12", "#12345", "#gggggg", "#0f766e80", "teal", "#日本茶"] { assert colour_in(text) is .None }
+}
+
+test "a file is read without the signs of its format" {
+    assert readable("# Voice\r\n\r\n<!-- a note -->\nWe **speak** plainly.\n\n---\n- Short\n* Warm\n\nEnd") == ["# Voice", "", "We speak plainly.", "\u{2022} Short", "\u{2022} Warm", "", "End"]
+    assert readable("").len() == 0 && readable("<!-- never closed") == ["<!-- never closed"]
+}
+
+test "an open file is read again after a change, and one without words is not asked for" {
+    let s = branded()
+    on(mut s, .Toggle { what: "file-voice-profile.md" }, mut ui.Cmds.new<Msg>())
+    on(mut s, .Toggle { what: "file-stack.md" }, mut ui.Cmds.new<Msg>())
+    assert s.brand_wants() == [.Brand, .Changes { of: "brand" }, .BrandFile { file: "voice-profile.md" }]
+}
+
+test "Brand draws for any answer and width" {
+    verify.property(seed: 53, trials: 150) { mut t =>
+        let s = branded()
+        let odd = ODD[t.pick(16)].clone()
+        let said: Option<str> = if t.pick(3) == 0 { .None } else { .Some(odd.clone()) }
+        let froms: [Option<str>; 5] = [.None, .Some("you"), .Some("you, 2026-12-22"), .Some(", "), said.clone()]
+        let from = froms[t.pick(5)].clone()
+        let line = BrandLine { file: "a.md", name: odd.clone(), text: said.clone(), from, guess: t.pick(2) == 0, why: said.clone() }
+        if t.pick(8) == 0 { s.brand = BrandDesk {} }
+        if s.brand.now.clone() is .Some(now) {
+            let lines = [line.clone() for _ in 0..[0u64, 1, 3, 130][t.pick(4)]]
+            s.brand.now = .Some(Brand {
+                begun: t.pick(8) != 0, name: odd.clone(), state: ["reading", "draft", "agreed", ""][t.pick(4)].clone(), agreed_at: .Some(MOMENTS[t.pick(6)].clone()), logo: said.clone()
+                parts: [BrandPart { part: ["who", "look", ""][t.pick(3)].clone(), card: [line.clone()], lines }]
+                colours: [BrandLine { field: "colours.primary", ..line.clone() } for _ in 0..t.pick(9)]
+                files: [BrandFile { file: "a.md", purpose: odd.clone(), state: ["fresh", "stale", "missing", "template", ""][t.pick(5)].clone(), age_days: .Some(3), again: t.pick(2) == 0 }], ..now
+            })
+        }
+        s.brand.files = [ReadFile { file: "a.md", lines: readable("$odd\n\n# $odd\n- $odd") }]
+        if t.pick(2) == 0 { on(mut s, .Toggle { what: "file-a.md" }, mut ui.Cmds.new<Msg>()) }
+        if t.pick(3) == 0 { at_brand(mut s, .Edit { line, by_hand: true }) }
+        if t.pick(4) == 0 { let _ = s.misread.insert("brand", odd.clone()) }
+        drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
+    }
+}
+
+/// How many places Tab comes to before it is back where it began, in a window this high.
+priv fn stops(high: f32) -> u64 {
+    let s = branded()
+    if s.brand.now.clone() is .Some(now) { s.brand.now = .Some(Brand { parts: [BrandPart { part: "who", card: [], lines: [BrandLine { file: "a.md", name: "Proven", text: .Some("Line $i"), guess: true } for i in 0..60] }], ..now }) }
+    s.wide = 1_280.0
+    let t = ui.Scene.open<Msg>(8_000, s.wide, high)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let seen: Vec<ui.Id> = []
+    loop {
+        t.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move sink => { on(mut s, move msg, mut sink); move sink } })
+        let id = t.eph.focus
+        if seen.contains(id) || seen.len() > 900 { return seen.len() }
+        seen.push(id)
+        follow(mut t, id)
+        shows(mut t, s)
+    }
+}
+
+test "the keyboard comes to everything on a long page, as low as the window may be" {
+    let all = stops(6_000.0)
+    assert all > 180 && stops(860.0) == all && stops(400.0) == all
+}
+
+test "a ring shows what has the keyboard, and Enter presses it" {
+    let s = branded()
+    s.wide = 1_280.0
+    let t = ui.Scene.open<Msg>(8_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let row = under(ui.Id.root(), ["all", "window", "side", "rows", "group", "/posts/needs-you"])
+    s.takes = .Some(row)
+    s.is_by_letter = true
+    turns(mut s, mut t)
+    assert s.had_focus == .Some(row)
+    shows(mut t, s)
+    assert t.slab.v.decl.find(row) == .Some(t.slab.shown.focus_anchor) && t.a11y.speak(row) == "button, Needs you"
+    s.do_by_hand(mut t, .Key { key: .Enter })
+    assert s.path == "/posts/needs-you"
+}
+
+test "from the bar the keyboard goes on to the beginning of the page" {
+    let s = branded()
+    s.wide = 1_280.0
+    let t = ui.Scene.open<Msg>(8_000, s.wide, 860.0)
+    t.prefer(.Instant)
+    shows(mut t, s)
+    let sheet = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet"])
+    let page = sheet.child("brand")
+    assert t.eph.scroll_by(page, 900.0, 900.0, 0) && t.eph.scroll_of(page) == 900.0
+    shows(mut t, s)
+    follow(mut t, under(sheet, ["bar", "posts"]))
+    assert t.eph.scroll_of(page) == 0.0
+}
+
+/// The first link of this name.
+priv fn link_called(t: ui.Scene<Msg>, name: str) -> Option<ui.Id> {
+    for n in t.a11y.update.nodes { if t.a11y.speak(n.id).starts_with(name) { return .Some(n.id) } }
+    .None
+}
+test "a line is taken out with two presses of the pointer" {
+    provide { Folder } {
+        let s = branded()
+        let t = opened(s, 1280.0, 1_600.0)
+        let .Some(first) = link_called(t, "Take it out") else { assert false; return }
+        press_on(mut t, mut s, first)?
+        let .Some(second) = link_called(t, "Yes, take it out") else { assert false; return }
+        press_on(mut t, mut s, second)?
+        s.hand_over()
+        assert Files.lines().len() == 1
+    }
+}

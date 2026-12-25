@@ -1,0 +1,179 @@
+/// Who asked to be left alone. `marketing/leads/leads.json` keeps only a fingerprint of them, so this can recognise an
+/// address, and nobody can read one back. As `src/core/leads/marks.ts`.
+namespace core.left_alone
+
+const LEADS: str = "marketing/leads/leads.json"
+
+/// What stands in the file. A company that said no counts for everybody there: to write to somebody else at it would
+/// not be leaving them alone. The salt is this project's own, so a list of guesses does not work elsewhere.
+@derive(std.Eq, std.Json)
+pub struct Kept { priv salt: str, priv prints: Vec<str> }
+pub fn nobody() -> Kept needs { ground.hash.CommonCrypto } { Kept { salt: ground.hash.random_hex(16), prints: [] } }
+
+pub fn load(root: str) -> Kept needs { std.sys.Fs } fails { core.Refusal } {
+    let .Some(leads) = core.project.read_json(root, LEADS)? else { return Kept { salt: "", prints: [] } }
+    let all = core.shape.child(leads, "forgotten")
+    let .Some(.List { items }) = all.get_view("prints") else { fail core.project.damaged(LEADS) }
+    let prints = core.shape.texts(all, "prints")
+    let salt = core.shape.said(all, "salt")
+    if prints.len() != items.len() || (salt == "" && !prints.is_empty()) { fail core.project.damaged(LEADS) }
+    Kept { salt, prints }
+}
+
+/// Why nobody may write to `to`, one field of an email or one line of a list. `.None`: they may.
+pub fn Kept.no(k: Kept, to: str) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu } {
+    if k.prints.is_empty() || ground.text.trim(to) == "" { return .None }
+    let all = addresses_in(to)
+    // `"ana"@example.com` is an address too, and one that this does not read could be of anybody.
+    if all.is_empty() { return .Some("$to is not written as a plain email address, so nobody can tell whether they asked to be left alone. Write only the address.") }
+    let no: Vec<str> = [a.clone() for a in all if arriving(a).any({ m => k.has(m) }) || (site_of(behind_at(a)) is .Some(site) && k.has(site))]
+    if no.is_empty() { .None } else { .Some("${std.text.join(no, ", ")} asked to be left alone, or their company did. Take them out of this email.") }
+}
+/// An address and the one it arrives at: `ana+news@example.com` is `ana@example.com`.
+priv fn arriving(address: str) -> Vec<str> {
+    let bare = ground.rx.of(r"\+[^@]*@", "").replace_all(address, { _ => "@" })
+    if bare == address || bare.starts_with("@") { [address.clone()] } else { [address.clone(), bare] }
+}
+priv fn Kept.print(k: Kept, mark: str) -> str needs { ground.hash.CommonCrypto } { ground.hash.hmac_sha256(std.bytes.of_str(k.salt), std.bytes.of_str(mark)) }
+priv fn Kept.has(k: Kept, mark: str) -> bool needs { ground.hash.CommonCrypto } { k.prints.contains(k.print(mark)) }
+
+// --- Who somebody is, in a row, a line of a list or any other text
+
+/// A company and the person there, as a row, a find or the line of a list names them. The address may stand there as
+/// somebody typed it.
+pub struct Named { pub site: Option<str> = .None, pub name: str = "", pub person: Option<str> = .None, pub address: Option<str> = .None }
+
+/// The same words, however they were typed.
+pub fn plain(text: str) -> str needs { ground.text.Icu } {
+    ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.text.lower(core.person.without_unseen(ground.text.normal(text, .Nfkc))), { _ => " " }))
+}
+priv fn Named.addresses(n: Named) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    for a in addresses_in(n.address ?? "") { for each in arriving(a) { out.push(each.clone()) } }
+    out
+}
+priv fn called(name: str) -> str needs { ground.text.Icu } { let id = core.leads.id_of_name(name); if id == "" { "" } else { "called $id" } }
+priv fn each(all: Vec<str>) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    for one in all { let m = plain(one); if m != "" && !out.contains(m) { out.push(m) } }
+    out
+}
+/// What whoever comes in is recognised by. Two companies can have one name, and then the site tells them apart. So where
+/// there is a site, a name counts only when it was the name that somebody said.
+pub fn Named.marks(n: Named) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = [core.leads.id_of(n.site, n.name)]
+    for a in n.addresses() { out.push(a.clone()) }
+    out.push(called(n.name))
+    for p in core.leads.person_names(n.person ?? "") { out.push(called(p)) }
+    each(out)
+}
+/// What is remembered of a company that leaves, and of the person there. A list may name it without its site.
+pub fn Named.kept(n: Named) -> Vec<str> needs { ground.text.Icu } {
+    let out: Vec<str> = []
+    if n.site is .Some(s) { out.push(s.clone()) }
+    out.push(core.leads.id_of_name(n.name))
+    for a in n.addresses() { out.push(a.clone()) }
+    each(out)
+}
+pub fn Named.is_in(n: Named, known: Vec<str>) -> bool needs { ground.text.Icu } { n.marks().any({ m => known.contains(m) }) }
+
+/// Whether they asked to be left alone: they are not found again, not kept and not written to.
+pub fn Kept.knows(k: Kept, n: Named) -> bool needs { ground.hash.CommonCrypto, ground.text.Icu } { !k.prints.is_empty() && n.marks().any({ m => k.has(m) }) }
+/// From now on. Nobody can read in it who it was.
+pub fn Kept.remember(mut k: Kept, marks: Vec<str>) needs { ground.hash.CommonCrypto } {
+    for m in marks { let print = k.print(m); if !k.prints.contains(print) { k.prints.push(print) } }
+}
+pub fn Kept.count(k: Kept) -> u64 { k.prints.len() }
+
+/// Whether two letters side by side are of one word. In scripts without capitals a name takes other letters without a
+/// space.
+priv fn joined(a: str, b: str) -> bool { a != "" && b != "" && ground.rx.of(r"^[\p{Ll}\p{N}]{2}$", "u").test("$a$b") }
+priv fn holds(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while ground.text.place_from(text, name, from) is .Some(at) {
+        let end = at + name.len()
+        if !joined(last_letter(text[0..at]), first_letter(name)) && !joined(last_letter(name), first_letter(text[end..text.len()])) { return true }
+        from = at + first_letter(name).len()
+    }
+    false
+}
+priv fn first_letter(s: str) -> str { if s == "" { "" } else { s[0..std.text.decode_char(s, 0).len].clone() } }
+priv fn last_letter(s: str) -> str { if s == "" { "" } else { s[s.floor_char_boundary(s.len() - 1)..s.len()].clone() } }
+
+/// Finds texts that speak of them: with their address, their site or one of these names.
+pub struct Speaks { priv places: Vec<str>, priv words: Vec<str> }
+pub fn speaking_of(named: [Named], names: [str]) -> Speaks needs { ground.text.Icu } {
+    let out = Speaks { places: [], words: [] }
+    for n in named {
+        if n.site is .Some(s) && s != "" { out.places.push(s.clone()) }
+        for a in n.addresses() { out.places.push(a.clone()) }
+    }
+    // "Robin Paper" also stands in a text as "Paper, Robin".
+    let turned = ground.rx.of(r"^(.+)\s(\S+)$", "")
+    let words: Vec<str> = []
+    for name in names { for n in core.leads.person_names(name) { words.push(n.clone()); words.push(turned.replace_all(n, { f => "${f.text(n, 2)}, ${f.text(n, 1)}" })) } }
+    out.words = each(words)
+    out
+}
+pub fn Speaks.in_text(s: Speaks, text: str) -> bool needs { ground.text.Icu } {
+    if s.words.is_empty() && s.places.is_empty() { return false }
+    let said = plain(text)
+    // The link to somebody's page has their name in it with lines or signs between.
+    let as_words = ground.rx.of(r"[-_+]|%20", "g").replace_all(said, { _ => " " })
+    if s.words.any({ w => holds(said, w) || (core.leads.is_full_name(w) && holds(as_words, w)) }) { return true }
+    // Most texts name none of these places, and looking for one costs less than reading every word as an address.
+    if !s.places.any({ p => said.contains(p) || (p.contains("@") && said.contains("@")) }) { return false }
+    if addresses_in(said).any({ a => arriving(a).any({ b => s.places.contains(b) }) }) { return true }
+    for f in ground.rx.of(r"[\p{L}\p{N}][\p{L}\p{N}.@+_-]*[\p{L}\p{N}]", "gu").all(said) {
+        let w = f.text(said, 0)
+        if w.contains(".") && (s.places.contains(w) || (core.leads.site_of(w) is .Some(site) && s.places.contains(site))) { return true }
+    }
+    false
+}
+
+// --- Reading an address
+
+/// Every email address in a text, as it is remembered: without `mailto:`, brackets, quotes, signs that nobody sees and a
+/// dot at the end, in small letters.
+pub fn addresses_in(text: str) -> Vec<str> needs { ground.text.Icu } {
+    let seen = ground.rx.of(r"\p{Default_Ignorable_Code_Point}", "gu").replace_all(ground.text.normal(text, .Nfkc), { _ => "" })
+    let out: Vec<str> = []
+    for word in ground.rx.of(r#"[\s<>()[\]{}"“”„«»`,;|\\/]+|mailto:"#, "u").split(ground.text.lower(seen)) {
+        let asked = ground.rx.of(r"(@[^?]*)\?.*$", "u")
+        let bare = ground.rx.of(r"^['‘’.:]+|['‘’.:!?]+$", "gu").replace_all(asked.replace_all(word, { f => f.text(word, 1) }), { _ => "" })
+        if ground.rx.of(r"^[^@]+@[^@.]+(?:\.[^@.]+)+$", "u").test(bare) && !out.contains(bare) { out.push(bare) }
+    }
+    out
+}
+priv fn behind_at(address: str) -> str { address.split("@").get_cloned(1) ?? "" }
+
+/// Second levels that a country sells names under, such as `co.uk`.
+const SECOND: [str; 12] = ["ac", "co", "com", "edu", "gov", "net", "org", "or", "ne", "go", "gob", "gouv"]
+/// Places where every customer has a name of their own in front.
+const SHARED: [str; 19] = [
+    "blogspot.com", "carrd.co", "framer.website", "fly.dev", "github.io", "gitlab.io", "gumroad.com", "herokuapp.com", "js.org", "myshopify.com"
+    "netlify.app", "notion.site", "pages.dev", "squarespace.com", "substack.com", "vercel.app", "webflow.io", "wixsite.com", "wordpress.com"
+]
+
+/// The place itself belongs to nobody who could be written to.
+pub fn is_shared(site: str) -> bool { SHARED.any({ s => s == site }) }
+
+/// The domain a company is known by: `jobs.acme.co.uk` is `acme.co.uk`. `.None` when it is no name of a place.
+pub fn site_of(host: str) -> Option<str> {
+    let name = ground.text.without_end(host, ".")
+    if !ground.rx.of(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$", "").test(name) { return .None }
+    let parts = name.split(".")
+    let n = parts.len()
+    let keep: u64 = if parts[n - 1].len() == 2 && SECOND.any({ s => s == parts[n - 2] }) { 3 } else { 2 }
+    for s in SHARED { if name.ends_with(".$s") { keep = s.split(".").len() + 1 } }
+    let own: Vec<str> = [p.clone() for p in parts[n - std.num.min(keep, n)..n]]
+    .Some(std.text.join(own, "."))
+}
+
+/// Why this may not go to them, for a whole list of fields of an email. `.None`: it may. When it cannot be known who said
+/// no, nobody gets it.
+pub fn no_from(root: str, all: Vec<str>) -> Option<str> needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Fs } {
+    let kept = load(root) catch { no => return .Some("Nobody can look up who asked to be left alone: ${core.project.reason(no)}. Nothing was sent.") }
+    for to in all { if kept.no(to) is .Some(why) { return .Some("$why Nothing was sent.") } }
+    .None
+}

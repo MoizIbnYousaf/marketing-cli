@@ -1,0 +1,148 @@
+namespace core.yes
+
+fn new(when: str, cover: str) -> New { New { when: when.clone(), who: "Mina", how: .PassedOn, said: "yes, \"send\" it", about: ["Two new teas, on X as @harbor.example"], covers: [cover.clone()] } }
+fn why<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(x) { "${x.code} ${x.exit} ${x.message}" } else { "" } }
+
+test "a yes stands first in the record, as today's program writes it, and says what came of it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = Place.Project { root: tmp.path().clone() }
+        assert all(p)?.is_empty()
+        write_down(p, new("2026-12-01T10:00:00.000Z", "aa"), { _ => .None })?
+        let .Down { given } = write_down(p, new("2026-12-02T10:00:00.000Z", "bb"), { was => if was.len() == 1 { .None } else { .Some("no") } })? else { fail std.NotFound {} }
+        assert given.outcome == STARTED
+        came(p, given, "Published on X.")?
+        let text = std.sys.Fs.read_text(p.record())?
+        assert text == "{\n  \"about\": \"$ABOUT\",\n  \"yes\": [\n    {\n      \"when\": \"2026-12-02T10:00:00.000Z\",\n      \"who\": \"Mina\",\n      \"how\": \"passed on by an agent\",\n      \"said\": \"yes, \\\"send\\\" it\",\n      \"for\": [\n        \"Two new teas, on X as @harbor.example\"\n      ],\n      \"covers\": [\n        \"bb\"\n      ],\n      \"outcome\": \"Published on X.\"\n    },\n    {\n      \"when\": \"2026-12-01T10:00:00.000Z\",\n      \"who\": \"Mina\",\n      \"how\": \"passed on by an agent\",\n      \"said\": \"yes, \\\"send\\\" it\",\n      \"for\": [\n        \"Two new teas, on X as @harbor.example\"\n      ],\n      \"covers\": [\n        \"aa\"\n      ],\n      \"outcome\": \"$STARTED\"\n    }\n  ]\n}\n"
+        // Somebody who counts the ones before it can say no, and then nothing is written.
+        assert write_down(p, new("2026-12-03T10:00:00.000Z", "cc"), { was => .Some("${was.len()} today") })? is .No { why } && why == "2 today"
+        assert std.sys.Fs.read_text(p.record())? == text
+        assert std.sys.Fs.list("${tmp.path()}/marketing")?.len() == 1
+    }
+}
+
+test "a record that cannot be read stops the yes, and what somebody else wrote in it stays" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = Place.Project { root: tmp.path().clone() }
+        for (text, says) in [("{", "it is no JSON"), ("{}", SHAPE.clone()), ("[]", SHAPE.clone()), ("{\"yes\":[{\"when\":\"\"}]}", SHAPE.clone())] {
+            ground.files.write_whole(p.record(), text)?
+            assert why((try all(p))) == "NEEDS_YES 2 ${p.record()} says what was agreed before, and cannot be read: $says. Fix it, or restore it from Git."
+            assert why((try write_down(p, new("", "a"), { _ => .None }))) == "NEEDS_YES 2 The yes could not be written down in ${p.record()}: $says."
+            assert std.sys.Fs.read_text(p.record())? == text
+        }
+        ground.files.write_whole(p.record(), "{\"yes\":[{\"covers\":[\"aa\"],\"mood\":\"new\",\"who\":7}]}")?
+        assert all(p)?[0].covers == ["aa"]
+        write_down(p, new("x", "bb"), { _ => .None })?
+        assert std.sys.Fs.read_text(p.record())?.contains("\"covers\": [\n        \"aa\"\n      ],\n      \"mood\": \"new\",\n      \"who\": 7")
+        // The record of another project, by a link.
+        std.sys.Fs.remove(p.record())?
+        ground.files.write_whole("${tmp.path()}/other.json", "{\"yes\":[]}")?
+        std.sys.Fs.symlink("${tmp.path()}/other.json", p.record())?
+        assert (try all(p)).is_err() && (try write_down(p, new("x", "bb"), { _ => .None })).is_err()
+        assert std.sys.Fs.read_text("${tmp.path()}/other.json")? == "{\"yes\":[]}"
+    }
+}
+
+test "what belongs to the computer is its owner's alone, and each subject is asked by one run" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = Place.Computer { home: tmp.path().clone() }
+        write_down(p, new("x", "aa"), { _ => .None })?
+        assert std.sys.Fs.stat(p.record())?.mode & 0o777 == 0o600
+        assert shown(p, "timer") is .None
+        let marks = marks_of([leaving("the timer", [("does", "wakes mktg every minute")])])
+        keep_shown(p, "timer", marks)?
+        assert shown(p, "timer") is .Some(m) && m.len() == 1 && m[0].cover == marks[0].cover && shown(p, "other") is .None
+        clear_shown(p, "timer")
+        assert shown(p, "timer") is .None
+        let first = try hold_subject(p, "timer")
+        let second = try hold_subject(p, "timer")
+        let (a, b) = (gave_back(move first), gave_back(move second))
+        assert a && !b
+    }
+}
+fn gave_back(move r: Result<ground.lock.Held, core.turns.NoTurn>) -> bool needs { std.sys.Fs } { match move r { .Ok(h) => { h.release(); true }, .Err(_) => false } }
+fn leaving(what: str, parts: [(str, str)]) -> Leaving {
+    let all: Map<str, str> = Map.new()
+    for (name, value) in parts { all.insert(name.clone(), value.clone()) }
+    Leaving { what: what.clone(), parts: all }
+}
+
+test "a yes covers just what was shown, and says what is different now" {
+    provide { std.os.Libc, core.Mac } {
+        let was = marks_of([leaving("item 0 (x)", [("to", "@harbor.example"), ("text", "Two \"new\" teas\n")]), leaving("item 1 (x)", [("text", "Tea")])])
+        // As `sha256(JSON.stringify([["to","@harbor.example"],["text","Two \"new\" teas\n"]]))` in the other program.
+        assert was[0].cover == ground.hash.sha256(std.bytes.of_str("[[\"to\",\"@harbor.example\"],[\"text\",\"Two \\\"new\\\" teas\\n\"]]"))
+        assert was[0].parts.lookup("to") == .Some(ground.hash.sha256(std.bytes.of_str("@harbor.example")))
+        let now = marks_of([leaving("item 0 (x)", [("text", "Two new teas"), ("at", "now"), ("to", "@harbor.example")]), leaving("item 2 (x)", [("text", "Tea")])])
+        assert changed_since(was, now) == ["item 0 (x): text", "item 0 (x): at", "item 2 (x) is new", "item 1 (x) is gone"]
+        assert changed_since(was, was).is_empty() && now[1].cover == was[1].cover
+    }
+}
+
+test "only this computer can say that something was agreed on it" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let parts = ground.js.or_null("[\"move-1\",\"Mina\"]")
+        assert !is_marked_here(home, "", parts) && !std.sys.Fs.exists("$home/.mktg")?
+        let mark = mark_here(home, parts)?
+        assert is_marked_here(home, mark, parts) && mark_here(home, parts)? == mark
+        assert !is_marked_here(home, mark, ground.js.or_null("[\"move-1\",\"Ben\"]")) && !is_marked_here("$home/other", mark, parts)
+        assert std.sys.Fs.stat("$home/.mktg/yes/key")?.mode & 0o777 == 0o600
+    }
+}
+
+fn item(names: [str], values: [str]) -> Leaving {
+    let pairs: Vec<(str, str)> = [(names[i].clone(), values[i].clone()) for i in 0..names.len()]
+    leaving("item 0 (x)", pairs)
+}
+
+test "one letter that is different in one part changes what a yes covers, and only that part is named" {
+    provide { std.os.Libc, core.Mac } {
+        let names = ["to", "text", "at", "link"]
+        verify.property(seed: 73, trials: 400) { mut t =>
+            let values = [t.draw<str>() for _ in 0..names.len()]
+            let was = marks_of([item(names, values)])
+            let at = t.pick(names.len())
+            let before = values[at].clone()
+            values[at] = core.bent(mut t, before)
+            let now = marks_of([item(names, values)])
+            let says = changed_since(was, now)
+            if values[at] == before { says.is_empty() && now[0].cover == was[0].cover } else { says == ["item 0 (x): ${names[at]}"] && now[0].cover != was[0].cover }
+        }
+        // The words of one part cannot stand for the name of the next.
+        let (a, b) = (marks_of([leaving("p", [("to", "a\",\"text"), ("text", "b")])]), marks_of([leaving("p", [("to", "a"), ("text", "text\",\"b")])]))
+        assert a[0].cover != b[0].cover
+    }
+}
+
+test "a record somebody damaged is read or refused, no line in it is lost, and what is refused stays as it is" {
+    provide { std.os.Libc, std.sys.Host, core.Mac } {
+        let tmp = std.r#test.TempDir.with_prefix("core-yes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = Place.Project { root: tmp.path().clone() }
+        for i in 0..4 { write_down(p, new("2026-12-0${i + 1}T10:00:00.000Z", "a$i"), { _ => .None })? }
+        let whole = std.sys.Fs.read_text(p.record())?
+        verify.property(seed: 74, trials: 250) { mut t =>
+            let text = core.bent(mut t, whole)
+            ground.files.write_whole(p.record(), text) catch { std.sys.IoError { .. } => return false }
+            let was = try all(p)
+            let wrote = try write_down(p, new("2026-12-09T10:00:00.000Z", "zz"), { _ => .None })
+            let there = std.sys.Fs.read_text(p.record()) catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+            match (was, wrote) {
+                (.Ok(before), .Ok(_)) => {
+                    let after = all(p) catch { core.Refusal { .. } => [] }
+                    [(g.covers.clone(), g.said.clone()) for g in after[1..after.len()]] == [(g.covers.clone(), g.said.clone()) for g in before] && after[0].covers == ["zz"]
+                }
+                (.Err(a), .Err(b)) => a.code == "NEEDS_YES" && b.code == "NEEDS_YES" && there == text
+                _ => false
+            }
+        }
+    }
+}

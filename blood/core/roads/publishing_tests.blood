@@ -1,0 +1,115 @@
+namespace core.publishing
+
+fn from(root: str, only: Option<str>) -> From { From { root: root.clone(), home: "$root/home", file: "launch/publish.json", inline: false, only: only.clone() } }
+fn read(root: str, text: str) -> Campaign fails { core.Refusal } { from(root, .None).read(ground.js.or_null(text))? }
+fn no<T>(r: Result<T, core.Refusal>) -> str { if r is .Err(x) { "${x.code} ${x.message}" } else { "" } }
+fn alone() -> core.gate.Typed { .{ argv: ["publish", "launch", "--confirm"], input: .None, is_json: true, passed: .None } }
+fn with_yes() -> core.gate.Typed { .{ argv: ["publish", "launch"], input: .None, is_json: true, passed: .Some(.{ by: "Rosa", said: "yes, send it" }) } }
+
+test "what is wrong with a campaign is said before anything of it is looked at" {
+    for (text, says) in [
+        ("{}", "INVALID_ARGS publish.json has no items"), ("{\"items\":{}}", "INVALID_ARGS publish.json has no items"), ("{\"items\":[1]}", "INVALID_ARGS Each item of publish.json must be an object")
+        ("{\"name\":3,\"items\":[{}]}", "INVALID_ARGS name must be text"), ("{\"items\":[{\"content\":\"a\"}]}", "INVALID_ARGS Unknown adapter 'null'")
+        ("{\"items\":[{\"adapter\":\"fax\",\"content\":\"a\"}]}", "INVALID_ARGS Unknown adapter 'fax'"), ("{\"items\":[{\"adapter\":\"file\"}]}", "INVALID_ARGS items[0].content must be text")
+        ("{\"items\":[{\"adapter\":\"file\",\"content\":\"a\",\"metadata\":[]}]}", "INVALID_ARGS items[0].metadata must be an object")
+    ] { assert no((try read("/nowhere", text))) == says }
+    assert no((try read("/nowhere", "{\"items\":[{\"adapter\":\"file\",\"content\":\"a\\u0007\"}]}"))).contains("item content")
+    assert read("/nowhere", "{\"name\":null,\"items\":[{\"adapter\":\"file\",\"content\":\"a\",\"metadata\":null}]}")?.name == "unnamed"
+}
+
+test "each item stands once, in its order, among those of its road" {
+    verify.property(seed: 91, trials: 200) { mut t =>
+        let roads: Vec<str> = [ROADS[t.pick(ROADS.len())].id.clone() for _ in 0..1 + t.pick(12)]
+        let items: Vec<str> = ["{\"adapter\":\"${roads[i]}\",\"content\":\"$i\"}" for i in 0..roads.len()]
+        let (text, only) = ("{\"items\":[${std.text.join(items, ",")}]}", ROADS[t.pick(ROADS.len())].id.clone())
+        let (Ok(all), Ok(some)) = (try from("/nowhere", .None).read(ground.js.or_null(text)), try from("/nowhere", .Some(only.clone())).read(ground.js.or_null(text))) else { return false }
+        for r in ROADS {
+            let want: Vec<str> = ["$i" for i in 0..roads.len() if roads[i] == r.id]
+            for (c, is_there) in [(all.clone(), true), (some.clone(), r.id == only)] {
+                let got: Vec<str> = []
+                for g in c.groups { if g.road == r.id { for e in g.entries { got.push(e.item.content.clone()) } } }
+                if (is_there && got != want) || (!is_there && !got.is_empty()) { return false }
+            }
+        }
+        true
+    }
+}
+
+test "a long text is cut where the TypeScript program cuts it" {
+    provide { std.sys.Host } {
+        verify.property(seed: 92, trials: 200) { mut t =>
+            let text: str = std.text.join([["a", "\u{e9}", "\u{4e2d}", "\u{1f375}"][t.pick(4)].clone() for _ in 0..t.pick(400)], "")
+            let c = Campaign { root: "/nowhere", home: "/nowhere", name: "a", folder: "/nowhere", file: .None, groups: [Group { road: "file", entries: [Entry { kind: .None, item: .{ content: text.clone(), metadata: .Null } }] }] }
+            let s = c.shown()[0].clone()
+            let n = ground.text.units(text)
+            let shown = ground.text.without_end(s.text, "...")
+            // Half of a letter of two units is no letter.
+            s.text_length == n && s.truncated == (n > SHOWN) && text.starts_with(shown) && (!s.truncated || ground.text.units(shown) + 1 >= SHOWN && ground.text.units(shown) <= SHOWN)
+        }
+    }
+}
+
+/// What reached Resend.
+shareable service Mails { fn all() -> Vec<str> }
+layer Post.Office: core.calls.Line, Mails {
+    let mails: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn ask(r: ground.web.Request) -> ground.web.Answer fails { ground.web.Error } {
+        if r.url != "https://api.resend.com/emails" { return core.senders.json(500, "{}") }
+        std.sync.Mutex.with(mails, { mut m => m.push(if r.body is .Bytes { data } { std.text.from_utf8_lossy(data) } else { "" }) })
+        core.senders.json(200, "{\"id\":\"mail-1\"}")
+    }
+    fn all() -> Vec<str> { std.sync.Mutex.with(mails, { m => m.clone() }) }
+}
+/// `far` says no to a text with "bad", and everything it is given goes out.
+layer Shore: core.platforms.Platforms {
+    fn problem(place: str, d: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { if d.text.contains("bad for $place") { .Some("Too long for $place.") } else { .None } }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> core.platforms.Size { .{ letters: text.len(), most: .None } }
+    fn repeats(_: str) -> bool { true }
+    fn send(job: core.platforms.Job) -> core.platforms.Told<core.platforms.Sent> { .{ answer: .Out { id: job.key.clone(), url: .Some("https://harbor.example/1") } } }
+    fn look_up(_: core.platforms.Job) -> core.platforms.Told<core.platforms.Found> { .{ answer: .NotThere } }
+    fn take_down(_: core.accounts.Account, _: str) -> core.platforms.Told<Option<core.platforms.Cannot>> { .{ answer: .None } }
+    fn results(_: core.accounts.Account, _: str) -> core.platforms.Told<core.platforms.Reading> fails { core.platforms.Cannot } { .{ answer: core.platforms.Reading {} } }
+    fn check(_: core.accounts.Account) -> core.platforms.Told<core.platforms.SignIn> { .{ answer: .Works } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+}
+fn settings() -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("RESEND_API_KEY", "re_made_up_0000000002"), ("STUDIO_PORT", "9")])? }
+
+test "words in an email never pass for a mail that is out already" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("publishing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { core.calls.Kept, std.sys.Env.Fixed(settings()?) } {
+            for words in ["Hello Rosa, this is about your already-sent order.", "already-sent", "Already recorded by Typefully", "[dry-run] already-sent"] {
+                let c = read(tmp.path(), "{\"name\":\"$words\",\"items\":[{\"adapter\":\"resend\",\"content\":\"$words\",\"metadata\":{\"to\":\"rosa@harbor.example\",\"subject\":\"$words\"}}]}")?
+                let before = Mails.all().len()
+                assert no((try c.send(alone(), { _, _ => () }))).starts_with("NEEDS_YES") && Mails.all().len() == before
+                assert c.send(with_yes(), { _, _ => () })?.published == 1 && Mails.all().len() == before + 1
+                // It is out. Nobody is asked for what stays here.
+                let again = c.send(alone(), { _, _ => () })?
+                assert again.published == 0 && again.adapters[0].results[0].is_there() && Mails.all().len() == before + 1
+            }
+        }
+    }
+}
+
+test "one item that cannot go holds up all of them, and nobody is asked" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, Post.Office, Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("publishing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        ground.files.write_whole("${tmp.path()}/launch/mail.md", "Hello")?
+        provide { core.calls.Kept, std.sys.Env.Fixed(settings()?) } {
+            let mail = "{\"adapter\":\"resend\",\"content\":\"Hello\",\"metadata\":{\"to\":\"rosa@harbor.example\"}}"
+            for other in ["{\"adapter\":\"direct\",\"content\":\"Hi\",\"metadata\":{\"platforms\":[\"nowhere\"],\"publish_at\":\"now\"}}", "{\"adapter\":\"typefully\",\"content\":\"Hi\",\"metadata\":{\"publish_at\":\"soon\"}}"] {
+                let done = read(tmp.path(), "{\"items\":[$mail,$other]}")?.send(with_yes(), { _, _ => () })?
+                assert done.dry_run && done.failed == 1 && done.preview is .Some(_) && Mails.all().is_empty()
+            }
+            // The path of a file in place of its words, beside the campaign, and a broken list of posts here.
+            assert no((try read(tmp.path(), "{\"items\":[$mail,{\"adapter\":\"file\",\"content\":\"@mail.md\"}]}")?.send(with_yes(), { _, _ => () }))).starts_with("INVALID_ARGS Nothing was sent. Item 0 (file): content is the path")
+            ground.files.write_whole("${tmp.path()}/.mktg/native-publish/posts.json", "{")?
+            let native = "{\"adapter\":\"mktg-native\",\"content\":\"Hi\",\"metadata\":{\"providers\":[\"x\"]}}"
+            assert no((try read(tmp.path(), "{\"items\":[$mail,$native]}")?.send(with_yes(), { _, _ => () }))).contains("posts.json is damaged")
+            assert Mails.all().is_empty()
+        }
+    }
+}

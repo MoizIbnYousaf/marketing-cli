@@ -1,0 +1,37 @@
+namespace core.requests
+
+const YES: str = "I said yes to this in the Notebook. Begin with it now"
+const NO: str = "I took my yes back"
+
+priv fn gap(label: str) -> About { .{ page: "notebook", label: label.clone(), words: .None, post: .None } }
+
+test "a button that is taken back takes its own wish away, and the CMO hears of it when it has read that already" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        press(YES, .Some(gap("Your front page")))?
+        press(YES, .Some(gap("Search")))?
+        press_back(YES, gap("Your front page"), NO)?
+        let left = list(.Some(.Open))?
+        assert left.len() == 1 && left[0].about is .Some(at) && at.label == "Search"
+        // What was never asked cannot be taken back, and nobody hears of it.
+        press_back(YES, gap("Your front page"), NO)?
+        assert list(.Some(.Open))?.len() == 1
+        // This one has been taken up.
+        let _ = answer(left[0].id, "cmo", .Taken, .None, [], false)?
+        press_back(YES, gap("Search"), NO)?
+        let told = list(.Some(.Open))?
+        assert told.len() == 1 && told[0].text == NO && told[0].about is .Some(of) && of.label == "Search"
+    } }
+}
+
+test "a button works also when a hundred wishes wait, and a long name in any writing is found again" {
+    provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("made up")), core.Harbor } {
+        core.tables.bring_up()?
+        for i in 0..120 { press(YES, .Some(gap("Gap $i")))? }
+        let long = "朝のコーヒー🙂".repeat(60)
+        press(YES, .Some(gap(long)))?
+        assert list(.Some(.Open))?.len() == 121
+        press_back(YES, gap(long), NO)?
+        assert list(.Some(.Open))?.len() == 120
+    } }
+}

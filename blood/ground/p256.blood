@@ -1,0 +1,55 @@
+/// Keys on the curve P-256, made and used by the system (Security.framework on macOS, OpenSSL EVP on Linux).
+/// A place that asks for a proof with every call gets it signed with one of these. A key lives where the other
+/// keys of an account live, as text, and nothing goes into the Keychain.
+namespace ground.p256
+
+pub shareable extern service Security {
+    fn make(@ptr mut out97: [u8]) -> i32 = "ground_p256_make"
+    fn sign(@ptr raw97: [u8], @ptr data: [u8], data_len: u64, @ptr mut out64: [u8]) -> i32 = "ground_p256_sign"
+}
+pub bundle Signing = { Security, ground.cmem.CMemory }
+
+/// The half that everybody may see: the point on the curve, each number as base64url of 32 bytes.
+@derive(std.Eq, std.Show)
+pub struct Public { pub x: str, pub y: str }
+
+/// A whole key, as a JSON Web Key (RFC 7518, 6.2).
+@derive(std.Json)
+struct Jwk { kty: str, x: str, y: str, crv: str, d: str }
+
+/// A new key as text.
+pub fn made() -> std.Redacted<str> needs { Signing } {
+    // 4, then x, y and the secret number.
+    let raw: [u8; 97] = [0u8; 97]
+    let ok = Security.make(mut raw)
+    // A system without chance stops the program here, as in [[ground.hash.random_hex]].
+    assert ok == 1 && raw[0] == 4
+    std.Redacted.new<str>(ground.js.compact(ground.js.of(Jwk { kty: "EC", x: part(raw[1..33]), y: part(raw[33..65]), crv: "P-256", d: part(raw[65..97]) })))
+}
+
+/// `.None` when the text is no such key.
+pub fn public_of(key: std.Redacted<str>) -> Option<Public> {
+    let .Some(k) = read(key) else { return .None }
+    .Some(Public { x: k.x.clone(), y: k.y.clone() })
+}
+
+/// The signature of these bytes, hashed with SHA-256: r and s, 32 bytes each, as JWS wants it (RFC 7518, 3.4).
+/// `.None` when the text is no such key.
+pub fn signed(key: std.Redacted<str>, data: [u8]) -> Option<Vec<u8>> needs { Signing } {
+    let .Some(k) = read(key) else { return .None }
+    let raw: Vec<u8> = [4]
+    for n in [k.x.clone(), k.y.clone(), k.d.clone()] {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(n), .UrlNoPad) catch { std.Malformed { .. } => return .None }
+        if bytes.len() != 32 { return .None }
+        raw.append_move(bytes)
+    }
+    let mark: [u8; 64] = [0u8; 64]
+    if Security.sign(raw, data, data.len(), mut mark) != 1 { return .None }
+    .Some(mark.to_vec())
+}
+
+priv fn read(key: std.Redacted<str>) -> Option<Jwk> {
+    let .Some(k) = ground.js.decoded<Jwk>(key.expose()) else { return .None }
+    if k.kty == "EC" && k.crv == "P-256" { .Some(k) } else { .None }
+}
+priv fn part(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }

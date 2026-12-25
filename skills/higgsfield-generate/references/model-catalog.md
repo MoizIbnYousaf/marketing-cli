@@ -1,10 +1,6 @@
 # Model Catalog
 
-The full lineup of generation models available through Higgsfield. Each entry has its own sweet spot — pick the one that matches your brief. For the actual `--model` ID to pass to `higgsfield generate create`, run `higgsfield model list --json` and look up by display name.
-
-Preferred defaults for examples and quick-start guidance in this repo:
-- **Images:** `gpt_image_2` (general/high-fidelity) and `nano_banana_2` (character/cartoon).
-- **Video:** `seedance_2_0` (all-purpose serious video).
+The full lineup of generation models available through Higgsfield. Each entry has its own sweet spot: pick the one that matches your brief. The command takes the short name, such as `seedance_2_0`: `higgsfield model list --json` shows it beside the display name.
 
 ---
 
@@ -14,7 +10,7 @@ Preferred defaults for examples and quick-start guidance in this repo:
 |---|---|---|
 | Nano Banana 2 | Google | **Fast everyday default for character work.** Edits, general generation, character / cartoon / animated-style outputs. The reach-for-this model when the brief calls for character or cartoon-style image generation. |
 | Nano Banana Pro | Google | **Top-tier Nano Banana.** Same canvas as Nano Banana 2 with extra fidelity and accuracy on harder briefs. Pick when 2 isn't getting there. |
-| Nano Banana | Google | Reliable, budget-friendly entry in the Nano Banana family — picks up the same realistic look at a lighter price point. |
+| Nano Banana | Google | Reliable, budget-friendly entry in the Nano Banana family: picks up the same realistic look at a lighter price point. |
 | Higgsfield Soul 2.0 | Higgsfield | **Aesthetic UGC, fashion editorial, character generation.** When the brief leans editorial, lifestyle, or "looks like a magazine cover". Soul-aware (accepts a Soul Character reference). |
 | Soul Cinema | Higgsfield | **Cinematic stills, film-grade lighting.** The pick when the user asks for "cinematic" or wants concept-art mood. |
 | Soul Cast | Higgsfield | **Distinctive, characterful personas.** When the brief calls for a creative, expressive character rather than photoreal default. Text-only (no reference image). |
@@ -23,7 +19,7 @@ Preferred defaults for examples and quick-start guidance in this repo:
 | Seedream 5.0 Lite | Bytedance | Same Seedream lineage as 4.5 with faster turnaround for visual-reasoning and instruction-based edits. |
 | Z Image | Tongyi-MAI | **Fastest in the catalog.** Built for speed, drafts, and LoRA-driven stylization. The pick when the brief is "fast and cheap, let me iterate". |
 | Flux 2.0 | Black Forest Labs | Precise prompt adherence with multiple variants (pro, flex, max). A strong creative alternative when the user wants a different look from the Banana family. |
-| Flux Kontext Max | Black Forest Labs | **Context-aware editing and style transfer.** Strong for anime, stylized looks, typography remix — when defaults feel too generic. |
+| Flux Kontext Max | Black Forest Labs | **Context-aware editing and style transfer.** Strong for anime, stylized looks, typography remix: when defaults feel too generic. |
 | Kling O1 Image | Kling | Versatile photorealistic image generation with broad aspect-ratio support. |
 | GPT Image 1.5 | OpenAI | Earlier-generation OpenAI image model with editing and text-rendering capabilities. |
 | GPT Image 2 | OpenAI | **Default high-fidelity image generation.** Graphic design, UI, banners, typography, product visuals, and any brief with on-image text. |
@@ -60,7 +56,7 @@ Practical defaults from production use. Match by intent, not surface keyword. Wh
 
 ### Image: pick this default
 
-1. **Brand product visual (Pinterest pin, lifestyle, hero banner, ad pack, virtual try-on, restyle)** -> see `creative` (`modes/product-photo.md`) for brief/prompt structure, then generate here with GPT Image 2 (or via `image-gen`).
+1. **Brand product visual (Pinterest pin, lifestyle, hero banner, ad pack, virtual try-on, restyle)** -> see the `creative` skill's product photo mode for brief/prompt structure, then generate here with GPT Image 2 (or via `image-gen`).
 2. **Branded ad image with presenter avatar + product (Marketing Studio shape with RAG over user assets)** -> Marketing Studio Image.
 3. **Aesthetic UGC / fashion editorial / lifestyle character** -> Soul 2.0.
 4. **Cinematic still frame** -> Soul Cinema.
@@ -94,7 +90,7 @@ Practical defaults from production use. Match by intent, not surface keyword. Wh
 - **Don't invent model names.** Run `higgsfield model list` if you're unsure; submitting an unknown model returns `unknown model "..."`.
 - **Audio reference for Seedance 2.0** comes through the media inputs with role `audio`, not via a separate `generate_audio` flag.
 - **Text-only models reject reference images.** Z Image, Soul Cast, Soul Location, and some Wan configs are text-only; pass no media flags to them.
-- **For branded product visuals, pair `creative` (`modes/product-photo.md`) with GPT Image 2 here** (or `image-gen`) so product geometry, lighting, and brand constraints stay locked.
+- **For branded product visuals, pair the `creative` skill's product photo mode with GPT Image 2 here** (or `image-gen`) so product geometry, lighting, and brand constraints stay locked.
 - **For cinema video, prefer Cinema Studio Video 3.0** as the modern default; reach for the earlier Cinema Studio Video variants only when the user names them.
 - **When the user names a specific model, use it.** The defaults above cover the common intents; the rest of the catalog exists for users who know what they want.
 
@@ -113,7 +109,7 @@ Each model accepts a fixed set of media roles. When unsure, run `higgsfield mode
 | Veo 3 | `image` (max 1) |
 | Marketing Studio (video) | `image`, `start_image`, `end_image` |
 | Most image models | `image` (1+) |
-| Z Image, Soul Cast, Soul Location | (no media — text-only) |
+| Z Image, Soul Cast, Soul Location | (no media: text-only) |
 
 For simple image-to-video, the `start_image` role is what you want. For pure video models that only declare `image`, the `image` flag is auto-remapped to `start_image` by the CLI.
 
@@ -136,5 +132,5 @@ Common patterns:
 
 The CLI reports two kinds of feedback:
 
-- **Adjustments** — a non-fatal coercion. E.g. you passed `aspect_ratio=99:99` and the model accepts a closed set; the CLI picks the closest match and continues. The adjustments map is included in the response.
-- **Validation error** — a fatal mismatch. E.g. an unknown declared parameter, or a media role the model doesn't accept. The CLI returns an error and does not submit.
+- **Adjustments**: a non-fatal coercion. E.g. you passed `aspect_ratio=99:99` and the model accepts a closed set; the CLI picks the closest match and continues. The adjustments map is included in the response.
+- **Validation error**: a fatal mismatch. E.g. an unknown declared parameter, or a media role the model doesn't accept. The CLI returns an error and does not submit.

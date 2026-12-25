@@ -1,0 +1,29 @@
+/// Which accounts can post from this computer, and whether they will still work when a post is due.
+namespace core.areas
+
+pub fn accounts(root: str, home: str) -> Area needs { Reads } fails { core.Refusal } {
+    let blank = Area { area: "accounts", state: .Empty, now: "", next: [], more: "mktg accounts --json", skill: "cmo" }
+    let all = core.accounts.all(home) catch { r => return Area {
+        state: .Broken, now: core.project.reason(r)
+        next: [for_person("mktg accounts connect", "The file with your accounts is damaged. Will you connect them again?", "Until then no post can go out from this computer")], ..blank
+    } }
+    let posting = core.sending.posting(home, root)?
+    let names: Vec<str> = ["${core.places.name(a.platform)} ${core.say.one_line(a.name, 40)}" for a in all]
+    let wanted: Vec<str> = if all.len() > 0 { [] } else { [core.places.name(p) for p in core.start.known_at(root) if core.places.of(p) is .Some(_)] }
+
+    let next: Vec<AreaStep> = []
+    if posting.timer is .Some(t) { next.push(AreaStep { mends: .Some(true), ..for_person("timer.set", if t.broken { "Turn the posting timer off and on again?" } else { "Send posts also while Studio is closed?" }, t.says) }) }
+    for e in posting.endings {
+        // One that renews itself needs nobody.
+        if e.stands == .Renews { continue }
+        let step = e.next()
+        next.push(AreaStep { mends: .Some(true), ..for_person(step.command ?? "", e.ask(), step.say ?? "") })
+    }
+    if wanted.len() > 0 { next.push(for_person("account.connect", "Sign in to one of these: ${std.text.join(wanted, ", ")}?", "People know you there already")) }
+    let broken = posting.timer is .Some(t) && t.broken
+    Area {
+        state: if broken { .Broken } else if next.len() > 0 { .NeedsPerson } else if all.len() > 0 { .Good } else { .Empty }
+        now: if all.len() > 0 { "Connected: ${std.text.join(names, ", ")}." } else { "No account is connected on this computer.${if wanted.len() > 0 { " Wanted: ${std.text.join(wanted, ", ")}." } else { "" }}" }
+        next: first_three(next), ..blank
+    }
+}

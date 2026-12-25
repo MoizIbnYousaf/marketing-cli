@@ -1,0 +1,252 @@
+/// The files in `brand/`: reading one, writing it, changing one line of it, and asking for it to be
+/// researched again.
+namespace server.brand_files
+
+const NAMES: str = "Use a name from GET /api/brand/files, such as voice-profile.md"
+/// Who writes each one, and what it is for.
+const ABOUT: [(str, str, str); 10] = [
+    ("voice-profile.md", "brand-voice", "How the brand sounds"), ("positioning.md", "positioning-angles", "Why the brand is different")
+    ("audience.md", "audience-research", "Who the brand talks to"), ("competitors.md", "competitive-intel", "Who the brand competes with")
+    ("landscape.md", "landscape-scan", "How the market looks"), ("keyword-plan.md", "keyword-research", "What people search for")
+    ("creative-kit.md", "creative", "How the brand looks"), ("stack.md", "", "The tools you use"), ("assets.md", "", "What was made")
+    ("learnings.md", "", "What worked, and what did not")
+]
+priv fn skill_of(name: str) -> Option<str> {
+    for (file, skill, _) in ABOUT { if file == name && skill != "" { return .Some(skill.clone()) } }
+    .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Listed {
+    name: str, path: str, bytes: u64, mtime: str, exists: bool, freshness_window: Option<u64>, freshness: str
+    age_days: Option<f64>, skill: Option<str>, purpose: str
+}
+
+/// The ten that every project has, in the order people read them, and then what else lies there.
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } { a.answer(200, std.json.encode(all()?), fetched())? }
+priv fn all() -> Vec<Listed> needs { core.World } fails { core.Refusal } {
+    let out: Vec<Listed> = []
+    for (name, _, _) in ABOUT { out.push(listed(name)) }
+    for name in core.disk.names(folder()) catch { r => fail in_the_way() ?? r } { if name.ends_with(".md") && !ABOUT.any({ x => x.0 == name }) { out.push(listed(name)) } }
+    out
+}
+/// Each in a line. `again`: whether the CMO can research it again. The others are its own notes.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Short { file: str, purpose: str, state: str, age_days: Option<i64>, again: bool }
+pub fn short() -> Vec<Short> needs { core.World } fails { core.Refusal } {
+    [Short {
+        file: l.name.clone(), purpose: l.purpose.clone(), state: l.freshness.clone(), again: l.skill is .Some(_)
+        age_days: if l.age_days is .Some(d) { .Some(d.floor().to_i64()) } else { .None }
+    } for l in all()?]
+}
+
+/// How many of the ten are there and in date, and all of them as JSON. A file that is missing has no freshness.
+pub struct Standing { pub total: u64, pub fresh: u64, pub there: u64, pub files: Vec<Slot> }
+@derive(std.Json)
+pub struct Slot { name: str, path: str, bytes: u64, mtime: str, @std.Json(omit_empty) freshness: Option<str> }
+pub fn standing() -> Standing needs { core.World } fails { core.Refusal } {
+    let out: Vec<Slot> = []
+    let (fresh, there): (u64, u64) = (0, 0)
+    for l in all()? {
+        if l.freshness == "fresh" { fresh += 1 }
+        if l.bytes > 0 { there += 1 }
+        out.push(Slot { name: l.name.clone(), path: l.path.clone(), bytes: l.bytes, mtime: l.mtime.clone(), freshness: if l.freshness == "missing" { .None } else { .Some(l.freshness.clone()) } })
+    }
+    Standing { total: out.len(), fresh, there, files: out }
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Fetched { fetched_at: str }
+priv fn fetched() -> str needs { std.sys.Clock } { std.json.encode(Fetched { fetched_at: core.now() }) }
+priv fn folder() -> str needs { core.Place } { std.path.join(core.Place.root(), "brand") }
+
+priv fn listed(name: str) -> Listed needs { core.World } {
+    let days: Option<u64> = if core.brand.find(name) is .Some(f) { f.days } else { .None }
+    let purpose = ""
+    for (file, _, what) in ABOUT { if file == name { purpose = what.clone() } }
+    let empty = Listed {
+        name: name.clone(), path: "brand/$name", bytes: 0, mtime: "", exists: false, freshness_window: days, freshness: "missing", age_days: .None, skill: skill_of(name), purpose
+    }
+    // Reading it says what is wrong with it. The list of all shows it as one that is not there.
+    let .Some(f) = opened(name) ?? .None else { return empty }
+    Listed { bytes: f.bytes, mtime: f.mtime, exists: true, freshness: f.freshness, age_days: .Some(f.age), ..empty }
+}
+
+struct File { content: str, mtime: str, bytes: u64, freshness: str, age: f64 }
+
+/// `.None` when it is not there. Neither the folder nor the file may be a link.
+priv fn opened(name: str) -> Option<File> needs { core.Place, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    try {
+        let .Some(o) = ground.inside.open(core.Place.root(), "brand/$name")? else { return .None }
+        .Some(about(name, ground.files.all_of(move o)?))
+    } catch {
+        // A folder of that name is no brand file.
+        std.sys.IoError { kind: .IsDir, .. } => .None
+        ground.inside.Outside { .. } => fail in_the_way() ?? bad("brand file may not be a symbolic link")
+        std.sys.IoError { kind, .. } => fail in_the_way() ?? core.io("brand/$name", "brand/$name cannot be read (${core.disk.why(kind)})")
+    }
+}
+/// Its words, or nothing while it is missing, empty or as the template has it.
+pub fn words(name: str) -> str needs { core.Place, ground.hash.CommonCrypto, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let .Some(f) = opened(name)? else { return "" }
+    let is_blank = if core.brand.find(name) is .Some(known) { known.is_blank(f.content) } else { false }
+    if is_blank || ground.text.trim(f.content) == "" { "" } else { f.content }
+}
+
+priv fn about(name: str, now: ground.files.Now) -> File needs { ground.hash.CommonCrypto, std.sys.Clock } {
+    let (content, there) = (now.shown(), now.there)
+    let age = (std.sys.Clock.wall().ns - there.modified.ns).to_f64() / 86_400_000_000_000.0
+    let freshness = match core.brand.find(name) {
+        .None => "fresh"
+        .Some(f) => match f.days {
+            .None => "fresh"
+            .Some(days) => if f.is_blank(content) { "template" } else if age > days.to_f64() { "stale" } else { "fresh" }
+        }
+    }
+    File { content, mtime: ground.dates.iso(there.modified), bytes: there.len, freshness, age }
+}
+
+/// The name of `voice-profile.md` or `brand/voice-profile.md`. It may be about to be written.
+priv fn find(given: str) -> str needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    if server.body.control_chars(.Str { value: given.clone() }, "file") is .Some(f) { fail server.body.strange(f) }
+    if given.contains("..") { fail bad("file contains illegal segments") }
+    let name = ground.text.without_start(given, "brand/")
+    if name.contains("/") || name.contains("\\") { fail bad("file may not contain path separators (sub-directories not yet supported)") }
+    if !name.ends_with(".md") { fail bad("file must end in .md") }
+    let at = std.path.join(folder(), name)
+    if is_link(folder())? { fail bad("brand directory may not be a symbolic link") }
+    if is_link(at)? { fail bad("brand file may not be a symbolic link") }
+    name
+}
+priv fn is_link(path: str) -> bool needs { core.Place, std.sys.Fs } fails { core.Refusal } {
+    try { std.sys.Fs.stat(path)?.kind is .Symlink } catch {
+        std.sys.IoError { kind: .NotFound, .. } => false
+        _ => fail in_the_way() ?? bad("brand file could not be validated")
+    }
+}
+/// Why nobody gets into `brand/`: it is a file, or closed. `.None`: it is not that.
+priv fn in_the_way() -> Option<core.Refusal> needs { core.Place, std.sys.Fs } {
+    let (at, root) = (folder(), "${core.Place.root()}/")
+    try { let _ = std.sys.Fs.list(at)?; .None } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        std.sys.IoError { kind, .. } =>
+            .Some(core.conflict("${ground.text.without_start(core.disk.in_the_way(at, kind), root)}, then try again.", "Tell the person. It is about their files, and no fault of Studio"))
+    }
+}
+priv fn bad(why: str) -> core.Refusal { core.Refusal { code: "PATH_TRAVERSAL", exit: 2, message: why.clone(), fixes: [NAMES] } }
+
+pub fn read(a: server.asked.Asked) -> http.Response needs { core.World } fails { core.Refusal } {
+    let given = a.text("file") ?? ""
+    if given == "" { fail core.invalid("file query parameter is required", ["Add ?file= with a name from GET /api/brand/files"]) }
+    let name = find(given)?
+    let .Some(f) = opened(name)? else {
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "brand/$name does not exist", fixes: ["GET /api/brand/files lists the ones that do"] }
+    }
+    a.answer(200, std.json.encode(Read { file: name, content: f.content, mtime: f.mtime, bytes: f.bytes, freshness: f.freshness, age_days: ground.js.number(f.age) }), fetched())?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Read { file: str, content: str, mtime: str, bytes: u64, freshness: str, age_days: std.json.Value }
+
+pub fn save(a: server.asked.Asked) -> http.Response needs { Changes } fails { core.Refusal } {
+    let (mine, content) = (a.maybe("expectedMtime") ?? "", a.must("content"))
+    changed(a, find(a.must("file"))?, { name, now =>
+        if mine != "" && now is .Some(f) && f.mtime != mine {
+            fail core.conflict("File modified elsewhere at ${f.mtime}", "Reload (GET /api/brand/read?file=$name) and merge. Your expectedMtime was $mine")
+        }
+        content.clone()
+    })?
+}
+
+/// Whoever writes over a file has to know what is in it.
+pub fn save_over(a: server.asked.Asked) -> http.Response needs { Changes } fails { core.Refusal } {
+    let name = find(a.must("file"))?
+    server.files.must_say_which(a, core.disk.exists(std.path.join(folder(), name)), a.must("file"), "/api/brand/read?file=brand/$name")?
+    save(a)?
+}
+
+/// One line, found by its words. The person's words stand as theirs, an agent's as a guess. Without words the line goes.
+pub fn line(a: server.asked.Asked) -> http.Response needs { Changes } fails { core.Refusal } {
+    let was = a.must("was")
+    let words = ground.rx.of("\\s+", "g").replace_all(ground.text.trim(a.must("text")), { _ => " " })
+    let file = find(a.must("file"))?
+    let before = if a.signer() is .None && !a.dry { server.brand.says()? ?? [] } else { [] }
+    let answer = changed(a, file, { name, now =>
+        for l in core.lines.bullets(if now is .Some(f) { f.content.clone() } else { "" }) {
+            if l.text != was || now is .None { continue }
+            let content = if now is .Some(f) { f.content.clone() } else { "" }
+            let today = ground.dates.local_date(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => core.now()[0..10].clone() }
+            return if words == "" { core.lines.dropped(content, l) } else { core.lines.replaced(content, l, words, a.signer(), today) }
+        }
+        fail core.Refusal { code: "NOT_FOUND", exit: 1, message: "That line is not in brand/$name any more", fixes: ["Read GET /api/brand, and send the words as they stand there"] }
+    })?
+    for f in before {
+        if !f.key.starts_with("$file ") || f.text != was { continue }
+        // The line is saved. If this cannot be written down, their own change is told to them as news, and no more.
+        let _ = (try core.seen.mark_own(core.Place.root(), "brand", before, f, words)).ok()
+        break
+    }
+    answer
+}
+
+/// The one way a brand file changes here. `new` gets its name and what stands in it now, and answers what is to
+/// stand there. Nobody else can write it in between.
+priv fn changed(a: server.asked.Asked, name: str, new: |str, Option<File>| -> str from { new } fails E) -> http.Response needs { Changes } fails { core.Refusal, E } {
+    let root = core.Place.root()
+    if a.dry { let _ = new(name, opened(name)?)?; return server.answer.dry() }
+    let (delta, saved) = ground.files.change("$root/brand/$name", false, { now =>
+        if now is .Some(n) && n.real != "${std.sys.Fs.resolve(root)?}/brand/$name" { fail bad("brand file may not be a symbolic link") }
+        let before: Option<File> = if now is .Some(n) { .Some(about(name, n)) } else { .None }
+        let old = if before is .Some(f) { ground.text.units(f.content).to_i64() } else { 0 }
+        let text = new(name, before)?
+        if now is .Some(n) && core.letters.lost("brand/$name", n.bytes, text) is .Some(why) { fail core.conflict(why, "Tell the person which file it is, and why") }
+        .Put { told: ground.text.units(text).to_i64() - old, text }
+    }) catch {
+        std.sys.IoError { kind, .. } => fail core.io("brand/$name", "brand/$name cannot be written (${core.disk.why(kind)})")
+        _ => ?
+    }
+    let (mtime, bytes): (str, u64) = if saved is .Some(there) { (ground.dates.iso(there.modified), there.len) } else { ("", 0) }
+    server.files.wrote("brand/$name", a.signer(), "studio", bytes, delta)
+    server.live.show("brand-file-changed", Now { file: "brand/$name", mtime: mtime.clone(), bytes })
+    a.shown(std.json.encode(Now { file: name.clone(), mtime, bytes, delta_chars: .Some(delta) }))?
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Now { file: str, mtime: str, bytes: u64, @std.Json(omit_empty) delta_chars: Option<i64> = .None }
+/// That a brand file is another one now, for whoever has it open.
+@derive(std.Json)
+pub struct OfFile { pub file: str }
+bundle Changes = { core.World, server.live.Shows, std.sys.Process }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Queued { source: str = "studio", job_id: str, status: str = "queued" }
+
+@derive(std.Json)
+struct Wanted { status: str = "queued", skill: str, file: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Begins { skill: str, file: str, job_id: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Job { job_id: str, skill: str, file: str, note: str }
+
+/// Studio runs no skill. The job says that it was asked for, and the CMO does the work.
+pub fn again(a: server.asked.Asked) -> http.Response needs { core.World, server.live.Shows, server.jobs.Jobs } fails { core.Refusal } {
+    let name = find(a.must("file"))?
+    let .Some(skill) = skill_of(name) else {
+        fail core.invalid("brand/$name has no owning skill: append-only or manual file", ["Pick a file from the canonical 10 with a skill owner (voice-profile, audience, competitors, \u{2026})"])
+    }
+    if a.dry { return server.answer.dry() }
+    let id = server.jobs.queued("brand:regenerate:$skill", "Queued brand/$name regeneration via skill $skill. Run /cmo to execute.", Wanted { skill: skill.clone(), file: name.clone() })
+    // The page shows at once that it is being written again. `skill-complete` comes from the CMO.
+    server.live.show("skill-start", Begins { skill: skill.clone(), file: "brand/$name", job_id: id.clone() })
+    core.activity.note(.{
+        kind: "skill-run", skill: .Some(skill.clone()), summary: "Regenerating brand/$name"
+        files_changed: core.shape.of(["brand/$name"]), meta: ground.js.of(Queued { job_id: id.clone() })
+    })
+    let note = "Queued via job $id. /cmo executes the skill in the user's own session"
+    a.answer(200, std.json.encode(Job { job_id: id, skill, file: name, note }), fetched())?
+}

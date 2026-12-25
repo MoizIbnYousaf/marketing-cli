@@ -1,0 +1,47 @@
+/// Open or reserve a single item in this computer's outbox.
+namespace server.outbox
+
+/// Opens the page where the person sends this post themselves, with the words in it or copied. Nothing
+/// leaves this computer, so an agent may open it for them.
+pub fn open(a: server.asked.Asked) -> http.Response needs { server.command.Mktg } fails { core.Refusal } { a.shown(opened(a)?)? }
+
+/// Reserves one due, approved and definitely unsent post for Terminal Browser and opens its known site.
+pub fn browser(a: server.asked.Asked) -> http.Response needs { core.World, server.command.Mktg, server.turns.Turns } fails { core.Refusal } {
+    if !a.is_person { core.agents.only_the_cmo(a.agent()?)? }
+    let data = opened(a, true)?
+    if !a.dry { server.turns.Turns.outbox_changed() }
+    a.shown(data)?
+}
+
+/// A CMO can report their own observation only for a post already reserved for the browser.
+pub fn receipt(a: server.asked.Asked) -> http.Response needs { core.World, ground.files.Turns, server.turns.Turns } fails { core.Refusal } {
+    let agent = a.agent()?
+    core.agents.only_the_cmo(agent)?
+    let r = core.sending.BrowserReceipt {
+        id: a.name.clone(), agent, account: a.must("account"), platform: a.must("platform"), url: a.must("url")
+        reserved_at: a.must("reservedAt"), verified_at: a.must("verifiedAt")
+    }
+    let kept = core.sending.receipt(core.Place.home(), core.Place.root(), r, a.dry)?
+    if !a.dry { server.turns.Turns.outbox_changed() }
+    a.changed(200, std.json.encode(kept))?
+}
+
+/// What was opened, or with a dry run what would be. JSON.
+pub fn opened(a: server.asked.Asked, for_browser: bool = false) -> str needs { server.command.Mktg } fails { core.Refusal } {
+    if !is_id(a.name) {
+        fail core.Refusal {
+            code: "INVALID_RESOURCE_ID", exit: 2, message: "That is not a post in the outbox"
+            fixes: [if for_browser { "Use delivery[].outbox of the approved version" } else { "Use delivery[].outbox of a post whose delivery[].needs is post" }]
+        }
+    }
+    let args: Vec<str> = ["outbox", if for_browser { "browser" } else { "open" }, a.name.clone()]
+    if a.dry { args.push("--dry-run") }
+    match server.command.Mktg.run(args, .None, 60_000) {
+        .Data(data) => ground.js.compact(data)
+        .No { code: "NOT_FOUND", message, .. } => fail core.Refusal { code: "NOT_FOUND", exit: 1, message, fixes: ["Load GET /api/posts for what is there now"] }
+        .No { message, .. } => fail core.conflict(message, if for_browser { "Check this delivery and its account before attempting any further action" } else { "Only a post that the person sends themselves is opened: delivery[].needs is post" })
+    }
+}
+
+/// The ids come from marketing.db, which can arrive with a project. Nothing else may reach the command.
+pub fn is_id(id: str) -> bool { core.sending.is_id(id) }

@@ -1,5 +1,7 @@
 # Product Hunt
 
+Notes from March 2026. The rules and forms change, so the live page wins. How the ranking works and how many visitors come is what founders reported, and nobody outside can check it: plan with it, and never quote it as a fact or promise it.
+
 ## Quick Facts
 | Metric | Value |
 |--------|-------|
@@ -47,11 +49,11 @@ Only ~10% of products get featured on the homepage. Non-featured products get ~7
 - **Hours 0-4:** Products randomly rotated; exact counts hidden
 
 ## Optimization
-- Build 400+ warm supporters with established PH accounts before launch
-- Stagger outreach in 4 waves across the day (don't blast everyone at once)
+- Tell everybody who knows the product which day it is. Founders who came first named about 400 people with accounts of their own; without them, plan for a listing and some good comments
+- Write to them over the day as you find time for the answers, one by one
 - First comment: hook + story + 3 benefits + GIF + open question
 - Reply to every comment within 5-10 minutes all day
-- Generate comment volume (50+ quality comments = strong signal)
+- Ask people a real question in the first comment, so they have something to say
 - Ask for "feedback" or "support," never "upvotes"
 
 ## Hard Rules / Gotchas
@@ -63,36 +65,33 @@ Only ~10% of products get featured on the homepage. Non-featured products get ~7
 - PH monitors Twitter/X for coordinated upvote asks
 
 ## Post-Launch
-- Export upvoter list (PH allows this for makers)
-- DM top commenters with personalized thanks
-- Cross-post to HN if 100+ upvotes
-- Retarget PH referrer traffic ($5/day)
-- Publish launch debrief blog post
-- Add PH badge (#1/#2/#3 Product of Day) to homepage
+- Thank everybody who left a comment, there, in your own words. Voters did not ask for a message
+- A Show HN is a launch of its own with its own rules: see hackernews.md. Never the same text
+- Write down what people misunderstood and correct the page
+- The badge belongs on the site only when you got it
 
 ## Conversion Reality
 - 500-2,000 visitors if featured (not #1)
 - 5,000-10,000+ if #1 Product of the Day
 - 1-6% signup conversion (varies)
-- Paid conversion 2-4x lower than organic search
-- PH traffic has worst retention of any acquisition channel
+- Most of them look and do not come back
 - Optimize for email capture, not immediate conversion
 
 ## Pre-Launch Checklist
 - [ ] PH account 30+ days old with activity
-- [ ] 400+ committed supporters with established accounts
+- [ ] Everybody who knows the product has the day and the link
 - [ ] All assets ready (thumbnail, 4-6 gallery, optional video)
 - [ ] Tagline under 60 chars, plain language
 - [ ] Maker comment drafted (300-400 words + GIF)
 - [ ] Landing page optimized for email capture with PH-specific CTA
 - [ ] Launch scheduled for 12:01 AM PST
-- [ ] Team briefed on wave schedule and comment monitoring
-- [ ] Response templates prepared for common question types
+- [ ] The owner has the day free to answer
+- [ ] Answers to the usual questions are thought through, and written fresh each time
 
 ## Launch Day Checklist
 - [ ] 12:01 AM: Go live + post maker comment immediately
-- [ ] 12:15 AM: Tweet with PH link
+- [ ] The first post elsewhere, with its own yes from the owner
 - [ ] Check featured status by hour 2 (abort intensive promo if not featured)
-- [ ] Waves: 1 AM (EU/Asia), 7 AM (main list), noon (communities), 6 PM (final push)
+- [ ] Who is asleep now? Europe and Asia first, America from its morning on
 - [ ] Reply to every comment within 5-10 min
-- [ ] Screenshot ranking for social proof
+- [ ] Write down the numbers in the evening

@@ -1,0 +1,38 @@
+namespace studio
+
+/// 23 December 2026, 9:30 in the morning, five hours behind UTC.
+priv fn clock() -> Clock fails { std.Malformed } {
+    Clock { now: std.time.parse_rfc3339("2026-12-23T14:30:00Z")?, zone: time.TimeZone.fixed(-18_000, "EST") }
+}
+
+priv fn day_of(iso: str) -> str fails { std.Malformed } { day_label(std.time.parse_rfc3339(iso)?, clock()?) }
+priv fn time_of(iso: str) -> str fails { std.Malformed } { time_label(std.time.parse_rfc3339(iso)?, clock()?) }
+
+test "a day has a name when it is near, and a date when it is not" {
+    assert day_of("2026-12-23T23:00:00Z")? == "Today"
+    assert day_of("2026-12-24T14:00:00Z")? == "Tomorrow"
+    assert day_of("2026-12-22T14:00:00Z")? == "Yesterday"
+    assert day_of("2026-12-26T14:00:00Z")? == "Sat, Dec 26"
+    assert day_of("2027-01-04T14:00:00Z")? == "Mon, Jan 4, 2027"
+}
+
+test "a time is said on the person's own clock" {
+    assert time_of("2026-12-24T14:00:00Z")? == "9:00\u{A0}AM"
+    assert time_of("2026-12-24T17:05:00Z")? == "12:05\u{A0}PM"
+    assert time_of("2026-12-24T05:00:00Z")? == "12:00\u{A0}AM"
+}
+
+test "names in a sentence" {
+    assert list(["X"]) == "X"
+    assert list(["LinkedIn", "X"]) == "LinkedIn and X"
+    assert list(["LinkedIn", "X", "Threads"]) == "LinkedIn, X and Threads"
+    assert platform_name("tiktok") == "TikTok"
+    assert platform_name("mixcloud") == "Mixcloud"
+    assert in_sentence("Tomorrow 9:00 AM") == "tomorrow 9:00 AM"
+    assert in_sentence("Fri, Dec 25") == "Fri, Dec 25"
+}
+
+test "the greeting goes with the hour" {
+    assert [hello(h) for h in [4u8, 5, 11, 12, 17, 18]]
+        == ["Good evening", "Good morning", "Good morning", "Good afternoon", "Good afternoon", "Good evening"]
+}

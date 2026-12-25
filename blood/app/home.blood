@@ -1,0 +1,177 @@
+/// Home: a greeting, who is the CMO, and the posts that wait for the person.
+namespace studio
+
+/// A window no wider than this has less room around everything.
+const SMALL: f32 = 560.0
+/// So many platforms have a pill of their own. The rest are behind the last one.
+pub const PILLS: u64 = 4
+
+/// A node of Home, by the names on the way to it.
+pub fn home_id(way: [str]) -> ui.Id { under(under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "page", "middle", "home"]), way) }
+
+pub fn home(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let column = if wide - 32.0 < COLUMN { wide - 32.0 } else { COLUMN }
+    let tall = v.height()
+    let top: f32 = if wide <= NARROW { 84.0 } else { 151.0 }
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.col("home", ui.Box { w: .Fixed(column), h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: tall * 0.45 } }) { mut v =>
+                greeting(s, mut v, column)
+                v.spacer("a", .Fill, .Fixed(23.0))
+                cmo_box(s, mut v, column)
+                feed(s, mut v, column)
+            }
+        }
+    }
+}
+
+priv fn greeting(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let said = hello(s.clock.local(s.clock.now).time.hour)
+    let name = s.home.project.name.trim()
+    let (pt, size): (f32, f32) = if v.vp().w <= SMALL { (24.0, 32.0) } else { (28.0, 39.0) }
+    if !name.is_empty() && v.vp().w <= SMALL {
+        let measured = v.measure_text("$said, $name.", ui.Font.sized(pt, HELLO))
+        let room = wide - size - 17.0
+        if measured > room { pt = std.f32.max(18.0, pt * room / measured) }
+    }
+    v.row("hello", ui.Box { w: .Fill, h: .Fixed(39.0), gap: 8.5, align: .Center }) { mut v =>
+        words(mut v, "hello", if name.is_empty() { "$said." } else { "$said," }, HELLO, pt, s.look.ink)
+        if name.is_empty() { return }
+        me(mut v, "me", s, size, 16.0)
+        cut(mut v, "name", "$name.", wide - 17.0 - size - v.measure_text("$said,", ui.Font.sized(pt, HELLO)), HELLO, pt, s.look.ink)
+    }
+}
+
+/// A button that copies says so for a moment.
+pub fn Studio.copying(s: Studio, text: str) -> Act { Act { key: "copy", name: if s.copied == .Some(text.clone()) { "Copied" } else { "Copy" }, msg: .Copy { text: text.clone() }, is_quiet: true } }
+
+priv fn feed(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let mine = [p.clone() for p in s.on_the_desk() if s.shows(p)]
+    let walking = s.in_setup()
+    v.spacer("b", .Fill, .Fixed(if v.vp().w <= SMALL { 28.0 } else { 48.0 }))
+    if !(walking && mine.len() == 0) {
+        pills(s, mut v, wide)
+        v.spacer("c", .Fill, .Fixed(16.0))
+    }
+    if s.shows_setup() {
+        setup_cards(s, mut v, wide)
+        v.spacer("c-setup", .Fill, .Fixed(16.0))
+    }
+    if s.home.is_read() && s.home.posts.len() == 0 {
+        if walking { return }
+        v.col("none", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
+            words(mut v, "is", "No posts yet.", STRONG, 14.0, s.look.ink)
+            ask_for_posts(s, mut v, wide - 4.0)
+        }
+        return
+    }
+    if s.home.project.moves > 0 {
+        notice(mut v, "moves", [Bit { text: moves_wait(s.home.project.moves), ink: s.look.ink, msg: .Some(.Go { to: "/plan" }) }, quiet(s.look, " in the plan")], wide)
+        v.spacer("c-moves", .Fill, .Fixed(16.0))
+    }
+    if !walking {
+        let says = s.notice(mine)
+        if says.len() > 0 {
+            notice(mut v, "notice", says, wide)
+            v.spacer("d", .Fill, .Fixed(16.0))
+        }
+    }
+    if !s.home.is_read() { return }
+    v.col(FEED, ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v => for id in s.drawn_cards() { if s.post(id) is .Some(post) { card(s, mut v, post, wide) } } }
+    let n = s.feed_order().len()
+    if n > MANY { v.spacer("e", .Fill, .Fixed(16.0)); other_parts(s, mut v, FEED, n) }
+}
+
+/// The rules say whether a post has an account to go out from, so the feed comes with both.
+pub fn Home.is_read(h: Home) -> bool { h.has_posts && h.has_rules }
+
+/// The posts that have a card on Home, in their order.
+pub fn Studio.on_the_desk(s: Studio) -> Vec<Post> {
+    let out: Vec<Post> = []
+    for id in s.desk.cards { if s.post(id) is .Some(p) { out.push(p) } }
+    out
+}
+
+/// Said once above the posts, with what to press about it.
+pub fn Studio.notice(s: Studio, mine: Vec<Post>) -> Vec<Bit> {
+    let look = s.look
+    if !s.home.is_read() {
+        for ask in [Ask.Posts, Ask.Rules] {
+            if s.misread.lookup(ask.path()) is .Some(why) { return [quiet(look, "$why "), Bit { text: "Try again", ink: look.ink_2, msg: .Some(.Again) }] }
+        }
+        return if s.is_slow { [quiet(look, "Getting your posts")] } else { [] }
+    }
+    if mine.len() == 0 { return if s.home.project.moves > 0 { [] } else { [Bit { text: "Nothing needs you right now. ", ink: look.ink, face: STRONG }, quiet(look, next_line(s.home.posts, s.clock))] } }
+    let going = [p.clone() for p in mine if p.needs_person(s.clock.now) || p.is_stuck()]
+    let .Some((said, can_connect)) = no_account(going, s.home.rules) else { return [] }
+    if can_connect { [quiet(look, "$said "), Bit { text: "Connect", ink: look.ink, msg: .Some(.Go { to: "/accounts" }) }] } else { [quiet(look, said)] }
+}
+
+pub fn Studio.shows(s: Studio, post: Post) -> bool {
+    if s.only is .Some(platform) { post.is_on(platform) } else { true }
+}
+
+/// The platforms of the posts that wait, each once, and the chosen one for as long as it is chosen.
+pub fn Studio.waiting_on(s: Studio) -> Vec<str> {
+    let used: Vec<str> = []
+    for id in s.desk.cards {
+        let .Some(at) = s.place(id) else { continue }
+        if !s.home.posts[at].needs_person(s.clock.now) { continue }
+        for w in s.home.posts[at].versions { if !used.contains(w.platform) { used.push(w.platform.clone()) } }
+    }
+    let .Some(chosen) = s.only else { return used }
+    if used.contains(chosen) { return used }
+    let all = [chosen.clone()]
+    for name in used { all.push(name.clone()) }
+    all
+}
+
+/// How many platforms have a pill beside "All" and the one that holds the rest.
+pub fn Studio.pills_with_room(s: Studio, mut v: ui.View<Msg>, wide: f32) -> u64 {
+    let used = s.waiting_on()
+    let strong = ui.Font.sized(14.0, STRONG)
+    let taken = v.measure_text("All", strong) + 34.0
+    let fit: u64 = 0
+    while fit < used.len() && fit < PILLS {
+        taken += 42.0 + v.measure_text(platform_name(used[fit]), strong)
+        // The last pill shows the name of a chosen platform that has no pill.
+        if taken + (if used.len() > fit + 1 { 110.0 } else { 0.0 }) > wide { break }
+        fit += 1
+    }
+    fit
+}
+
+/// Pills narrow down what is under them. The last one holds those that have no room.
+priv fn pills(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let used = s.waiting_on()
+    let fit = s.pills_with_room(mut v, wide)
+    v.row("pills", ui.Box { w: .Fill, h: .Fixed(if v.vp().w <= SMALL { 44.0 } else { 36.0 }), gap: 8.0 }) { mut v =>
+        v.describe(0u8, SHOW_ONLY)
+        pill(mut v, s.look, "all", s.only is .None, .Only { platform: .None }) { mut v => words(mut v, "name", "All", STRONG, 14.0, s.look.ink) }
+        for id in used[0..fit] {
+            pill(mut v, s.look, id, s.only == .Some(id.clone()), .Only { platform: .Some(id.clone()) }) { mut v => words(mut v, "name", platform_name(id), STRONG, 14.0, s.look.ink) }
+        }
+        if used.len() <= fit { return }
+        let behind: Option<str> = if s.only is .Some(id) && (used.find_index { u => u == id } ?? 0) >= fit { .Some(platform_name(id)) } else { .None }
+        pill(mut v, s.look, "more", behind is .Some(_), .Open { menu: .Platforms }) { mut v =>
+            v.describe(0u8, "More platforms")
+            if behind is .Some(name) { words(mut v, "name", name, STRONG, 14.0, s.look.ink) } else { sign(mut v, "icon", studio.signs.MORE, 16.0, s.look.ink) }
+        }
+    }
+}
+
+pub fn pill(mut v: ui.View<Msg>, look: Look, key: str, is_on: bool, move msg: Msg, name: |mut ui.View<Msg>| -> ()) {
+    let shape = v.style(ui.Style {
+        corners: .Capsule
+        bg: if is_on { .Some(look.pill_on) } else { .None }
+        hover_bg: .Some(if is_on { look.pill_on } else { look.soft })
+        border: .Some(if is_on { look.line_strong } else { look.line })
+        border_w: 1.0
+    })
+    let room: f32 = if key == "more" { 10.0 } else { 17.0 }
+    v.row(key, ui.Box { style: shape, w: .Hug, h: .Fixed(if v.vp().w <= SMALL { 44.0 } else { 36.0 }), align: .Center, pad: ui.Insets { left: room, top: 1.0, right: room, bottom: 0.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if is_on { ui.SELECTED } else { 0u8 }, "")
+        name(mut v)
+    }
+}

@@ -1,0 +1,219 @@
+/// Responsive phone ergonomics (width <= 560 pt: sticky bottom action bar with 44pt+ tap targets
+/// and touch tap-jitter debounce) and headless inline project file picker (for Linux/Rex where
+/// macOS NSOpenPanel is absent).
+namespace studio
+
+/// Viewport width threshold for phone ergonomics (matches SMALL in home.blood).
+pub const PHONE_WIDE_MAX: f32 = 560.0
+/// Height of the sticky bottom action bar on narrow phone viewports.
+pub const PHONE_BAR_H: f32 = 60.0
+/// Touch tap-jitter debounce window on phone viewports (180 ms).
+pub const TOUCH_DEBOUNCE_NS: i64 = 180_000_000
+
+@derive(Eq)
+pub enum PhoneMsg {
+    Approve
+    Feedback
+    Skip
+    Chat
+    PickFile { path: str }
+    ClosePicker
+}
+
+/// Inline project file picker state (opened on headless Linux when AskFile triggers).
+pub struct FilePicker {
+    exts: Vec<str> = []
+    files: Vec<str> = []
+}
+
+/// Returns whether a narrow phone viewport should show the sticky bottom action bar.
+pub fn Studio.shows_phone_bar(s: Studio, wide: f32) -> bool {
+    if wide > PHONE_WIDE_MAX || s.is_down || s.pointing is .Some(_) { return false }
+    // Reserve space for approval controls only on the pages that own the post.
+    s.here() == .Home || s.here() == .Review || (s.here() is .Posts { .. } && s.picked() is .Some(_))
+}
+
+/// Active post targeted by the phone bottom action bar (Review active post, open post, or first waiting post).
+pub fn Studio.phone_target_post(s: Studio) -> Option<Post> {
+    if s.here() == .Review { return s.review_active_post() }
+    if s.here() is .Posts { .. } && s.picked() is .Some(id) { return s.post(id) }
+    // Never approve an unrelated post from a different page or a hidden filter.
+    if s.here() != .Home { return .None }
+    if s.desk.has_keys is .Some(id) && s.post(id) is .Some(p) && s.shows(p) && p.needs_person(s.clock.now) { return .Some(p) }
+    for id in s.desk.cards {
+        if s.post(id) is .Some(p) && s.shows(p) && p.needs_person(s.clock.now) { return .Some(p) }
+    }
+    .None
+}
+
+/// Touch tap-jitter debounce: rejects duplicate taps on the same phone action within 180 ms.
+pub fn Studio.debounce_phone_tap(mut s: Studio, tag: str, now_ns: i64) -> bool {
+    if s.wide > PHONE_WIDE_MAX { return false }
+    if s.last_tap_tag == tag && now_ns > s.last_tap_ns && (now_ns - s.last_tap_ns) < TOUCH_DEBOUNCE_NS {
+        return true
+    }
+    s.last_tap_tag = tag.clone()
+    s.last_tap_ns = now_ns
+    false
+}
+
+/// Handles sticky phone bar actions and inline file picker selection through the exact same
+/// safety-checked doors (`approve`, `skip`, `review_approve`, `Write`, `picked_file`).
+pub fn Studio.on_phone(mut s: Studio, what: PhoneMsg, mut cmds: ui.Cmds<Msg>) {
+    let now_ns = s.clock.now.ns
+    match what {
+        .Approve => {
+            if s.debounce_phone_tap("approve", now_ns) { return }
+            if s.here() == .Review { s.review_approve(mut cmds); return }
+            if s.phone_target_post() is .Some(p) {
+                for a in s.acts(p) { if a.msg is .Approve { .. } { cmds.send(a.msg.clone()); return } }
+            }
+        }
+        .Feedback => {
+            if s.debounce_phone_tap("feedback", now_ns) { return }
+            if s.here() == .Review { s.takes = .Some(review_input_id()); return }
+            if s.phone_target_post() is .Some(p) {
+                // A second tap must refocus the existing draft without erasing it.
+                if s.desk.writing.contains(p.id) { s.to_say_field(p.id) }
+                else { cmds.send(.Write { post: p.id }) }
+            }
+        }
+        .Skip => {
+            if s.debounce_phone_tap("skip", now_ns) { return }
+            if s.here() == .Review { s.review_park(mut cmds); return }
+            if s.phone_target_post() is .Some(p) {
+                for a in s.acts(p) { if a.msg is .Skip { .. } { cmds.send(a.msg.clone()); return } }
+            }
+        }
+        .Chat => {
+            if s.debounce_phone_tap("chat", now_ns) { return }
+            if s.here() != .Home { s.path = HOME.clone(); s.on_web = false; s.is_side_over = false }
+            s.takes = .Some(home_id(["lead", "cmo", "say", "words"]))
+        }
+        .PickFile { path } => {
+            if s.file_picker is .Some(picker) && picker.files.contains(path) { s.pending_picked_file = .Some(path.clone()) }
+            s.file_picker = .None
+        }
+        .ClosePicker => s.file_picker = .None
+    }
+}
+
+/// Opens the inline project file picker on headless Linux when `pick-file <exts>` arrives.
+pub fn Studio.open_inline_picker(mut s: Studio, line: str) -> bool needs { std.sys.Fs } {
+    if !line.starts_with("pick-file ") { return false }
+    let tail = line[10..line.len()].clone()
+    let exts = [e.trim().clone() for e in tail.split(" ") if !e.trim().is_empty()]
+    let files: Vec<str> = []
+    if s.home.project.root is .Some(root) {
+        collect_matching_files(root, "", exts, 0, mut files)
+    }
+    s.file_picker = .Some(FilePicker { exts, files })
+    s.news += 1
+    true
+}
+
+priv fn collect_matching_files(root: str, rel: str, exts: [str], depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 3 || out.len() >= 40 { return }
+    let dir = if rel.is_empty() { root.clone() } else { "$root/$rel" }
+    // A directory that cannot be listed contributes no choices. Never follow
+    // a link into somebody else's folder, even just to populate this list.
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        if out.len() >= 40 { return }
+        if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+        let next_rel = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+        let full = "$root/$next_rel"
+        let info = std.sys.Fs.lstat(full) catch { std.sys.IoError { .. } => continue }
+        if info.kind is .Dir {
+            collect_matching_files(root, next_rel, exts, depth + 1, mut out)
+        } else if info.kind is .File {
+            let low = std.text.ascii_lower_str(entry.name)
+            if exts.any({ ext => low.ends_with(".$ext") }) { out.push(next_rel) }
+        }
+    }
+}
+
+/// Sticky bottom action bar for narrow/phone Rex panes (<= 560 pt) with 44pt+ tap targets.
+pub fn phone_bar(s: Studio, mut v: ui.View<Msg>, wide: f32) {
+    let look = s.look
+    let target = s.phone_target_post()
+    let has_post = target is .Some(_)
+    let can_approve = if target is .Some(p) {
+        if s.here() == .Review { let (ok, _) = s.review_can_approve(p); ok }
+        else { s.acts(p).any({ a => a.msg is .Approve { .. } }) }
+    } else { false }
+    let can_skip = if target is .Some(p) { s.here() == .Review || s.acts(p).any({ a => a.msg is .Skip { .. } }) } else { false }
+    let bar_shape = v.style(ui.Style {
+        overlay: true
+        bg: .Some(look.paper)
+        border: .Some(look.line)
+        border_w: 1.0
+    })
+    v.col("phone-bar-room", ui.Box { w: .Fill, h: .Fixed(PHONE_BAR_H) }) { mut v =>
+        v.row("phone-bar", ui.Box { style: bar_shape, w: .Fill, h: .Fixed(PHONE_BAR_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            v.describe(0u8, "Quick actions")
+            phone_btn(mut v, look, "approve", "Approve", true, can_approve, .Phone { what: .Approve }, wide)
+            phone_btn(mut v, look, "feedback", "Feedback", false, has_post, .Phone { what: .Feedback }, wide)
+            phone_btn(mut v, look, "skip", "Skip", false, can_skip, .Phone { what: .Skip }, wide)
+            phone_btn(mut v, look, "chat", "Chat", false, true, .Phone { what: .Chat }, wide)
+        }
+    }
+}
+
+priv fn phone_btn(mut v: ui.View<Msg>, look: Look, key: str, label: str, primary: bool, enabled: bool, move msg: Msg, wide: f32) {
+    let bg = if !enabled { look.soft } else if primary { hex(GO) } else { look.softer }
+    let hover = if !enabled { look.soft } else if primary { hex(GO_PRESS) } else { look.row_on }
+    let ink = if !enabled { look.off_ink } else if primary { hex(DAY) } else { look.ink }
+    let shape = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        border: if primary && enabled { .None } else { .Some(look.line) }
+        border_w: if primary && enabled { 0.0 } else { 1.0 }
+        radius: 12.0
+    })
+    let pt: f32 = if wide < 390.0 { 12.0 } else { 13.0 }
+    v.row(key, ui.Box { style: shape, w: .Fill, h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(if enabled { 0u8 } else { ui.DISABLED }, label)
+        words(mut v, "name", label, STRONG, pt, ink)
+    }
+}
+
+/// Inline project file picker overlay for headless Linux / Rex sessions.
+pub fn file_picker_over(s: Studio, mut v: ui.View<Msg>, picker: FilePicker) {
+    let look = s.look
+    let shade = if look.light == .Day { hex(0x0C0E12).with_alpha(0.30) } else { hex(0x000000).with_alpha(0.60) }
+    let card_shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(look.line_strong), border_w: 1.0, radius: 16.0 })
+    let row_shape = v.style(ui.Style { radius: 8.0, hover_bg: .Some(look.softer) })
+    let wide = std.f32.min(v.width() - 32.0, 520.0)
+    v.stack("file-picker", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Phone { what: .ClosePicker })
+        v.rect("shade", ui.Box { style: v.style(ui.Style { bg: .Some(shade) }), w: .Fill, h: .Fill })
+        v.on_click(.Phone { what: .ClosePicker })
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.col("modal", ui.Box { style: card_shape, w: .Fixed(wide), h: .Hug, max_h: 420.0, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    words(mut v, "title", "Choose a file (${std.text.join(picker.exts, ", ")})", STRONG, 15.0, look.ink)
+                    v.space()
+                    link_of(mut v, "close", "Close", TEXT, 13.0, look.ink_2, .Phone { what: .ClosePicker })
+                }
+                if picker.files.len() == 0 {
+                    paragraph(mut v, "empty", "No matching files found in this project folder.", look.ink_3)
+                } else {
+                    v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: 320.0 }) { mut v =>
+                        v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            for i in 0..picker.files.len() {
+                                let full = picker.files[i].clone()
+                                v.row("f-$i", ui.Box { style: row_shape, w: .Fill, h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                    v.on_click(.Phone { what: .PickFile { path: full.clone() } })
+                                    cut(mut v, "n", full, wide - 56.0, TEXT, 14.0, look.ink)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

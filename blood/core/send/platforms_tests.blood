@@ -1,0 +1,52 @@
+namespace core.platforms
+
+/// A made place: what goes in says what comes out, and it remembers what it was asked.
+shareable service Post { fn sent(key: str) -> u64 }
+layer Made: Platforms, Post {
+    let keys: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    fn problem(_: str, draft: core.sending.Draft, _: Option<core.accounts.Account>) -> Option<str> { if draft.text == "" { .Some("A post needs words or a picture.") } else { .None } }
+    fn size(_: str, text: str, _: Option<core.accounts.Account>) -> Size { Size { letters: std.text.char_count(text), most: .Some(500) } }
+    fn repeats(_: str) -> bool { true }
+    fn send(job: Job) -> Told<Sent> {
+        std.sync.Mutex.with(keys, { mut all => all.push(job.key.clone()) })
+        if job.draft.text == "slow" { return Told { answer: .MayBeOut { detail: "It did not answer in time." } } }
+        let renewed = job.account.clone()
+        renewed.facts.insert("handle", "@new")
+        Told { answer: .Out { id: "7", url: .Some("https://social.example/7") }, renewed: .Some(renewed) }
+    }
+    fn look_up(job: Job) -> Told<Found> { Told { answer: if keys_have(keys, job.key) { .There { id: "7", url: .None } } else { .NotThere } } }
+    fn take_down(_: core.accounts.Account, id: str) -> Told<Option<Cannot>> { Told { answer: if id == "7" { .None } else { .Some(Cannot { detail: "There is no such post." }) } } }
+    fn results(_: core.accounts.Account, _: str) -> Told<Reading> fails { Cannot } { Told { answer: Reading { likes: .Some(3) } } }
+    fn check(_: core.accounts.Account) -> Told<SignIn> { Told { answer: .Works } }
+    fn renew(_: core.accounts.Account) -> Option<core.accounts.Account> { .None }
+    fn sign_out(_: core.accounts.Account) {}
+    fn sent(key: str) -> u64 { let n: u64 = 0; std.sync.Mutex.with(keys, { all => for k in all.view_of() { if k == key { n += 1 } } }); n }
+}
+priv fn keys_have(keys: std.sync.Mutex<Vec<str>>, key: str) -> bool { std.sync.Mutex.with(keys, { all => all.contains(key) }) }
+
+fn account() -> core.accounts.Account {
+    core.accounts.Account { id: "mastodon:7", platform: "mastodon", name: "Harbor Coffee", connected_at: "2026-11-01T09:00:00.000Z", sign_in_until: .None, facts: Map.new(), keys: Map.new() }
+}
+fn job(text: str) -> Job { Job { draft: core.sending.Draft { text: text.clone(), media: [] }, account: account(), key: "one-key", created_at: "2026-11-02T09:00:00.000Z" } }
+
+test "a test puts its own platforms in, and what an answer renews comes back with it" {
+    provide { Made } {
+        assert Platforms.problem("mastodon", job("").draft, .None) == .Some("A post needs words or a picture.") && Platforms.size("mastodon", "caf\u{e9}", .None) == Size { letters: 4, most: .Some(500) }
+        assert Platforms.look_up(job("slow")).answer == .NotThere
+        assert Platforms.send(job("slow")).answer is .MayBeOut { .. }
+        assert Platforms.look_up(job("slow")).answer == .There { id: "7", url: .None }
+        let told = Platforms.send(job("Two new teas"))
+        assert told.answer == .Out { id: "7", url: .Some("https://social.example/7") } && told.renewed is .Some(a) && a.fact("handle") == "@new"
+        assert Post.sent("one-key") == 2
+        assert ground.js.compact(ground.js.of(Platforms.results(account(), "7")?.answer)) == "{\"likes\":3}"
+    }
+}
+
+test "whoever has no platforms sends nothing, and says so" {
+    provide { Nowhere } {
+        let why = "This version of mktg cannot send to mastodon."
+        assert Platforms.send(job("x")).answer == no(why) && Platforms.problem("mastodon", job("x").draft, .None) == .Some(why.clone())
+        assert Platforms.take_down(account(), "7").answer == .Some(Cannot { detail: why.clone() }) && (try Platforms.results(account(), "7")) is .Err(Cannot { detail }) && detail == why
+        assert Platforms.look_up(job("x")).answer == .NobodyKnows { detail: why } && !Platforms.repeats("mastodon")
+    }
+}

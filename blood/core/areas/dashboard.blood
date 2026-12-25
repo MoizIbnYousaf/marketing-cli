@@ -1,0 +1,458 @@
+/// SQLite-backed company dashboard summary for `GET /api/results`.
+/// Every number comes from `marketing.db`, connected accounts, and project records.
+/// Values that nobody has recorded stay `None` (never fabricated or shown as zero).
+namespace core.areas
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Dashboard {
+    pub platforms: Vec<PlatformSummary>
+    pub activity: ActivitySummary
+    pub snapshot: Snapshot
+    /// Daily follower totals from recorded `metric_baselines` or `post_results` rows, oldest first.
+    pub follower_series: Vec<SeriesPoint>
+    /// Daily engagement totals on posts across the last 14 days, oldest first.
+    pub engagement_series: Vec<SeriesPoint>
+    /// Distinguish a measured zero from the absence of any reading.
+    pub observed_metrics: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct PlatformSummary {
+    pub platform: str
+    pub name: str
+    pub handle: Option<str>
+    pub connected: bool
+    /// "auto N/day", "ask", or "by-hand".
+    pub rule: str
+    pub followers: Option<i64>
+    pub followers_before: Option<i64>
+    pub followers_at: Option<str>
+    pub posted: u64
+    pub scheduled: u64
+    pub needs_you: u64
+    pub failed: u64
+    pub likes: i64
+    pub replies: i64
+    pub reposts: i64
+    pub views: i64
+}
+
+@derive(std.Json)
+pub struct KindCount { pub kind: str, pub label: str, pub count: u64 }
+
+@derive(std.Json)
+pub struct ActorCount { pub actor: str, pub label: str, pub count: u64 }
+
+@derive(std.Json)
+pub struct DayCount { pub day: str, pub label: str, pub count: u64 }
+
+@derive(std.Json)
+pub struct SeriesPoint { pub day: str, pub label: str, pub value: f64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ActivitySummary {
+    pub total: u64
+    pub last_7_days: u64
+    pub last_14_days: u64
+    pub prev_7_days: u64
+    pub by_kind: Vec<KindCount>
+    pub by_kind_7d: Vec<KindCount>
+    pub by_actor: Vec<ActorCount>
+    pub daily: Vec<DayCount>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    pub total_followers: Option<i64>
+    pub total_followers_before: Option<i64>
+    pub tracked_platforms: u64
+    pub connected_platforms: u64
+    pub posts_out: u64
+    pub posts_scheduled: u64
+    pub posts_waiting: u64
+    pub posts_failed: u64
+    pub search_clicks: Option<i64>
+    pub search_clicks_before: Option<i64>
+    pub ai_mentioned: Option<str>
+    pub leads_total: u64
+    pub leads_answered: u64
+    pub leads_customers: u64
+    pub total_likes: i64
+    pub total_replies: i64
+    pub total_reposts: i64
+    pub total_views: i64
+}
+
+priv struct BaselinePoint { platform: str, day: str, value: i64 }
+
+priv fn add_platform(mut list: Vec<PlatformSummary>, id: str) -> u64 {
+    let key = std.text.ascii_lower_str(id.trim())
+    for i in 0..list.len() { if list[i].platform == key { return i } }
+    list.push(PlatformSummary {
+        platform: key.clone(), name: core.places.name(key), handle: .None, connected: false, rule: "ask"
+        followers: .None, followers_before: .None, followers_at: .None
+        posted: 0, scheduled: 0, needs_you: 0, failed: 0, likes: 0, replies: 0, reposts: 0, views: 0
+    })
+    list.len() - 1
+}
+
+priv fn rule_label(platform: str) -> str needs { ground.db.Db, core.Seal } fails { core.Refusal } {
+    let s = core.rules.standing(platform)?
+    if s.mode == .Auto && s.per_day is .Some(n) && n > 0 { return "auto $n/day" }
+    if s.adapter is .None {
+        if core.places.of(platform) is .Some(p) && !p.direct { return "by-hand" }
+    } else if s.adapter is .Some(a) && core.posts.is_keeper(a) && core.posts.is_place(platform) {
+        return "by-hand"
+    }
+    "ask"
+}
+
+priv fn kind_label(kind: str) -> str {
+    match kind {
+        "posts" => "Posts"
+        "approvals" => "Approvals"
+        "publish" => "Publishing"
+        "audience" => "Audience"
+        "search" => "Search & AI"
+        "leads" => "Leads"
+        _ => "Brand & plan"
+    }
+}
+
+priv fn bump_kind(mut counts: Vec<KindCount>, kind: str) {
+    for i in 0..counts.len() { if counts[i].kind == kind { counts[i].count += 1; return } }
+    counts.push(KindCount { kind: kind.clone(), label: kind_label(kind), count: 1 })
+}
+
+priv fn actor_info(raw: str) -> (str, str) {
+    let low = std.text.ascii_lower_str(raw.trim())
+    if low == "you" || low == "person" { return ("you", "You") }
+    if low == "" || low == "system" || low == "studio" || low == "outbox" { return ("system", "System") }
+    if low == "cmo" { return ("cmo", "CMO") }
+    let first = low[0..std.text.next_grapheme(low, 0)].clone()
+    let rest = low[std.text.next_grapheme(low, 0)..low.len()].clone()
+    (low, "${std.text.upper(first)}$rest")
+}
+
+priv fn bump_actor(mut counts: Vec<ActorCount>, raw: str) {
+    let (actor, label) = actor_info(raw)
+    for i in 0..counts.len() { if counts[i].actor == actor { counts[i].count += 1; return } }
+    counts.push(ActorCount { actor, label, count: 1 })
+}
+
+priv fn classify_activity(kind: str, skill: str) -> str {
+    let k = std.text.ascii_lower_str(kind.trim())
+    let sk = std.text.ascii_lower_str(skill.trim())
+    if k == "custom" && sk == "audience" { return "audience" }
+    if k == "publish" { return "publish" }
+    if k == "brand-write" { return "brand" }
+    if k == "skill-run" {
+        if sk.contains("seo") || sk.contains("aeo") || sk.contains("ai-seo") || sk.contains("search") { return "search" }
+        if sk.contains("lead") || sk.contains("outreach") || sk.contains("prospect") { return "leads" }
+        return "brand"
+    }
+    if sk.contains("seo") || sk.contains("aeo") { return "search" }
+    if sk.contains("lead") { return "leads" }
+    "brand"
+}
+
+priv fn classify_event(kind: str) -> str {
+    match std.text.ascii_lower_str(kind.trim()) {
+        "approved" => "approvals"
+        "sent" | "delivered" => "publish"
+        _ => "posts"
+    }
+}
+
+priv fn short_day_label(day: str, today: str) -> str {
+    let full = core.days.plain(day, today)
+    let parts = full.split(" ")
+    if parts.len() >= 2 && parts[0].len() >= 3 { "${parts[0][0..3]} ${parts[1]}" } else { day.clone() }
+}
+
+priv fn in_last_days(day: str, today: str, days: i64) -> bool {
+    if !core.days.is_day(day) { return false }
+    let start = core.days.add(today, -(days - 1))
+    !core.days.is_after(start, day) && !core.days.is_after(day, today)
+}
+
+priv fn bump_day(mut list: Vec<DayCount>, day: str) {
+    for i in 0..list.len() { if list[i].day == day { list[i].count += 1; return } }
+}
+
+priv fn bump_series(mut list: Vec<SeriesPoint>, day: str, add: f64) {
+    for i in 0..list.len() { if list[i].day == day { list[i].value += add; return } }
+}
+
+/// Normalizes SQLite timestamps like `2026-12-23 05:39:43` into local calendar day `YYYY-MM-DD`.
+priv fn day_of_sql(ts: str) -> str needs { std.sys.Clock } {
+    let trimmed = ts.trim()
+    if trimmed == "" { return "" }
+    if trimmed.len() == 10 && core.days.is_day(trimmed) { return trimmed.clone() }
+    let iso = if trimmed.contains("T") { trimmed.clone() } else { "${trimmed.replace(" ", "T")}Z" }
+    core.days.of(iso)
+}
+
+pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.Seal, Reads } fails { core.Refusal } {
+    let today = core.days.today()
+    let platforms: Vec<PlatformSummary> = []
+
+    // 1. Connected accounts from ~/.mktg/send/accounts.json.
+    // A missing or unreadable accounts file must not hide SQLite dashboard metrics.
+    let accounts = core.accounts.all(home) catch { core.Refusal { .. } => [] }
+    let connected_platforms: u64 = 0
+    for acc in accounts {
+        if acc.has_ended() { continue }
+        let i = add_platform(mut platforms, acc.platform)
+        if !platforms[i].connected { connected_platforms += 1 }
+        platforms[i].connected = true
+        if platforms[i].handle is .None && acc.name.trim() != "" { platforms[i].handle = .Some(core.say.one_line(acc.name, 60)) }
+    }
+
+    // A local destination can be measured before its publishing app is connected.
+    let profiles = core.native.connected(root)
+    for p in profiles.integrations {
+        if p.disabled || p.identifier.is_empty() || p.profile.is_empty() { continue }
+        let i = add_platform(mut platforms, p.identifier)
+        if platforms[i].handle is .None {
+            let label = if p.profile.starts_with("@") { p.profile.clone() } else { "@${p.profile}" }
+            platforms[i].handle = .Some(core.say.one_line(label, 60))
+        }
+    }
+
+    // 2. Platforms with rules or post versions in SQLite.
+    let rule_rows = core.sql.rows("SELECT platform FROM post_rules ORDER BY platform", [])?
+    for i in 0..rule_rows.rows.len() {
+        // Ensure every platform with a rule appears even before its first post.
+        let _idx = add_platform(mut platforms, rule_rows.text(i, "platform"))
+    }
+
+    let ver_rows = core.sql.rows("SELECT v.platform, p.status, v.delivery_state FROM post_versions v JOIN posts p ON p.id = v.post_id", [])?
+    for i in 0..ver_rows.rows.len() {
+        let idx = add_platform(mut platforms, ver_rows.text(i, "platform"))
+        let status = ver_rows.text(i, "status")
+        let dstate = ver_rows.text(i, "delivery_state")
+        if dstate == "sent" || status == "posted" {
+            platforms[idx].posted += 1
+        } else if dstate == "failed" || status == "failed" {
+            platforms[idx].failed += 1
+        } else if status == "scheduled" {
+            platforms[idx].scheduled += 1
+        } else if status == "needs_you" {
+            platforms[idx].needs_you += 1
+        }
+    }
+
+    // 3. Company-wide post totals by distinct post.
+    let (posts_out, posts_scheduled, posts_waiting, posts_failed): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let p_rows = core.sql.rows("SELECT status, COUNT(*) AS n FROM posts GROUP BY status", [])?
+    for i in 0..p_rows.rows.len() {
+        let n = p_rows.int(i, "n").to_u64()
+        match p_rows.text(i, "status") {
+            "posted" => posts_out = n
+            "scheduled" => posts_scheduled = n
+            "needs_you" => posts_waiting = n
+            "failed" => posts_failed = n
+            _ => {}
+        }
+    }
+
+    // 4. Engagement totals and daily engagement series from post_results.
+    let engagement_series: Vec<SeriesPoint> = []
+    let daily: Vec<DayCount> = []
+    for k in 0..14i64 {
+        let day = core.days.add(today, k - 13)
+        let label = short_day_label(day, today)
+        daily.push(DayCount { day: day.clone(), label: label.clone(), count: 0 })
+        engagement_series.push(SeriesPoint { day, label, value: 0.0 })
+    }
+
+    let (total_likes, total_replies, total_reposts, total_views): (i64, i64, i64, i64) = (0, 0, 0, 0)
+    let res_rows = core.sql.rows("SELECT platform, LOWER(metric) AS metric, value, measured_at FROM post_results ORDER BY measured_at ASC", [])?
+    let fallback_followers: Vec<BaselinePoint> = []
+    let observed_metrics: Vec<str> = []
+    for i in 0..res_rows.rows.len() {
+        let plat = res_rows.text(i, "platform")
+        if plat.trim() == "" { continue }
+        let idx = add_platform(mut platforms, plat)
+        let metric = res_rows.text(i, "metric")
+        let canonical = match metric { "comments" => "replies", "shares" => "reposts", "impressions" => "views", _ => metric.clone() }
+        if ["likes", "replies", "reposts", "views"].any({ key => key == canonical }) && !observed_metrics.contains(canonical) { observed_metrics.push(canonical) }
+        let val = std.f64.round(res_rows.real(i, "value")).to_i64()
+        let day = day_of_sql(res_rows.text(i, "measured_at"))
+        match metric {
+            "likes" => { platforms[idx].likes += val; total_likes += val; bump_series(mut engagement_series, day, val.to_f64()) }
+            "replies" | "comments" => { platforms[idx].replies += val; total_replies += val; bump_series(mut engagement_series, day, val.to_f64()) }
+            "reposts" | "shares" => { platforms[idx].reposts += val; total_reposts += val; bump_series(mut engagement_series, day, val.to_f64()) }
+            "views" | "impressions" => { platforms[idx].views += val; total_views += val }
+            "clicks" | "link_clicks" => { bump_series(mut engagement_series, day, val.to_f64()) }
+            "followers" => { fallback_followers.push(BaselinePoint { platform: platforms[idx].platform.clone(), day, value: val }) }
+            _ => {}
+        }
+    }
+
+    // 5. Follower baselines from metric_baselines (primary source), newest first per platform.
+    let base_rows = core.sql.rows("SELECT platform, group_name, baseline_value, computed_at FROM metric_baselines WHERE LOWER(metric) = 'followers' AND baseline_value >= 0 ORDER BY computed_at DESC, id DESC", [])?
+    let recorded: std.BTreeSet<str> = std.BTreeSet.new()
+    let samples: std.BTreeSet<str> = std.BTreeSet.new()
+    let all_points: Vec<BaselinePoint> = []
+    for i in 0..base_rows.rows.len() {
+        let plat = base_rows.text(i, "platform")
+        if plat.trim() == "" { continue }
+        let idx = add_platform(mut platforms, plat)
+        // Track platforms with any baseline row; duplicate insertions are expected.
+        let _known = recorded.insert(platforms[idx].platform.clone())
+        let group = base_rows.text(i, "group_name")
+        if group.starts_with("@") && platforms[idx].handle is .None { platforms[idx].handle = .Some(core.say.one_line(group, 60)) }
+        let val = std.f64.round(base_rows.real(i, "baseline_value")).to_i64()
+        let day = day_of_sql(base_rows.text(i, "computed_at"))
+        if !samples.insert("${platforms[idx].platform}/$day") { continue }
+        all_points.push(BaselinePoint { platform: platforms[idx].platform.clone(), day: day.clone(), value: val })
+        if platforms[idx].followers is .None {
+            platforms[idx].followers = .Some(val)
+            platforms[idx].followers_at = if day == "" { .None } else { .Some(day) }
+        } else if platforms[idx].followers_before is .None {
+            platforms[idx].followers_before = .Some(val)
+        }
+    }
+
+    // Fallback to post_results where metric = 'followers' for any platform without a baseline row.
+    for k in 0..fallback_followers.len() {
+        let pt = fallback_followers[fallback_followers.len() - 1 - k].clone()
+        let idx = add_platform(mut platforms, pt.platform)
+        if !recorded.contains(pt.platform) && samples.insert("${pt.platform}/${pt.day}") {
+            all_points.push(pt.clone())
+            if platforms[idx].followers is .None {
+                platforms[idx].followers = .Some(pt.value)
+                platforms[idx].followers_at = if pt.day == "" { .None } else { .Some(pt.day) }
+            } else if platforms[idx].followers_before is .None {
+                platforms[idx].followers_before = .Some(pt.value)
+            }
+        }
+    }
+
+    // Fill each platform's rule label and compute company follower totals.
+    let (sum_now, sum_before, tracked_platforms, any_before): (i64, i64, u64, bool) = (0, 0, 0, false)
+    for i in 0..platforms.len() {
+        platforms[i].rule = rule_label(platforms[i].platform)?
+        if platforms[i].followers is .Some(now) {
+            tracked_platforms += 1
+            sum_now += now
+            if platforms[i].followers_before is .Some(was) {
+                sum_before += was
+                any_before = true
+            } else {
+                sum_before += now
+            }
+        }
+    }
+
+    // Build chronological follower series from real baseline snapshots (no invented history).
+    all_points.sort_by({ a, b => std.text.cmp(a.day, b.day) })
+    let follower_series: Vec<SeriesPoint> = []
+    let latest_by_plat: ground.by_name.ByName<i64> = ground.by_name.ByName.new()
+    let total: i64 = 0
+    for i in 0..all_points.len() {
+        let pt = all_points[i]
+        if pt.day == "" { continue }
+        let old = latest_by_plat.lookup(pt.platform) ?? 0
+        latest_by_plat.insert(pt.platform.clone(), pt.value)
+        total += pt.value - old
+        if i + 1 < all_points.len() && all_points[i + 1].day == pt.day { continue }
+        follower_series.push(SeriesPoint { day: pt.day.clone(), label: short_day_label(pt.day, today), value: total.to_f64() })
+    }
+    if follower_series.len() > 30 {
+        follower_series = [follower_series[i].clone() for i in follower_series.len() - 30..follower_series.len()]
+    }
+
+    // Sort platforms: connected first, then by followers desc, then by posted desc, then name.
+    platforms.sort_by({ a, b =>
+        if a.connected != b.connected { return if a.connected { .Less } else { .Greater } }
+        let (fa, fb) = (a.followers ?? -1, b.followers ?? -1)
+        if fa != fb { return if fa > fb { .Less } else { .Greater } }
+        if a.posted != b.posted { return if a.posted > b.posted { .Less } else { .Greater } }
+        std.text.cmp(a.name, b.name)
+    })
+
+    // 6. Activity aggregation from SQLite `activity` + `post_events`.
+    let (by_kind, by_kind_7d, by_actor): (Vec<KindCount>, Vec<KindCount>, Vec<ActorCount>) = ([], [], [])
+    let (total_act, last_7, prev_7, last_14): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let prev_start = core.days.add(today, -13)
+    let prev_end = core.days.add(today, -7)
+
+    let act_rows = core.sql.rows("SELECT kind, skill, created_at FROM activity", [])?
+    for i in 0..act_rows.rows.len() {
+        total_act += 1
+        let k = classify_activity(act_rows.text(i, "kind"), act_rows.text(i, "skill"))
+        bump_kind(mut by_kind, k)
+        let sk = act_rows.text(i, "skill").trim()
+        bump_actor(mut by_actor, if sk == "" { "system" } else { "cmo" })
+        let day = day_of_sql(act_rows.text(i, "created_at"))
+        if in_last_days(day, today, 14) { last_14 += 1; bump_day(mut daily, day) }
+        if in_last_days(day, today, 7) { last_7 += 1; bump_kind(mut by_kind_7d, k) }
+        else if core.days.is_day(day) && !core.days.is_after(prev_start, day) && !core.days.is_after(day, prev_end) { prev_7 += 1 }
+    }
+
+    let ev_rows = core.sql.rows("SELECT who, kind, created_at FROM post_events", [])?
+    for i in 0..ev_rows.rows.len() {
+        total_act += 1
+        let k = classify_event(ev_rows.text(i, "kind"))
+        bump_kind(mut by_kind, k)
+        bump_actor(mut by_actor, ev_rows.text(i, "who"))
+        let day = day_of_sql(ev_rows.text(i, "created_at"))
+        if in_last_days(day, today, 14) { last_14 += 1; bump_day(mut daily, day) }
+        if in_last_days(day, today, 7) { last_7 += 1; bump_kind(mut by_kind_7d, k) }
+        else if core.days.is_day(day) && !core.days.is_after(prev_start, day) && !core.days.is_after(day, prev_end) { prev_7 += 1 }
+    }
+
+    by_kind.sort_by({ a, b => if a.count == b.count { std.text.cmp(a.label, b.label) } else if a.count > b.count { .Less } else { .Greater } })
+    by_kind_7d.sort_by({ a, b => if a.count == b.count { std.text.cmp(a.label, b.label) } else if a.count > b.count { .Less } else { .Greater } })
+    by_actor.sort_by({ a, b => if a.count == b.count { std.text.cmp(a.label, b.label) } else if a.count > b.count { .Less } else { .Greater } })
+
+    // 7. Search, AI answers, and Leads snapshot counts from their own records.
+    // A missing or damaged sidecar file leaves only its own KPI empty and never breaks SQLite results.
+    let (search_clicks, search_clicks_before): (Option<i64>, Option<i64>) = (.None, .None)
+    if (try core.seo.standing(root)) is .Ok(seo) {
+        if seo.kept.found is .Some(f) && f.clicks_in() is .Some(c) {
+            search_clicks = .Some(std.f64.round(c.now).to_i64())
+            search_clicks_before = .Some(std.f64.round(c.before).to_i64())
+        }
+    }
+    let ai_mentioned: Option<str> = .None
+    if (try core.aeo.now(root)) is .Ok(aeo) {
+        if aeo.score is .Some(sc) && sc.you.named.of > 0 {
+            ai_mentioned = .Some("${sc.you.named.n} of ${sc.you.named.of}")
+        }
+    }
+    let (leads_total, leads_answered, leads_customers): (u64, u64, u64) = (0, 0, 0)
+    if (try core.leads.load(root)) is .Ok(leads) {
+        leads_total = leads.rows.len()
+        for r in leads.rows {
+            match r.state {
+                .Answered => leads_answered += 1
+                .Customer => { leads_answered += 1; leads_customers += 1 }
+                _ => {}
+            }
+        }
+    }
+
+    Dashboard {
+        platforms
+        activity: ActivitySummary { total: total_act, last_7_days: last_7, last_14_days: last_14, prev_7_days: prev_7, by_kind, by_kind_7d, by_actor, daily }
+        snapshot: Snapshot {
+            total_followers: if tracked_platforms > 0 { .Some(sum_now) } else { .None }
+            total_followers_before: if tracked_platforms > 0 && any_before { .Some(sum_before) } else { .None }
+            tracked_platforms, connected_platforms, posts_out, posts_scheduled, posts_waiting, posts_failed
+            search_clicks, search_clicks_before, ai_mentioned
+            leads_total, leads_answered, leads_customers
+            total_likes, total_replies, total_reposts, total_views
+        }
+        follower_series
+        engagement_series
+        observed_metrics
+    }
+}

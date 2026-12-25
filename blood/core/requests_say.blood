@@ -1,0 +1,65 @@
+/// What somebody says in the talk. The person writes in Studio, and points at things there: [[speak]]. The CMO
+/// answers, or writes first: [[tell_person]].
+namespace core.requests
+
+/// Words of the person, as they come from the screen. `text`: "" when a picture says it all.
+pub struct Words {
+    pub text: str, pub about: Option<About> = .None
+    /// The question whose button they pressed.
+    pub answers: Option<i64> = .None
+    pub pictures: Vec<Picture> = []
+}
+
+pub fn speak(w: Words, dry: bool) -> Line needs { core.World } fails { core.Refusal } {
+    core.change<Line, core.Refusal>(dry) { mut told => {
+        let id = spoken(w, dry, mut told)?
+        line(id)?
+    } }?
+}
+
+/// The line of a talk as it is now.
+pub fn line(id: i64) -> Line needs { core.World } fails { core.Refusal } {
+    match row(id)? { .Some(r) => r.line(open_question()?)?, .None => fail gone(id) }
+}
+
+/// Answers its id. Without `answers`, words that point at nothing may be what the open question asks for.
+fn spoken(w: Words, dry: bool, mut told: core.Told) -> i64 needs { core.World } fails { core.Refusal } {
+    if w.text.is_empty() && w.pictures.is_empty() { fail core.invalid("There is nothing in this message", ["Write something, or add a picture"]) }
+    let question = open_question()?
+    if w.answers is .Some(_) && w.answers != question {
+        fail core.conflict("Your CMO is not waiting for this answer any more", "Write it in the field, and your CMO reads it as a new message")
+    }
+    let post: Option<i64> = if w.about is .Some(at) { at.post } else { .None }
+    let id = take(Said {
+        text: w.text.clone(), post, about: w.about.clone(), pictures: w.pictures.map({ p => p.name.clone() })
+        answers: if w.answers is .Some(_) || w.about is .Some(_) { w.answers } else { question }
+    }, mut told)?
+    // Nobody can tell whether typed words settle what the CMO asked, so it gets the first message again as well.
+    if row(id)? is .Some(said) && !said.is_press() && said.began_with()? is .Some(first) && first.state == .Taken { open_again(first.id, first.post_id, mut told)? }
+    keep_pictures(w.pictures, dry)?
+    id
+}
+
+/// What the CMO says: to the line `to`, or without it a line of its own. With `choices` it is a question, and what it
+/// answers stays open.
+pub fn tell_person(agent: str, text: str, to: Option<i64>, choices: Vec<str>, dry: bool) -> Line needs { core.World } fails { core.Refusal } {
+    core.change<Line, core.Refusal>(dry) { mut told => {
+        let id = told_person(agent, text, to, choices, mut told)?
+        line(id)?
+    } }?
+}
+
+/// A call whose answer was lost comes again within moments. The same words tomorrow are a new line.
+const AGAIN_MS: i64 = 600_000
+
+priv fn told_person(agent: str, text: str, to: Option<i64>, choices: Vec<str>, mut told: core.Told) -> i64 needs { core.World } fails { core.Refusal } {
+    core.agents.only_the_cmo(agent)?
+    if to is .Some(id) {
+        let _ = take_up(id, agent, if choices.len() > 0 { .Taken } else { .Done }, .Some(text.clone()), choices, mut told)?
+        return core.sql.rows("SELECT max(id) AS id FROM agent_requests WHERE answers = ?", [.Int(id)])?.int(0, "id")
+    }
+    let before = rows("WHERE r.who = 'cmo' AND r.answers IS NULL AND r.agent = ? COLLATE NOCASE ORDER BY r.id DESC LIMIT 1", [.Text(agent.clone())])?.get_cloned(0)
+    if before is .Some(own) && own.text == text && ground.dates.moment(own.created_at) is .Some(at) && std.sys.Clock.wall().ns - at.ns < AGAIN_MS * 1_000_000 { return own.id }
+    core.agents.note_seen(agent, "Wrote to you", .None, .None, mut told)?
+    say_back(agent, text, .None, choices, mut told)?
+}

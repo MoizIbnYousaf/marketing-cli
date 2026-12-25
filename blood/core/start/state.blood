@@ -1,0 +1,143 @@
+/// The guided set-up of a project: `marketing/start.json`, where it stands, so that any agent can go on from there. No key
+/// and no answer to a sign-in is ever in it, and no chat.
+namespace core.start
+
+pub const FILE: str = "marketing/start.json"
+pub const WEEK_FILE: str = "marketing/week.json"
+const CACHE: str = ".mktg/start"
+pub const WORDS_FILE: str = ".mktg/start/words.txt"
+
+/// The steps in the order they are picked. The first that is not done is next.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "kebab-case")
+pub enum StepId { Begin, Brand, IsThisYou, FirstPost, Connect, FirstGap, Week, Cmo }
+pub fn StepId.word(id: StepId) -> str { ground.js.of(id).as_str() ?? "" }
+
+/// `said` is what they told us, each time on a line of its own. The first says what they sell.
+@derive(std.Json)
+pub struct Source { pub url: Option<str> = .None, pub folder: Option<str> = .None, pub said: Option<str> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Seen { pub at: str = "", pub facts: core.about.Facts, pub missed: Vec<str> = [], pub site_problem: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Goal { pub outcome: str, pub metric: str, pub start: f64, pub target: f64, pub by: str, pub why: str = "" }
+
+/// What the person changed on the card before the brand was written. It wins over what the agent writes.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Yours {
+    @std.Json(omit_empty) pub name: Option<str> = .None
+    @std.Json(omit_empty) pub one_line: Option<str> = .None
+    @std.Json(omit_empty, rename: "for") pub whom: Option<str> = .None
+    @std.Json(omit_empty) pub sounds: Option<str> = .None
+}
+pub fn Yours.has_any(y: Yours) -> bool { y.name is .Some(_) || y.one_line is .Some(_) || y.whom is .Some(_) || y.sounds is .Some(_) }
+
+/// Given for exactly what `shown` names. `later` is the time they want, when that is not now. It is good for one go, and
+/// `marketing/yes.json` tells what came of it.
+@derive(std.Json)
+pub struct Yes {
+    pub who: str = "", pub how: str = "", pub said: str = "", pub at: str, pub shown: str
+    @std.Json(rename: "for") pub later: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct First {
+    pub text: str
+    pub why: str = ""
+    pub place: Option<str> = .None
+    /// Where they said it shall not go.
+    pub not: Option<str> = .None
+    /// Its name in the outbox, once it is there.
+    pub id: Option<str> = .None
+    pub yes: Option<Yes> = .None
+}
+
+/// The first thing that is really out. `link`: `.None` where nobody can look. `said`: their words, when they said so.
+@derive(std.Json)
+pub struct Live { pub place: str = "", pub link: Option<str> = .None, pub on: str, pub said: Option<str> = .None }
+
+/// `post_id`: the post in Studio, once it is there.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WeekPost { pub title: str = "", pub due_at: str = "", pub platforms: Vec<str> = [], pub key: str = "", pub post_id: Option<i64> = .None }
+@derive(std.Json)
+pub struct Week { pub at: str = "", pub posts: Vec<WeekPost> }
+
+/// `agent`: who passed it on. `.None`: nobody, they pressed it in Studio.
+@derive(std.Json)
+pub struct Answer { pub id: str, pub choice: str = "", pub said: str = "", pub at: str = "", pub agent: Option<str> = .None }
+
+/// `shown`: the post whose words they have read.
+@derive(std.Json)
+pub struct Told { pub id: str, pub say: str = "", pub shown: Option<str> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct State {
+    pub version: i64
+    pub started_at: str
+    pub source: Source
+    pub read: Option<Seen> = .None
+    /// What this program wrote itself, by hash: only that may be written again.
+    pub wrote: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+    pub goal: Option<Goal> = .None
+    pub yours: Yours = Yours {}
+    /// How often in a row what the agent wrote was refused.
+    pub refused: i64 = 0
+    pub first_post: Option<First> = .None
+    pub live: Option<Live> = .None
+    pub week: Option<Week> = .None
+    pub answers: Vec<Answer> = []
+    /// The walk has reached the first gap of the Notebook. It is shown once, and what waits after that is the Notebook's to ask.
+    pub gap_shown: bool = false
+    pub last_talked: Option<str> = .None
+    pub last_told: Option<Told> = .None
+}
+
+pub fn new_state() -> State needs { std.sys.Clock } { State { version: 1, started_at: core.now(), source: Source {} } }
+pub fn State.said(s: State, id: StepId) -> Vec<Answer> { let word = id.word(); [a.clone() for a in s.answers if a.id == word] }
+
+/// `Lost`: the file is there and cannot be read. What its text still tells is the address.
+pub enum Loaded { Nothing, There { state: State }, Lost { url: Option<str> } }
+pub fn Loaded.state(l: Loaded) -> Option<State> { if l is .There { state } { .Some(state.clone()) } else { .None } }
+
+pub fn load(root: str) -> Loaded needs { std.sys.Fs } {
+    let .Some(text) = ground.files.read("$root/$FILE") catch { std.sys.IoError { .. } => return .Lost { url: .None } } else { return .Nothing }
+    if ground.js.decoded<State>(text) is .Some(s) && s.version == 1 { return .There { state: s.clone() } }
+    let address = ground.rx.of(r#""url":\s*"(https?:\/\/[^"\s]+)""#, "").first(text, 0)
+    .Lost { url: if address is .Some(f) { .Some(f.text(text, 1)) } else { .None } }
+}
+
+/// What this version does not know stays as it is.
+pub fn save(root: str, s: State) needs { std.sys.Fs } fails { core.Refusal } {
+    let was = core.disk.json_or_null("$root/$FILE")
+    let new = ground.js.of(s.clone())
+    core.project.write_json(root, FILE, ground.js.compact(if core.shape.is_object(was) { core.shape.merged(was, new) } else { new }))?
+}
+
+/// Never deleted: somebody may still find something in it.
+pub fn put_aside(root: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Refusal } {
+    let to = "marketing/start.damaged-${std.sys.Clock.wall().ns / 1_000_000}.json"
+    std.sys.Fs.rename("$root/$FILE", "$root/$to") catch { std.sys.IoError { kind, .. } => fail core.io(FILE, "$FILE cannot be put aside (${core.disk.why(kind)})") }
+}
+
+const PATIENCE_MS: u64 = 40_000
+/// One at a time in a project. A second agent waits, then finds the work done. A dry run writes nothing, so it waits for
+/// nobody.
+pub fn one_at_a_time<T>(root: str, dry: bool, work: || -> T from { work } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    if dry { return work()? }
+    let path = ground.inside.path(root, "$CACHE/run") catch { ground.inside.Outside { why } => fail stuck(why) }
+    ground.files.make_folder("$root/$CACHE", 0o755) catch { std.sys.IoError { kind, .. } => fail stuck("$CACHE cannot be written (${core.disk.why(kind)})") }
+    defer tidy(root)
+    ground.files.Turn { lock: path, minutes: 5, ms: PATIENCE_MS }.run(work) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail stuck("Another agent is setting this project up right now. Run mktg start again in a moment")
+        std.sys.IoError { kind, .. } => fail stuck("$CACHE cannot be written (${core.disk.why(kind)})")
+        _ => ?
+    }
+}
+/// When nothing was kept, nothing is left in the folder. What holds a file stays, so a refusal is no trouble.
+priv fn tidy(root: str) needs { std.sys.Fs } { for folder in ["$root/$CACHE", "$root/.mktg"] { std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => return } } }
+priv fn stuck(why: str) -> core.Refusal { core.Refusal { code: "BUSY", exit: 1, message: why.clone(), fixes: ["mktg start --json"] } }

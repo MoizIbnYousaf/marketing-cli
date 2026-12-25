@@ -1,0 +1,158 @@
+namespace core.growth_tests
+
+const TODAY: str = "2026-03-10"
+
+/// A shop that has a goal and has read its numbers, with these moves and this plan.
+priv fn shop(moves: str, plan: str) -> core.growth.Growth fails { std.json.Bad } {
+    let text = "{\"version\":1,\"goal\":{\"outcome\":\"30 paying cafes\",\"metric\":\"cafes\",\"start\":14,\"target\":30,\"by\":\"2026-06-01\"},\"business\":{\"customers\":\"14 cafes\",\"hoursPerWeek\":4},\"readings\":[{\"on\":\"2026-03-08\",\"metric\":\"cafes\",\"now\":18}],\"focus\":{\"stage\":\"reach\"},\"moves\":[$moves],\"plan\":$plan}"
+    std.json.decode<core.growth.Growth>(text)?
+}
+
+priv fn move_in(state: str, more: str) -> str {
+    "{\"id\":\"visit\",\"name\":\"Visit six cafes\",\"stage\":\"reach\",\"minutes\":60,\"expect\":{\"from\":0,\"to\":3,\"by\":\"2026-03-24\"},\"state\":\"$state\",\"message\":{\"for\":\"owners\",\"say\":\"See where the money went\",\"proof\":\"14 cafes\"}$more}"
+}
+
+test "each state of a move has its own next step, and only the owner agrees and approves" {
+    provide { ground.text.Icu } {
+        for (state, step, who) in [("chosen", "agree", "owner"), ("agreed", "make", "agent"), ("made", "approve", "owner"), ("approved", "publish", "agent"), ("dropped", "move", "agent")] {
+            let next = shop(move_in(state, ""), "null")?.next(TODAY)
+            assert next.step == step && next.who == who
+        }
+        assert shop(move_in("approved", ",\"doneBy\":\"owner\""), "null")?.next(TODAY).who == "owner"
+    }
+}
+
+test "a move that is out waits for its day, and is judged early when it reached its number" {
+    let out = ",\"live\":{\"on\":\"2026-02-20\"}"
+    provide { ground.text.Icu } {
+        assert shop(move_in("live", out), "null")?.next(TODAY).say.starts_with("\"Visit six cafes\" is out, and its result is due March 24.")
+        assert shop(move_in("live", out), "null")?.next("2026-03-24").step == "measure"
+        let news = "$out,\"soFar\":{\"got\":3,\"count\":null,\"note\":\"Three said yes\"}"
+        assert shop(move_in("live", news), "null")?.next(TODAY).step == "measure"
+    }
+}
+
+priv fn yes(on: str, by: str) -> str { move_in("approved", ",\"doneBy\":\"$by\",\"approved\":{\"by\":\"Ana\",\"on\":\"$on\",\"hashes\":{}}") }
+test "a week after the yes it is asked whether the move is out already, and never of a move that the owner does" {
+    provide { ground.text.Icu } {
+        for (on, by, asks) in [("2026-03-04", "agent", false), ("2026-03-03", "agent", true), ("2025-12-01", "agent", true), ("2025-12-01", "owner", false)] {
+            let step = shop(yes(on, by), "null")?.next_step(TODAY)
+            assert step.step == "publish" && step.say.contains("Is it out already?") == asks && step.how[0].starts_with("Ask that first, and wait.") == asks
+        }
+        assert shop(yes("2025-12-01", "agent"), "null")?.next(TODAY).say == "You approved \"Visit six cafes\" on December 1, 2025. Is it out already? If not, it goes out next."
+    }
+}
+
+test "the numbers are read again after a week, and a date that passed asks for the last count, then for a goal" {
+    provide { ground.text.Icu } {
+        assert shop("", "null")?.next("2026-03-14").step == "move"
+        assert shop("", "null")?.next("2026-03-15").step == "numbers"
+        let g = shop("", "null")?
+        assert g.next("2026-06-01").say.starts_with("The numbers are") && g.next("2026-06-02").say.starts_with("June 1 is over. How many this time? Cafes: 18 on March 8.")
+        g.readings[0].on = "2026-06-01"
+        assert g.next("2026-06-02").say.starts_with("The date for \"30 paying cafes\" has passed, at 18 of 30.")
+        g.readings[0].now = .Some(30.0)
+        assert g.next("2026-06-02").say == "You reached the goal: 30 paying cafes. What should the next one be?"
+    }
+}
+
+test "a goal that is counted on a weekday asks on the day after it, whichever weekday that is, and once" {
+    provide { ground.text.Icu } {
+        verify.property(seed: 83, trials: 400) { mut t =>
+            let g = shop("", "null") catch { std.json.Bad { .. } => return false }
+            let goal = g.goal ?? return false
+            let day = core.days.add("2026-03-02", t.pick(7).to_i64())
+            let words = "loaves sold ${if t.pick(2) == 0 { "on a" } else { "every" }} ${core.days.weekday(day)}${if t.pick(2) == 0 { "s" } else { "" }}"
+            if t.pick(2) == 0 { goal.metric = words } else { goal.outcome = words }
+            goal.by = "2027-01-01"
+            let last = g.readings[0].clone()
+            last.on = core.days.add("2026-02-20", t.pick(30).to_i64())
+            let today = core.days.add(last.on, t.pick(20).to_i64())
+            // The same, by counting forward: a named day after the last count and before today.
+            let over = false
+            let at = core.days.add(last.on, 1)
+            while core.days.is_after(today, at) { if core.days.weekday(at) == core.days.weekday(day) { over = true }; at = core.days.add(at, 1) }
+            goal.uncounted(last, today) == (if over { Option.Some(core.days.weekday(day)) } else { Option.None })
+        }
+    }
+}
+
+test "what they said yes to is named also while something else has to be known first" {
+    let plan = "{\"starts\":\"2026-03-09\",\"moves\":[{\"id\":\"call\",\"title\":\"Call the five who left\",\"stage\":\"stay\",\"source\":\"results\",\"minutes\":60ANSWER}]}"
+    provide { ground.text.Icu } {
+        let (asked, agreed) = (shop("", plan.replace("ANSWER", ""))?, shop("", plan.replace("ANSWER", ",\"answer\":{\"said\":\"yes\"}"))?)
+        assert asked.begun(TODAY) is .Some(n) && n.step == "plan" && n.who == "owner"
+        assert agreed.begun("2026-05-20") is .Some(m) && m.say == "Next is a move you agreed to: \"Call the five who left\"." && agreed.next("2026-05-20").step == "numbers"
+        assert shop("", "null")?.begun(TODAY) is .None
+        // Without a word about the business there is no move to begin with.
+        agreed.business = .None
+        assert agreed.begun(TODAY) is .None
+    }
+}
+
+priv fn aim(outcome: str) -> str { core.growth.Goal { outcome: outcome.clone(), metric: "", start: 0.0, target: 1.0, by: "2026-06-01" }.aim(TODAY) }
+test "the day of a goal is said once, whoever's words name it" {
+    assert aim("30 paying cafes.") == "30 paying cafes by June 1" && aim("12 loaves sold every Saturday") == "12 loaves sold every Saturday by June 1"
+    for own in ["30 cafes by June 1", "30 cafes by the end of spring", "30 cafes by summer", "30 cafes by 1 June", "30 cafes by next Friday"] { assert aim(own) == own }
+    // "by hand" and "Derby" name no day.
+    assert aim("200 loaves made by hand") == "200 loaves made by hand by June 1" && aim("A stall at the Derby 5 times") == "A stall at the Derby 5 times by June 1"
+    provide { ground.text.Icu } {
+        for (metric, says) in [("loaves sold on a Saturday", "Loaves sold on a Saturday: 7"), ("\u{43a}\u{43e}\u{444}\u{435}.", "\u{41a}\u{43e}\u{444}\u{435}: 7"), ("\u{5496}\u{5561}", "\u{5496}\u{5561}: 7")] {
+            assert core.growth.Goal { outcome: "", metric: metric.clone(), start: 0.0, target: 1.0, by: "2026-06-01" }.counted("7") == says
+        }
+    }
+}
+
+test "the Plan page shows the goal and what was agreed in the chat, also before anybody wrote a plan" {
+    provide { ground.text.Icu } {
+        assert core.growth.empty().plan_shown(TODAY) is .None
+        let g = shop("${move_in("live", ",\"agreedBy\":\"Ana\",\"why\":\"six asked\",\"stopIf\":\"nobody opens\"")},${move_in("dropped", ",\"agreedBy\":\"Ana\"")},${move_in("chosen", "")}", "null")?
+        let .Some(shown) = g.plan_shown(TODAY) else { assert false; return }
+        assert shown.state == "none" && shown.goal == "30 paying cafes by June 1" && shown.moves.len() == 1 && shown.weeks.len() == 0
+        let m = shown.moves[0]
+        assert m.source == "own" && m.state == "running" && m.stop == "Nobody opens." && m.from.proof[0].text == "Six asked." && m.takes == "1 hour of your time, no money."
+        let only = core.growth.empty()
+        only.said_goal = .Some("More cafes")
+        assert only.plan_shown(TODAY) is .Some(p) && p.goal == "More cafes" && p.moves.len() == 0
+    }
+}
+
+test "a file changed after the owner's yes needs a new yes" {
+    provide { std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("growth")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let words = "Hi, we roast for cafes.\n"
+        let yes = ",\"files\":[\"marketing/visit/script.md\"],\"approved\":{\"by\":\"Ana\",\"on\":\"2026-03-09\",\"hashes\":{\"marketing/visit/script.md\":\"${ground.hash.sha256(words)}\"}}"
+        let kept = "{\"version\":1,\"readings\":[],\"moves\":[${move_in("approved", yes)}]}"
+        ground.files.write_whole("$root/${core.growth.FILE}", kept)?
+
+        // The file is gone, then it is as they read it, then one letter differs.
+        assert core.growth.load(root)?.moves[0].state == .Made
+        ground.files.write_whole("$root/marketing/visit/script.md", words)?
+        assert core.growth.load(root)?.moves[0].state == .Approved
+        ground.files.write_whole("$root/marketing/visit/script.md", "Hi, we roast for cafes!\n")?
+        let again = core.growth.load(root)?.moves[0].clone()
+        assert again.state == .Made && again.approved is .None && again.changed == ["marketing/visit/script.md"]
+    }
+}
+
+test "the brief is for the skill of the move that is made, with what the last five taught" {
+    provide { ground.hash.CommonCrypto, std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("brief")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let moves: Vec<str> = [move_as(0, "dropped", ""), move_as(1, "made", "")]
+        for i in 2..8 { moves.push(move_as(i, "measured", "2026-02-0$i")) }
+        ground.files.write_whole("$root/${core.growth.FILE}", "{\"version\":1,\"goal\":{\"outcome\":\"30 cafes\",\"metric\":\"cafes\",\"start\":1,\"target\":30,\"by\":\"2030-01-02\"},\"business\":null,\"readings\":[],\"focus\":null,\"plan\":null,\"moves\":[${std.text.join(moves, ",")}]}")?
+        let g = core.growth.load(root)?
+        assert g.brief("ads") is .None
+        let .Some(b) = g.brief("page-cro") else { assert false; return }
+        assert b.folder == "marketing/m1/" && b.limits is .None && b.lessons.len() == 5 && b.lessons[0] == "Move 7 (worked, clear): taught 7"
+    }
+}
+
+priv fn move_as(i: u64, state: str, on: str) -> str {
+    let result = if on == "" { "null" } else { "{\"on\":\"$on\",\"verdict\":\"worked\",\"strength\":\"clear\",\"learned\":\"taught $i\"}" }
+    "{\"id\":\"m$i\",\"name\":\"Move $i\",\"stage\":\"act\",\"skill\":\"page-cro\",\"doneBy\":\"agent\",\"minutes\":0,\"expect\":{\"from\":0,\"outOf\":null,\"to\":3,\"by\":\"2029-01-02\"},\"state\":\"$state\",\"message\":{\"for\":\"owners\",\"say\":\"Look\",\"proof\":\"14 pay\"},\"files\":[],\"changed\":[],\"approved\":null,\"live\":null,\"soFar\":null,\"result\":$result,\"planned\":null}"
+}

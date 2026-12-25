@@ -1,0 +1,224 @@
+/// Reads a company's own site and finds what it says about itself. Every answer comes with the sentence it was read from.
+/// Firecrawl reads the pages, the free way first. As `src/core/leads/site.ts`.
+namespace core.leads
+
+/// Who reads the web: without an account while it is free, then with the person's.
+const READERS: [core.sources.Id; 2] = [.FirecrawlOpen, .Firecrawl]
+const COUNTRY: str = "US"
+
+/// A page that was opened, or why there is none.
+pub struct Read {
+    priv page: Option<core.firecrawl.Page>
+    /// Its paragraphs as a person reads them, each as its sentences.
+    priv said: Vec<Vec<str>> = []
+    pub at: str
+    pub cost: Cost
+    pub say: str = ""
+    /// Why no page at all can be read any more.
+    pub over: Option<str> = .None
+}
+pub fn read_page(url: str) -> Read needs { core.sources.Asks } {
+    let at = core.now()
+    let asked = core.sources.ask(.Page { url: url.clone(), country: COUNTRY.clone() }, READERS, GOOD_DAYS, { v => core.firecrawl.read_page(v, url) }) catch { r => return Read { page: .None, at, cost: Cost {}, say: r.message.clone() } }
+    let cost = Cost {}
+    for t in asked.tried { cost = cost.and(Cost { credits: .Some(t.cost) }) }
+    match asked.got {
+        .Some(got) => Read { said: paragraphs(got.value.markdown), page: .Some(got.value.clone()), at: got.at.clone(), cost }
+        .None => Read { page: .None, at, cost, say: why_not(asked.tried) ?? "Nothing on this computer can read pages", over: closed_for(asked.tried) }
+    }
+}
+
+/// Without marks and menus.
+priv fn paragraphs(markdown: str) -> Vec<Vec<str>> {
+    let text = ground.rx.of(r"!\[[^\]]*\]\([^)]*\)", "g").replace_all(markdown, { _ => " " })
+    text = ground.rx.of(r"\[([^\]]*)\]\([^)]*\)", "g").replace_all(text, { f => f.text(text, 1) })
+    text = ground.rx.of(r"<[^>]+>", "g").replace_all(text, { _ => " " })
+    text = ground.rx.of(r"\\([\\`*_{}[\]()#+.!|-])", "g").replace_all(text, { f => f.text(text, 1) })
+    let marks = ground.rx.of(r"^[\s#>*\-+|]+|[*_`|]+", "g")
+    let ends = ground.rx.of(r"(?<=[.!?])\s+(?=[\p{Lu}\d])", "u")
+    let out: Vec<Vec<str>> = []
+    for line in text.split("\n") {
+        let bare = spaced(marks.replace_all(line, { _ => " " }))
+        if bare == "" { continue }
+        out.push([s.clone() for s in ends.split(bare) if ground.text.units(s) >= 3])
+    }
+    out
+}
+priv fn Read.sentences(r: Read) -> Vec<str> { let out: Vec<str> = []; for p in r.said { for s in p { out.push(s.clone()) } }; out }
+
+priv fn compact(text: str) -> str needs { ground.text.Icu } { ground.rx.of(r"[^\p{L}\p{N}]+", "gu").replace_all(ground.text.lower(ground.text.normal(text, .Nfkd)), { _ => "" }) }
+/// The page holds these words, whatever its marks and spaces are.
+fn Read.holds(r: Read, quote: str) -> bool needs { ground.text.Icu } { let q = compact(quote); ground.text.units(q) >= 8 && compact(std.text.join(r.sentences(), " ")).contains(q) }
+fn Read.does_name(r: Read, name: str) -> bool needs { ground.text.Icu } {
+    let .Some(page) = r.page else { return false }
+    compact("${page.title ?? ""} ${std.text.join(r.sentences(), " ")}").contains(compact(name))
+}
+
+const PLACE_NAME: str = r"(\p{Lu}[\p{L}'’.-]+(?:\s\p{Lu}[\p{L}'’.-]+){0,3}(?:,\s*\p{Lu}[\p{L}.]+(?:\s\p{Lu}\p{L}+){0,2}){0,2})"
+const BASED: str = r"(?:[Bb]ased|[Hh]eadquartered|[Hh]eadquarters(?:\sis|\sare)?|[Ll]ocated|[Hh]ead office(?:\sis)?|[Rr]oasted|[Mm]ade|[Hh]andmade)(?:\sin|:)\s+(?:the\s+)?"
+/// An address: "Guelph, ON N1H 3A1" or "San Jose, CA 95110".
+const POSTAL: str = r"(\p{Lu}[\p{L}'’.-]+(?:\s\p{Lu}[\p{L}'’.-]+){0,2},?\s+(?:[A-Z]{2}|\p{Lu}\p{Ll}+(?:\s\p{Lu}\p{Ll}+)?),?)\s+(?:[A-Z]\d[A-Z]\s?\d[A-Z]\d|\d{5}(?:-\d{4})?)\b"
+const STAFF: str = r"\b((?:over|more than|about|around|nearly)?\s*\d[\d,.]*\+?\s*(?:k\b)?)\s+(?:full-time\s+)?(?:employees|staff|team members|people (?:work|on our team|in our team|strong)|colleagues)"
+const TEAM_OF: str = r"\bteam of\s+((?:over|more than|about|around)?\s*\d[\d,.]*\+?)\b"
+const SINCE: str = r"\b(?:founded|established|started|est\.?|since|opened|began)(?:\s+(?:in|back in|by [\p{L} ]{2,40} in))?\s+((?:18|19|20)\d\d)\b"
+
+const ABOUT_US: str = r"\/(?:about|company|our-story|story|who-we-are|contact)[^/]*\/?$"
+/// Pages about somebody else: a customer's size and place are not the company's.
+const STORIES: str = r"\/(?:customers?|case-stud|stories|testimonials|reviews|blog|news|integrations?)"
+/// Pages that list who works there. A question about a company never needs one.
+const STAFF_PAGE: str = r"\/(?:team|our-team|the-team|people|leadership|founders|staff|authors?)(?:\/|$)"
+/// A sentence about one person: what they did before, or what they do there. It is not kept.
+const ONE_PERSON: str = r"\b(?:[Hh]e|[Ss]he|[Hh]is|[Hh]ers?|[Hh]im)\b|^\p{Lu}[\p{L}'’.-]+(?:\s\p{Lu}[\p{L}'’.-]+){0,3},?\s(?:joined|worked|started working|became|grew up|studied|leads|led|previously|was (?:a|an|the|CTO|CEO|head)|is (?:a|an|our|the) (?:[\p{L}-]+\s){0,3}(?:engineer|designer|developer|founder|manager|director|lead|writer|marketer))\b"
+const OTHERS: str = r"\b(?:customers?|clients?)\b"
+const PLANS: str = r"\b(?:up to|for (?:companies|teams|businesses|organi[sz]ations)|users?|plans?|per|your|you)\b|[<>≤≥]"
+
+/// The first word of a page's address: "smallbench" of `https://smallbench.example/x`.
+priv fn own_word(url: str) -> str needs { ground.text.Icu } { compact((site_of(url) ?? "-").split(".")[0]) }
+/// The company's own name begins sentences such as "Smallbench is a developer of planning tools" too.
+priv fn is_of_one_person(line: str, url: str) -> bool needs { ground.text.Icu } { ground.rx.of(ONE_PERSON, "u").test(line) && !compact(line).starts_with(own_word(url)) }
+priv fn path_of(url: str) -> str { if core.site.address.read(url) is .Some(u) { u.path.clone() } else { url.clone() } }
+priv struct LineContext { fact: str, line: str, before: str, url: str }
+
+/// Whether a sentence speaks of the company itself. A number of people is often a customer's, or what a plan allows: the
+/// sentence, or the one before it, says whose it is.
+priv fn is_of_them(c: LineContext) -> bool needs { ground.text.Icu } {
+    let others = ground.rx.of(OTHERS, "i")
+    if others.test(c.line) { return false }
+    if c.fact != "people" { return true }
+    if ground.rx.of(PLANS, "i").test(c.line) { return false }
+    if ground.rx.of(ABOUT_US, "i").test(c.url) { return true }
+    let ours = ground.rx.of(r"\b(?:we|our|us)\b", "i")
+    let word = own_word(c.url)
+    (ours.test(c.line) || compact(c.line).contains(word)) || (!others.test(c.before) && (ours.test(c.before) || compact(c.before).contains(word)))
+}
+
+/// The first sentence of some length. A menu or a piece of code has no full stop, and is only taken when there is
+/// nothing else.
+priv fn Read.described(r: Read) -> Option<str> needs { ground.text.Icu } {
+    let .Some(page) = r.page else { return .None }
+    let first: Option<str> = .None
+    let odd = ground.rx.of(r"cookie|javascript|browser|©|all rights|you agree|privacy policy|space bar", "i")
+    for s in r.sentences() {
+        let long = ground.text.units(s)
+        if long < 40 || long > 300 || s.split(" ").len() < 7 || odd.test(s) || is_of_one_person(s, page.url) { continue }
+        if s.ends_with(".") || s.ends_with("!") || s.ends_with("?") { return .Some(s.clone()) }
+        if first is .None { first = .Some(s.clone()) }
+    }
+    first
+}
+
+/// What the pages say about the company, each with the sentence. A fact the site does not name is not there.
+pub fn facts_on(reads: [Read]) -> Map<str, Said> needs { ground.text.Icu } {
+    let out: Map<str, Said> = Map.new()
+    let patterns: [(str, ground.rx.Pattern); 5] = [
+        ("place", ground.rx.of("$BASED$PLACE_NAME", "u")), ("place", ground.rx.of(POSTAL, "u")), ("people", ground.rx.of(STAFF, "i")), ("people", ground.rx.of(TEAM_OF, "i")), ("founded", ground.rx.of(SINCE, "iu"))
+    ]
+    for r in reads {
+        let .Some(page) = r.page else { continue }
+        if ground.rx.of(STORIES, "i").test(path_of(page.url)) { continue }
+        if !out.contains("what") && r.described() is .Some(what) { out.insert("what", Said { value: ground.js.of(what), from: OWN_SITE.clone(), at: r.at.clone(), url: .Some(page.url.clone()), quote: .Some(what) }) }
+        for n in 0..patterns.len() {
+            let fact = patterns[n].0
+            for p in r.said {
+                for i in 0..p.len() {
+                    if out.contains(fact) { break }
+                    let .Some(f) = patterns[n].1.first(p[i], 0) else { continue }
+                    let found = ground.rx.of(r"[,.]$", "").replace_all(ground.text.trim(f.text(p[i], 1)), { _ => "" })
+                    if found == "" || !is_of_them(.{ fact: fact.clone(), line: p[i].clone(), before: if i == 0 { "" } else { p[i - 1].clone() }, url: page.url.clone() }) { continue }
+                    let value = if fact == "founded" { ground.js.number(ground.text.number(found) ?? 0.0) } else { ground.js.of(found) }
+                    out.insert(fact.clone(), Said { value, from: OWN_SITE.clone(), at: r.at.clone(), url: .Some(page.url.clone()), quote: .Some(ground.text.first_units(p[i], 300)) })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A work address that the company published on its own pages, one for everybody before one of a person.
+pub fn address_on(reads: [Read], site: str) -> Option<(str, str)> {
+    let any = ground.rx.of(r"[a-z0-9][\w.+-]*@[a-z0-9.-]+\.[a-z]{2,}", "gi")
+    let not_for_this = ground.rx.of(r"^(?:no-?reply|privacy|legal|abuse|jobs|careers)@", "")
+    let shared = ground.rx.of(r"^(?:hello|hi|hey|info|contact|sales|team|office|support|press|partners?|wholesale|orders?|marketing|help|mail)@", "i")
+    let first: Option<(str, str)> = .None
+    for r in reads {
+        let .Some(page) = r.page else { continue }
+        let text = "${page.markdown} ${std.text.join(page.links, " ")}"
+        for f in any.all(text) {
+            let address = std.text.ascii_lower_str(f.text(text, 0))
+            if site_of(address.split("@")[1]) != .Some(site.clone()) || not_for_this.test(address) { continue }
+            if shared.test(address) { return .Some((address, page.url.clone())) }
+            if first is .None { first = .Some((address, page.url.clone())) }
+        }
+    }
+    first
+}
+
+const SMALL: str = " a an and are at be by can do does did for from has have how i in is it its of on or our the their them they this to us was we what when where which who why will with you your any there "
+/// The words of a question that a page about it would hold: "Do they ship to the US?" is ship and US.
+priv fn keys_of(question: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in ground.rx.of(r"[\p{L}\p{N}&+.#-]+", "gu").all(question) {
+        let w = ground.rx.of(r"[.?!]+$", "").replace_all(f.text(question, 0), { _ => "" })
+        if (w is "US" | "UK" || (ground.text.units(w) > 1 && !SMALL.contains(" ${std.text.lower(w)} "))) && !out.contains(w) { out.push(w) }
+    }
+    out
+}
+priv fn has_key(text: str, key: str) -> bool {
+    let low = std.text.lower(key)
+    if ground.text.units(key) <= 3 {
+        if std.text.ascii_upper_str(key) != key { return std.text.lower(text).contains(low) }
+        let letters = [f.text(key, 0) for f in ground.rx.of(r"\w", "g").all(key)]
+        return ground.rx.of("\\b${std.text.join(letters, "\\.?")}\\b", "").test(text)
+    }
+    std.text.lower(text).contains(ground.rx.of(r"(?:ping|ing|ment|ies|es|s|ed|y)$", "").replace_all(low, { _ => "" }))
+}
+priv fn points_of(text: str, keys: [str]) -> u64 { let n: u64 = 0; for k in keys { if has_key(text, k) { n += 1 } }; n }
+
+/// Links on the same site that are worth opening, best first.
+pub fn worth_opening(home: core.firecrawl.Page, site: str, question: Option<str>, most: u64) -> Vec<str> {
+    let keys = if question is .Some(q) { keys_of(q) } else { [] }
+    let (stories, staff, files) = (ground.rx.of(STORIES, "i"), ground.rx.of(STAFF_PAGE, "i"), ground.rx.of(r"\.(?:pdf|png|jpe?g|svg|zip|xml)$", "i"))
+    let (helpful, about_us) = (ground.rx.of(r"\/(?:faq|help|pricing|shipping|delivery|careers|jobs|wholesale|support)[^/]*\/?$", "i"), ground.rx.of(ABOUT_US, "i"))
+    let seen: Vec<str> = []
+    let best: Vec<(str, f64)> = []
+    for whole in home.links {
+        let link = whole.split("#")[0].split("?")[0].clone()
+        if seen.contains(link) { continue }
+        seen.push(link.clone())
+        let path = path_of(link)
+        if site_of(link) != .Some(site.clone()) || stories.test(path) || staff.test(path) || files.test(link) || ground.text.without_end(link, "/") == ground.text.without_end(home.url, "/") { continue }
+        let points: f64 = if question is .Some(_) { points_of(core.site.address.decoded(link), keys).to_f64() * 3.0 + (if helpful.test(link) { 1.0 } else { 0.0 }) } else if about_us.test(link) { 2.0 } else { 0.0 }
+        points -= link.split("/").len().to_f64() / 10.0
+        if points > 0.3 { best.push((link, points)) }
+    }
+    best.sort_by({ a, b => core.rank.falling(a.1, b.1) })
+    best.truncate(most)
+    [l.0.clone() for l in best]
+}
+
+const MOST_PARTS: u64 = 6
+/// What could answer a question, each with its page: what the company says it is, then the sentences with the question's
+/// words, best first.
+pub fn sentences_about(reads: [Read], question: str) -> Vec<Part> needs { ground.text.Icu } {
+    let keys = keys_of(question)
+    let out: Vec<Part> = []
+    if reads.len() > 0 && reads[0].page is .Some(home) {
+        let all = reads[0].sentences()
+        all.truncate(3)
+        let about = reads[0].described() ?? std.text.join(all, " ")
+        if about != "" { out.push(Part { url: home.url.clone(), text: ground.text.first_units(about, 300) }) }
+    }
+    let best: Vec<(Part, u64)> = []
+    for r in reads {
+        let .Some(page) = r.page else { continue }
+        if ground.rx.of(STAFF_PAGE, "i").test(path_of(page.url)) { continue }
+        for s in r.sentences() {
+            let text = ground.text.first_units(s, 300)
+            let points = points_of(text, keys)
+            if points > 0 && !is_of_one_person(s, page.url) { best.push((Part { url: page.url.clone(), text }, points)) }
+        }
+    }
+    best.sort_by({ a, b => b.1.cmp(a.1) })
+    for (part, _) in best { if out.len() < MOST_PARTS && !out.any({ o => o.text == part.text }) { out.push(part.clone()) } }
+    out
+}

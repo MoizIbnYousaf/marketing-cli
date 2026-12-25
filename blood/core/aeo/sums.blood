@@ -1,0 +1,39 @@
+/// How sure a share is, and whether two of them differ.
+namespace core.aeo
+
+/// `n` of `of` answers. `low` and `high` hold the true share 19 times out of 20. `.None` when there are too few to say.
+@derive(std.Json, Copy, Eq)
+pub struct Count { pub n: u64, pub of: u64, pub low: Option<f64>, pub high: Option<f64> }
+
+const Z: f64 = 1.96
+/// With fewer answers than this there is no share, only what was seen.
+const FEWEST: u64 = 5
+
+/// Wilson's interval, which stays honest near 0 and 1 and with few answers.
+priv fn interval(n: u64, of: u64) -> (f64, f64) {
+    let all = of.to_f64()
+    let share = n.to_f64() / all
+    let spread = 1.0 + Z * Z / all
+    let middle = share + Z * Z / (2.0 * all)
+    let reach = Z * std.f64.sqrt(share * (1.0 - share) / all + Z * Z / (4.0 * all * all))
+    (std.f64.max(0.0, (middle - reach) / spread), std.f64.min(1.0, (middle + reach) / spread))
+}
+priv fn round_to(x: f64, parts: f64) -> f64 { std.f64.floor(x * parts + 0.5) / parts }
+
+pub fn count_of(n: u64, of: u64) -> Count {
+    if of < FEWEST { return .{ n, of, low: .None, high: .None } }
+    let (low, high) = interval(n, of)
+    .{ n, of, low: .Some(round_to(low, 1000.0)), high: .Some(round_to(high, 1000.0)) }
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Direction { Up, Down, Noise, @std.Json(rename: "too few") TooFew }
+/// Up or down only when the interval on the difference leaves out zero (Newcombe). Everything else is noise.
+pub fn change_of(was_n: u64, was_of: u64, now_n: u64, now_of: u64) -> Direction {
+    if was_of < FEWEST || now_of < FEWEST { return .TooFew }
+    let (was, now) = (was_n.to_f64() / was_of.to_f64(), now_n.to_f64() / now_of.to_f64())
+    let ((low_was, high_was), (low_now, high_now)) = (interval(was_n, was_of), interval(now_n, now_of))
+    if now - was - std.f64.hypot(now - low_now, high_was - was) > 0.0 { return .Up }
+    if now - was + std.f64.hypot(high_now - now, was - low_was) < 0.0 { .Down } else { .Noise }
+}

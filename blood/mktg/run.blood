@@ -1,0 +1,124 @@
+/// `mktg run`: a skill for an agent to work from, with what this project knows, and the log of what ran.
+namespace mktg.run
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Context { layer: str, files: Map<str, core.context.Entry>, token_estimate: u64, budget_dropped: Vec<str>, templates_skipped: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Before { last_run: Option<str>, last_event: Option<str>, last_result: Option<str>, run_count: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Answer {
+    skill: str, content: Option<str>, prerequisites: core.ready.Status, logged_at: Option<str>, event: str, result: Option<str>, writes: Option<Vec<str>>
+    context: Option<Context>, brief: Option<core.growth.Brief>, prior_runs: Before, learning_appended: Option<str>
+}
+
+// What a program reads along with `--ndjson`.
+@derive(std.Json)
+struct Needs { skill: str, satisfied: bool, missing: core.ready.Missing }
+@derive(std.Json)
+struct Loaded { skill: str, path: str, size: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Given { skill: str, layer: str, token_estimate: u64, budget_dropped: Vec<str>, templates_skipped: Vec<str>, files: Vec<str> }
+@derive(std.Json)
+struct Ended { skill: str, event: str, @std.Json(omit_empty) result: Option<str> }
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here } fails { core.Refusal } {
+    let root = c.shared.cwd
+    let asked = checked(c) catch { r => fail mktg.skills.explained(r) }
+    let r = mktg.skills.all(root)?
+    let (name, entry) = r.get(asked.skill) ?? fail mktg.skills.explained(mktg.skills.unknown(r, asked.skill))
+    let aloud = c.has("--ndjson")
+
+    let needs = mktg.skills.ready(r, name, root)?
+    if aloud { mktg.output.event("prerequisite", Needs { skill: name.clone(), satisfied: needs.satisfied, missing: needs.missing.clone() }) }
+    if c.has("--strict") && !needs.satisfied {
+        let fixes = needs.remediation.clone()
+        fixes.push("Run without --strict to load anyway (progressive enhancement)")
+        fail core.Refusal { code: "MISSING_DEPENDENCY", exit: 3, message: "Prerequisites not satisfied for '$name' (--strict)", fixes }
+    }
+
+    let finder = core.skills.finder(mktg.place.home(), mktg.place.Package.root())
+    let path = "${finder.found_in(root, name, entry).path}/SKILL.md"
+    let content = core.disk.text(path)? ?? fail mktg.skills.explained(if finder.has_ours(name) { core.not_found("SKILL.md for '$name'", ["mktg list --json", "mktg update --json"]) } else {
+        core.not_found("The folder of '$name', a skill this project added", [
+            "mktg skill unregister $name --confirm", "Then register it where it is now, inside the project: mktg skill register <folder> --json"
+        ])
+    })
+    if aloud { mktg.output.event("skill-loaded", Loaded { skill: name.clone(), path, size: ground.text.units(content) }) }
+    let context: Option<Context> = if c.has("--with-context") { .Some(of_project(root, entry, asked.budget)?) } else { .None }
+    if context is .Some(x) && aloud {
+        mktg.output.event("context", Given {
+            skill: name.clone(), layer: x.layer.clone(), token_estimate: x.token_estimate, budget_dropped: x.budget_dropped.clone(), templates_skipped: x.templates_skipped.clone(), files: [f.clone() for f in x.files.keys_view()]
+        })
+    }
+
+    let before = before(root, name)?
+    let learned = learn(c, root)?
+    let now = core.now()
+    let event = if asked.completes { "completed" } else { "loaded" }
+    // A skill that was only opened has no result: nothing was done yet.
+    let result: Option<str> = if asked.completes { .Some(asked.result ?? "success") } else { .None }
+    let writes: Option<Vec<str>> = if asked.completes { .Some(asked.writes.clone()) } else { .None }
+    if !c.shared.dry {
+        core.runs.add(root, .{ skill: name.clone(), timestamp: now.clone(), event: event.clone(), result: result.clone(), writes: writes.clone(), brand_files_changed: if learned is .Some(_) { ["learnings.md"] } else { [] } })?
+    }
+    // The skill is worth reading without it, and `mktg grow` says what is wrong with a plan that cannot be read.
+    let brief: Option<core.growth.Brief> = if c.has("--with-context") { try { core.growth.load(root)?.brief(name) } catch { core.Refusal { .. } => .None } } else { .None }
+    let a = Answer {
+        skill: name.clone(), event, result, writes, context, prior_runs: before, learning_appended: learned
+        // The agent has just done the work: 10 to 16 KB of it once more tell it nothing.
+        content: if asked.completes && !c.has("--with-skill") { .None } else { .Some(content) }
+        prerequisites: if brief is .Some(_) { needs.without_brand() } else { needs }, brief, logged_at: if c.shared.dry { .None } else { .Some(now) }
+    }
+    if aloud { mktg.output.event("complete", Ended { skill: name, event: a.event.clone(), result: a.result.clone() }) }
+    .{ json: std.json.encode(a) }
+}
+
+struct Asked { skill: str, completes: bool, result: Option<str>, writes: Vec<str>, budget: Option<u64> }
+
+/// Before anything is looked up, so that an agent hears what is wrong with its call in any project.
+priv fn checked(c: mktg.call.Call) -> Asked needs { std.sys.Fs } fails { core.Refusal } {
+    let skill = c.words.get_cloned(0) ?? ""
+    if skill == "" { fail core.invalid("Missing skill name", ["Usage: mktg run <skill-name>", "mktg list --json to see available skills"]) }
+    let completes = c.has("--complete")
+    let result = c.text("--result")
+    if result is .Some(r) && !core.runs.is_result(r) { fail core.invalid("Invalid --result '$r'", ["Valid values: success | partial | failed"]) }
+    let writes: Vec<str> = []
+    for given in c.each("--writes") { for w in given.split(",") { if ground.text.trim(w) != "" { writes.push(ground.text.trim(w)) } } }
+    if !completes && (result is .Some(_) || writes.len() > 0) {
+        fail core.invalid("--result and --writes require --complete", [
+            "Usage: mktg run <skill> --complete [--result success] [--writes path1,path2]", "A bare 'mktg run' logs event: loaded \u{2014} completions must be explicit"
+        ])
+    }
+    let budget = mktg.call.budget(c) catch { mktg.call.NoNumber => fail core.invalid("--budget must be a positive integer", ["Example: mktg run seo-content --with-context --budget 4000"]) }
+    if budget is .Some(_) && !c.has("--with-context") { fail core.invalid("--budget requires --with-context", ["Usage: mktg run <skill> --with-context --budget 4000"]) }
+    core.runs.check_written(c.shared.cwd, writes)?
+    try {
+        core.say.refuse_control(skill, "skill")?
+        core.resource_id(skill, "skill")?
+    } catch { r => fail core.invalid(r.message, ["mktg list --json to see available skills"]) }
+    .{ skill, completes, result, writes, budget }
+}
+
+/// The brand files that this skill works from, without those that nobody filled in.
+priv fn of_project(root: str, entry: std.json.Value, budget: Option<u64>) -> Context needs { mktg.shell.Here } fails { core.Refusal } {
+    let (layer, names) = core.context.for_skill(entry)
+    let made = core.context.compile(root, names, budget, false)?
+    .{ layer, files: made.files, token_estimate: made.tokens, budget_dropped: made.dropped, templates_skipped: made.blank }
+}
+
+priv fn before(root: str, name: str) -> Before needs { std.sys.Fs } fails { core.Refusal } {
+    let all = [r.clone() for r in core.runs.all(root)? if r.skill == name]
+    if all.len() == 0 { return .{ last_run: .None, last_event: .None, last_result: .None, run_count: 0 } }
+    .{ last_run: core.shape.text(all[0].whole, "timestamp"), last_event: .Some(all[0].event()), last_result: all[0].result.clone(), run_count: all.len() }
+}
+
+/// The row that `--learning` added.
+priv fn learn(c: mktg.call.Call, root: str) -> Option<str> needs { mktg.shell.Here } fails { core.Refusal } {
+    let given = mktg.call.json(c.text("--learning"), "Invalid --learning JSON: ", ["Format: --learning '{\"action\":\"...\",\"result\":\"...\",\"learning\":\"...\",\"nextStep\":\"...\"}'", "Date is auto-filled if missing"])?
+    if given is .Some(v) { .Some(core.brand.learn(root, v, mktg.inside.blank(mktg.inside.files(), "learnings.md"), c.shared.dry)?) } else { .None }
+}

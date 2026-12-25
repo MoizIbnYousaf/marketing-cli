@@ -1,0 +1,30 @@
+namespace core.x
+
+test "an address is 23, an emoji and a wide letter 2, and every other letter 1" {
+    provide { ground.text.Icu } {
+        // The first ones stand in X's own pages.
+        let all: Vec<(str, u64)> = [
+            ("\u{1f47e}", 2), ("\u{1f64b}\u{1f3fd}", 2), ("\u{1f468}\u{200d}\u{1f3a4}", 2), ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}", 2)
+            ("https://example.com", 23), ("https://example.com/very/long/path", 23), ("https://example.com/${"b".repeat(400)}", 23)
+            ("caf\u{e9}", 4), ("cafe\u{301}", 4), ("Hello, world! \u{1f44b}", 16)
+            ("\u{65e5}\u{672c}\u{8a9e}", 6), ("\u{20ac}", 2), ("go to harbor.coffee", 29)
+            ("See https://harbor.com/a. (harbor.com/b_(c)) and harbor.co.uk, bye", 87)
+            ("me@harbor.com @harbor.com #harbor.com Node.js package.json v1.2 e.g. 3.5", 72), ("http://harbor.com:8080/x?y=z#top!", 24)
+            ("and/harbor.com, -harbor.com, .harbor.com", 40), ("http://localhost:18423/x", 24)
+            ("1\u{fe0f}\u{20e3}", 2), ("\u{1f1e8}\u{1f1e6}", 2), ("\u{2764}\u{fe0f}", 2), ("\u{2764}", 2), ("\u{a9}", 1), ("", 0)
+        ]
+        for (text, n) in all { assert (text.clone(), size(text)) == (text.clone(), n) }
+    }
+}
+
+test "an address is found after any number of letters, and a long text costs no more than its length" {
+    provide { std.sys.Host, std.os.Libc, core.Mac } {
+        // A search that gives up says nothing, and an address it never came to would count as its letters.
+        for long in ["x", "https://", "\u{65e5}", "a-", "_"] {
+            let before = long.repeat(24_000 / long.len())
+            assert (long.clone(), size("$before harbor.com") - size(before)) == (long.clone(), 24)
+        }
+        // DNS takes no part of a name over 63 letters.
+        assert size("${"a".repeat(63)}.com") == 23 && size("${"a".repeat(64)}.com") == 68
+    }
+}

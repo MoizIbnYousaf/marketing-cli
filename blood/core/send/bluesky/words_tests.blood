@@ -1,0 +1,45 @@
+namespace core.bluesky
+
+fn shown(text: str, s: core.links.Span) -> str { text[s.start..s.end].clone() }
+
+test "links, tags and names are marked by their bytes, and what is none stays plain" {
+    let text = "\u{2615} New: https://harbor.example/a_(b)). (https://harbor.example) #teas, #2026 a#b #caf\u{e9}_1 @ana.harbor.example, me@harbor.example @ana"
+    assert [shown(text, l) for l in core.links.of(text)] == ["https://harbor.example/a_(b))", "https://harbor.example"]
+    assert [shown(text, t) for t in tags_in(text)] == ["#teas", "#caf\u{e9}_1"] && [t.value.clone() for t in tags_in(text)] == ["teas", "caf\u{e9}_1"]
+    assert [shown(text, n) for n in names_in(text)] == ["@ana.harbor.example"] && names_in(text)[0].value == "ana.harbor.example"
+}
+
+test "whatever stands around a link, a tag and a name, their bytes are found" {
+    let pieces = ["tea ", "\u{2615}\u{fe0f} ", "\u{65e5}\u{672c} ", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} ", "e\u{301}\n", "", "\u{2019} ", "\u{a0}"]
+    verify.property(seed: 61, trials: 300) { mut t =>
+        let (text, want): (str, Vec<str>) = ("", [])
+        for _ in 0..1 + t.pick(6) {
+            for _ in 0..t.pick(4) { text.push(pieces[t.pick(pieces.len())]) }
+            let one = ["https://harbor.example/caf\u{e9}?a=1", "#\u{65e5}\u{672c}", "@ana.harbor.example"][t.pick(3)].clone()
+            text.push(if text == "" { one } else { " $one" })
+            text.push(" ")
+            want.push(one)
+        }
+        let all: Vec<(u64, str)> = []
+        for s in core.links.of(text) { all.push((s.start, shown(text, s))) }
+        for s in tags_in(text) { all.push((s.start, shown(text, s))) }
+        for s in names_in(text) { all.push((s.start, shown(text, s))) }
+        all.sort_by({ a, b => a.0.cmp(b.0) })
+        [x.clone() for (_, x) in all] == want
+    }
+}
+
+test "a post has the same name on every try, and a later one stands after it" {
+    provide { ground.hash.CommonCrypto } {
+        // Made by the TypeScript program for the same two.
+        assert record_key("20261222-0a1b2c3d4e", "2026-12-22T10:00:00.000Z") == "3n5as6sxm22h4"
+        assert record_key("another", "2026-12-22T10:00:00.000Z") == "3n5as6sxm22m6"
+        verify.property(seed: 67, trials: 200) { mut t =>
+            let a = t.pick(4_000_000_000_000)
+            let b = a + 1 + t.pick(1_000_000)
+            let (first, second) = (record_key("${t.draw<u32>()}", moment_at(a)), record_key("${t.draw<u32>()}", moment_at(b)))
+            first.len() == 13 && first < second && ground.rx.of("^[234567abcdefghij][234567abcdefghijklmnopqrstuvwxyz]{12}$", "").test(first)
+        }
+    }
+}
+priv fn moment_at(ms: u64) -> str { ground.dates.iso(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }) }

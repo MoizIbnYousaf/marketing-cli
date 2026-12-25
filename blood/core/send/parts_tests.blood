@@ -1,0 +1,61 @@
+namespace core.parts
+
+fn one(path: str, mime: str, bytes: u64, alt: str) -> core.sending.Media { core.sending.Media { path: path.clone(), mime: mime.clone(), bytes, sha256: "", alt: alt.clone() } }
+fn many(m: core.sending.Media, n: u64) -> Vec<core.sending.Media> { [m.clone() for _ in 0..n] }
+
+test "pictures are counted, and their kind, size and description looked at" {
+    let rules = Pictures { most: 2, types: ["image/jpeg", "image/png", "image/webp"], bytes: 10_000_000, alt: .Some(5) }
+    let png = one("/a.png", "image/png", 10_000_000, "caf\u{e9}s")
+    assert picture_problem("Harbor", many(png, 2), rules) is .None
+    assert picture_problem("Harbor", many(png, 3), rules) == .Some("Harbor takes 2 pictures, and this has 3.")
+    assert picture_problem("Harbor", [one("/a.gif", "image/gif", 1, "")], rules) == .Some("Harbor takes JPG, PNG and WebP pictures here, and one file is GIF.")
+    assert picture_problem("Harbor", [one("/a.pdf", "application/pdf", 1, "")], rules) == .Some("Harbor takes JPG, PNG and WebP pictures here, and one file is application/pdf.")
+    assert picture_problem("Harbor", [one("/a.png", "image/png", 10_000_001, "")], rules) == .Some("Harbor takes pictures up to 10 MB, and one is 10.1 MB.")
+    assert picture_problem("Harbor", [one("/a.png", "image/png", 1, "a wave")], rules) == .Some("Harbor takes 5 letters to describe a picture, and one has 6.")
+}
+
+test "a file that is too large never reads as one that fits" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..300 {
+        let most = r.range_u64(100_000, 300_000_000_000)
+        assert up_to(most) != "up to ${megabytes(most + 1 + r.below(200_000))}"
+    }
+}
+
+test "a video is checked for its number, kind, size and length, in numbers a person can use" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("parts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rules = Videos { types: ["video/mp4"], bytes: 1_000_000, least_bytes: 75_000, seconds: .Some(1800.0), least_seconds: 3.0, alt: .Some(20), hint: " Ask for more." }
+        for (seconds, bytes, says) in [
+            (10.0f64, 1_000_000u64, ""), (10.0, 75_000, ""), (3.0, 80_000, ""), (1800.0, 80_000, ""), (0.0, 80_000, "")
+            (10.0, 1_000_001, "Harbor takes videos up to 1 MB, and this one is 1.1 MB. Ask for more.")
+            (10.0, 74_999, "Harbor takes videos from 75 KB, and this one is 74 KB.")
+            (2.99, 80_000, "Harbor takes videos from 3 seconds to 30 minutes, and this one lasts 2.9 seconds.")
+            (1860.0, 80_000, "Harbor takes videos from 3 seconds to 30 minutes, and this one lasts 31 minutes. Ask for more.")
+            (1800.2, 80_000, "Harbor takes videos from 3 seconds to 30 minutes, and this one lasts 30 minutes 1 second. Ask for more.")
+            (9000.0, 80_000, "Harbor takes videos from 3 seconds to 30 minutes, and this one lasts 2.5 hours. Ask for more.")
+        ] {
+            let there = core.clips.put(tmp.path(), "tour.mp4", core.clips.film(.{ seconds }), "video/mp4", "")?
+            assert (video_problem("Harbor", [core.sending.Media { bytes, ..there.clone() }], rules) ?? "") == says
+        }
+        let there = core.clips.put(tmp.path(), "tour.mp4", core.clips.film(.{ seconds: 61.0 }), "video/mp4", "")?
+        let short = Videos { types: ["video/mp4"], bytes: 1_000_000, seconds: .Some(60.0) }
+        assert video_problem("Harbor", many(there, 1), short) == .Some("Harbor takes videos of up to 1 minute, and this one lasts 1 minute 1 second.")
+        assert video_problem("Harbor", many(there, 2), short) == .Some("Harbor takes one video here, with nothing next to it, and this has 2 files.")
+        assert video_problem("Harbor", [core.sending.Media { mime: "video/quicktime", ..there.clone() }], short) == .Some("Harbor takes MP4 videos here, and this one is MOV.")
+        assert video_problem("Harbor", [core.sending.Media { bytes: 80_000, alt: "a".repeat(21), ..there.clone() }], rules) == .Some("Harbor takes 20 letters to describe a video, and this has 21.")
+        assert video_problem("Harbor", [], rules) is .None
+    }
+}
+
+test "a file that is gone or changed stops the post before anything leaves" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("parts-gone")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let there = core.clips.put(tmp.path(), "tour.mp4", [1, 2, 3], "video/mp4", "")?
+        assert unready("Harbor", many(there, 1)) is .None && bytes_in(many(there, 2)) == 6 && upload_ms(1) == 120_001
+        assert unready("Harbor", [there.clone(), core.sending.Media { bytes: 4, ..there.clone() }]) == .Some(core.platforms.no("Harbor: the file tour.mp4 is gone or was changed, so nothing was sent."))
+        assert unready("Harbor", [one("${tmp.path()}/a.png", "image/png", 4, "")]) == .Some(core.platforms.no("Harbor: the file a.png could not be read, so nothing was sent."))
+    }
+}

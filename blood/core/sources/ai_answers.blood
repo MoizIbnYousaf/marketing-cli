@@ -1,0 +1,140 @@
+/// What an AI engine tells a buyer. cloro asks the engines, and both treg and Firecrawl sell its calls, so answers from
+/// both ways can stand side by side.
+///
+/// How the answers are read is mostly from OpenSEO (MIT, Copyright (c) 2026 Ben Senescu). See THIRD_PARTY_NOTICES.md.
+namespace core.ai_answers
+
+@derive(std.Json, Eq)
+pub struct Page { pub url: str, pub title: Option<str> }
+@derive(std.Json)
+pub struct Answer {
+    /// As the engine wrote it, in markdown. Empty when it showed none, which Google often does.
+    pub text: str
+    pub sources: Vec<Page>
+    /// `.None` when the engine does not say whether it looked on the web.
+    pub searched: Option<bool>
+}
+
+// --- The calls
+
+/// The engines that cloro asks. Claude and Perplexity are not among them.
+pub const CLORO: [core.sources.Engine; 5] = [.ChatGpt, .Gemini, .Copilot, .AiMode, .AiOverview]
+
+@derive(Copy, std.Json)
+struct Yes { markdown: bool = true }
+@derive(std.Json)
+struct Prompt { prompt: str, country: str, include: Yes = Yes {} }
+@derive(std.Json)
+struct Mode { prompt: str, gl: str, include: Yes = Yes {} }
+@derive(Copy, std.Json)
+struct Above { aioverview: Yes = Yes {} }
+@derive(std.Json)
+struct Results { query: str, gl: str, include: Above = Above {} }
+@derive(std.Json)
+struct Sonar { user_prompt: str, model_name: str = "sonar", web_search_country_iso_code: str }
+
+/// `country`: two letters, such as US.
+pub fn cloro(engine: core.sources.Engine, words: str, country: str) -> Option<core.sources.Call> {
+    let ask = ground.js.of(Prompt { prompt: words.clone(), country: country.clone() })
+    let (tool, input): (str, std.json.Value) = match engine {
+        .ChatGpt => ("cloro/answers/chatgpt", ask)
+        .Gemini => ("cloro/answers/gemini", ask)
+        .Copilot => ("cloro/answers/bing-ai-mode", ask)
+        .AiMode => ("cloro/answers/ai-mode", ground.js.of(Mode { prompt: words.clone(), gl: country.clone() }))
+        .AiOverview => ("cloro/search/google", ground.js.of(Results { query: words.clone(), gl: country.clone() }))
+        _ => return .None
+    }
+    .Some(core.sources.Call { tool, input })
+}
+/// Perplexity's own model with its own search, asked through its API. Its app can answer in other words.
+pub fn perplexity(words: str, country: str) -> std.json.Value { ground.js.of(Sonar { user_prompt: words.clone(), web_search_country_iso_code: country.clone() }) }
+
+// --- What came
+
+pub fn read(engine: core.sources.Engine, data: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
+    if engine == .Perplexity { return read_perplexity(data) }
+    let whole = if data.get_view("result") is .Some(r) { r.to_owned() } else { data.clone() }
+    if engine != .AiOverview { return read_one(whole) }
+    // The page of results came, so an answer that is not on it was not shown.
+    if read_one(core.shape.child(whole, "aioverview")) is .Some(a) { return .Some(a) }
+    if whole.get_view("organicResults") is .Some(.List { .. }) { .Some(Answer { text: "", sources: [], searched: .None }) } else { .None }
+}
+priv fn read_one(a: std.json.Value) -> Option<Answer> needs { ground.text.Icu } {
+    let given = core.shape.list(a, "sources")
+    given.append_move(core.shape.list(a, "citationPills"))
+    let words = number_sources(text(a, "markdown"), given)
+    if words == "" { words = text(a, "text") }
+    if words == "" { return .None }
+    // A footnote is a page the search found and the answer did not use.
+    let sources = pages_of([s.clone() for s in given if !core.shape.yes(s, "footnote")])
+    .Some(Answer { text: words, searched: if sources.is_empty() { .None } else { .Some(true) }, sources })
+}
+priv fn read_perplexity(data: std.json.Value) -> Option<Answer> {
+    let result = core.shape.list(core.searches.task_of(data), "result").get_cloned(0) ?? .Null
+    let (words, notes): (Vec<str>, Vec<std.json.Value>) = ([], [])
+    for item in core.shape.list(result, "items") {
+        for section in core.shape.list(item, "sections") {
+            let t = text(section, "text")
+            if t != "" { words.push(t) }
+            notes.append_move(core.shape.list(section, "annotations"))
+        }
+    }
+    if words.is_empty() { .None } else { .Some(Answer { text: std.text.join(words, "\n\n"), sources: pages_of(notes), searched: .Some(true) }) }
+}
+
+priv fn text(v: std.json.Value, key: str) -> str { ground.text.trim(core.shape.said(v, key).replace("\0", "")) }
+priv fn title_of(page: std.json.Value) -> str { let label = text(page, "label"); if label == "" { text(page, "title") } else { label } }
+priv fn pages_of(pages: Vec<std.json.Value>) -> Vec<Page> {
+    let out: Vec<Page> = []
+    for page in pages {
+        let given = text(page, "url")
+        if given == "" { continue }
+        let title = title_of(page)
+        if page_of(given) is .Some(url) { out.push(Page { url, title: if title == "" { .None } else { .Some(title) } }) }
+    }
+    out
+}
+
+/// The page a link opens. Google sends its own links through /url, which says where to, and /goto, which does not.
+priv fn page_of(href: str) -> Option<str> {
+    let .Some(url) = (try std.url.resolve("https://www.google.com", href)).ok() else { return .None }
+    if url.host != "google.com" && url.host != "www.google.com" { return .Some(url.href()) }
+    match url.path {
+        "/url" => (try std.url.query_param(url.query ?? "", "url")).ok()
+        "/goto" => .None
+        "/search" => .None
+        _ => .Some(url.href())
+    }
+}
+
+const LINK: str = r"\[((?:[^[\]]|\[[^\]]*\])*)\]\(([^)\s]+)[^)]*\)"
+/// The same title is cut and dotted in different ways.
+priv fn folded(title: str) -> str needs { ground.text.Icu } {
+    let one = ground.rx.of(r"\s+", "").replace_all(title, { _ => " " })
+    ground.text.lower(ground.rx.of(r"[\s.\u2026]+$", "u").replace_all(one, { _ => "" }))
+}
+/// Whether the words at this place belong to a sentence or begin a point of a list. The mark of a source does neither.
+pub fn is_in_sentence(text: str, at: u64) -> bool {
+    let from = at
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+    ground.rx.of(r"(?:[\p{L}\p{N},]|^\s*(?:[-*+]|\d+\\?[.)]))\s*$", "u").test(text[from..at])
+}
+
+/// Engines put the titles of their sources behind a sentence. "Acme vs Zorbill" is then the page naming Acme, not the
+/// engine, so the title becomes a number: `[2](https://…)`.
+priv fn number_sources(markdown: str, given: Vec<std.json.Value>) -> str needs { ground.text.Icu } {
+    let titles: Vec<str> = []
+    for s in given { let t = folded(title_of(s)); if t != "" && !titles.contains(t) { titles.push(t) } }
+    // Google puts a linked name in a paragraph of its own, in the middle of a sentence.
+    let alone = ground.rx.of(r"\n\n(\[[^\]]+\]\(\/url\?[^)\s]+\))\n\n(?=\**[\p{Ll},.;:()])", "u")
+    let whole = alone.replace_all(markdown, { f => " ${f.text(markdown, 1)} " })
+    ground.rx.of(LINK, "").replace_all(whole, { f =>
+        let (words, start) = (f.text(whole, 1), if f.at(0) is .Some(span) { span.lo } else { 0 })
+        if page_of(f.text(whole, 2)) is .Some(page) {
+            let name = folded(words)
+            let place: Option<u64> = .None
+            for i in 0..titles.len() { if place is .None && titles[i] == name { place = .Some(i + 1) } }
+            if place is .Some(n) && !is_in_sentence(whole, start) { "[$n]($page)" } else { "[$words]($page)" }
+        } else { "" }
+    })
+}

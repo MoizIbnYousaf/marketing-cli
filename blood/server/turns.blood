@@ -1,0 +1,80 @@
+/// Who may touch the outbox of this computer, and when the posts are brought in line with it.
+///
+/// The outbox is read by a command, which takes a moment. If a post went in or was taken out meanwhile, that
+/// list is old: it would say that the new post is gone. So a list only counts when nothing was changed since
+/// before it was read, and nobody begins a change while the posts are brought in line.
+namespace server.turns
+
+pub shareable service Turns {
+    /// Before anything that may change the outbox, until it is written down in the store. Many may do so at a
+    /// time. It waits while the posts are brought in line, which asks nobody and takes no time.
+    fn begin()
+    fn end()
+    /// Before the outbox is read: how many changes there were. `.None`: one is under way.
+    fn now() -> Option<u64>
+    /// After it was read: may the posts be brought in line with it? Then nothing begins until `settled`.
+    fn settle(since: u64) -> bool
+    fn settled()
+    /// How many changes are over.
+    fn over() -> u64
+    /// Something here touched the outbox, so the watcher looks at it again at once.
+    fn outbox_changed()
+    /// How many outbox changes are over.
+    fn outbox_over() -> u64
+    /// Studio wrote a file by itself, without a change, somewhere after `from`.
+    fn wrote(from: i64)
+    /// Whether what a file says of its last change can be the work of Studio itself. A command in a terminal writes the
+    /// same files.
+    fn is_own(at: std.time.Timestamp) -> bool
+}
+
+/// `since`: when the changes began that are under way. `own`: when Studio wrote, from and until.
+struct State { active: u64 = 0, began: u64 = 0, over: u64 = 0, outbox_over: u64 = 0, settling: bool = false, since: i64 = 0, own: Vec<(i64, i64)> = [] }
+/// The clock of the files is not as fine as the other one.
+const FILE_CLOCK: i64 = 20_000_000
+const MOST_REMEMBERED: u64 = 200
+priv fn State.remember(mut s: State, from: i64, until: i64) {
+    s.own.push((from - FILE_CLOCK, until + FILE_CLOCK))
+    if s.own.len() > MOST_REMEMBERED { s.own = s.own.slice(MOST_REMEMBERED / 2, s.own.len()) }
+}
+
+pub layer Turns.Kept: Turns needs { std.sys.Clock } {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new<State>(State {})
+
+    fn begin() {
+        while !std.sync.Mutex.with(state, { mut s =>
+            if s.settling { return false }
+            if s.active == 0 { s.since = std.sys.Clock.wall().ns }
+            s.active += 1
+            s.began += 1
+            true
+        }) { std.time.sleep(std.time.millis(1)) }
+    }
+    fn end() { std.sync.Mutex.with(state, { mut s =>
+            s.active -= 1
+            s.over += 1
+            if s.active == 0 { let from = s.since; s.remember(from, std.sys.Clock.wall().ns) }
+        }) }
+    fn now() -> Option<u64> { std.sync.Mutex.with(state, { s => if s.active == 0 { .Some(s.began) } else { .None } }) }
+    fn settle(since: u64) -> bool {
+        std.sync.Mutex.with(state, { mut s =>
+            s.settling = s.active == 0 && s.began == since
+            s.settling
+        })
+    }
+    fn settled() { std.sync.Mutex.with(state, { mut s => s.settling = false }) }
+    fn over() -> u64 { std.sync.Mutex.with(state, { s => s.over }) }
+    fn outbox_changed() { std.sync.Mutex.with(state, { mut s => s.outbox_over += 1 }) }
+    fn outbox_over() -> u64 { std.sync.Mutex.with(state, { s => s.outbox_over }) }
+    fn wrote(from: i64) { std.sync.Mutex.with(state, { mut s => s.remember(from, std.sys.Clock.wall().ns) }) }
+    fn is_own(at: std.time.Timestamp) -> bool {
+        std.sync.Mutex.with(state, { s => (s.active > 0 && at.ns >= s.since - FILE_CLOCK) || s.own.any({ o => at.ns >= o.0 && at.ns <= o.1 }) })
+    }
+}
+
+/// Does something that may change the outbox. `is_change`: false for what only reads.
+pub fn changing<T>(is_change: bool, what: || -> T) -> T needs { Turns } {
+    if is_change { Turns.begin() }
+    defer { if is_change { Turns.end() } }
+    what()
+}

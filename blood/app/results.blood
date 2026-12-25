@@ -1,0 +1,180 @@
+/// Results: what the work brought, what moved, and what the CMO learned from it.
+namespace studio
+
+@derive(std.Json)
+pub struct ResultsAnswer { data: Results }
+
+@derive(std.Json)
+pub struct Results {
+    /// What the work brought, in one sentence, and what stands behind it.
+    say: str
+    why: Option<str>
+    moved: Vec<Moved>
+    /// What nobody has measured yet, and what fills it.
+    unknown: Vec<Unmeasured>
+    posts: Best
+    /// The newest first.
+    learned: Vec<Lesson>
+    /// What the CMO could count or learn next.
+    next: Option<NextStep>
+    /// SQLite-backed company dashboard summary (optional for backward compatibility).
+    dashboard: Option<Dashboard> = .None
+}
+
+@derive(std.Json)
+pub struct Moved {
+    id: str
+    name: str
+    /// A number, or words such as "3 of 8".
+    value: std.json.Value
+    before: std.json.Value
+    at: str
+    area: str
+    /// Against the number before: "up", "down" or "same". "first": there is none.
+    change: str
+}
+
+@derive(std.Json)
+pub struct Unmeasured { area: str, now: str }
+
+/// Posts by one count. Without a metric nothing was counted.
+@derive(std.Json)
+pub struct Best { metric: Option<str>, rows: Vec<Counted> }
+@derive(std.Json)
+pub struct Counted {
+    @std.Json(rename_all: "camelCase") post_id: u64
+    title: str
+    value: f64
+}
+
+@derive(std.Json)
+pub struct Lesson {
+    id: str
+    text: str
+    /// What is done differently because of it.
+    changes: Vec<str>
+    at: str
+}
+
+@derive(std.Json)
+pub struct NextStep { ask: str, why: str }
+
+/// Where each part is worked on.
+const AREAS: [(str, str, str); 4] = [("results", "Posts", "/posts"), ("seo", "Search", "/seo"), ("aeo", "AI answers", "/aeo"), ("leads", "Leads", "/leads")]
+priv fn area_of(id: str) -> (str, str) {
+    for (known, name, to) in AREAS { if known == id { return (name.clone(), to.clone()) } }
+    (id.clone(), "/$id")
+}
+
+/// A count as it is said: "1,204", "0.5", or the words it came in.
+pub fn counted(value: std.json.Value) -> Option<str> {
+    match value {
+        .Number { value: n } => .Some(if (try std.num.parse_f64(n.text)).ok() is .Some(is) { number(is) } else { n.text.clone() })
+        .Str { value: said } => .Some(said.clone())
+        _ => .None
+    }
+}
+
+pub fn results_page(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let column = std.f32.max(std.f32.min(room - 48.0, DASH_COLUMN), 260.0)
+    let pad = ui.Insets { left: 0.0, top: 68.0, right: 0.0, bottom: v.height() * 0.25 }
+    v.scroll("results", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("middle", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            v.col("column", ui.Box { w: .Fixed(column), h: .Hug, pad }) { mut v =>
+                unread(s, mut v)
+                if s.results is .Some(now) { known_results(s, mut v, now, column) }
+            }
+        }
+    }
+}
+
+priv fn known_results(s: Studio, mut v: ui.View<Msg>, now: Results, room: f32) {
+    let look = s.look
+    if now.dashboard is .Some(dash) {
+        command_center(s, mut v, now, dash, room)
+        v.spacer("before-details", .Fill, .Fixed(12.0))
+    } else {
+        top(mut v, look, "What the work brought", now.say, if now.why is .Some(why) { [Bit { text: "$why.", ink: look.ink_3 }] } else { [] }, room)
+        if now.next is .Some(next) {
+            next_box(mut v, look, next.ask, "${next.why}.") { mut v => ask_cmo(s, mut v, "Ask your CMO", ToAsk { text: "Do the next step in Results", about: next.ask.clone(), words: next.why.clone() }, true) }
+        }
+    }
+    if now.moved.len() > 0 {
+        block(mut v, look, "moved", if now.moved.any({ m => m.change != "first" }) { "What moved" } else { "The first numbers" }, "") { mut v =>
+            long_list(s, mut v, "numbers", now.moved.len(), FIRST) { mut v, i => a_number(s, mut v, now.moved[i], room) }
+        }
+    }
+    learned(s, mut v, now.learned, room)
+    best(look, mut v, now.posts, room)
+    if now.unknown.len() > 0 {
+        block(mut v, look, "unknown", if now.moved.len() > 0 { "Not measured yet" } else { "Where numbers come from" }, "") { mut v =>
+            let all: Vec<Fact> = []
+            for one in now.unknown {
+                let (name, to) = area_of(one.area)
+                all.push(Fact { name, msg: .Some(.Go { to }), text: ended(one.now) })
+            }
+            facts(mut v, look, all, room)
+        }
+    }
+}
+
+priv fn a_number(s: Studio, mut v: ui.View<Msg>, m: Moved, room: f32) {
+    let look = s.look
+    let (area, to) = area_of(m.area)
+    let value = counted(m.value) ?? ""
+    let (note, ink) = match m.change {
+        "first" => ("First count", look.ink_3)
+        "same" => ("No change", look.ink_3)
+        "up" => ("Was ${counted(m.before) ?? "none"}", look.up)
+        "down" => ("Was ${counted(m.before) ?? "none"}", look.bad)
+        _ => ("Was ${counted(m.before) ?? "none"}", look.ink_3)
+    }
+    let aside = std.f32.max(64.0, std.f32.max(v.measure_text(value, ui.Font.sized(14.0, STRONG)), v.measure_text(note, ui.Font.sized(13.0, TEXT))))
+    row(mut v, look, "${m.area}-${m.id}") { mut v =>
+        in_column(mut v, "name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.on_click(.Go { to: to.clone() })
+            named(mut v, look, m.name, "$area, ${s.clock.said_day(m.at)}", room - row_gap(v) - aside)
+        }
+        in_column(mut v, "number", ui.Box { w: .Fixed(aside), h: .Hug }) { mut v =>
+            for (key, text, face, pt, color) in [("is", value.clone(), STRONG, 14.0f32, look.ink), ("was", note.clone(), TEXT, 13.0f32, ink)] {
+                one_line(mut v, key) { mut v => v.space(); words(mut v, "is", text, face, pt, color) }
+            }
+        }
+    }
+}
+
+priv fn learned(s: Studio, mut v: ui.View<Msg>, all: Vec<Lesson>, room: f32) {
+    let .Some(newest) = all.get_cloned(0) else { return }
+    let look = s.look
+    block(mut v, look, "learned", "What your CMO learned", s.clock.said_day(newest.at)) { mut v =>
+        strong(mut v, "what", newest.text, look.ink)
+        changes(mut v, look, newest.changes)
+    }
+    let n = all.len() - 1
+    if n == 0 { return }
+    block(mut v, look, "before", "Learned before", "") { mut v =>
+        long_list(s, mut v, "lessons", n, 4) { mut v, i =>
+            let lesson = all[i + 1].clone()
+            fold(s, mut v, "lesson-${lesson.id}", lesson.text, s.clock.said_day(lesson.at), room) { mut v => changes(mut v, look, lesson.changes) }
+        }
+    }
+}
+
+priv fn changes(mut v: ui.View<Msg>, look: Look, of: Vec<str>) {
+    if of.len() == 0 { paragraph(mut v, "none", "Nothing is done differently because of it yet.", look.ink_3); return }
+    rows(mut v, look, "changes") { mut v => for i in 0..of.len() { row(mut v, look, "change-$i") { mut v => paragraph(mut v, "is", of[i], look.ink) } } }
+}
+
+priv fn best(look: Look, mut v: ui.View<Msg>, of: Best, room: f32) {
+    let .Some(metric) = of.metric else { return }
+    let most: f64 = 1.0
+    for one in of.rows { if one.value > most { most = one.value } }
+    block(mut v, look, "best", "What people answered to", "Your posts by ${metric.replace("_", " ")}, the most first.") { mut v =>
+        in_column(mut v, "shares", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+            for i in 0..std.num.min(of.rows.len(), 10) {
+                let one = of.rows[i].clone()
+                share(mut v, look, "post-${one.post_id}", one.title, (one.value / most).to_f32(), number(one.value), i == 0, room, .Go { to: "/posts/${one.post_id}" })
+            }
+        }
+    }
+}

@@ -1,0 +1,175 @@
+/// What was made, what a page may load, when it is another version, and what is remembered of it.
+namespace core.made
+
+bundle Real = { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu }
+
+/// The project, and the folder that holds it, so that a test can put something beside it.
+priv fn places(tmp: std.r#test.TempDir) -> (str, str) needs { Real } fails { std.sys.IoError } {
+    let base = std.sys.Fs.resolve(tmp.path())?
+    std.sys.Fs.make_dir_all("$base/project")?
+    ("$base/project", base)
+}
+priv fn got<T: std.Clone>(v: Option<T>) -> T fails { std.NotFound } { v.clone() ?? fail std.NotFound {} }
+priv fn new(root: str, path: str) -> Version needs { Real } fails { std.NotFound } { got(now(root, path))? }
+priv fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { ground.files.write_whole("$root/$path", text)? }
+priv fn all(root: str) -> Vec<str> needs { Real } { let out: Vec<str> = []; each(root, { p => out.push(p.clone()); true }); out.sort(); out }
+
+test "pages, pictures and videos of the known folders, and pages beside them" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        for path in [
+            "marketing/landing/index.html", "content/a/b/c/d/e/deep.HTM", "content/a/b/c/d/e/f/deeper.html", "assets/logo.svg", "public/clip.mp4", "marketing/brand/logo.svg", "marketing/pictures/day-1-wide.png", "content/clip.mp4", "teardowns/acme/index.html", "teardowns/acme/shot.png"
+            "pitch.html", "index.html", "logo.png", ".hidden.html", "brand/.draft/x.html", "assets/node_modules/lib/x.html", "content/notes.md", "src/page.html", "content/report.html.bak", "marketing/plan.html"
+        ] { put(root, path, "x")? }
+        assert all(root) == ["content/a/b/c/d/e/deep.HTM", "content/clip.mp4", "marketing/landing/index.html", "marketing/pictures/day-1-wide.png", "pitch.html", "teardowns/acme/index.html"]
+        // One that stands somewhere else counts once it was shown, and no longer when it is gone.
+        let (_, trouble) = keep(root, new(root, "src/page.html")?, News {})
+        assert trouble is .None && all(root).contains("src/page.html") && core.disk.text("$root/$KEPT/.gitignore")? == .Some("*\n")
+        std.sys.Fs.remove("$root/src/page.html")?
+        assert !all(root).contains("src/page.html")
+    }
+}
+
+test "a page is one by its name and by where it really is" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, base) = places(tmp)?
+        put(root, ".env", "KEY=1")?; put(root, "notes.md", "x")?; put(base, "outside.html", "x")?; put(root, ".private/x.html", "x")?; put(root, "content/page.html", "x")?
+        std.sys.Fs.make_dir_all("$root/site.html")?
+        for (to, from) in [("$root/notes.md", "a.html"), ("$base/outside.html", "b.html"), ("$root/gone.html", "c.html"), ("$root/e.html", "d.html"), ("$root/d.html", "e.html"), ("$root/.private/x.html", "f.html"), ("$root/content/page.html", "latest.html")] {
+            std.sys.Fs.symlink(to, "$root/$from")?
+        }
+        for path in ["a.html", "b.html", "c.html", "d.html", "f.html", "site.html", "../outside.html", "$base/outside.html", "/etc/hosts", "x\0.html", "", ".env", "https://harbor.example/"] { assert locate(root, path) is .None }
+        assert got(locate(root, "latest.html"))?.real == "$root/content/page.html"
+    }
+}
+
+const PAGE: str = "marketing/landing/index.html"
+priv fn may(root: str, path: str, html: str, page: str) -> bool needs { Real } { loadable(root, path, loaded(root, html, page).0) is .Some(_) }
+
+test "a page may load what is beside it, and elsewhere only what its text names, and never a script" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, base) = places(tmp)?
+        for path in ["app.js", "mod.mjs", "style.css", "img/a.png", "f/a.woff2", "a.mp3", "a.webm"] { put(root, "marketing/landing/$path", "x")?; assert may(root, "marketing/landing/$path", "", PAGE) }
+        for path in ["data.json", "notes.md", "list.csv", "other.html", "a.txt", ".env", ".x/a.png", "node_modules/a.js", "a", "a.map"] { put(root, "marketing/landing/$path", "x")?; assert !may(root, "marketing/landing/$path", "<img src=\"$path\">", PAGE) }
+        for path in ["logo.png", "bg.png", "f.woff2", "deep.png", "app.js", "other.png"] { put(root, "assets/$path", "x")? }
+        put(root, "assets/s.css", "@import 'deep.css'; @font-face { src: url( \"f.woff2?v=3\" ) }")?
+        put(root, "assets/deep.css", "a { background: url(deep.png#x) }")?
+        let html = "<link rel=stylesheet href=../../assets/s.css><img src=\"../../assets/logo.png?v=2\"><style>b{background:url('../../assets/bg.png')}</style><script src=\"../../assets/app.js\"></script>"
+        for name in ["logo.png", "bg.png", "s.css", "deep.css", "deep.png", "f.woff2"] { assert may(root, "assets/$name", html, PAGE) }
+        for name in ["app.js", "other.png"] { assert !may(root, "assets/$name", html, PAGE) }
+
+        // The project's own folder is no page's folder, also not through a link that is called something else.
+        for path in ["secret.png", "named.png", "vite.config.js"] { put(root, path, "x")? }
+        let named = "<img src=named.png><script src=vite.config.js></script>"
+        assert may(root, "named.png", named, "pitch.html") && !may(root, "secret.png", named, "pitch.html") && !may(root, "vite.config.js", named, "pitch.html")
+        std.sys.Fs.symlink(root, "$root/content")?
+        assert !may(root, "content/secret.png", "", "content/x.html")
+
+        // A link leads nowhere the name could not.
+        put(base, "out.png", "x")?; put(root, "brand/voice.md", "x")?; put(root, ".mktg/shot.png", "x")?
+        for (to, name) in [("$base/out.png", "out.png"), ("$root/brand/voice.md", "voice.png"), ("$root/.mktg/shot.png", "shot.png"), ("$root/assets/app.js", "app.css"), (base.clone(), "up"), ("$root/assets/other.png", "far.png")] {
+            std.sys.Fs.symlink(to, "$root/marketing/landing/$name")?
+        }
+        for name in ["out.png", "voice.png", "shot.png", "app.css", "up/out.png"] { assert !may(root, "marketing/landing/$name", "<img src=\"$name\"><link rel=stylesheet href=\"$name\">", PAGE) }
+        assert !may(root, "marketing/landing/far.png", "", PAGE) && may(root, "marketing/landing/far.png", "<img src=far.png>", PAGE)
+    }
+}
+
+test "a version is another one with its text or with a file it names, and not when it is only saved again" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        put(root, "content/a.html", "<img src=a.png>")?
+        let first = new(root, "content/a.html")?.version
+        put(root, "content/a.png", "1")?
+        let second = new(root, "content/a.html")?.version
+        put(root, "content/a.png", "22")?
+        let third = new(root, "content/a.html")?.version
+        put(root, "content/other.png", "x")?; put(root, "content/a.png", "22")?
+        assert first != second && second != third && new(root, "content/a.html")?.version == third
+        // The mark is the one that the TypeScript program makes: sha256 of ["<img src=a.png>",["content/a.png",<mark of 22>]].
+        assert third == mark(std.bytes.of_str("[\"<img src=a.png>\",[\"content/a.png\",\"${mark(std.bytes.of_str("22"))}\"]]"))
+    }
+}
+
+test "styles and scripts are read once, together at most 2 MB, and a style that is too much still counts for what it names" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        for name in ["a", "b", "c"] { put(root, "content/$name.js", name.repeat(900_000))? }
+        put(root, "content/s.css", "@import \"deep/t.css\"; ${" ".repeat(900_000)}")?
+        put(root, "content/deep/t.css", "p { background: url(bg.png) }")?
+        let (l, texts, _) = loaded(root, "<script src=a.js></script><script src=b.js></script><script src=c.js></script><link rel=stylesheet href=s.css>", "content/x.html")
+        assert [t.0.clone() for t in texts] == ["content/a.js", "content/b.js", "content/deep/t.css"] && l.written.contains("content/deep/bg.png")
+        assert loaded(root, "<img srcset=\"${"a, ".repeat(300_000)}a\">", "content/x.html").0.written == ["content/a"]
+        // Written with a mark that says it is Unicode, as some editors do. A browser does not show it, and neither do we.
+        put(root, "content/bom.html", "\u{feff}<title>One</title>")?
+        assert new(root, "content/bom.html")?.html == .Some("<title>One</title>")
+    }
+}
+
+test "it keeps nothing where a link leads out of the project, and says so" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, base) = places(tmp)?
+        put(root, "content/a.html", "x")?
+        std.sys.Fs.make_dir_all("$base/elsewhere")?
+        std.sys.Fs.symlink("$base/elsewhere", "$root/.mktg")?
+        let (k, trouble) = keep(root, new(root, "content/a.html")?, News { look: .Some(.Clean) })
+        assert k.versions.len() == 1 && trouble is .Some(_) && core.disk.names_or_none("$base/elsewhere").len() == 0
+    }
+}
+
+test "what stands in state.json is not believed when it cannot be" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("made")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (root, _) = places(tmp)?
+        put(root, "content/a.html", "x")?
+        let v = new(root, "content/a.html")?
+        let (k, _) = keep(root, v, News { seen: .Some(v.version.clone()) })
+        assert kept(root, v.id) == .Some(k)
+        let good = core.disk.text("$root/$KEPT/${v.id}/state.json")? ?? ""
+        for bad in ["", "{", "null", good.replace("a.html", "b.html"), good.replace(v.version, "../../../x"), good.replace("\"versions\"", "\"other\"")] {
+            put(root, "$KEPT/${v.id}/state.json", bad)?
+            assert kept(root, v.id) is .None
+        }
+        assert kept(root, "../../etc") is .None && path_of(root, "asset_0000000000000000") is .None && path_of(root, v.id) == .Some("content/a.html")
+    }
+}
+
+test "five versions are kept, newest among them, and never without the one that was seen" {
+    provide { std.sys.Host, ground.hash.CommonCrypto, ground.text.Icu } {
+        let there = std.sys.Fs.stat("/")?
+        verify.property(seed: 17, trials: 600) { mut t =>
+            let k: Option<Kept> = .None
+            let fine = true
+            for n in 0..t.pick(30) {
+                let version = "00000000000000${10 + t.pick(12)}"
+                let v = Version { id: "asset_0000000000000000", version: version.clone(), file: Located { path: "a.html", real: "/a.html", kind: .Page, there }, name: "a", html: if t.pick(6) == 0 { .None } else { .Some("x") }, loads: Loads { folder: "", written: [] } }
+                let before = k.clone()
+                let news = News { seen: if t.pick(3) == 0 { .Some(version.clone()) } else { .None }, look: if t.pick(2) == 0 { .Some(.Clean) } else { .None } }
+                let next = after(before, v, news, "$n")
+                let had: Vec<Came> = if before is .Some(b) { b.versions.clone() } else { [] }
+                if next.versions.len() > MOST_VERSIONS { fine = false }
+                if v.html is .Some(_) && !next.has(version) { fine = false }
+                // What they had seen stays as long as it is what they had seen.
+                if next.seen is .Some(s) && had.any({ h => h.version == s }) && !next.has(s) { fine = false }
+                // Nothing comes back, and the order never changes.
+                let old = [h.version.clone() for h in had if next.has(h.version)]
+                if [v.version.clone() for v in next.versions][0..old.len()].to_vec() != old { fine = false }
+                k = .Some(next)
+            }
+            fine
+        }
+    }
+}

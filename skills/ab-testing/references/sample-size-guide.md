@@ -177,16 +177,18 @@ With more than 2 variants (A/B/n tests), you need more sample:
 | Variants | Multiplier |
 |----------|------------|
 | 2 (A/B) | 1x |
-| 3 (A/B/C) | ~1.5x |
-| 4 (A/B/C/D) | ~2x |
+| 3 (A/B/C) | ~1.8x |
+| 4 (A/B/C/D) | ~2.7x |
 | 5+ | Consider reducing variants |
 
-**Why?** More comparisons increase chance of false positives. You're comparing:
+In all, against the total of an A/B test, with each new variant compared with A and the 5% shared between the comparisons (Bonferroni correction).
+
+**Why?** There are more groups to fill, and more comparisons increase the chance of false positives. You're comparing:
 - A vs B
 - A vs C
 - B vs C (sometimes)
 
-Apply Bonferroni correction or use tools that handle this automatically.
+Apply the correction when you read the test too, or use tools that handle this automatically.
 
 ---
 
@@ -241,9 +243,11 @@ Statistical method that adjusts for multiple looks at data.
 - Time-sensitive decisions
 
 ### Tools that support it
-- Optimizely (Stats Accelerator)
-- VWO (SmartStats)
-- PostHog (Bayesian approach)
+- Optimizely: Stats Engine. Stats Accelerator is something else, it [moves traffic between variants](https://docs.optimizely.com/experimentation-strategy/docs/stats-accelerator-overview)
+- VWO (Wingify): SmartStats, with ["Sequential" chosen as the testing approach](https://help.wingify.com/hc/en-us/articles/58838252139545-Achieve-Accurate-Campaign-Results-with-SmartStats-Configuration)
+- PostHog: [sequential testing](https://posthog.com/docs/experiments/statistics-frequentist), switched on under the experiment's statistics settings (frequentist)
+
+Follow the tool's own stopping rule and no second one beside it.
 
 ### Tradeoff
 - More flexibility to stop early

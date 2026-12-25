@@ -1,0 +1,107 @@
+/// Brands like yours, taken apart: what they promise, where they advertise, who links to them, and what is worth
+/// copying. This keeps the state and does the sums. An agent does the looking.
+///
+///   teardowns/like-yours.json             the brands that were looked at, and the three that were kept
+///   teardowns/<domain>/brand.json         its name, and accounts its home page does not link to
+///   teardowns/<domain>/calls.json, raw/   what was asked and answered, see [[core.folder]]
+///   teardowns/<domain>/look.json          what an agent chose by eye: columns, findings, plays
+///   teardowns/<domain>/findings.json, index.html   written by `mktg teardown build`
+///   teardowns/together/                   answers that serve all kept brands, paid for once
+namespace core.teardown
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "lowercase")
+pub enum Kind { Offer, Ads, Search, Links, Ai, Social, Email, Growth, People }
+const KINDS: [str; 9] = ["offer", "ads", "search", "links", "ai", "social", "email", "growth", "people"]
+priv fn kind(i: u64) -> Kind { match i { 0 => .Offer, 1 => .Ads, 2 => .Search, 3 => .Links, 4 => .Ai, 5 => .Social, 6 => .Email, 7 => .Growth, _ => .People } }
+
+/// How far a kept brand is from yours, as the files say it.
+const PLACES: [str; 3] = ["step ahead", "far ahead", "other field"]
+
+@derive(std.Json)
+pub struct Kept {
+    pub brand: str
+    pub domain: str
+    pub place: str
+    pub why: str = ""
+    pub url: str = ""
+    /// What people type to find it, when the name alone is also an ordinary word.
+    pub search: Option<str>
+}
+pub fn Kept.typed(k: Kept) -> str { k.search.clone() ?? k.brand.clone() }
+
+@derive(std.Json)
+pub struct You {
+    pub brand: str
+    pub what: str = ""
+    @std.Json(rename: "for") pub buyers: str = ""
+    pub url: Option<str>
+    /// The headline or line you use today, to stand first on every board.
+    pub say: Option<str>
+    pub picture: Option<str>
+}
+@derive(std.Json)
+pub struct LookedAt { pub brand: str, pub domain: str, pub note: str = "" }
+
+@derive(std.Json)
+pub struct LikeYours {
+    pub version: i64
+    pub at: str = ""
+    pub you: You
+    /// What a buyer would ask ChatGPT or Google before they know any brand.
+    pub question: str
+    /// Two letters: where the buyers are.
+    pub country: str
+    pub looked: Vec<LookedAt> = []
+    pub keep: Vec<Kept>
+}
+
+/// `seen`: true for what stands at the link, false for what was worked out from it. `call`: the call it came from, or
+/// "eye" when an agent read it.
+@derive(std.Json)
+pub struct Finding { pub id: str, pub kind: Kind, pub text: str, pub seen: bool, pub url: str, pub at: str, pub call: str = "" }
+
+/// One thing that can stand on the canvas: an ad, a page, a post. `label` is what it is: "Facebook ad". The picture stays
+/// at its source: the canvas links to it and never copies it.
+@derive(std.Json)
+pub struct Piece {
+    pub id: str, pub kind: Kind, pub label: str, pub title: str, pub words: Option<str>, pub url: str, pub picture: Option<str>, pub at: Option<str>
+    pub facts: Vec<str> = [], pub call: str = ""
+}
+
+/// What is worth copying. `proof`: the ids of the findings that show it.
+@derive(std.Json)
+pub struct Play { pub title: str, pub what: str, pub proof: Vec<str>, pub copy: str, pub change: str, pub leave: Option<str> }
+
+@derive(std.Json)
+pub struct Chosen { pub id: str, pub why: str }
+@derive(std.Json)
+pub struct Column { pub title: str, pub note: str, pub pieces: Vec<Chosen> }
+/// What an agent chose by eye. `sells` is the one line that says how this brand sells.
+@derive(std.Json)
+pub struct Look { @std.Json(rename: "in") pub sells: str, pub findings: Vec<Finding>, pub pieces: Vec<Piece>, pub columns: Vec<Column>, pub plays: Vec<Play> }
+
+@derive(std.Json)
+pub struct Gap { pub call: str = "", pub what: str, pub why: str, pub link: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Findings {
+    pub version: i64
+    pub brand: str
+    pub domain: str
+    pub place: Option<str>
+    pub why: Option<str>
+    pub level: core.firecrawl.Level
+    pub level_says: str
+    pub at: str
+    pub credits: f64
+    @std.Json(rename: "in") pub sells: Option<str>
+    pub findings: Vec<Finding>
+    pub plays: Vec<Play>
+    pub gaps: Vec<Gap>
+    pub pieces: Vec<Piece>
+    /// False until an agent has chosen the pictures by eye.
+    pub looked: bool = false
+    pub board: str
+}

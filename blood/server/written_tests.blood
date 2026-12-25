@@ -1,0 +1,81 @@
+namespace server.written
+
+test "whatever an agent writes in brand/ is told to the screens, also when the folder is only made now" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("written")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.turns.Turns.Kept, server.bell.Bell.Silent, server.awake.Rows.Kept, server.made.Desk.Kept(""), core.Place.At(root.clone(), root.clone()) } {
+            let (heard, still, looks): (u64, u64, u64) = (0, 0, 0)
+            let left: Vec<str> = ["audience.md", "positioning.md"]
+            let is_told = true
+            folder("brand", ["brand-file-changed"], { =>
+                looks += 1
+                let said = server.live.Audience.said()
+                if said > heard { is_told = true; still = 0 } else { still += 1 }
+                heard = said
+                // A late word about one file is not taken for the next: first it is quiet for a while.
+                if is_told && still >= 6 && (try left.pop()).ok() is .Some(name) {
+                    is_told = false
+                    ground.files.write_whole("$root/brand/$name", "- **For:** Early risers\n") ?? ()
+                }
+                looks < 120 && !(is_told && left.len() == 0)
+            }, { _ => () })
+            assert is_told && left.len() == 0
+        }
+    }
+}
+
+test "a file that an agent or its command wrote is its work, and what was written while Studio changed something is not" {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("written")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { http.SseHub.Memory(http.SseHubConfig {}), server.live.Audience.Kept, server.turns.Turns.Kept, server.bell.Bell.Silent, server.awake.Rows.Kept, server.made.Desk.Kept(""), core.Place.At(root.clone(), root.clone()) } {
+            let looks: u64 = 0
+            let heard: Vec<str> = []
+            ground.files.write_whole("$root/.aeo/state.json", "{}")?
+            folder(".aeo", [], { =>
+                looks += 1
+                // Each some looks after the other: the page is no file of the area, and the last one is the agent's.
+                if looks == 8 { server.turns.changing(true) { => ground.files.write_whole("$root/.aeo/state.json", "{\"by\":\"studio\"}") ?? () } }
+                if looks == 16 { ground.files.write_whole("$root/.aeo/page.html", "<p>") ?? () }
+                if looks == 24 { ground.files.write_whole("$root/.aeo/runs/1.json", "{}") ?? () }
+                looks < 48
+            }, { doing => heard.push(doing.clone()) })
+            assert heard == ["Working on AEO"].to_vec()
+        }
+    }
+}
+
+test "a command that writes in an area is told from what Studio writes there itself" {
+    provide { std.os.Libc, std.sys.Host, ground.text.Icu } {
+        let tmp = std.r#test.TempDir.with_prefix("written")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { core.Place.At(root.clone(), root.clone()) } {
+            let area = areas_in(".seo")[0].clone()
+            let before: Vec<(str, i64)> = []
+            provide { server.turns.Turns.Kept } {
+                server.turns.Turns.begin()
+                ground.files.write_whole("$root/.seo/seo.json", "{}")?
+                // Told while it is still under way, and again after it.
+                assert area.written_by(mut before) == .Studio
+                ground.files.write_whole("$root/.seo/found/found-1.json", "{}")?
+                server.turns.Turns.end()
+                assert area.written_by(mut before) == .Studio && before.len() == 2
+                let from = std.sys.Clock.wall().ns
+                ground.files.write_whole("$root/.seo/audits/health-1.json", "{}")?
+                server.turns.Turns.wrote(from)
+                assert area.written_by(mut before) == .Studio
+            }
+            // Here Studio itself did nothing.
+            provide { server.turns.Turns.Kept } {
+                ground.files.write_whole("$root/.seo/notes.md", "a page that is drawn from it")?
+                assert area.written_by(mut before) == .Nobody
+                ground.files.write_whole("$root/.seo/seo.json", "{\"version\":1}")?
+                assert area.written_by(mut before) == .Another && area.written_by(mut before) == .Nobody
+            }
+        }
+    }
+}

@@ -1,0 +1,161 @@
+/// A page of notes out of JSON that somebody else wrote: our own file, which a hand may have touched, or what an agent
+/// sends. Only the shape is judged here; whether a sentence may stand is for [[faults]].
+namespace core.notebook
+
+/// `today`: our own file names the day of each sentence, so it is `.None` there. From an agent it is this day, and one
+/// that it sends is refused.
+const KINDS: [str; 5] = ["page", "look", "number", "nothing", "person"]
+const BLOCKS: [str; 6] = ["words", "numbers", "line", "beside", "heard", "doing"]
+const CELL: str = "{text, proof}, or null where nobody could look"
+
+priv fn day(mut f: core.fields.Fields, today: Option<str>) -> str { if today is .Some(day) { day.clone() } else { f.date("on") } }
+
+pub fn read_line(mut f: core.fields.Fields, today: Option<str>) -> Line needs { ground.text.Icu } {
+    .{ text: f.words("text", "one sentence"), proof: f.optional_list("proof"), on: day(mut f, today) }
+}
+priv fn read_cell(mut f: core.fields.Fields) -> Cell needs { ground.text.Icu } { .{ text: f.words("text", "a few words"), proof: f.text("proof", "the name of its proof") } }
+
+pub fn read_blocks(mut f: core.fields.Fields, today: Option<str>) -> Vec<Block> needs { ground.text.Icu } {
+    let out: Vec<Block> = []
+    for i in 0..f.objects("blocks", "blocks, each {is, title, ...}", 0, 20) { f.item("blocks", i); out.push(read_block(mut f, today)); f.leave() }
+    out
+}
+priv fn read_block(mut f: core.fields.Fields, today: Option<str>) -> Block needs { ground.text.Icu } {
+    let kind = f.choice("is", BLOCKS)
+    let title = f.words("title", "a few words above it")
+    match kind {
+        0 => {
+            let lines: Vec<Line> = []
+            for i in 0..f.objects("lines", "sentences, each {text, proof}", 1, 3) { f.item("lines", i); lines.push(read_line(mut f, today)); f.leave() }
+            .Words { title, lines }
+        }
+        1 => .Numbers { title, show: f.optional_list("show") }
+        2 => {
+            let number = f.text("number", "the id of one number")
+            let marks: Vec<Mark> = []
+            for i in 0..f.objects("marks", "days to point at, each {on, text}", 0, 3) { f.item("marks", i); marks.push(.{ on: f.date("on"), text: f.words("text", "what happened that day") }); f.leave() }
+            .Line { title, number, marks }
+        }
+        3 => {
+            let them = f.optional_list("them")
+            let rows: Vec<Row> = []
+            for i in 0..f.objects("rows", "what you compare, each {name, you, them}", 2, 5) { f.item("rows", i); rows.push(read_row(mut f)); f.leave() }
+            .Beside { title, them, rows }
+        }
+        4 => .Heard { title, quotes: f.optional_list("quotes") }
+        _ => .Doing { title }
+    }
+}
+priv fn read_row(mut f: core.fields.Fields) -> Row needs { ground.text.Icu } {
+    let name = f.words("name", "what this row compares")
+    let you: Option<Cell> = .None
+    if f.within_or_null("you", CELL) { you = .Some(read_cell(mut f)); f.leave() }
+    let them: Vec<Option<Cell>> = []
+    for i in 0..f.objects_or_null("them", CELL) { if f.item_or_null("them", i) { them.push(.Some(read_cell(mut f))); f.leave() } else { them.push(.None) } }
+    .{ name, you, them }
+}
+
+priv fn read_offer(mut f: core.fields.Fields) -> Offer needs { ground.text.Icu } {
+    .{
+        part: PARTS[f.choice("part", part_names())].part.clone(), title: f.words("title", "the gap in a few words"), ours: f.words("ours", "what you would do"), needs: f.words("needs", "what they have to do")
+        minutes: f.number_from("minutes", "how long that takes them", 0.0), cost: f.number_from("cost", "what it costs them, 0 for nothing", 0.0)
+        once: f.flag("once", "true when it is finished once it is there, false when it goes on"), sign: f.words("sign", "how you both see that it worked"), stop: f.words("stop", "when you stop")
+    }
+}
+pub fn read_offers(mut f: core.fields.Fields) -> Vec<Offer> needs { ground.text.Icu } {
+    let out: Vec<Offer> = []
+    for i in 0..f.objects("offers", "gaps, the first one first", 0, 20) { f.item("offers", i); out.push(read_offer(mut f)); f.leave() }
+    out
+}
+
+priv fn some_words(mut f: core.fields.Fields, key: str, hint: str) -> Option<str> needs { ground.text.Icu } { if f.has(key) { .Some(f.words(key, hint)) } else { .None } }
+
+priv fn read_judgement(mut f: core.fields.Fields, today: Option<str>) -> Judgement needs { ground.text.Icu } {
+    .{
+        verdict: VERDICTS[f.choice("is", VERDICT_NAMES)], why: f.words("why", "what you saw, in one sentence"), costs: some_words(mut f, "costs", "what it does to them"), proof: f.optional_list("proof"), on: day(mut f, today)
+        until: some_words(mut f, "until", "the sign that would bring it back"), needs: some_words(mut f, "needs", "what would make it possible to look")
+        // Only a rule of the program signs this way, so an agent that sends it is refused.
+        by: if today is .None && f.has("by") { .Some(["mktg"][f.choice("by", ["mktg"])].clone()) } else { .None }
+    }
+}
+/// Every part that is in the object that is open now.
+pub fn read_parts(mut f: core.fields.Fields, today: Option<str>) -> ground.by_name.ByName<Judgement> needs { ground.text.Icu } {
+    let out: ground.by_name.ByName<Judgement> = ground.by_name.ByName.new()
+    for p in PARTS { if f.has(p.part) { f.within(p.part, "an object"); out.insert(p.part.clone(), read_judgement(mut f, today)); f.leave() } }
+    out
+}
+
+priv fn read_proof(mut f: core.fields.Fields) -> Proof needs { ground.text.Icu } {
+    let kind = f.choice("from", KINDS)
+    let at = f.date("at")
+    match kind {
+        0 => .Page { url: f.link("url", "the page"), words: f.words("words", "what stands there"), at, checked: f.flag("checked", "whether the program saw the words itself") }
+        1 => .Look { text: f.words("text", "what was seen"), url: f.link("url", "the page"), at, checked: f.flag("checked", "whether the program saw it itself") }
+        2 => .Number { number: f.text("number", "its id"), name: f.words("name", "what it counts"), was: f.value("was", "what it was that day"), at }
+        3 => .Nothing { looked: f.words("looked", "what was looked for"), url: f.optional_link("url"), at }
+        _ => .Person { by: f.text("by", "who said it"), words: f.words("words", "what they said"), at }
+    }
+}
+
+priv fn read_said(mut f: core.fields.Fields) -> Said needs { ground.text.Icu } {
+    .{ said: some_words(mut f, "said", "their words"), by: f.text("by", "who said it"), via: f.optional_text("via"), on: f.date("on") }
+}
+priv fn read_answer(mut f: core.fields.Fields) -> Answer needs { ground.text.Icu } {
+    let choice: Refused = if f.choice("choice", ["later", "not-for-us"]) == 0 { .Later } else { .NotForUs }
+    let offer: Option<Offer> = .None
+    if f.has("offer") { f.within("offer", "the gap they answered"); offer = .Some(read_offer(mut f)); f.leave() }
+    let Said { said, by, via, on } = read_said(mut f)
+    let until: Option<str> = if f.has("until") { .Some(f.date("until")) } else { .None }
+    let numbers: ground.by_name.ByName<std.json.Value> = ground.by_name.ByName.new()
+    f.within("numbers", "the numbers of that day")
+    for id in f.names() { numbers.insert(id.clone(), f.value(id, "what it was")) }
+    f.leave()
+    .{ choice, offer, said, by, via, on, until, numbers }
+}
+priv fn read_moving(mut f: core.fields.Fields) -> Moving needs { ground.text.Icu } {
+    f.within("offer", "the gap")
+    let offer = read_offer(mut f)
+    f.leave()
+    let to: Goes = if f.choice("to", ["plan", "page"]) == 0 { .Plan } else { .Page }
+    let Said { said, by, via, on } = read_said(mut f)
+    .{ offer, to, said, by, via, on }
+}
+
+priv fn read_page(input: std.json.Value) -> Page needs { ground.text.Icu } fails { core.Refusal } {
+    let f = core.fields.of(input)
+    if ground.js.compact(f.value("version", "1")) != "1" { fail damaged("is from a newer mktg. Update mktg to read it") }
+    let rev = f.number_from("rev", "how often it was saved", 1.0)
+    let (saved_at, saved_by) = (f.text("savedAt", "the moment of the last save"), f.text("savedBy", "who saved it"))
+    f.within("headline", "the sentence at the top")
+    let headline = read_line(mut f, .None)
+    f.leave()
+    let (offers, blocks) = (read_offers(mut f), read_blocks(mut f, .None))
+    let names: ground.by_name.ByName<str> = ground.by_name.ByName.new()
+    if f.has("names") { f.within("names", "what its numbers are called"); for id in f.names() { names.insert(id.clone(), f.words(id, "what it is called")) }; f.leave() }
+    f.within("parts", "what the CMO thinks of each part")
+    let parts = read_parts(mut f, .None)
+    f.leave()
+    let answers: ground.by_name.ByName<Answer> = ground.by_name.ByName.new()
+    f.within("answers", "what the person said")
+    for p in PARTS { if f.has(p.part) { f.within(p.part, "an object"); answers.insert(p.part.clone(), read_answer(mut f)); f.leave() } }
+    f.leave()
+    let moving: Vec<Moving> = []
+    for i in 0..f.objects("moving", "gaps on their way", 0, 20) { f.item("moving", i); moving.push(read_moving(mut f)); f.leave() }
+    let customers: Option<Said> = .None
+    if f.has("customers") { f.within("customers", "where their last customers came from"); customers = .Some(read_said(mut f)); f.leave() }
+    let ended = f.optional_list("ended")
+    let proof: ground.by_name.ByName<Proof> = ground.by_name.ByName.new()
+    f.within("proof", "what the page rests on")
+    for id in f.names() { f.within(id, "one proof"); proof.insert(id.clone(), read_proof(mut f)); f.leave() }
+    f.leave()
+    let wrong = f.problems()
+    if wrong.len() > 0 { fail damaged("is damaged: ${std.text.join(wrong, "; ")}. Repair it, or bring back an older copy. Nothing was changed") }
+    .{ rev, saved_at, saved_by, headline, offers, blocks, names, parts, answers, moving, customers, ended, proof }
+}
+priv fn damaged(why: str) -> core.Refusal { core.invalid("$FILE $why", []) }
+
+/// `.None` when there is none yet. A file that cannot be read is left as it is, and whoever asks is told every fault in it.
+pub fn load(root: str) -> Option<Page> needs { ground.text.Icu, std.sys.Fs } fails { core.Refusal } {
+    let .Some(value) = core.project.read_json(root, FILE)? else { return .None }
+    if value is .Null { .None } else { .Some(read_page(value)?) }
+}

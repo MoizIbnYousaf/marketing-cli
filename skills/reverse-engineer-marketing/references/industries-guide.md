@@ -1,13 +1,13 @@
 # Industry Teardown Guide (31 Verticals)
 
-Consolidated reference replacing 31 separate vertical files. Use `node scripts/teardown.mjs detect <domain>` to identify 1 to 2 matching packs, then check the relevant section or table row below.
+`teardown.mjs detect <domain>` names one or two industries. Read only those. A company can fit two, such as a marketplace for local services.
 
 ## Core 5 Verticals
 
 ### `saas`: SaaS
 - **Growth drivers:** Product-led; Sales-led; Dev tools
 - **Key public signals:** Free plan limits over time; Integration marketplace listings; Template gallery size; Changelog cadence
-- **Copying limits:** Terms of service often bar competitors from signing up or benchmarking. Read them first (see go-inside).; Review platforms
+- **Copying limits:** Terms of service often bar competitors from signing up or benchmarking. Read them first (see [go-inside.md](go-inside.md)). Review platforms have rules on asking for reviews.
 
 ### `ecommerce-dtc`: Ecommerce and DTC
 - **Growth drivers:** Creative volume; Offer and margin; Repeat purchase
@@ -15,19 +15,19 @@ Consolidated reference replacing 31 separate vertical files. Use `node scripts/t
 - **Copying limits:** FTC Endorsement Guides (US); FTC rule on fake reviews and testimonials (2024)
 
 ### `mobile-apps-games`: Mobile Apps and Games
-- **Growth drivers:** The store page is the landing page. Icon, screenshots, title, subtitle, and rating decide conversion from every source. Store page changes often line up with install growth more than new campaigns do.; Paid user acquisition and its payback. Apps and games scale on paid installs o
+- **Growth drivers:** The store page is the landing page: icon, screenshots, title, subtitle and rating decide what every source is worth, and a change there often lines up with growth better than a new campaign does. Paid installs come next, and how soon a user pays them back.
 - **Key public signals:** Store page history; Store keywords in title and subtitle; Ratings and review counts; Version history
-- **Copying limits:** Apple App Store Review Guidelines and Google Play policies; External payment links
+- **Copying limits:** Apple App Store Review Guidelines and Google Play policies; Rules on links to payment outside the store
 
 ### `local-services`: Local Services
-- **Growth drivers:** Calls are the conversion. Most revenue starts with a phone call, so a company's channel mix shows up in its call-tracking setup, not in its analytics.; Google owns the top of the page. Local Services Ads, the map pack, and Business Profile reviews take most clicks for "[service]
+- **Growth drivers:** The phone call is the conversion, so the mix of channels shows in the call-tracking numbers and hardly in the analytics. For "[service] near me", Local Services Ads, the map and the reviews on the Business Profile stand above every ordinary result.
 - **Key public signals:** Local Services Ads and the Google Verified badge; Business Profile reviews per location; Call-tracking number swaps; Service-area page rollout
-- **Copying limits:** Google Local Services Ads require business verification, insurance, and, in many categories, license and background checks. The Google Verified badge replaced Google Guaranteed in October 2025, along with its money-back guarantee. You can't copy the badge, onl
+- **Copying limits:** Local Services Ads ask for verification of the business, insurance and, in many trades, a licence and background checks. The badge has to be earned and cannot be imitated.
 
 ### `finance`: Finance
-- **Growth drivers:** Offers move the curve. A higher APY, a sign-up bonus, a 0% intro APR, or a cash-back rate often explains a growth jump better than any content or ad change. Date every offer change.; Comparison and affiliate sites are the main paid channel. NerdWallet, Bankrate, Credit Karma, The
+- **Growth drivers:** Offers move the curve. A higher rate, a sign-up bonus or a cash-back offer often explains a jump better than content or ads, so date every change of offer. Comparison and affiliate sites (NerdWallet, Bankrate and others) are often the main paid channel.
 - **Key public signals:** Complaint volume by month; Bank deposits and assets by quarter; SEC filings; Sponsor bank disclosures
-- **Copying limits:** Truth in Lending Act (Regulation Z) and Truth in Savings Act (Regulation DD); UDAAP
+- **Copying limits:** Truth in Lending Act (Regulation Z) and Truth in Savings Act (Regulation DD); Rules against unfair, deceptive or abusive practices (UDAAP)
 
 ## All Other 26 Verticals
 

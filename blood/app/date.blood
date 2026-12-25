@@ -1,0 +1,35 @@
+/// The date of a post, picked on the calendar of the Mac (`date.m`), beside where it stands.
+namespace studio
+
+/// The place of the date that is being picked.
+pub const PICKED: u32 = 3
+
+/// Opens the calendar once its place in the window is known. A post without a date starts at nine tomorrow.
+pub fn Studio.pick_day(mut s: Studio, over: Option<ui.engine.SurfacePlacement>) needs { MacView } {
+    let .Some(id) = s.picks_day else { return }
+    if s.is_picking { return }
+    let (.Some(post), .Some(place)) = (s.post(id), over) else { return }
+    s.is_picking = true
+    let from = post.due() ?? s.clock.at(std.time.add_days(s.clock.today(), 1), 9, 0)
+    let at = place.rect
+    MacView.day(at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64(), (from.ns / 1_000_000_000).to_f64())
+}
+
+/// What the calendar said. False when the line is from somebody else.
+pub fn Studio.picked_day(mut s: Studio, line: str) -> bool {
+    if line != "day" && !line.starts_with("day ") { return false }
+    s.news += 1
+    s.is_picking = false
+    let .Some(id) = s.picks_day else { return true }
+    s.picks_day = .None
+    if (try std.num.parse_i64(line[3..line.len()].trim())).ok() is .Some(seconds) { s.move_to(id, std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
+    true
+}
+
+/// The post goes out at another moment. The screen shows it before the store has answered.
+pub fn Studio.move_to(mut s: Studio, id: u64, at: std.time.Timestamp) {
+    let .Some(post) = s.post(id) else { return }
+    if !post.can_change() { return }
+    let due_at = std.time.format_rfc3339(at)
+    s.change(post, .Move { post: id, due_at: due_at.clone() }, Post { due_at: .Some(due_at), ..post.clone() })
+}

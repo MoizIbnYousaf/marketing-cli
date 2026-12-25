@@ -1,163 +1,57 @@
-# Affiliate Program Design
+# Partners Who Sell for You
 
-Detailed guidance for building and managing affiliate programs.
+Read this when people with an audience, consultants or agencies want a share for customers they bring. It is a small sales team you pay by result, and somebody has to look after it.
 
-## Contents
-- Commission Structures
-- Cookie Duration
-- Affiliate Recruitment
-- Affiliate Enablement
-- Tools & Platforms (Referral Program Tools, Affiliate Program Tools, Choosing a Tool)
-- Fraud Prevention (Common Referral Fraud, Prevention Measures)
+## Is It Right?
 
-## Commission Structures
+**Yes, when** the page already sells to strangers, a customer stays long enough to pay for the share, and at least three people have asked or already write about you.
 
-**Percentage of sale:**
-- Standard: 10-30% of first sale or first year
-- Works for: E-commerce, SaaS with clear pricing
-- Example: "Earn 25% of every sale you refer"
+**No, when** nobody buys yet. Partners go where it is easy to sell. Then the page comes first.
 
-**Flat fee per action:**
-- Standard: $5-500 depending on value
-- Works for: Lead gen, trials, freemium
-- Example: "$50 for every qualified demo"
+## The Offer
 
-**Recurring commission:**
-- Standard: 10-25% of recurring revenue
-- Works for: Subscription products
-- Example: "20% of subscription for 12 months"
+| Part | Start with | Why |
+|---|---|---|
+| Share | 20 to 30% of what the customer pays | Usual for software. Do the sum below first |
+| How long | The first 12 months | "For ever" costs you for ever |
+| Counts for | 60 days after the click | Business software is not bought the same day |
+| Paid | Monthly, 30 days after the payment, from $50 | Refunds are over by then |
 
-**Tiered commission:**
-- Works for: Motivating high performers
-- Example: "20% for 1-10 sales, 25% for 11-25, 30% for 26+"
-
----
-
-## Cookie Duration
-
-How long after click does affiliate get credit?
-
-| Duration | Use Case |
-|----------|----------|
-| 24 hours | High-volume, low-consideration purchases |
-| 7-14 days | Standard e-commerce |
-| 30 days | Standard SaaS/B2B |
-| 60-90 days | Long sales cycles, enterprise |
-| Lifetime | Premium affiliate relationships |
-
----
-
-## Affiliate Recruitment
-
-### Where to find affiliates:
-- Existing customers who create content
-- Industry bloggers and reviewers
-- YouTubers in your niche
-- Newsletter writers
-- Complementary tool companies
-- Consultants and agencies
-
-### Outreach template:
 ```
-Subject: Partnership opportunity — [Your Product]
-
-Hi [Name],
-
-I've been following your content on [topic] — particularly [specific piece] — and think there could be a great fit for a partnership.
-
-[Your Product] helps [audience] [achieve outcome], and I think your audience would find it valuable.
-
-We offer [commission structure] for partners, plus [additional benefits: early access, co-marketing, etc.].
-
-Would you be open to learning more?
-
-[Your name]
+Left over = (price − share − cost) × months
+$49, 25%, cost $6:  (49 − 12.25 − 6) × 12 = $369 in the first year
 ```
 
----
+Ask five possible partners what others pay them. That is a better source than any list.
 
-## Affiliate Enablement
+## The Rules
 
-Provide affiliates with:
-- [ ] Unique tracking links/codes
-- [ ] Product overview and key benefits
-- [ ] Target audience description
-- [ ] Comparison to competitors
-- [ ] Creative assets (logos, banners, images)
-- [ ] Sample copy and talking points
-- [ ] Case studies and testimonials
-- [ ] Demo access or free account
-- [ ] FAQ and objection handling
-- [ ] Payment terms and schedule
+Short, on a page, agreed to before the first link:
 
----
+- They say openly that they earn from it. The law asks for that in the US, the EU and other places, and you can be liable for them
+- No ads on your name in search engines, no invented discounts, no mail to people who did not ask for it
+- Not for themselves, and nothing for sales that were refunded
+- What they may promise. Give them the true sentences and pictures
+- Who can end it, and what happens to money still open
 
-## Tools & Platforms
+The owner reads and agrees to these, and lets somebody check them once it is about real money.
 
-### Referral Program Tools
+## Find the First Ten
 
-**Full-featured platforms:**
-- ReferralCandy — E-commerce focused
-- Ambassador — Enterprise referral programs
-- Friendbuy — E-commerce and subscription
-- GrowSurf — SaaS and tech companies
-- Mention Me — AI-powered referral marketing
-- Viral Loops — Template-based campaigns
+1. Customers who write, teach or advise.
+2. Whoever has already written about you or a competitor. Search for "[competitor] review" with `firecrawl_search`, or your own web search, and keep the page as the reason.
+3. Those who sell something else to the same people.
 
-**Built-in options:**
-- Stripe (basic referral tracking)
-- Segment (tracking and analytics)
+Write to each one by hand, with the page you read, the share, and a free account. The owner sends it. For more than ten, lead-generation has the way to do it.
 
-### Affiliate Program Tools
+## Tools
 
-**Affiliate networks:**
-- ShareASale — Large merchant network
-- Impact — Enterprise partnerships
-- PartnerStack — SaaS focused
-- Tapfiliate — Simple SaaS affiliate tracking
-- FirstPromoter — SaaS affiliate management
+Under five partners: a code for each and a table. More than that: a service that connects to your payment service, counts links and does the payouts. Compare two on their own price pages, by monthly cost, whether your payment service is supported, and what happens with refunds.
 
-**Self-hosted:**
-- Rewardful — Stripe-integrated affiliates
-- Refersion — E-commerce affiliates
+With Tolt connected, `mktg tool tolt partners list --program-id <id>`, `referrals list` and `commissions list` read what is there. Creating or changing a partner asks for a yes.
 
-### Choosing a Tool
+## Every Month
 
-Consider:
-- Integration with your payment system
-- Fraud detection capabilities
-- Payout management
-- Reporting and analytics
-- Customization options
-- Price vs. program scale
-
----
-
-## Fraud Prevention
-
-### Common Referral Fraud
-- Self-referrals (creating fake accounts)
-- Referral rings (groups referring each other)
-- Coupon sites posting referral codes
-- Fake email addresses
-- VPN/device spoofing
-
-### Prevention Measures
-
-**Technical:**
-- Email verification required
-- Device fingerprinting
-- IP address monitoring
-- Delayed reward payout (after activation)
-- Minimum activity threshold
-
-**Policy:**
-- Clear terms of service
-- Maximum referrals per period
-- Reward clawback for refunds/chargebacks
-- Manual review for suspicious patterns
-
-**Structural:**
-- Require referred user to take meaningful action
-- Cap lifetime rewards
-- Pay rewards in product credit (less attractive to fraudsters)
+- Who brought somebody who still pays? Usually it is two or three people. Call them.
+- Anything odd: many sign-ups from one place, all with a code found by searching for your name, nobody using the product? Hold the payout and ask.
+- What did all of it cost, against the customers it brought?

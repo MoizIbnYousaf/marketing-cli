@@ -1,0 +1,262 @@
+/// `mktg doctor`: what is missing for the marketing, and how to get it. The checks are [[core.doctor]].
+namespace mktg.doctor
+
+@derive(std.Json)
+struct Answer { passed: bool, checks: Vec<core.doctor.Check>, summary: core.doctor.Summary, @std.Json(rename: "summaryText") line: str, @std.Json(omit_empty) fixes: Option<Vec<core.doctor.Fix>> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Key { integration: str, env_var: str, configured: bool, docs_url: str, export_command: str }
+@derive(std.Json)
+struct Keys { integrations: Vec<Key> }
+
+pub bundle Looking = { core.doctor.Looking, mktg.apps.Look, mktg.studio.Finding, std.sys.Process }
+
+/// What stands here now. `host`: whose skills count.
+pub fn look(root: str, host: str) -> Vec<core.doctor.Section> needs { Looking } fails { core.Refusal } {
+    let home = mktg.place.home()
+    let ours = mktg.apps.ours()?
+    let sections = core.doctor.look(.{ root: root.clone(), home: home.clone(), ours: ours.clone(), studio: mktg.studio.binary() }, host)?
+    if path_shadow_check(std.sys.Env.var("PATH") ?? "", mktg.place.Package.program(), ours.version) is .Some(check) {
+        add_check(mut sections, "Tools", move check)
+    }
+    if runtime_mode_check(server.place.folder(home)) is .Some(check) {
+        add_check(mut sections, "Studio", move check)
+    }
+    sections
+}
+
+priv fn add_check(mut sections: Vec<core.doctor.Section>, title: str, move check: core.doctor.Check) {
+    for i in 0..sections.len() {
+        if sections[i].title == title { sections[i].checks.push(move check); return }
+    }
+    sections.push(.{ title: title.clone(), checks: [move check] })
+}
+
+priv fn normalize_version(raw: str) -> str {
+    let t = ground.text.trim(raw)
+    if t.len() > 1 && (t.byte(0) == 'v' || t.byte(0) == 'V') && t.byte(1) >= '0' && t.byte(1) <= '9' { t[1..t.len()].clone() } else { t }
+}
+
+/// Extracts a version from `mktg --version` output, whether plain (`0.7.0`, `mktg v0.11.0`) or piped JSON.
+fn parse_mktg_version(out: str) -> Option<str> {
+    let trimmed = ground.text.trim(out)
+    if trimmed.is_empty() { return .None }
+    if ground.js.or_none(trimmed) is .Some(v) {
+        let direct: Option<str> = match core.shape.text(v, "version") { .Some(ver) => .Some(ver), .None => core.shape.text(core.shape.child(v, "data"), "version") }
+        if direct is .Some(ver) {
+            let norm = normalize_version(ver)
+            if !norm.is_empty() && norm.len() < 64 { return .Some(norm) }
+        }
+    }
+    for raw_line in trimmed.split("\n") {
+        let line = ground.text.trim(raw_line)
+        if line.is_empty() { continue }
+        if std.text.ascii_lower_str(line).starts_with("mktg ") { line = ground.text.trim(line[5..line.len()]) }
+        let token = line.split(" ")[0]
+        let norm = normalize_version(token)
+        if !norm.is_empty() && norm.len() < 64 { return .Some(norm) }
+        return .None
+    }
+    .None
+}
+
+priv fn probe_mktg_version(path: str) -> Option<str> needs { std.sys.Process } {
+    let ran = ground.programs.run(path, ["--version"], 3_000, .None)
+    if ran.code != .Some(0) { return .None }
+    parse_mktg_version(ran.out)
+}
+
+/// Warns when another `mktg` binary on `PATH` has a different version (for example, an older global npm shim).
+fn path_shadow_check(path_env: str, current_program: str, current_version: str) -> Option<core.doctor.Check> needs { std.sys.Fs, std.sys.FsSys, std.sys.Process } {
+    let want = normalize_version(current_version)
+    if want.is_empty() { return .None }
+    let current_real = if current_program.is_empty() { "" } else { server.place.real(current_program) }
+    let current_dir = if current_program.is_empty() { "" } else { std.path.parent(current_program) ?? "" }
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    let saw_current = false
+    let shadowed: Vec<str> = []
+    let also: Vec<str> = []
+    let first_path = ""
+    for raw_dir in path_env.split(":") {
+        let dir = ground.text.trim(raw_dir)
+        if dir.is_empty() { continue }
+        let candidate = std.path.join(dir, "mktg")
+        // Missing or unreadable PATH entries simply mean no executable there.
+        let .Ok(st) = (try std.sys.Fs.stat(candidate)) else { continue }
+        if !(st.kind is .File) || (st.mode & 0o111) == 0 { continue }
+        let real = server.place.real(candidate)
+        if !current_real.is_empty() && real == current_real { saw_current = true; continue }
+        if !seen.insert(real) { continue }
+        let .Some(found_ver) = probe_mktg_version(candidate) else { continue }
+        if found_ver == want { continue }
+        if first_path.is_empty() { first_path = candidate.clone() }
+        if !saw_current { shadowed.push("$candidate ($found_ver)") } else { also.push("$candidate ($found_ver)") }
+    }
+    if shadowed.is_empty() && also.is_empty() { return .None }
+    let detail = if !shadowed.is_empty() && !also.is_empty() {
+        "Another mktg on PATH shadows this $want binary: ${std.text.join(shadowed, ", ")}; also on PATH: ${std.text.join(also, ", ")}"
+    } else if !shadowed.is_empty() {
+        "Another mktg on PATH shadows this $want binary: ${std.text.join(shadowed, ", ")}"
+    } else {
+        "Another mktg with a different version is also on PATH alongside this $want binary: ${std.text.join(also, ", ")}"
+    }
+    let keep = if current_dir.is_empty() { "~/.local/bin" } else { current_dir }
+    let fix = "Remove stale ${core.say.shell_word(first_path)} (or uninstall the older global package) and put ${core.say.shell_word(keep)} first on PATH"
+    .Some(core.doctor.Check { name: "cli-mktg-shadow", status: .Warn, detail, fix: .Some(fix) })
+}
+
+priv fn octal_mode(mode: u32) -> str {
+    let owner = (mode >> 6) & 7
+    let group = (mode >> 3) & 7
+    let other = mode & 7
+    "0$owner$group$other"
+}
+
+/// Flags an existing Studio runtime folder whose permissions are looser than 0700.
+fn runtime_mode_check(folder: str) -> Option<core.doctor.Check> needs { std.sys.Fs } {
+    // A missing runtime directory is normal before Studio has opened once.
+    let .Ok(st) = (try std.sys.Fs.lstat(folder)) else { return .None }
+    if !(st.kind is .Dir) { return .None }
+    let mode = (st.mode & 0o777).to_u32()
+    if (mode & 0o077) == 0 { return .None }
+    .Some(core.doctor.Check {
+        name: "studio-runtime-permissions"
+        status: .Warn
+        detail: "Studio runtime directory $folder has mode ${octal_mode(mode)} (looser than 0700)"
+        fix: .Some("chmod 700 ${core.say.shell_word(folder)}")
+    })
+}
+
+pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { mktg.shell.Here, std.sys.FsSys } fails { core.Refusal } {
+    if c.has("--configure") { return keys(c)? }
+    c.no_more_than(0)?
+    let host = mktg.apps.asked(c, "auto") ?? fail core.invalid(core.hosts.wrong(), ["mktg doctor --host auto --json", "mktg doctor --host all --json"])
+    let s = c.shared
+    let sections = look(s.cwd, host)?
+    let fixes: Option<Vec<core.doctor.Fix>> = .None
+    if c.has("--fix") {
+        let done = core.doctor.repair(s.cwd, core.doctor.every(sections), mktg.inside.beginning(mktg.inside.files()), s.dry)
+        if !s.dry && done.view_of().any({ f => f.result == .Fixed }) { sections = look(s.cwd, host)? }
+        fixes = .Some(done)
+    }
+    let checks = core.doctor.every(sections)
+    let summary = core.doctor.summary(checks)
+    // Notes that cannot be read are no reason to say nothing about the rest.
+    let setup = core.start.setup(s.cwd, mktg.place.home())
+    let (is_open, missing) = (setup.step.open, setup.missing.clone())
+    let help: Vec<str> = if !s.json { [] }
+        else if summary.failed > 0 { ["mktg doctor --fix --json", "mktg doctor --configure --json", "mktg doctor --fields checks.name,checks.status,checks.fix --json"] }
+        else if is_open { ["mktg start --json", "mktg status --json", "mktg plan --json"] }
+        else { ["mktg status --json", "mktg plan --json"] }
+    let display = page(s, sections, fixes ?? [], ending(checks, is_open, missing))
+    .{ json: std.json.encode(Answer { passed: summary.failed == 0, line: summary.line(), checks, summary, fixes }), display: .Some(display), help }
+}
+
+/// What a person reads. What only some jobs need is counted and not listed.
+priv fn page(s: mktg.call.Shared, sections: [core.doctor.Section], fixes: Vec<core.doctor.Fix>, end: str) -> str {
+    let lines: Vec<str> = ["", "  ${s.bold("mktg doctor")}", ""]
+    let later = 0
+    for part in sections {
+        let now = [c.clone() for c in part.checks if !c.is_for_later()]
+        later += part.checks.len() - now.len()
+        if now.is_empty() { continue }
+        lines.push("  ${s.dim(part.title)}")
+        for c in now {
+            let how = if c.fix is .Some(fix) && c.status != .Pass { s.dim(" -> $fix") } else { "" }
+            lines.push("  ${match c.status { .Pass => s.green("\u{25CF}"), .Fail => s.red("\u{25CF}"), .Warn => s.yellow("\u{25CF}") }} ${c.detail}$how")
+        }
+        lines.push("")
+    }
+    if later > 0 { lines.push("  ${s.dim("$later more things are only for some jobs, and your agent says so when it needs one. The list: mktg doctor --json")}\n") }
+    if fixes.len() > 0 {
+        lines.push("  ${s.dim("Fixes")}")
+        for f in fixes { lines.push("  ${match f.result { .Fixed => s.green("\u{2713}"), .Skipped => s.yellow("-"), .Failed => s.red("\u{2717}") }} ${f.check}: ${f.detail}") }
+        lines.push("")
+    }
+    "${std.text.join(lines, "\n")}\n  ${s.bold(end)}\n"
+}
+
+/// The one line below it: what is broken comes before a set-up that is open, and that before what could be better.
+priv fn ending(checks: [core.doctor.Check], is_open: bool, missing: Option<str>) -> str {
+    let broken = core.doctor.summary(checks).failed
+    if broken > 0 { return "${if broken == 1 { "One thing has" } else { "$broken things have" }} to be repaired, marked red above. mktg doctor --fix tries it." }
+    if is_open { return "${if missing is .Some(what) { "$what. " } else { "" }}${mktg.init.TELL_YOUR_AGENT}" }
+    if checks.any({ c => c.status == .Warn && !c.is_for_later() }) { "Everything runs. What is yellow can be better, and what to do stands beside it." } else { "Everything runs. You have to do nothing here." }
+}
+
+test "the last line names what is broken, then the set-up, then what can be better" {
+    let one: fn(str, core.doctor.Status) -> core.doctor.Check = { name, status => core.doctor.Check { name: name.clone(), status, detail: "" } }
+    let good = one("skills", .Pass)
+    let what: Option<str> = .Some("I do not know yet what you sell")
+    assert ending([good.clone()], false, .None) == "Everything runs. You have to do nothing here."
+    assert ending([good.clone(), one("catalog-postiz", .Warn), one("integration-resend", .Warn)], false, .None) == "Everything runs. You have to do nothing here."
+    assert ending([good.clone(), one("old-files", .Warn)], false, .None).starts_with("Everything runs. What is yellow")
+    assert ending([one("old-files", .Warn)], true, what) == "I do not know yet what you sell. Tell your agent: set up the marketing."
+    assert ending([one("old-files", .Warn)], true, .None) == "Tell your agent: set up the marketing."
+    assert ending([one("skills", .Fail)], true, what) == "One thing has to be repaired, marked red above. mktg doctor --fix tries it."
+    assert ending([one("skills", .Fail), one("catalog-postiz", .Fail)], true, what).starts_with("2 things have to be repaired")
+}
+
+test "parse_mktg_version reads plain, prefixed, and piped JSON version output" {
+    assert parse_mktg_version("0.7.0\n") == .Some("0.7.0")
+    assert parse_mktg_version("mktg v0.11.0\n") == .Some("0.11.0")
+    assert parse_mktg_version("{\"version\":\"0.11.0\"}\n") == .Some("0.11.0")
+    assert parse_mktg_version("{\"data\":{\"version\":\"0.12.0\"}}\n") == .Some("0.12.0")
+    assert parse_mktg_version("") is .None
+}
+
+test "path_shadow_check warns when another mktg binary on PATH has a different version" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let tmp = std.r#test.TempDir.with_prefix("doctor-path")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir_new = "${tmp.path()}/new"
+        let dir_old = "${tmp.path()}/old"
+        let dir_link = "${tmp.path()}/link"
+        std.sys.Fs.make_dir_all(dir_new)?
+        std.sys.Fs.make_dir_all(dir_old)?
+        std.sys.Fs.make_dir_all(dir_link)?
+        let bin_new = "$dir_new/mktg"
+        let bin_old = "$dir_old/mktg"
+        std.sys.Fs.write(bin_new, std.bytes.of_str("#!/bin/sh\necho '{\"version\":\"0.11.0\"}'\n"))?
+        std.sys.Fs.write(bin_old, std.bytes.of_str("#!/bin/sh\necho '0.7.0'\n"))?
+        assert ground.programs.run("/bin/chmod", ["+x", bin_new.clone(), bin_old.clone()], 5_000, .None).code == .Some(0u8)
+        std.sys.Fs.symlink(bin_new, "$dir_link/mktg")?
+
+        // Symlink to the same binary is not a conflict.
+        assert path_shadow_check("$dir_link:$dir_new", bin_new, "0.11.0") is .None
+        // Older binary ahead on PATH warns about shadowing.
+        let shadowed = path_shadow_check("$dir_old:$dir_new", bin_new, "0.11.0")
+        assert shadowed is .Some(c) && c.status == .Warn && c.name == "cli-mktg-shadow" && c.detail.contains("shadows") && c.detail.contains("0.7.0") && !c.is_for_later()
+        // Older binary later on PATH still warns (non-login shells can pick it up).
+        let later = path_shadow_check("$dir_new:$dir_old", bin_new, "0.11.0")
+        assert later is .Some(c) && c.status == .Warn && c.detail.contains("also on PATH") && c.detail.contains("0.7.0")
+    }
+}
+
+test "runtime_mode_check flags pre-existing runtime directory looser than 0700" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("doctor-runtime")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/.runtime"
+        assert runtime_mode_check(dir) is .None
+        std.sys.Fs.make_dir_all(dir)?
+        assert ground.programs.run("/bin/chmod", ["775", dir.clone()], 5_000, .None).code == .Some(0u8)
+        let loose = runtime_mode_check(dir)
+        assert loose is .Some(c) && c.status == .Warn && c.name == "studio-runtime-permissions" && c.detail.contains("0775") && (c.fix ?? "").contains("chmod 700") && !c.is_for_later()
+        assert ground.programs.run("/bin/chmod", ["700", dir.clone()], 5_000, .None).code == .Some(0u8)
+        assert runtime_mode_check(dir) is .None
+    }
+}
+
+/// `--configure`: which key a service needs, where it is and whether it is set. Never the key itself.
+priv fn keys(c: mktg.call.Call) -> mktg.output.Done needs { std.sys.Env } fails { core.Refusal } {
+    let all: Vec<Key> = [
+        .{ integration: k.name.clone(), env_var: k.env.clone(), configured: k.is_set(), docs_url: k.docs.clone(), export_command: "export ${k.env}=<${k.value}>" } for k in core.services.all()
+    ]
+    let name = c.text("--configure") ?? ""
+    if name == "" { return .{ json: std.json.encode(Keys { integrations: all }) } }
+    for k in all { if k.integration == name { return .{ json: std.json.encode(k) } } }
+    let names: Vec<str> = [k.integration.clone() for k in all]
+    fail core.invalid("Unknown integration '$name'. Available: ${std.text.join(names, ", ")}", ["mktg doctor --configure $n --json" for n in names])
+}

@@ -1,0 +1,230 @@
+/// Accounts: where posts go out by themselves after a yes, what can be connected with a press or two,
+/// and where the person presses Post.
+namespace studio
+
+@derive(std.Json)
+pub struct AccountsAnswer { data: Accounts }
+
+@derive(std.Json)
+pub struct Accounts {
+    accounts: Vec<Account>
+    platforms: Vec<Way>
+    warnings: Vec<str>
+    /// A sign-in that is under way, whoever started it.
+    connecting: Option<UnderWay> = .None
+    timer: Option<PostTimer> = .None
+}
+
+@derive(std.Json)
+pub struct Account {
+    @std.Json(rename_all: "camelCase") id: str
+    platform: str
+    name: str
+    /// Nothing: it does not end.
+    sign_in_until: Option<str>
+    sign_in_soon: bool
+}
+
+/// How a place is connected: "browser" with a page of its own, "key" with one that the person copies,
+/// "app" with nothing, as they post there themselves.
+@derive(std.Json)
+pub struct Way {
+    @std.Json(rename_all: "camelCase") id: str
+    sign_in: str
+    connect_with: str
+    name: str = ""
+    steps: Vec<KeyStep> = []
+    key_steps: Option<Vec<KeyStep>> = .None
+    fields: Vec<KeyLine> = []
+}
+
+@derive(std.Json)
+pub struct UnderWay { id: str, state: str, place: str }
+
+/// Also: whose account signs in once more, beside which one another is connected, or that the person posts there themselves.
+@derive(Eq)
+pub enum SignInAs { First, Again { account: str }, Another { account: str }, ByHand }
+
+const ABOUT_PLACES: str = "Where your posts go"
+
+pub fn accounts_page(s: Studio, mut v: ui.View<Msg>, focus: str, room: f32) {
+    page(mut v, "accounts", room, false) { mut v, column =>
+        if s.accounts is .Some(now) { known_accounts(s, mut v, now, focus, column) } else { top(mut v, s.look, ABOUT_PLACES, "Accounts", [], column) }
+        unread(s, mut v)
+    }
+}
+
+/// Brings the row named in `/accounts/<platform>` into sight, expanding the by-hand list when needed.
+pub fn Studio.meet_accounts(mut s: Studio) {
+    let .Accounts { focus } = s.here() else { return }
+    if focus.is_empty() || s.reveal is .Some(_) { return }
+    let .Some(now) = s.accounts else { return }
+    let root = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "accounts", "middle", "column"])
+    for a in now.accounts {
+        if a.platform == focus { s.reveal = .Some(under(root, ["connected", "accounts", a.id.clone()])); return }
+    }
+    let has_service = s.home.rules.any({ r => r.platform == focus && r.adapter is .Some(a) && a != "direct" && !only_keeps(a) })
+    if has_service { s.reveal = .Some(under(root, ["connected", "accounts", focus.clone()])); return }
+    for road in all_roads() {
+        if road.id != focus { continue }
+        if !road.lasts.is_empty() {
+            s.reveal = .Some(under(root, ["once", "places", focus.clone()]))
+        } else {
+            let _ = s.opened.insert("by-hand")
+            s.reveal = .Some(under(root, ["nothing", "by-hand", "rows", focus.clone()]))
+        }
+        return
+    }
+}
+
+/// A place that a service sends to, such as Typefully.
+priv struct ByService { platform: str, service: str }
+
+priv fn known_accounts(s: Studio, mut v: ui.View<Msg>, now: Accounts, focus: str, room: f32) {
+    let look = s.look
+    let mine = now.accounts
+    let led_row: str = if focus.is_empty() { "" } else if mine.find_index({ a => a.platform == focus }) is .Some(i) { mine[i].id.clone() } else { focus.clone() }
+    let services: Vec<ByService> = []
+    for r in s.home.rules { if r.adapter is .Some(a) && a != "direct" && !only_keeps(a) && !mine.any({ m => m.platform == r.platform }) { services.push(ByService { platform: r.platform.clone(), service: a.clone() }) } }
+    let has: Vec<str> = []
+    for a in mine { if !has.contains(a.platform) { has.push(a.platform.clone()) } }
+    for one in services { if !has.contains(one.platform) { has.push(one.platform.clone()) } }
+    let left = [r.clone() for r in all_roads() if !has.contains(r.id)]
+    let once = [r.clone() for r in left if !r.lasts.is_empty()]
+    let by_hand = [r.clone() for r in left if r.lasts.is_empty()]
+    let again: Vec<str> = []
+    for a in mine { if a.sign_in_soon && !again.contains(platform_name(a.platform)) { again.push(platform_name(a.platform)) } }
+
+    let (name, note) = if again.len() > 0 { ("Sign in to ${list(again)} again", "Then posts keep going out there by themselves.") }
+        else if has.len() == 0 { ("You can post without connecting anything", "Your CMO gets the post ready, and you send it. Connect a place once, and posts go out there by themselves after your yes.") }
+        else { ("${if has.len() > 3 { "${has.len()} places" } else { list([platform_name(id) for id in has]) }} ${if has.len() == 1 { "is" } else { "are" }} connected", "After your yes, posts go out there by themselves.") }
+    top(mut v, look, ABOUT_PLACES, name, [Bit { text: note, ink: look.ink_3 }], room)
+    for i in 0..now.warnings.len() {
+        v.col("warning-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 } }) { mut v => paragraph(mut v, "says", now.warnings[i], look.bad) }
+    }
+    if has.len() > 0 {
+        block(mut v, look, "connected", "Connected", "") { mut v =>
+            rows(mut v, look, "accounts") { mut v =>
+                for account in mine { an_account(s, mut v, now, account, led_row == account.id, room) }
+                for one in services {
+                    let change = Act { key: "change", name: "Change", msg: .Go { to: "/settings" } }
+                    place_row(mut v, look, one.platform, platform_name(one.platform), "${platform_name(one.service)} sends your posts", led_row == one.platform, room, button_width(mut v, change), "") { mut v => button(mut v, look, change) }
+                }
+            }
+        }
+    }
+    if once.len() > 0 {
+        block(mut v, look, "once", "Connect once", "After that, posts go out by themselves after your yes.") { mut v =>
+            rows(mut v, look, "places") { mut v => for road in once { to_connect(s, mut v, now, road, led_row == road.id, room) } }
+        }
+    }
+    block(mut v, look, "nothing", "Nothing to connect", "Your CMO gets the post ready, and you send it.") { mut v =>
+        long_list(s, mut v, "by-hand", by_hand.len(), 5) { mut v, i =>
+            let road = by_hand[i].clone()
+            let extra = if road.id == "youtube" { "Direct upload needs a connected channel and one MP4 or MOV video." } else { "" }
+            place_row(mut v, look, road.id, road.name, road.handoff, led_row == road.id, room, ASK_WIDTH, extra) { mut v => ask_cmo(s, mut v, "Ask for a post", ToAsk { text: "Write a post for ${road.name}" }, false) }
+        }
+    }
+}
+/// The button that asks for a post, or that it was asked.
+const ASK_WIDTH: f32 = 130.0
+
+/// A place with its mark, and what can be pressed about it at the right, so wide.
+priv fn place_row(mut v: ui.View<Msg>, look: Look, id: str, name: str, note: str, is_led: bool, room: f32, aside: f32, extra: str, body: |mut ui.View<Msg>| -> ()) {
+    let inset: f32 = if is_led { 10.0 } else { 0.0 }
+    row(mut v, look, id) { mut v =>
+        if is_led { v.rect("led", ui.Box { style: v.style(ui.Style { bg: .Some(look.unread), radius: 1.5 }), w: .Fixed(3.0), h: .Fixed(32.0) }) }
+        platform(mut v, "mark", id, 20.0, look)
+        let width = room - inset - 20.0 - 2.0 * row_gap(v) - aside
+        account_details(mut v, look, name, note, width, extra)
+        body(mut v)
+    }
+}
+
+/// Keep the handoff readable next to the button at phone widths.
+priv fn account_details(mut v: ui.View<Msg>, look: Look, name: str, note: str, width: f32, extra: str) {
+    v.col("named", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        cut(mut v, "name", name, width, STRONG, 14.0, look.ink)
+        let style = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(look.ink_3) })
+        v.text_box("note", note, .Fill, .Hug, style)
+        if !extra.is_empty() { v.text_box("upload", extra, .Fill, .Hug, style) }
+    }
+}
+
+/// What the person has to know first stands first, as a long name is cut.
+fn Account.lasting(a: Account, clock: Clock) -> str {
+    let .Some(until) = a.sign_in_until else { return "${a.name}. Stays signed in" }
+    let is_over = if (try std.time.parse_rfc3339(until)).ok() is .Some(end) { end < clock.now } else { false }
+    if is_over { "Signed out. ${a.name}" } else if a.sign_in_soon { "Ends ${clock.said_day(until)}. ${a.name}" } else { "${a.name}. Signed in until ${clock.said_day(until)}" }
+}
+
+pub fn Accounts.way(now: Accounts, platform: str) -> Option<Way> { if now.platforms.find_index({ w => w.id == platform }) is .Some(at) { .Some(now.platforms[at].clone()) } else { .None } }
+/// It has no page to sign in on, so a key is typed.
+priv fn Accounts.is_typed(now: Accounts, platform: str) -> bool { if now.way(platform) is .Some(w) { w.connect_with == "fields" } else { false } }
+
+priv fn an_account(s: Studio, mut v: ui.View<Msg>, now: Accounts, account: Account, is_led: bool, room: f32) {
+    let look = s.look
+    let again = Act { key: "again", name: if now.is_typed(account.platform) { "New key" } else { "Sign in again" }, msg: .Connect { place: account.platform.clone(), how: .Again { account: account.id.clone() } }, is_go: true }
+    let is_leaving = s.opened.contains(leaving(account.id))
+    let is_signing = s.is_signing(account.id)
+    let close = Act { key: "close", name: "Close", msg: if is_signing { .Connecting { what: .Close } } else { .Toggle { what: leaving(account.id) } } }
+    // Of two accounts there, one asks how far the CMO may go.
+    let asks: Option<Rule> = if s.row_of(account.platform) == account.id && s.home.rules.find_index({ r => r.platform == account.platform && r.per_day is .None }) is .Some(i) { .Some(s.home.rules[i].clone()) } else { .None }
+    let aside = if is_leaving || is_signing { button_width(mut v, close) } else { 32.0 + (if account.sign_in_soon { row_gap(v) + button_width(mut v, again) } else { 0.0 }) }
+    let inset: f32 = if is_led { 10.0 } else { 0.0 }
+    row_over(mut v, look, account.id, { mut v =>
+        if is_led { v.rect("led", ui.Box { style: v.style(ui.Style { bg: .Some(look.unread), radius: 1.5 }), w: .Fixed(3.0), h: .Fixed(32.0) }) }
+        platform(mut v, "mark", account.platform, 20.0, look)
+        let width = room - inset - 20.0 - 2.0 * row_gap(v) - aside
+        if account.platform == "youtube" {
+            account_details(mut v, look, platform_name(account.platform), account.lasting(s.clock), width, "Direct upload after your yes. One MP4 or MOV video.")
+        } else { named(mut v, look, platform_name(account.platform), account.lasting(s.clock), width) }
+        if is_leaving || is_signing { button(mut v, look, close); return }
+        if account.sign_in_soon { button(mut v, look, again) }
+        let button_id = v.scope_id().child("More for ${account.name}")
+        tool(mut v, look, "More for ${account.name}", studio.signs.MORE, 16.0, .Some(.More { of: account.id.clone(), at: button_id }))
+    }, is_leaving || is_signing || asks is .Some(_)) { mut v =>
+        if is_leaving {
+            let waits = s.would_leave.lookup(account.id) ?? 0
+            paragraph(mut v, "says", "${if waits > 0 { "${several(waits, "post", "posts")} for ${account.name} will not go out." } else { "No post waits for it." }} Studio forgets the sign-in.", look.ink)
+            button(mut v, look, Act { key: "remove", name: "Remove ${account.name}", msg: .Disconnect { account: account.id.clone() } })
+        } else if is_signing { sign_in(s, mut v, room) } else if asks is .Some(rule) { how_far(s, mut v, rule) }
+    }
+}
+pub fn leaving(account: str) -> str { "leave-$account" }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WouldLeave { waiting_posts: u64 }
+/// Before an account goes, the person reads what goes with it.
+pub fn Studio.may_leave(mut s: Studio, account: str, body: str) {
+    let .Some(would) = (try std.json.decode<WouldLeave>(body)).ok() else { s.tell(UNREAD, .None, true); return }
+    let _ = s.would_leave.insert(account.clone(), would.waiting_posts)
+    let _ = s.opened.insert(leaving(account))
+}
+
+/// What else can be done with an account.
+pub fn Studio.choices_for(s: Studio, id: str) -> Vec<Choice> {
+    let .Some(now) = s.accounts else { return [] }
+    let .Some(at) = now.accounts.find_index({ a => a.id == id }) else { return [] }
+    let account = now.accounts[at].clone()
+    let place = account.platform
+    let is_own_app = if now.way(place) is .Some(w) { w.sign_in == "app" } else { false }
+    let out = [Choice { name: if now.is_typed(place) { "New key" } else { "Sign in again" }, msg: .Connect { place: place.clone(), how: .Again { account: id.clone() } } }]
+    if !is_own_app { out.push(Choice { name: "Connect another", msg: .Connect { place: place.clone(), how: .Another { account: id.clone() } } }) }
+    out.push(Choice { name: "Remove", msg: .WouldDisconnect { account: id.clone() } })
+    out
+}
+
+priv fn to_connect(s: Studio, mut v: ui.View<Msg>, now: Accounts, road: Road, is_led: bool, room: f32) {
+    let is_on = s.is_signing(road.id)
+    let by_key = if now.way(road.id) is .Some(w) { w.sign_in == "key" } else { false }
+    let note = if by_key { "You copy a key, once" } else if road.lasts == FOR_GOOD { "One press, and it stays" } else { "One press, lasts ${road.lasts}" }
+    let act = Act { key: "connect", name: if is_on { "Close" } else { "Connect" }, msg: if is_on { .Connecting { what: .Close } } else { .Connect { place: road.id.clone(), how: .First } } }
+    let inset: f32 = if is_led { 10.0 } else { 0.0 }
+    row_over(mut v, s.look, road.id, { mut v =>
+        if is_led { v.rect("led", ui.Box { style: v.style(ui.Style { bg: .Some(s.look.unread), radius: 1.5 }), w: .Fixed(3.0), h: .Fixed(32.0) }) }
+        platform(mut v, "mark", road.id, 20.0, s.look)
+        named(mut v, s.look, road.name, note, room - inset - 20.0 - 2.0 * row_gap(v) - button_width(mut v, act))
+        button(mut v, s.look, act)
+    }, is_on) { mut v => sign_in(s, mut v, room) }
+}

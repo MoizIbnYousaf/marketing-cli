@@ -1,0 +1,80 @@
+/// A post that is dragged to another day of the calendar.
+namespace studio
+
+/// Where the pointer has it. A post that is let go lands on the day under it, or stays where it was.
+@derive(Copy)
+pub struct Dragged { post: u64, x: f32, y: f32, over: Option<std.time.Date> = .None, is_let_go: bool = false }
+
+/// Less than this is a press.
+const PRESS: f32 = 4.0
+
+priv fn is_far(ev: ui.DragEvent) -> bool { ev.dx * ev.dx + ev.dy * ev.dy > PRESS * PRESS }
+
+pub fn Studio.drag(mut s: Studio, post: u64, ev: ui.DragEvent) {
+    match ev.kind {
+        .Start => ()
+        .Move => if s.dragged is .Some(_) || is_far(ev) { s.dragged = .Some(Dragged { post, x: ev.x, y: ev.y, over: s.over() }) }
+        .End => if s.dragged is .Some(_) { s.dragged = .Some(Dragged { post, x: ev.x, y: ev.y, is_let_go: true }) } else { s.path = "/posts/$post" }
+        .Cancel => s.dragged = .None
+    }
+}
+priv fn Studio.over(s: Studio) -> Option<std.time.Date> { if s.dragged is .Some(d) { d.over } else { .None } }
+
+/// The ground of a day a post would land on.
+pub fn Studio.over_day(s: Studio, day: std.time.Date) -> Option<ui.Color> { if s.over() is .Some(over) && is_same(over, day) { .Some(s.look.soft) } else { .None } }
+
+/// After each turn, with what was drawn: which day the pointer is on. Days that are over take nothing.
+pub fn Studio.land(mut s: Studio, scene: ui.Scene<Msg>) {
+    let .Some(d) = s.dragged else { return }
+    let .Calendar { at } = s.here() else { s.dragged = .None; return }
+    let (today, span) = (s.clock.today(), span_of(at, s.clock.today()))
+    let over: Option<std.time.Date> = .None
+    for i in 0..span.days.len() {
+        let day = span.days[i]
+        if is_before(day, today) { continue }
+        let .Some(box) = scene.rect_of(day_id(span, i, s.wide <= SMALL)) else { continue }
+        if d.x >= box.x && d.x < box.x + box.w && d.y >= box.y && d.y < box.y + box.h { over = .Some(day) }
+    }
+    if d.is_let_go {
+        s.dragged = .None
+        s.news += 1
+        if over is .Some(day) { s.move_to_day(d.post, day) }
+    } else if !is_there(over, d.over) { s.dragged = .Some(Dragged { over, ..d }); s.news += 1 }
+}
+
+priv fn is_there(a: Option<std.time.Date>, b: Option<std.time.Date>) -> bool { if a is .Some(x) && b is .Some(y) { is_same(x, y) } else { a.is_none() && b.is_none() } }
+
+priv fn Studio.move_to_day(mut s: Studio, id: u64, day: std.time.Date) {
+    let .Some(post) = s.post(id) else { return }
+    if post.due() is .Some(due) && is_same(s.clock.day_of(due), day) { return }
+    s.move_to(id, s.clock.on_day(day, post))
+}
+
+fn day_id(span: Span, i: u64, is_small: bool) -> ui.Id {
+    let key = day_key(span.days[i])
+    let page = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "calendar"])
+    if span.month is .None { under(page, ["week", "middle", "column", key]) } else if is_small { under(page, ["month", key]) } else { under(page, ["month", "week-${i / 7}", key]) }
+}
+
+/// The title of the post beside the pointer.
+pub fn dragged(s: Studio, mut v: ui.View<Msg>, d: Dragged) {
+    let .Some(post) = s.post(d.post) else { return }
+    let shape = v.style(ui.Style { bg: .Some(s.look.paper), border: .Some(s.look.line), border_w: 1.0, radius: 8.0, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.12 })
+    v.col("dragged", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(0.0, d.x + 10.0), top: std.f32.max(0.0, d.y + 10.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("is", ui.Box { style: shape, w: .Hug, h: .Fixed(28.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            dot(mut v, s.look, post.signal(s.clock.now))
+            cut(mut v, "title", post.title, 220.0, TEXT, 13.0, s.look.ink)
+        }
+    }
+}
+
+/// A post that moved to a day the page does not show is said to be there.
+pub fn Studio.moved(mut s: Studio, id: u64, word: Word) {
+    let .Calendar { at } = s.here() else { return }
+    if !(word is .Kept { .. }) { s.tell(word.why(), if word is .OnPage { .Some(Press { name: "Open its page", msg: .Web { to: "/posts/$id" } }) } else { .None }, true); return }
+    let .Some(post) = s.post(id) else { return }
+    let .Some(due) = post.due() else { return }
+    let day = s.clock.day_of(due)
+    if span_of(at, s.clock.today()).days.any({ d => is_same(d, day) }) { return }
+    s.tell("Moved to ${in_sentence(post.when(s.clock))}.", .Some(Press { name: "See it", msg: .Go { to: "/calendar/${day_key(day)}" } }), false)
+}

@@ -1,0 +1,180 @@
+/// Asks a site for one address at a time, politely, and never for a private one.
+///
+/// How a block is told from a fault follows OpenSEO (MIT, Copyright (c) 2026 Ben Senescu), `classify-fetch.ts` and
+/// `crawl-throttle.ts`. See THIRD_PARTY_NOTICES.md.
+namespace core.site.visit
+
+pub bundle Web = { core.calls.Line, core.sources.Settings, std.sys.Dns, std.sys.Clock, std.sys.Fs, ground.text.Icu }
+
+/// The name that robots.txt can speak to.
+pub const WHO: str = "mktg-health"
+const US: str = "Mozilla/5.0 (compatible; mktg-health/1.0)"
+const ACCEPT: str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5"
+const MOST_BYTES: u64 = 5_000_000
+const PATIENCE_MS: u64 = 20_000
+const BETWEEN_MS: u64 = 1_000
+const SLOWEST_MS: u64 = 10_000
+const LONGEST_WAIT_MS: u64 = 120_000
+const UNREACHED: str = "It could not be reached"
+const NO_TIME: str = "The time was up"
+
+pub struct Visit {
+    pub address: str
+    /// 0 when no answer came.
+    pub status: u16 = 0
+    /// Until the first letter of the answer.
+    pub ms: u64 = 0
+    /// Their names in small letters.
+    pub headers: Vec<(str, str)> = []
+    /// What it sent, when that is text.
+    pub body: str = ""
+    pub moved_to: Option<str> = .None
+    /// A guard of the site stood in the way, so this says nothing about the page.
+    pub refused: bool = false
+    pub say: Option<str> = .None
+}
+pub fn Visit.header(v: Visit, name: str) -> str { for (n, value) in v.headers { if n == name { return value.clone() } } ; "" }
+
+/// One request at a time, a second apart, and slower as soon as the site asks for it.
+pub struct Visitor {
+    /// The one address on the person's own computer or in their network that they said is theirs: `localhost:3000`.
+    priv own: Option<str>
+    /// In milliseconds of the clock. After it nothing more is asked.
+    priv until: u64
+    priv gap: u64 = BETWEEN_MS
+    priv next: u64 = 0
+    priv refusals: u64 = 0
+    priv stopped: Option<str> = .None
+}
+pub fn visitor(own: Option<str>) -> Visitor { Visitor { own: own.clone(), until: std.u64.MAX } }
+/// One that waits this long between two requests.
+pub fn visitor_every(ms: u64) -> Visitor { Visitor { own: .None, until: std.u64.MAX, gap: ms } }
+/// One that has this long for everything.
+pub fn visitor_for(own: Option<str>, ms: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: own.clone(), until: now() + ms } }
+/// Both: this long for everything, and this long between two requests.
+pub fn visitor_quick(ms: u64, gap: u64) -> Visitor needs { std.sys.Clock } { Visitor { own: .None, until: now() + ms, gap } }
+priv fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Why the site should not be asked for anything more.
+pub fn Visitor.stopped(v: Visitor) -> Option<str> { v.stopped.clone() }
+
+pub fn Visitor.visit(mut v: Visitor, address: str) -> Visit needs { Web } { v.visit_as(address, US) }
+/// In the name of another reader, to see whether the person's own site lets it in.
+pub fn Visitor.visit_as(mut v: Visitor, address: str, reader: str) -> Visit needs { Web } {
+    let got = v.ask(address, reader)
+    if got.status == 429 && !has_guard(got) {
+        v.gap = std.num.min(SLOWEST_MS, v.gap * 2)
+        let wait = wait_of(got.header("retry-after")) ?? 30_000
+        if wait > std.num.min(LONGEST_WAIT_MS, v.left()) { v.stopped = .Some("The site asked to be left alone for a while"); return got }
+        std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+        got = v.ask(address, reader)
+    }
+    v.refusals = if got.refused { v.refusals + 1 } else { 0 }
+    if has_guard(got) { v.stopped = .Some("The site's firewall wants to see a browser, so nothing more was asked") } else if v.refusals >= 3 {
+        v.stopped = .Some("The site refused several pages in a row, so nothing more was asked")
+    } else if v.left() == 0 { v.stopped = .Some(NO_TIME) }
+    got
+}
+priv fn Visitor.left(v: Visitor) -> u64 needs { std.sys.Clock } { let t = now(); if v.until > t { v.until - t } else { 0 } }
+
+priv fn Visitor.ask(mut v: Visitor, address: str, reader: str) -> Visit needs { Web } {
+    let got = Visit { address: address.clone() }
+    if made_up(address, mut got) { return got }
+    let made = stand_in(address)
+    if made is .None && v.may_not(address) is .Some(no) { got.say = .Some(no); return got }
+    let to = made ?? address.clone()
+    let start = now()
+    if !is_loopback(to) {
+        let from = std.num.min(v.next, v.until)
+        if from > start { std.sys.Clock.sleep(std.time.millis((from - start).to_i64())); start = now() }
+    }
+    v.next = start + v.gap
+    let patience = std.num.min(PATIENCE_MS, v.left())
+    if patience == 0 { got.say = .Some(NO_TIME); return got }
+    let r = ground.web.Request { url: to, headers: ["User-Agent: $reader", "Accept: $ACCEPT"], timeout_ms: patience, max_bytes: MOST_BYTES, cut: true }
+    let a = match (try core.calls.Line.ask(r)) {
+        .Ok(ans) => ans
+        .Err(ground.web.Error.NoAnswer { timeout, .. }) => { got.say = .Some(if timeout { "It did not answer in ${(patience + 999) / 1_000} seconds" } else { UNREACHED.clone() }); return got }
+        .Err(_) => { got.say = .Some(UNREACHED); return got }
+    }
+    got.status = a.status
+    got.ms = a.first_ms
+    got.headers = a.headers.clone()
+    if a.status >= 300 && a.status < 400 { got.moved_to = core.site.address.one_from(got.header("location"), address) }
+    if got.moved_to is .None { got.body = text_of(a.body, got.header("content-type")) }
+    got.refused = has_guard(got) || a.status is 401 | 403 | 429 | 202 || is_browser_check(got.body)
+    got
+}
+
+/// "" for what is no text, such as a picture.
+priv fn text_of(body: [u8], kind: str) -> str needs { ground.text.Icu } {
+    let small = std.text.ascii_lower_str(kind)
+    if small != "" && !["text", "html", "xml", "json", "gzip", "octet-stream"].any({ k => small.contains(k) }) { return "" }
+    // A sitemap may be a packed file. One that is broken says nothing.
+    let all = if body.len() > 2 && body[0] == 0x1f && body[1] == 0x8b { (try std.compress.gzip.decompress(body, MOST_BYTES * 4)).ok() ?? return "" } else { body.to_vec() }
+    let text = core.site.page.letters(all, small)
+    if text.len() <= MOST_BYTES { text } else { text[0..text.floor_char_boundary(MOST_BYTES)].clone() }
+}
+
+priv fn has_guard(v: Visit) -> bool { v.header("cf-mitigated") == "challenge" || v.header("x-vercel-mitigated") != "" }
+/// The same signs, with a normal status, of pages that only check the browser.
+priv fn is_browser_check(body: str) -> bool {
+    let top: str = body[0..body.floor_char_boundary(std.num.min(body.len(), 20_000))].clone()
+    ground.rx.of(r"<title>\s*(?:just a moment\.\.\.|attention required! \| cloudflare|one moment, please\.\.\.|checking your browser|vercel security checkpoint)\s*<\/title>|\/\.well-known\/sgcaptcha\/", "i").test(top)
+}
+/// In milliseconds: a number of seconds, or a date.
+priv fn wait_of(header: str) -> Option<u64> needs { std.sys.Clock } {
+    let said = ground.text.trim(header)
+    if ground.text.is_digits(said) { return .Some(std.num.min(ground.text.count(said) ?? 1_000_000, 1_000_000) * 1_000) }
+    let .Some(at) = ground.dates.of_http(said) else { return .None }
+    .Some(std.num.max(0i64, (at.ns - std.sys.Clock.wall().ns) / 1_000_000).to_u64())
+}
+
+priv fn is_loopback(address: str) -> bool {
+    let .Some(u) = core.site.address.read(address) else { return false }
+    u.host == "localhost" || u.host.ends_with(".localhost") || u.host == "[::1]" || (u.host.starts_with("127.") && ground.text.is_digits(u.host.replace(".", "")))
+}
+
+/// Why an address may not be asked for.
+priv fn Visitor.may_not(v: Visitor, address: str) -> Option<str> needs { std.sys.Dns } {
+    let .Some(u) = core.site.address.read(address) else { return .Some("That is no address on the web") }
+    let place = core.site.address.place(u)
+    let numbers: Vec<str> = (try std.sys.Dns.resolve(u.host)).ok() ?? []
+    // Where clouds keep the keys of a server. Never somebody's site, whatever name leads there.
+    if u.host.starts_with("169.254.") || u.host.starts_with("metadata.goog") || numbers.any({ n => n.starts_with("169.254.") }) { return .Some("$place is an address of the hosting itself, not a site") }
+    if v.own is .Some(own) && own == place { return .None }
+    let is_open = (try core.public.url(address)).is_ok() && !numbers.any({ n => core.public.is_private(n) })
+    if is_open { .None } else { .Some("$place is a private or local address") }
+}
+
+/// Tests can bring the whole internet along in one file, and then nothing leaves this computer:
+/// `{"offline": false, "pages": {"https://tide.example/": "<h1>Tide</h1>", "https://b.example/": {"status": 403}}}`.
+/// A page says its words, or its `status`, `type` and `base64`.
+priv fn made_up(address: str, mut got: Visit) -> bool needs { core.sources.Settings, ground.text.Icu, std.sys.Fs } {
+    // A setting that cannot be read is no test.
+    let file = (try core.sources.Settings.of("MADE_UP_WEB")).ok() ?? ""
+    if file == "" { return false }
+    let web = core.disk.json_or_null(file)
+    if web is .Null || core.shape.yes(web, "offline") { got.say = .Some(UNREACHED); return true }
+    let page = core.shape.child(core.shape.child(web, "pages"), address)
+    got.status = match page { .Null => 404, .Str { .. } => 200, _ => (core.shape.number(page, "status") ?? 200.0).to_u64().to_u16() }
+    got.headers = [("content-type", if page is .Null { "" } else { core.shape.said(page, "type") })]
+    let bytes: Vec<u8> = if page.as_str() is .Some(words) { std.bytes.of_str(words) } else { (try std.enc.base64_decode_vec(std.bytes.of_str(core.shape.said(page, "base64")), .Standard)).ok() ?? [] }
+    got.body = text_of(bytes, got.header("content-type"))
+    got.refused = got.status is 401 | 403 | 429 | 202
+    true
+}
+
+/// Tests serve made sites on this computer: `MKTG_START_TEST_SITE="https://tide.example=http://127.0.0.1:4310"`, several
+/// with a space between them. Only names that can never exist on the internet (RFC 2606), and only this computer behind.
+pub fn stand_in(address: str) -> Option<str> needs { core.sources.Settings } {
+    // A setting that cannot be read is no test.
+    let made = (try core.sources.Settings.of("MKTG_START_TEST_SITE")).ok() ?? ""
+    if made == "" { return .None }
+    let .Some(u) = core.site.address.read(address) else { return .None }
+    for pair in made.split(" ") {
+        let .Some(f) = ground.rx.of(r"^(https:\/\/[a-z0-9.-]+\.(?:example|test))=(http:\/\/127\.0\.0\.1:\d+)$", "").first(pair, 0) else { continue }
+        if f.text(pair, 1) == core.site.address.origin(u) { return .Some("${f.text(pair, 2)}${u.path}${if u.query is .Some(q) { "?$q" } else { "" }}") }
+    }
+    .None
+}

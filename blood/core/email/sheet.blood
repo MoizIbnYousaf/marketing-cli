@@ -1,0 +1,219 @@
+/// How an email looks on each screen, light and dark: one page that shows them all beside each other, and a picture of
+/// each where this computer has a browser that can draw one.
+namespace core.email_sheet
+
+pub struct Screen { pub id: str, pub label: str, pub width: u64, pub height: u64 }
+
+const SCREENS: [(str, str, u64, u64); 10] = [
+    ("desktop-640", "Desktop 640", 640, 900), ("desktop-narrow-360", "Desktop Pane 360", 360, 720), ("mobile-360", "Android Small 360", 360, 800), ("mobile-375", "Compact Phone 375", 375, 667)
+    ("mobile-390", "Standard Phone 390", 390, 844), ("mobile-412", "Android Large 412", 412, 915), ("mobile-430", "Large Phone 430", 430, 932), ("tablet-744", "Compact Tablet 744", 744, 1133)
+    ("tablet-820", "Tablet 820", 820, 1180), ("tablet-1032", "Large Tablet 1032", 1032, 1376)
+]
+
+/// By its id, or by its size: 800x600.
+priv fn screen(wanted: str) -> Option<Screen> {
+    if ground.rx.of(r"^(\d{3,4})x(\d{3,4})$", "i").first(wanted, 0) is .Some(m) {
+        let (w, h) = (std.num.clamp(ground.text.count(m.text(wanted, 1)) ?? 0, 160, 3840), std.num.clamp(ground.text.count(m.text(wanted, 2)) ?? 0, 160, 3840))
+        return .Some(Screen { id: "custom-${w}x$h", label: "Custom ${w}x$h", width: w, height: h })
+    }
+    for (id, label, width, height) in SCREENS { if id == wanted { return .Some(Screen { id: id.clone(), label: label.clone(), width, height }) } }
+    .None
+}
+
+/// `wanted`: ids and sizes with commas.
+pub fn screens(wanted: str) -> Vec<Screen> fails { core.Refusal } {
+    let out: Vec<Screen> = []
+    let wrong: Vec<str> = []
+    for part in wanted.split(",") {
+        let id = ground.text.trim(part)
+        if id == "" { continue }
+        if screen(id) is .Some(s) { if !out.any({ o => o.id == s.id }) { out.push(s) } } else { wrong.push(id) }
+    }
+    if out.is_empty() || !wrong.is_empty() {
+        let all: Vec<str> = [s.0.clone() for s in SCREENS]
+        fail core.invalid("Unknown --viewports: ${std.text.join(wrong, ", ")}", ["Use a size such as 800x600, or: ${std.text.join(all, ", ")}"])
+    }
+    out
+}
+
+/// `is_full`: the whole email, and not only what fits on one screen. `no_pictures`: as an inbox shows it that loads none.
+pub struct Look { pub screens: Vec<Screen>, pub is_full: bool, pub no_pictures: bool }
+priv fn Look.name(l: Look, s: Screen, theme: str) -> str { "${s.id}-$theme${if l.no_pictures { "-images-off" } else { "" }}" }
+
+/// `cta_visible`: a link or a button that a reader sees something of.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Seen { pub viewport: str, pub theme: str, pub overflow: bool, pub cta_visible: bool }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Taken { stripped_scripts: u64, stripped_event_handlers: u64, stripped_external_links: u64, neutralized_hrefs: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Size { id: str, width_css: u64, height_css: u64 }
+/// `playwright_available`: whether pictures were drawn. The name is older than the browser that draws them now.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Report {
+    layout_note: str, source: str, mode: str, images_off: bool, @std.Json(omit_empty) dry_run: Option<bool>, @std.Json(omit_empty) playwright_available: Option<bool>, @std.Json(omit_empty) playwright_hint: Option<str>
+    sanitizer: Taken, viewports: Vec<Size>, pub viewport_metrics: Vec<Seen>, static_qa: core.email_html.Checks, pub contact_sheet: str
+}
+
+/// Leaves `contact-sheet.html`, `report.json` and the pictures in the folder `dir`; a dry run leaves nothing.
+pub fn make(email: core.email_saved.Email, title: str, look: Look, dir: str, dry: bool) -> Report
+    needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Refusal } {
+    let safe = core.email_html.safe(email.html, look.no_pictures)
+    let r = Report {
+        layout_note: core.email_html.NOTE, source: email.source.clone(), mode: if look.is_full { "full" } else { "device" }, images_off: look.no_pictures, dry_run: .None, playwright_available: .None, playwright_hint: .None
+        sanitizer: Taken { stripped_scripts: safe.scripts, stripped_event_handlers: safe.handlers, stripped_external_links: safe.links, neutralized_hrefs: safe.hrefs }
+        viewports: [Size { id: s.id.clone(), width_css: s.width, height_css: s.height } for s in look.screens], viewport_metrics: [], static_qa: email.check(), contact_sheet: "$dir/contact-sheet.html"
+    }
+    if dry { r.dry_run = .Some(true); return r }
+    let why = if core.browser.find() is .Some(bin) {
+        try {
+            r.viewport_metrics = pictures(bin, safe.html, look, dir)?
+            ""
+        } catch {
+            core.browser.Broken { why } => why
+            std.sys.IoError { path, kind } => fail core.io(path, core.disk.why(kind))
+        }
+    } else { "there is no browser of the Chromium family on this computer" }
+    r.playwright_available = .Some(why == "")
+    if why != "" { r.playwright_hint = .Some("No pictures were drawn: $why. Open contact-sheet.html to see it on each screen") }
+    let files = [ground.files.Whole { path: r.contact_sheet.clone(), content: sheet(title, safe.html, look, why == "") }, ground.files.Whole { path: "$dir/report.json", content: core.project.pretty(std.json.encode(r)) }]
+    ground.files.write_all_whole(files, false) catch { std.sys.IoError { path, kind } => fail core.io(path, core.disk.why(kind)) }
+    r
+}
+
+priv fn sheet(title: str, html: str, look: Look, has_pictures: bool) -> str {
+    let (name, page) = (core.email_html.escaped(title), html.replace("&", "&amp;").replace("\"", "&quot;"))
+    let cards = ""
+    for s in look.screens { for (theme, ground_color) in [("light", "#ffffff"), ("dark", "#111827")] {
+        let (label, height) = ("${s.label} $theme", if look.is_full { 600 } else { s.height })
+        let body = if has_pictures {
+            "<img src=\"${look.name(s, theme)}.png\" alt=\"$label\" style=\"max-width:100%;height:auto;display:block;border:1px solid #d1d5db;\" />"
+        } else { "<iframe sandbox=\"\" title=\"$label\" srcdoc=\"$page\" style=\"width:${s.width}px;height:${height}px;border:1px solid #cbd5e1;background:$ground_color;color-scheme:$theme;\"></iframe>" }
+        cards.push("<section class=\"card\" data-theme=\"$theme\"><h3>${s.label} (${s.width}x${s.height}, $theme${if look.no_pictures { ", images off" } else { "" }})</h3><div class=\"frame\">$body</div></section>\n")
+    } }
+    // One after the other: the email may hold the name of a place that is not filled yet.
+    let around = SHEET.split("CARDS")
+    "${around[0].replace("NOTE", core.email_html.NOTE).replace("TITLE", name)}$cards${around[1]}"
+}
+
+const SHEET: str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: file: 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>Email Preview: TITLE</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #f8fafc; color: #0f172a; }
+  .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+  .note { font-size: 12px; color: #475569; margin-bottom: 16px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 13px; }
+  .frame { overflow: auto; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <strong>TITLE</strong>
+    <label>Zoom <input id="zoom" type="range" min="0.25" max="2" step="0.05" value="1" /></label>
+    <span id="zoomVal">100%</span>
+  </div>
+  <p class="note">NOTE</p>
+  <div id="grid" class="grid">CARDS</div>
+  <script>
+    zoom.addEventListener("input", () => {
+      grid.style.zoom = zoom.value;
+      zoomVal.textContent = Math.round(zoom.value * 100) + "%";
+    });
+  </script>
+</body>
+</html>
+"#
+
+// --- The pictures
+
+@derive(std.Copy, std.Json)
+struct Plain {}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Pattern { url_pattern: str }
+@derive(std.Json)
+struct Patterns { patterns: Vec<Pattern> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct NewTab { url: str, browser_context_id: str, new_window: bool }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Attach { target_id: str, flatten: bool }
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Metrics { width: u64, height: u64, device_scale_factor: u64, mobile: bool }
+@derive(std.Json)
+struct Feature { name: str, value: str }
+@derive(std.Json)
+struct Media { features: Vec<Feature> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Content { frame_id: str, html: str }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Run { expression: str, await_promise: bool, return_by_value: bool }
+@derive(std.Copy, std.Json)
+struct Clip { x: u64, y: u64, width: u64, height: u64, scale: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shot { format: str, capture_beyond_viewport: bool, clip: Clip }
+@derive(std.Json)
+struct Gone { @std.Json(rename: "browserContextId") context: str }
+
+/// More than a browser draws in one picture.
+const TALLEST: u64 = 16_000
+/// `cta`: with the images off a link around one shows its alt text, or nothing.
+const MEASURE: str = r#"(async () => {
+  await Promise.all([...document.images].map((i) => i.decode().catch(() => 0)));
+  const page = document.documentElement;
+  const says = (e) => e.innerText.trim() || [...e.querySelectorAll("img")].some((i) => i.naturalWidth > 1 || i.alt.trim());
+  const cta = [...document.querySelectorAll("a, button")].some((e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.getClientRects().length > 0 && says(e));
+  return { overflow: page.scrollWidth > page.clientWidth, cta: Boolean(cta), width: page.scrollWidth, height: Math.max(page.scrollHeight, document.body.scrollHeight) };
+})()"#
+
+priv fn pictures(bin: str, html: str, look: Look, dir: str) -> Vec<Seen> needs { ground.hash.CommonCrypto, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.browser.Broken, std.sys.IoError } {
+    let b = core.browser.open(bin, 90_000)?
+    let drawn = try drawn(mut b, html, look)
+    b.close()
+    let out: Vec<Seen> = []
+    for (name, png, seen) in drawn? {
+        ground.files.write_whole_bytes("$dir/$name.png", png)?
+        out.push(seen.clone())
+    }
+    out
+}
+
+priv fn drawn(mut b: core.browser.Browser, html: str, look: Look) -> Vec<(str, Vec<u8>, Seen)> fails { core.browser.Broken } {
+    // Nothing answers what the email asks for, so nothing of it leaves this computer.
+    let _ = b.ask("Fetch.enable", Patterns { patterns: [Pattern { url_pattern: "*" }] }, "")?
+    let policy = "default-src 'none'; img-src ${if look.no_pictures { "'none'" } else { "data:" }}; style-src 'unsafe-inline'"
+    let page = "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"></head><body>$html</body></html>"
+    let out: Vec<(str, Vec<u8>, Seen)> = []
+    for s in look.screens { for theme in ["light", "dark"] {
+        let context = core.shape.said(b.ask("Target.createBrowserContext", Plain {}, "")?, "browserContextId")
+        let id = core.shape.said(b.ask("Target.createTarget", NewTab { url: "about:blank", browser_context_id: context.clone(), new_window: true }, "")?, "targetId")
+        let tab = core.shape.said(b.ask("Target.attachToTarget", Attach { target_id: id.clone(), flatten: true }, "")?, "sessionId")
+        let _ = b.ask("Emulation.setDeviceMetricsOverride", Metrics { width: s.width, height: s.height, device_scale_factor: 1, mobile: false }, tab)?
+        let _ = b.ask("Emulation.setEmulatedMedia", Media { features: [Feature { name: "prefers-color-scheme", value: theme.clone() }] }, tab)?
+        // The first frame of a tab has the tab's own id.
+        let _ = b.ask("Page.setDocumentContent", Content { frame_id: id, html: page.clone() }, tab)?
+        let said = core.shape.child(core.shape.child(b.ask("Runtime.evaluate", Run { expression: MEASURE.clone(), await_promise: true, return_by_value: true }, tab)?, "result"), "value")
+        if !core.shape.is_object(said) { fail core.browser.Broken { why: "the browser could not measure the email" } }
+        let (width, height) = if look.is_full { (longest(said, "width", s.width), longest(said, "height", s.height)) } else { (s.width, s.height) }
+        let shot = b.ask("Page.captureScreenshot", Shot { format: "png", capture_beyond_viewport: true, clip: Clip { x: 0, y: 0, width, height, scale: 1 } }, tab)?
+        let png = std.enc.base64_decode_vec_with(std.bytes.of_str(core.shape.said(shot, "data")), .Standard, .Strict) catch { _ => fail core.browser.Broken { why: "the browser sent no picture" } }
+        out.push((look.name(s, theme), png, Seen { viewport: s.id.clone(), theme: theme.clone(), overflow: core.shape.yes(said, "overflow"), cta_visible: core.shape.yes(said, "cta") }))
+        let _ = b.ask("Target.disposeBrowserContext", Gone { context }, "")?
+    } }
+    out
+}
+priv fn longest(said: std.json.Value, key: str, least: u64) -> u64 { std.num.clamp(core.shape.number(said, key) ?? 0.0, least.to_f64(), TALLEST.to_f64()).to_u64() }

@@ -1,0 +1,164 @@
+/// Posts, moved along by agents and approved by the person. The words of each rule are in
+/// `studio/lib/posts/`, and `blood/judge.ts` holds both programs to them.
+namespace core.posts
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Status { Idea, Working, NeedsYou, Scheduled, Posted, Failed }
+
+/// Where one platform's version is. `Waiting`: approved, inside the time to take it back.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum State { None, Waiting, NoAccount, HandedOver, Sent, Failed }
+
+/// What only the person can do now. `Look`: it may be out, and until they say so nothing sends it again.
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Needs { Retry, Look, Post, Connect }
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct Media { pub path: str, pub kind: str, pub alt: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Version {
+    pub platform: str
+    pub text: str
+    pub options: std.json.Value
+    /// In whose name it leaves, as the card says it.
+    pub goes_out: Option<str>
+    pub notes: Vec<str>
+    /// What readers know from AI, as it stands in the text: see [[core.Stock]].
+    pub stock: Vec<str>
+    /// "agent" or "you".
+    pub edited_by: str
+    pub updated_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Delivery {
+    pub platform: str
+    pub state: State
+    pub adapter: Option<str>
+    pub detail: Option<str>
+    pub url: Option<str>
+    pub at: Option<str>
+    pub can_cancel: bool
+    pub needs: Option<Needs>
+    pub outbox: Option<str>
+}
+
+/// A post as every door shows it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Post {
+    pub id: i64
+    pub title: str
+    pub status: Status
+    pub due_at: Option<str>
+    /// Goes up with every change to what is sent. A yes names the one it saw.
+    pub rev: i64
+    pub agent: str
+    pub skill: Option<str>
+    pub doing: Option<str>
+    pub why: Option<str>
+    pub say: Option<str>
+    pub question: Option<str>
+    pub choices: Vec<str>
+    pub checks: Vec<str>
+    pub versions: Vec<Version>
+    pub media: Vec<Media>
+    pub delivery: Vec<Delivery>
+    /// The person asked for a change to it, and no agent has handed it in since.
+    pub change_open: bool
+    pub approved_at: Option<str>
+    pub leaves_at: Option<str>
+    /// It is approved and not out, and can still go back to work.
+    pub can_hold: bool
+    pub can_undo: bool
+    pub created_at: str
+    pub updated_at: str
+}
+
+@derive(std.Eq, std.Json, std.Show)
+pub struct WordChange { pub platform: str, pub before: str, pub after: str }
+
+/// One line of a post's history. `who`: "you", "Studio" or the agent's name.
+@derive(std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct Entry {
+    pub id: i64
+    pub post_id: i64
+    pub who: str
+    pub kind: str
+    pub text: str
+    pub change: Option<WordChange>
+    pub created_at: str
+}
+
+pub struct Filter { pub statuses: Vec<Status> = [], pub from: Option<str> = .None, pub to: Option<str> = .None }
+
+/// A field of a change: left as it is, taken away, or set.
+@derive(std.Copy, std.Eq)
+pub enum Field<T> { Same, Gone, To(T) }
+
+/// `options`: a JSON object; `.None` leaves what is there.
+pub struct Draft { pub platform: str, pub text: str, pub options: Option<std.json.Value> = .None }
+
+pub struct New {
+    pub agent: str
+    pub title: str
+    pub status: Status = .Working
+    pub versions: Vec<Draft>
+    pub due_at: Option<str> = .None
+    pub skill: Option<str> = .None
+    pub doing: Option<str> = .None
+    pub why: Option<str> = .None
+    pub checks: Vec<str> = []
+    pub media: Vec<Media> = []
+}
+
+pub struct Update {
+    pub agent: str
+    /// The one the agent read. Without it a newer one is written over.
+    pub rev: Option<i64> = .None
+    pub title: Option<str> = .None
+    pub status: Option<Status> = .None
+    pub versions: Option<Vec<Draft>> = .None
+    pub due_at: Field<str> = .Same
+    pub skill: Field<str> = .Same
+    pub doing: Field<str> = .Same
+    pub why: Field<str> = .Same
+    pub checks: Option<Vec<str>> = .None
+    pub media: Option<Vec<Media>> = .None
+}
+
+pub struct Report {
+    pub agent: str, pub platform: str, pub state: State
+    pub adapter: Option<str> = .None, pub detail: Option<str> = .None, pub url: Option<str> = .None
+}
+
+/// What the person says yes to: the `rev` and the names they saw. `said`: their words, when an agent
+/// passes the yes on. `as_it_is`: although a change they asked for is not in it yet.
+pub struct Yes { pub rev: i64, pub goes_out: Vec<(str, Option<str>)> = [], pub as_it_is: bool = false }
+
+/// Where the person looked and did not find it: the platform, and `delivery[].at` as they saw it.
+pub struct NotOut { pub platform: str, pub at: str }
+
+// --- Reading
+
+pub fn list(f: Filter) -> Vec<Post> needs { core.World } fails { core.Refusal } {
+    let now = core.now()
+    // One reading of the posts, their versions and the rules: none is newer than another, and SQLite opens it once.
+    core.sql.script("BEGIN")?
+    defer core.sql.read_enough()
+    let out: Vec<Post> = []
+    for p in load_all(f)? { out.push(p.shown(now)?) }
+    out
+}
+
+pub fn read(id: i64) -> (Post, Vec<Entry>) needs { core.World } fails { core.Refusal } { (load(id)?.shown(core.now())?, history(id)?) }
+
+// What an agent does with a post is in `posts_agent.blood`, what the person does in `posts_person.blood`, and
+// what the outbox or a service has a part in, in `posts_again.blood`.

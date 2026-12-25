@@ -1,0 +1,67 @@
+namespace ground.dates
+
+test "a moment is written as JavaScript writes it" {
+    assert iso(std.time.parse_rfc3339("2026-12-23T03:04:05.678Z")?) == "2026-12-23T03:04:05.678Z"
+    assert iso(std.time.parse_rfc3339("2026-12-23T03:04:05Z")?) == "2026-12-23T03:04:05.000Z"
+    assert iso(std.time.parse_rfc3339("2026-12-22T22:04:05.007-05:00")?) == "2026-12-23T03:04:05.007Z"
+}
+
+test "a time without a zone is the person's own" {
+    provide { std.sys.Host } {
+        let toronto = time.load_system("America/Toronto")?
+        assert iso(from_local("2026-12-24T09:00", toronto)?) == "2026-12-24T14:00:00.000Z"
+        assert iso(from_local("2026-07-01T09:00", toronto)?) == "2026-07-01T13:00:00.000Z"
+        // 02:30 does not exist on the day the clocks go forward, and 01:30 comes twice when they go back.
+        assert iso(from_local("2026-03-08T02:30", toronto)?) == "2026-03-08T07:30:00.000Z"
+        assert iso(from_local("2026-11-01T01:30", toronto)?) == "2026-11-01T05:30:00.000Z"
+    }
+}
+
+test "a moment as mail and lists of news write it" {
+    let at = "2026-10-21T05:28:00.000Z"
+    for text in ["Wed, 21 Oct 2026 07:28:00 +0200", "21 Oct 2026 05:28 GMT", " Wed, 21 Oct 2026 05:28:00 UT ", "21 Oct 2026 00:28:00 -0500", "21 Oct 2026 05:28:00 Z"] {
+        assert of_mail(text) is .Some(t) && iso(t) == at
+    }
+    assert of_mail("1 Mar 2026 00:00:00 +0000") is .Some(t) && iso(t) == "2026-03-01T00:00:00.000Z"
+    for text in ["", "yesterday", "32 Oct 2026 07:28:00 +0200", "21 anF 2026 07:28:00 +0200", "21 Oct 2026 25:28:00 +0200", "2026-10-21T05:28:00Z"] { assert of_mail(text) is .None }
+}
+
+/// Clocks that go forward by an hour, by half an hour, at midnight, on the other half of the earth, and never. In one
+/// of them a whole day was left out.
+const PLACES: [str; 10] = ["America/Toronto", "Europe/Berlin", "Australia/Lord_Howe", "America/Havana", "Africa/Cairo", "Pacific/Apia", "Asia/Kathmandu", "America/Santiago", "Africa/Casablanca", "UTC"]
+
+priv fn on_the_wall(zone: time.TimeZone, ns: i64) -> str { std.time.format_civil(zone.date_time_at(std.time.Timestamp { ns }), "%Y-%m-%dT%H:%M") }
+
+test "a time that is typed comes back as the same time, wherever they are and whatever the clocks do" {
+    provide { std.sys.Host } {
+        let zones: Vec<time.TimeZone> = []
+        for name in PLACES { zones.push(load_zone(name)?) }
+        verify.property(seed: 81, trials: 4_000) { mut t =>
+            let zone = zones[t.pick(zones.len())]
+            // Any minute from 2010 to 2040, and often one of the hours around a change of that zone.
+            let minute: i64 = 21_038_400 + t.pick(15_778_080).to_i64()
+            if t.draw<bool>() {
+                let from = zone.offset_at(minute * 60).offset_secs
+                for _ in 0..13 { if zone.offset_at(minute * 60).offset_secs != from { break }; minute += 43_200 }
+                let (low, high) = (minute - 43_200, minute)
+                while high - low > 1 { let mid = (low + high) / 2; if zone.offset_at(mid * 60).offset_secs == from { low = mid } else { high = mid } }
+                minute = high + zone.offset_at(low * 60).offset_secs.to_i64() / 60 - 120 + t.pick(240).to_i64()
+            }
+            let typed = iso(std.time.Timestamp { ns: minute * 60_000_000_000 })[0..16].clone()
+            let at = from_local(typed, zone) catch { std.Malformed { .. } => return false }
+            let shown = on_the_wall(zone, at.ns)
+            // A time that the clocks left out comes later. No other moves, and of one that comes twice it is the first.
+            if zone.resolve_local(minute * 60) is .Gap { .. } { return shown > typed }
+            shown == typed && ![30i64, 60, 120].any({ m => on_the_wall(zone, at.ns - m * 60_000_000_000) == typed })
+        }
+    }
+}
+
+test "a moment is written and read again to the thousandth, and what is no moment is none" {
+    verify.property(seed: 82, trials: 1_000) { mut t =>
+        let ms: i64 = t.pick(4_102_444_800_000).to_i64()
+        let text = iso(std.time.Timestamp { ns: ms * 1_000_000 + t.pick(1_000_000).to_i64() })
+        let _ = moment(t.draw<str>())
+        text.len() == 24 && moment(text) is .Some(at) && at.ns == ms * 1_000_000
+    }
+}

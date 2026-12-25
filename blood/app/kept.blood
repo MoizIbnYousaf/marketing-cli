@@ -1,0 +1,101 @@
+/// Words that somebody is still writing. They are on the disk before the next key is, so neither a crash nor a closed
+/// window loses any. Studio takes them out of here once it has them.
+namespace studio
+
+/// `sent`: they left the field, and nobody has said yet that they are kept. Under `where` they were typed, at this moment. A field of a post has the number of the post.
+@derive(Eq, std.Json)
+pub struct Unsent { of: str, place: str, text: str, at: i64, platform: str = "", rev: u64 = 0 }
+@derive(Eq, std.Json)
+pub struct AllUnsent { words: Vec<Unsent> = [] }
+
+const MOST_UNSENT: u64 = 50
+/// Fourteen days.
+const LASTS: i64 = 1_209_600_000_000_000
+/// One long word alone can be a key, or an address with a code in it. It is never written down, and is quick to paste again.
+const LONG_WORD: u64 = 16
+
+/// Beside the numbers of the posts that were opened, one file for each project.
+priv fn Studio.unsent_file(s: Studio) -> Option<str> needs { std.sys.Env } {
+    let (.Some(home), .Some(root)) = (std.sys.Env.var("HOME"), s.home.project.root.clone()) else { return .None }
+    .Some("$home/Library/Application Support/Marketing Studio/unsent-${std.hash.xxh64(std.bytes.of_str(root).view_of(), 0)}.json")
+}
+
+fn may_be_kept(field: str, text: str) -> bool {
+    let words = text.trim()
+    !field.starts_with(SECRET) && !words.is_empty() && (words.contains(" ") || words.contains("\n") || words.len() < LONG_WORD)
+}
+
+/// Messages of the talk that left the field, and nobody has said yet that they are kept.
+priv fn being_sent(all: Vec<Decided>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in all { if d.what is .Say { what: w } && w.at == TALK && w.pictures.len() == 0 && may_be_kept("", w.text) { out.push(w.text.clone()) } }
+    out
+}
+
+/// All of them as they stand now. What stood there before keeps its moment.
+pub fn Studio.unsent(s: Studio, before: AllUnsent) -> AllUnsent {
+    let out: Vec<Unsent> = []
+    for field in s.typed.keys() { let text = s.typed.lookup(field) ?? ""; if may_be_kept(field, text) { out.push(Unsent { of: "field", place: field.clone(), text: text.clone(), at: s.clock.now.ns }) } }
+    for text in being_sent(s.waiting) { out.push(Unsent { of: "sent", place: TALK.clone(), text: text.clone(), at: s.clock.now.ns }) }
+    for text in being_sent(s.decided) { out.push(Unsent { of: "sent", place: TALK.clone(), text: text.clone(), at: s.clock.now.ns }) }
+    for post in s.desk.writing.keys() { let text = s.desk.writing.lookup(post) ?? ""; if may_be_kept("", text) { out.push(Unsent { of: "post", place: "$post", text: text.clone(), at: s.clock.now.ns }) } }
+    if s.desk.draft is .Some(d) && s.post(d.post) is .Some(post) && d.is_changed(post) { out.push(Unsent { of: "draft", place: "${d.post}", text: d.text.clone(), at: s.clock.now.ns, platform: d.platform.clone(), rev: d.rev }) }
+    for i in 0..out.len() { for old in before.words { if (old.of == out[i].of || out[i].of == "sent" || old.of == "sent") && old.place == out[i].place && old.text == out[i].text { out[i].at = old.at } } }
+    out.sort_by({ a, b => if a.at == b.at { a.place.cmp(b.place) } else { a.at.cmp(b.at) } })
+    AllUnsent { words: out.slice(out.len() - std.num.min(out.len(), MOST_UNSENT), out.len()) }
+}
+
+/// After each turn. Until the old ones are here nothing is written over them.
+pub fn Studio.keep_unsent(mut s: Studio) needs { Disk, std.sys.Env } {
+    let .Some(file) = s.unsent_file() else { return }
+    if !s.has_asked_unsent { s.has_asked_unsent = true; Disk.want(.RecallWords { file }); return }
+    let .Some(was) = s.unsent_kept.clone() else { return }
+    let now = s.unsent(was)
+    if now == was { return }
+    Disk.want(.KeepWords { file, words: std.json.encode(now) })
+    s.unsent_kept = .Some(now)
+}
+
+/// Those of the last time stand in their fields again, except where something newer was typed meanwhile.
+pub fn Studio.recalled_words(mut s: Studio, inside: str) {
+    let all = (try std.json.decode<AllUnsent>(inside)).ok() ?? AllUnsent {}
+    s.news += 1
+    let is_free = (s.typed.lookup(TALK) ?? "").trim().is_empty()
+    let back: Vec<str> = []
+    for w in all.words {
+        if w.at < s.clock.now.ns - LASTS { continue }
+        let post = (try std.num.parse_u64(w.place)).ok()
+        match w.of {
+            "sent" => if is_free { s.recalled.push(w.clone()) }
+            "field" => if is_free && w.place == TALK { s.recalled.push(w.clone()) } else if !s.typed.contains(w.place) { let _ = s.typed.insert(w.place.clone(), w.text.clone()); back.push(w.place.clone()) }
+            "post" => if post is .Some(id) && !s.desk.writing.contains(id) { let _ = s.desk.writing.insert(id, w.text.clone()) }
+            "draft" => if post is .Some(id) && s.desk.draft is .None { s.desk.draft = .Some(Draft { post: id, platform: w.platform.clone(), text: w.text.clone(), rev: w.rev }) }
+            _ => ()
+        }
+    }
+    s.unsent_kept = .Some(all)
+    // What had left the field stood in it first.
+    let begun = [w.clone() for w in s.recalled if w.of != "sent"]
+    s.recalled = [w.clone() for w in s.recalled if w.of == "sent"]
+    s.recalled.append_cloned(begun)
+    if s.recalled.len() > 0 { let _ = s.typed.insert(TALK.clone(), in_the_field(s.recalled)) }
+    if s.has_spoken { s.sift_recalled() }
+    // Only what came back. A field that they closed since then stays closed.
+    s.open_begun(back)
+}
+priv fn in_the_field(all: Vec<Unsent>) -> str { let texts = [w.text.clone() for w in all]; std.text.join(texts, "\n") }
+
+/// The talk has come. A message that was sent just before a crash stands in it, and not in the field as well.
+pub fn Studio.sift_recalled(mut s: Studio) {
+    if s.recalled.len() == 0 { return }
+    let all = std.mem.replace(mut s.recalled, [])
+    if s.typed.lookup(TALK) != .Some(in_the_field(all)) { return }
+    let lines = [l.clone() for l in s.spoken.lines if l.who == "you"]
+    let left: Vec<Unsent> = []
+    for w in all {
+        // The talk writes its moments down to the thousandth of a second.
+        let sent = lines.find_index({ l => l.text == w.text.trim() && (if (try std.time.parse_rfc3339(l.at)).ok() is .Some(at) { at.ns + 1_000_000 >= w.at } else { false }) })
+        if sent is .Some(i) { let _one = (try lines.remove(i)).ok() } else { left.push(w.clone()) }
+    }
+    if left.len() == 0 { let _ = s.typed.remove(TALK) } else { let _ = s.typed.insert(TALK.clone(), in_the_field(left)) }
+}

@@ -1,0 +1,70 @@
+/// Where the Studio of a project listens: `~/.mktg/.runtime/studio-<project>.json`, which `mktg studio`,
+/// `mktg studio do` and `mktg terminal` read. As `src/core/studio-place.ts`.
+namespace server.place
+
+bundle Folder = { ground.hash.CommonCrypto, std.sys.Fs, std.sys.FsSys }
+
+@derive(std.Copy, std.Eq, std.Json, std.Show)
+pub struct At { pub port: u16, pub pid: u64 }
+
+/// Where the token is kept too, so that only its owner can read it.
+pub fn folder(home: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("MKTG_STUDIO_TOKEN_DIR") ?? std.path.join(home, ".mktg/.runtime") }
+
+/// The socket and token share a private directory. Create it before any lock
+/// file can populate it with the default directory permissions.
+pub fn ensure_private(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ground.files.make_folder(folder, 0o700)?
+}
+
+pub fn prepare(folder: str) needs { std.sys.Fs } fails { core.Refusal } {
+    ensure_private(folder) catch {
+        std.sys.IoError { kind, .. } => fail core.Refusal { code: "STUDIO_NOT_OPEN", exit: 1, message: "Studio could not start: ${core.disk.in_the_way(folder, kind)}, then open Studio again.", fixes: [] }
+    }
+}
+
+pub fn write(folder: str, project: str, port: u16) needs { Folder, std.sys.Process } fails { std.sys.IoError } {
+    let here = At { port, pid: std.sys.Process.pid().to_u64() }
+    ground.files.write_all_whole([ground.files.Whole { path: file(folder, project, "json"), content: std.json.encode(here) }], true)?
+}
+
+/// Only its own: another Studio may have been opened for the project since.
+pub fn forget(folder: str, project: str) needs { Folder, std.sys.Process } {
+    if read(folder, project) is .Some(at) && at.pid == std.sys.Process.pid().to_u64() { ground.files.clear(file(folder, project, "json")) }
+}
+
+/// A page was still open at this port when Studio stopped. It finds the next one by itself.
+pub fn leave_page(folder: str, project: str, port: u16) needs { Folder } fails { std.sys.IoError } {
+    ground.files.write_all_whole([ground.files.Whole { path: file(folder, project, "page"), content: "$port" }], true)?
+}
+/// Whether one was, at this port. Told once.
+pub fn take_page(folder: str, project: str, port: u16) -> bool needs { Folder } {
+    let path = file(folder, project, "page")
+    let left = core.disk.text_or_none(path) ?? ""
+    ground.files.clear(path)
+    left == "$port"
+}
+
+/// The Studio of this folder, or of the project it lies in. It may have stopped since.
+pub fn find(folder: str, cwd: str) -> Option<At> needs { Folder } {
+    let at = real(cwd)
+    loop {
+        if read(folder, at) is .Some(there) { return .Some(there) }
+        if at == "/" { return .None }
+        at = std.path.parent(at) ?? "/"
+    }
+}
+
+/// What a Studio without a terminal says.
+pub fn log(folder: str, project: str) -> str needs { Folder } { file(folder, project, "log") }
+
+priv fn read(folder: str, project: str) -> Option<At> needs { Folder } {
+    let .Some(at) = ground.js.decoded<At>(core.disk.text_or_none(file(folder, project, "json")) ?? "") else { return .None }
+    if at.port > 0 && at.pid > 0 { .Some(at) } else { .None }
+}
+
+priv fn file(folder: str, project: str, ending: str) -> str needs { Folder } {
+    std.path.join(folder, "studio-${core.mark(real(project))}.$ending")
+}
+
+/// The same folder without a link in its path, or the path as it is when it cannot be read.
+pub fn real(path: str) -> str needs { std.sys.Fs, std.sys.FsSys } { ground.files.real(if path.starts_with("/") { path.clone() } else { "${std.sys.cwd() ?? "/"}/$path" }) }

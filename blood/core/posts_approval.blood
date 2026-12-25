@@ -1,0 +1,311 @@
+/// What a yes covers, how it ends, and how long it can be taken back.
+///
+/// A yes holds while three things are true: it is there, the post has the `rev` it was given for, and
+/// its seal was made on this computer over exactly these words, choices, names, files and this date.
+/// Nothing leaves without asking [[Saved.holds]] right before.
+namespace core.posts
+
+/// The JSON text that the seal is made over. Byte for byte what `studio/lib/posts/seal.ts` makes, so a yes
+/// given in one program counts in the other. Each part that came later is left out when there is none,
+/// so a yes from before it still counts. Written by hand, and never through a type: each byte is under the seal.
+fn Saved.covered(p: Saved) -> str needs { core.Place, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    let media: Vec<str> = []
+    for m in p.media { media.push("[${std.json.encode(m)},${std.json.encode(mark(m))}]") }
+    let texts: Vec<str> = []
+    let options: Vec<str> = []
+    let names: Vec<str> = []
+    for v in in_platform_order(p.versions) {
+        let platform = std.json.encode(v.platform)
+        texts.push("[$platform,${std.json.encode(v.text)}]")
+        if v.options is .Object { keys, .. } && keys.len() > 0 { options.push("[$platform,${ground.js.compact(v.options)}]") }
+        if v.leaves_as is .Some(id) && !id.is_empty() { names.push("[$platform,${std.json.encode(id)}]") }
+    }
+    let out = "[\"studio-post-seal\",\"approval\",${p.id},${p.rev},${std.json.encode(p.due_at)},${std.json.encode(p.approved_at)},[${std.text.join(media, ",")}],[${std.text.join(texts, ",")}]"
+    if p.public_title() is .Some(title) { out.push(","); out.push(std.json.encode(title)) }
+    if options.len() > 0 { out.push(",{\"options\":[${std.text.join(options, ",")}]}") }
+    if names.len() > 0 { out.push(",{\"names\":[${std.text.join(names, ",")}]}") }
+    out.push("]")
+    out
+}
+
+/// YouTube shows a video's title, so there the post's title is part of what goes out.
+fn Saved.public_title(p: Saved) -> Option<str> { if p.versions.any({ v => v.platform == "youtube" }) { .Some(p.title.clone()) } else { .None } }
+
+/// JavaScript sorts pairs as the text `platform,...`. No two versions share a platform, so the rest of the
+/// text never decides.
+priv fn in_platform_order(versions: Vec<SavedVersion>) -> Vec<SavedVersion> {
+    let out = versions.clone()
+    out.sort_by_key({ v => "${v.platform}," })
+    out
+}
+
+/// The person said yes to exactly this, on this computer.
+fn Saved.holds(p: Saved) -> bool needs { core.Place, core.Seal, ground.hash.CommonCrypto, std.os.Libc, std.sys.Fs } {
+    p.approved_at is .Some(_) && p.approved_rev == .Some(p.rev) && core.Seal.holds(p.seal, p.covered())
+}
+
+/// One name for each yes: this post, under this yes, in this form.
+fn Saved.campaign(p: Saved) -> str {
+    let ms: i64 = match p.approved_at { .Some(at) => (ground.dates.moment(at) ?? std.time.Timestamp { ns: 0 }).ns / 1_000_000, .None => 0 }
+    "studio-post-${p.id}-${base_36(ms)}-${p.rev}"
+}
+
+priv fn base_36(n: i64) -> str {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let left = if n < 0 { 0 } else { n.to_u64() }
+    let out = ""
+    loop {
+        let at = left % 36
+        out = "${digits[at..at + 1]}$out"
+        left /= 36
+        if left == 0 { return out }
+    }
+}
+
+/// When a yes given now can no longer be taken back.
+fn window_end() -> str needs { ground.db.Db, std.sys.Clock } fails { core.Refusal } {
+    let r = core.sql.rows("SELECT undo_seconds FROM temp.here", [])?
+    let seconds = if r.rows.len() > 0 && r.rows[0][0] is .Real(s) { s } else { 10.0 }
+    ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + (seconds * 1000.0).to_i64() * 1_000_000 })
+}
+
+/// Nothing sends this one now. A post of it that did not go out stays known by its id in the outbox, in a
+/// version that waits too, so the next hand-over lets go of that one first and there are never two.
+fn SavedVersion.not_sent(v: SavedVersion) -> SavedDelivery {
+    if v.delivery.needs == .Some(.Retry) { SavedDelivery { needs: .Some(.Retry), reference: v.delivery.reference.clone(), ..NOT_SENT.clone() } } else { NOT_SENT.clone() }
+}
+
+/// It waits here for the end of the time to take it back, or for its turn.
+fn SavedVersion.waits(v: SavedVersion) -> bool { v.delivery.state == .Waiting && !v.is_leaving() }
+
+fn Saved.any_left(p: Saved) -> bool { p.versions.any({ v => v.has_left() }) }
+fn Saved.all_left(p: Saved) -> bool { p.versions.all({ v => v.has_left() }) }
+fn Saved.any_waiting(p: Saved) -> bool { p.versions.any({ v => v.delivery.state == .Waiting }) }
+
+/// Take the yes away from everything that has not left. A failure stays on show until the next yes.
+fn Saved.clear_approval(mut p: Saved) {
+    for v in mut p.versions {
+        if v.has_left() { continue }
+        v.leaves_as = .None
+        if v.delivery.state != .Failed { v.delivery = v.not_sent() }
+    }
+    p.approved_at = .None
+    p.approved_rev = .None
+    p.leaves_at = .None
+    p.seal = .None
+}
+
+/// A yes to the post as it is now: everything still here waits until it can no longer be taken back.
+fn Saved.give_approval(mut p: Saved, at: str) needs { core.World } fails { core.Refusal } {
+    p.status = .Scheduled
+    p.question = .None
+    p.choices = []
+    p.doing = .None
+    p.approved_at = .Some(at.clone())
+    for v in mut p.versions {
+        if v.has_left() { continue }
+        let adapter = core.rules.standing(v.platform)?.adapter
+        v.leaves_as = v.would_leave_as(adapter)
+        v.delivery = SavedDelivery { state: .Waiting, adapter, ..v.not_sent() }
+    }
+    p.keep_approval()?
+}
+
+/// Cover the post as it is now, and start the time to take it back again for what still waits here.
+fn Saved.keep_approval(mut p: Saved) needs { core.World } fails { core.Refusal } {
+    p.approved_rev = .Some(p.rev)
+    p.leaves_at = if p.versions.any({ v => v.waits() }) { .Some(window_end()?) } else { .None }
+    p.seal = .Some(core.Seal.make(p.covered()))
+}
+
+/// Every version is on its way, there, or has nowhere to go. A new yes would change nothing.
+fn Saved.already_approved(p: Saved) -> bool needs { core.World } fails { core.Refusal } {
+    if p.status != .Scheduled || !p.holds() { return false }
+    for v in p.versions {
+        if v.delivery.state == .None { return false }
+        if v.delivery.state == .NoAccount && core.rules.standing(v.platform)?.adapter is .Some(_) { return false }
+    }
+    true
+}
+
+/// The number of the next form of a post.
+fn next(rev: i64) -> i64 fails { core.Refusal } {
+    std.i64.checked_add(rev, 1) catch { std.Overflow { .. } => fail core.conflict("This post was changed too often", "Make a new one from it") }
+}
+
+/// After the person's own change to the words or the date. A yes that held before it (`held`) covers the
+/// new form. One that did not hold is not carried over.
+fn Saved.changed_by_person(mut p: Saved, held: bool) needs { core.World } fails { core.Refusal } {
+    p.rev = next(p.rev)?
+    if held { p.keep_approval()? } else if p.approved_at is .Some(_) {
+        p.clear_approval()
+        p.status = .NeedsYou
+    }
+}
+
+/// Take what still waits here out of the queue, next to versions a service already has. Answers its
+/// platforms.
+fn Saved.stop_waiting(mut p: Saved) -> Vec<str> { p.stop(false) }
+
+/// The same until it is known whether the whole post can go back to work: see [[Saved.wait_again]].
+fn Saved.hold_waiting(mut p: Saved) -> Vec<str> { p.stop(true) }
+
+priv fn Saved.stop(mut p: Saved, for_now: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in mut p.versions {
+        let waits = v.waits()
+        if waits { out.push(v.platform.clone()) }
+        if waits || v.is_held_back() { v.delivery = SavedDelivery { adapter: if for_now { v.delivery.adapter.clone() } else { .None }, ..v.not_sent() } }
+    }
+    if out.len() > 0 { p.leaves_at = .None; p.settle() }
+    out
+}
+
+/// It waited here until somebody wanted the post back. Who would send it stays written beside it, which nothing else
+/// does with a version that goes nowhere.
+priv fn SavedVersion.is_held_back(v: SavedVersion) -> bool { v.delivery.state == .None && v.delivery.adapter is .Some(_) }
+
+/// What was on its way in `before` and is stopped now waits here again, under the yes it has.
+fn Saved.wait_again(mut p: Saved, before: Saved) {
+    for was in before.versions {
+        let .Some(i) = p.at(was.platform) else { continue }
+        if (was.is_on_its_way() || was.is_held_back()) && p.versions[i].delivery.state == .None {
+            p.versions[i].delivery = SavedDelivery { state: .Waiting, adapter: was.delivery.adapter.clone(), ..NOT_SENT.clone() }
+        }
+    }
+}
+
+/// Next to versions that are out or on their way: leave out what did not go. Answers its platforms.
+fn Saved.drop_failed(mut p: Saved) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in mut p.versions { if v.delivery.state == .Failed && !v.has_left() { v.delivery = NOT_SENT.clone(); out.push(v.platform.clone()) } }
+    if out.len() > 0 { p.settle() }
+    out
+}
+
+/// What the person must do about the parts that a service still has.
+fn Saved.rest_text(p: Saved) -> str {
+    if p.versions.any({ v => v.delivery.state == .HandedOver }) { ". The rest is with ${p.services_of(p.versions)}: cancel it there" } else { "" }
+}
+
+priv fn Saved.has(p: Saved, s: State) -> bool { p.versions.any({ v => v.delivery.state == s }) }
+
+/// Status from what happened to each platform's version.
+fn Saved.settle(mut p: Saved) {
+    let all_out = p.versions.all({ v => v.delivery.state == .Sent })
+    // The person stopped the rest, so nothing else is coming.
+    let rest_stopped = p.approved_at is .Some(_) && p.has(.Sent) && p.versions.all({ v => v.delivery.state == .Sent || v.delivery.state == .None })
+    if p.has(.Waiting) { p.status = .Scheduled }
+    else if p.has(.Failed) { p.status = .Failed }
+    else if all_out || rest_stopped { p.status = .Posted }
+    else if p.approved_at is .Some(_) || p.has(.Sent) || p.has(.HandedOver) { p.status = .Scheduled }
+}
+
+/// The services that have a part of these, as a person writes them.
+fn Saved.services_of(p: Saved, these: Vec<SavedVersion>) -> str {
+    let names: Vec<str> = []
+    for v in these {
+        if v.delivery.state != .HandedOver { continue }
+        let name = if v.delivery.adapter is .Some(a) && !a.is_empty() { called(a) } else { "the service" }
+        if !names.any({ n => n == name }) { names.push(name) }
+    }
+    if names.len() == 0 { "the service" } else { std.text.join(names, " and ") }
+}
+
+/// Nothing of it has left, or all that has can be cancelled there.
+fn Saved.can_come_back(p: Saved, now: str) -> bool { p.versions.all({ v => !v.has_left() || v.can_cancel(p.due_at, now) }) }
+
+/// Everything a service has of this post can be cancelled there by leaving the post out.
+fn Saved.only_cancellable(p: Saved, now: str) -> bool { p.any_left() && p.can_come_back(now) }
+
+fn Saved.on_its_way(p: Saved, now: str) -> Option<core.requests.OnItsWay> {
+    if p.versions.any({ v => v.is_on_its_way() }) { .Some(core.requests.OnItsWay { due_at: p.due_at.clone(), can_hold: p.can_come_back(now) }) } else { .None }
+}
+
+/// Approved, not out yet, and all of it can be kept here.
+fn Saved.can_hold(p: Saved, now: str) -> bool { p.on_its_way(now) is .Some(w) && w.can_hold }
+
+/// Refuses a post that cannot go back to work as a whole. What waits in the outbox, or at a service that can cancel,
+/// comes back.
+fn Saved.may_be_held(p: Saved, now: str) fails { core.Refusal } {
+    if p.can_come_back(now) { return }
+    if p.versions.any({ v => v.is_leaving() }) { fail leaving_now() }
+    let plain = "Send the message without hold, and your CMO reads it"
+    if p.versions.all({ v => v.delivery.state == .Sent }) { fail core.conflict("This post is already out", plain) }
+    if p.has(.Sent) { fail core.conflict("Part of this post is out already, so it cannot go back to work", "POST /api/posts/${p.id}/skip leaves out the rest. $plain") }
+    p.not_perhaps_out(p.versions, [])?
+    let service = p.services_of(p.stuck(now))
+    fail core.conflict("This post is with $service, and Studio cannot take it back. Cancel it in $service", plain)
+}
+
+/// What nobody here can cancel.
+priv fn Saved.stuck(p: Saved, now: str) -> Vec<SavedVersion> {
+    let out: Vec<SavedVersion> = []
+    for v in p.versions { if !v.can_cancel(p.due_at, now) { out.push(v.clone()) } }
+    out
+}
+
+/// Only the person can say if these are out, and nothing else happens to them before that. Their word is
+/// about one platform and one try, so a later try needs another look.
+fn Saved.not_perhaps_out(p: Saved, versions: Vec<SavedVersion>, not_out: Vec<NotOut>) fails { core.Refusal } {
+    let names: Vec<str> = []
+    for v in versions {
+        if v.is_unsure() && !not_out.any({ n => n.platform == v.platform && v.delivery.at == .Some(n.at.clone()) }) { names.push(called(v.platform)) }
+    }
+    if names.len() == 0 { return }
+    fail core.conflict("The ${std.text.join(names, " and ")} version may be out already. Look there first, then say if it is there"
+        "It is there: POST /api/posts/${p.id}/found. It is not: /retry to send it or /skip to leave it out, with notOut")
+}
+
+@derive(std.Copy, std.Eq)
+enum Part { Words, Date, Whole }
+
+/// Refuses what the person cannot change because it is no longer here.
+fn Saved.still_here(p: Saved, what: Part, platform: Option<str>, now: str) fails { core.Refusal } {
+    let gone: Vec<SavedVersion> = []
+    for v in p.versions { if v.has_left() && (platform is .None || platform == .Some(v.platform.clone())) { gone.push(v.clone()) } }
+    if gone.len() == 0 { return }
+    if gone.any({ v => v.is_leaving() }) { fail leaving_now() }
+    p.not_perhaps_out(p.versions, [])?
+    if gone.all({ v => v.delivery.state == .Sent }) {
+        fail core.conflict("This post is already out", "Send feedback and the agent will make a new one or correct it there")
+    }
+    if p.only_cancellable(now) {
+        let next = match what { .Words => "then change the words", .Date => "then pick a new time", .Whole => "and it is kept here as an idea" }
+        let here = gone.all({ v => v.delivery.adapter == .Some("direct") })
+        fail core.conflict("This post is already scheduled on ${p.services_of(p.versions)}. Leave it out${if here { "" } else { ", which cancels it there" }}, $next"
+            "Call POST /api/posts/${p.id}/skip, or send feedback with POST /api/posts/${p.id}/reply")
+    }
+    let service = p.services_of(p.stuck(now))
+    let (cannot, there) = match what {
+        .Words => ("the words cannot be changed here", "Change them")
+        .Date => ("it cannot be moved here", "Move it")
+        .Whole => ("it cannot be stopped here", "Cancel it")
+    }
+    fail core.conflict("This post is already scheduled on $service, so $cannot. $there in $service, or send feedback and your agent will do it there"
+        "Open $service and find the scheduled post, or call POST /api/posts/${p.id}/reply")
+}
+
+fn leaving_now() -> core.Refusal { core.conflict("This post is being handed over right now", "Load the post again in a few seconds") }
+
+/// The same for an agent, which can go to the service itself.
+fn Saved.left_for_agent(p: Saved, now: str) -> core.Refusal {
+    if p.versions.any({ v => v.is_leaving() }) { return leaving_now() }
+    if p.versions.any({ v => v.is_unsure() }) {
+        return core.conflict("This post may be out already, and only the person can say", "Ask them to look, and to answer in Studio")
+    }
+    if p.can_hold(now) {
+        return core.conflict("This post is approved and scheduled on ${p.services_of(p.versions)}"
+            "If the person asked for a change: take it back to work with the action post.hold, then change it here")
+    }
+    core.conflict("This post is already with the service or out"
+        "The action post.skip stops what Studio still can. Change the rest at the service. If you took it back there, report it with POST /api/posts/:id/delivered and state failed, then change it here")
+}
+
+/// The caller looked at an older form of the post.
+fn Saved.same_rev(p: Saved, rev: i64) fails { core.Refusal } {
+    if rev != p.rev {
+        fail core.conflict("This post changed after you opened it (you saw version $rev, it is now ${p.rev})"
+            "Load GET /api/posts/${p.id}, look again, and send rev ${p.rev}")
+    }
+}

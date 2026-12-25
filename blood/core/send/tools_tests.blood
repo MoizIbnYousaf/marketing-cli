@@ -1,0 +1,73 @@
+namespace core.tools
+
+priv fn tool(name: str, commands: str) -> Tool { .{ name: name.clone(), file: "x.js", env: [], description: "", commands: ground.js.ours(commands) } }
+
+test "what a command does out there is told by its words, and one that nobody knows counts as spending" {
+    let t = tool("resend", r#"{"send":"sends","domains list":"reads","domains * verify":"changes","broadcasts * send":"sends","odd":"plays"}"#)
+    let wrong: Vec<str> = []
+    for (typed, kind) in [
+        ("", "reads"), ("send", "Sends"), ("domains list", "reads"), ("domains d_1 verify", "Changes"), ("broadcasts b_1 send now", "Sends"), ("domains", "Spends"), ("domains d_1", "Spends"), ("domains delete d_1", "Spends"), ("SEND", "Spends"), ("odd", "Spends"), ("sen", "Spends")
+    ] {
+        let words: Vec<str> = [w.clone() for w in typed.split(" ") if w != ""]
+        let got = match t.kind(words) { .None => "reads", .Some(k) => match k { .Changes => "Changes", .Sends => "Sends", .Spends => "Spends" } }
+        if got != kind { wrong.push("$typed: $got") }
+    }
+    assert wrong == []
+    let broken = tool("x", "[]").kind(["list"])
+    assert broken == .Some(.Spends)
+}
+
+test "words and flags are read as the tools read them" {
+    let a = asked("resend", ["send", "--to", "a@b.example", "--dry-run", "now", "--from", "--subject", "", "last"])
+    assert a.words == ["send", "", "last"] && a.flags.lookup("to") == .Some("a@b.example") && a.flags.lookup("dry-run") == .Some("now") && a.flags.lookup("from") == .Some("")
+    assert asked("google-ads", ["budgets", "--dry-run", "update"]).words == ["budgets", "update"]
+}
+
+test "neither an address nor a key gets into the record" {
+    let t = tool("resend", "{}")
+    let line = in_words(t, ["send", "--to", "Ana <ana@harbor.example>,bo@x.example", "--api-key", "re_123", "--webhook-secret", "s3cret", "--subject", "x".repeat(200)])
+    assert !["ana@", "bo@", "re_123", "s3cret"].any({ bad => line.contains(bad) }) && line.contains("(an address)") && line.contains("(a key)") && ground.text.units(line) < 260
+    verify.property(seed: 5, trials: 300) { mut t =>
+        let name = ""
+        for _ in 0..1 + t.pick(6) { name.push(["a", "é", "+", ".", "1", "_", "Z"][t.pick(7)]) }
+        let sign = [" ", ",", "<", "\"", "'"][t.pick(5)]
+        !without_addresses("to$sign$name@harbor.example$sign$name").contains("@")
+    }
+}
+
+test "money is said in full or not at all" {
+    for (amount, currency, says) in [("1200", "USD", "USD 12.00"), ("5", "EUR", "EUR 0.05"), ("0", "USD", "USD 0.00"), ("1234567", "GBP", "GBP 12,345.67"), ("1200", "JPY", "JPY 1,200")] { assert money(amount, currency) == .Some(says.clone()) }
+    for (amount, currency) in [("", "USD"), ("12.5", "USD"), ("-5", "USD"), ("1200", "KWD"), ("1200", "usd"), ("1200", ""), ("1200", "SD "), ("1200", "D E"), ("9999999999999999", "USD")] { assert money(amount, currency) is .None }
+    verify.property(seed: 79, trials: 400) { mut t =>
+        let n = t.pick(1_000_000_000_000)
+        let said = money("$n", "USD") ?? ""
+        let back = ground.rx.of("[^0-9]", "g").replace_all(said, { _ => "" })
+        said.starts_with("USD ") && ground.text.count(back) == .Some(n) && said.byte(said.len() - 3) == '.'
+    }
+}
+
+priv fn sub(code: str) -> std.json.Value { ground.js.ours("{\"data\":{\"items\":[{\"quantity\":2,\"price\":{\"unit_price\":{\"amount\":\"1000\",\"currency_code\":\"$code\"}}}]}}") }
+test "what it costs is told in words, or that nobody can tell" {
+    let google_says = ground.js.ours(r#"[{"results":[{"campaign":{"id":"7"},"campaignBudget":{"amountMicros":"12500000"}},{"campaign":{"id":8},"campaignBudget":{}}]}]"#)
+    assert google(google_says, "7") == "Up to its daily budget of 12.5 a day, in the currency of the ads account."
+    for id in ["8", "9", ""] { assert google(google_says, id) == UNKNOWN }
+    let meta_says = ground.js.ours(r#"{"data":[{"id":"1","daily_budget":"900"},{"id":"2"}]}"#)
+    assert meta(meta_says, "1").contains("900 a day, in the smallest unit") && meta(meta_says, "2").contains("no daily budget of its own") && meta(meta_says, "3") == UNKNOWN && meta(.Null, "1") == UNKNOWN
+    assert billed(sub("USD")) == "The customer is billed USD 10.00 times 2, before tax." && billed(sub("XXX")) == UNKNOWN && billed(.Null) == UNKNOWN
+    let sale = ground.js.ours(r#"{"data":{"currency_code":"USD","details":{"totals":{"total":"5000"}}}}"#)
+    assert refund(ground.js.ours(r#"[{"type":"partial","amount":"1500"},{"type":"full"}]"#), sale) == "USD 15.00 and all of one item goes back, from a sale of USD 50.00."
+    assert refund(ground.js.ours("[]"), .Null) == "An amount that could not be read goes back, from a sale of an amount that could not be read."
+}
+
+test "the list that ships names a file and a kind for every command" {
+    provide { std.sys.Host } {
+        let tools = all("..")?
+        assert tools.len() > 0
+        let wrong: Vec<str> = []
+        for t in tools {
+            if !core.disk.is_file("../$FOLDER/${t.file}") { wrong.push(t.name.clone()) }
+            for name in core.shape.names(t.commands) { if !["reads", "changes", "sends", "spends"].any({ k => k == core.shape.said(t.commands, name) }) { wrong.push("${t.name} $name") } }
+        }
+        assert wrong == []
+    }
+}

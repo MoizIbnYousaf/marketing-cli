@@ -1,0 +1,99 @@
+/// Long pauses in a recording. In them Whisper hears words nobody said, and it loses the time of the words after them.
+/// So it gets the recording without them, and its times are counted back.
+namespace core.pauses
+
+/// The FFmpeg filter that reports every pause of a second or more.
+pub const REPORT: str = "silencedetect=n=-40dB:d=1"
+
+/// What stays of a pause on each side, in seconds. More than this, and Whisper places words in it.
+const EDGE: f64 = 0.25
+/// 16 kHz, mono, two bytes each: what Whisper reads.
+const RATE: f64 = 16_000.0
+const SAMPLE: u64 = 2
+
+/// The pauses that FFmpeg reported, line by line.
+pub struct Report { priv starts: Vec<f64> = [], priv ends: Vec<f64> = [] }
+pub fn report() -> Report { Report {} }
+pub fn Report.line(mut r: Report, line: str) {
+    if after(line, "silence_start: ") is .Some(n) { r.starts.push(n) }
+    if after(line, "silence_end: ") is .Some(n) { r.ends.push(n) }
+}
+priv fn after(line: str, name: str) -> Option<f64> {
+    let .Some(at) = ground.text.place(line, name) else { return .None }
+    let rest = line[at + name.len()..line.len()]
+    ground.text.number(rest[0..rest.find(" ") ?? rest.len()])
+}
+
+/// A stretch of the recording that is kept, in seconds.
+@derive(std.Copy, std.Eq, std.Show)
+pub struct Stretch { pub start: f64, pub end: f64 }
+
+/// What is left between the pauses of a recording of `length` seconds.
+pub fn Report.kept(r: Report, length: f64) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let from = 0.0
+    for i in 0..r.starts.len() {
+        let end = r.ends.get_cloned(i) ?? length
+        let stop = if r.starts[i] <= 0.0 { 0.0 } else { std.f64.min(r.starts[i] + EDGE, length) }
+        if stop > from { out.push(Stretch { start: from, end: stop }) }
+        from = if end >= length - EDGE { length } else { end - EDGE }
+    }
+    if from < length { out.push(Stretch { start: from, end: length }) }
+    out
+}
+
+/// How long a `.wav` in Whisper's own form is, and where its sound begins.
+priv fn sound(wav: ground.files.Open) -> (f64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = wav.part(0, 65_536)?
+    let from: u64 = 36
+    while from + 8 <= head.len() && head[from..from + 4] != std.bytes.of_str("data") { from += 1 }
+    from = std.num.min(from + 8, wav.there.len)
+    (core.captions.thousandth((wav.there.len - from).to_f64() / SAMPLE.to_f64() / RATE), from)
+}
+
+/// Writes the recording without its long pauses at `to`, and says what is in it and how long the whole one is.
+pub fn Report.cut(r: Report, path: str, to: str) -> (Vec<Stretch>, f64) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let wav = ground.files.open(path)? ?? fail std.sys.IoError { kind: .NotFound, path: path.clone() }
+    defer wav.close()
+    let (seconds, from) = sound(wav)?
+    let kept = r.kept(seconds)
+    let parts: Vec<(u64, u64)> = [(std.num.min(from + bytes(k.start), wav.there.len), std.num.min(from + bytes(k.end), wav.there.len)) for k in kept]
+    let size: u64 = 0
+    for (a, b) in parts { size += b - a }
+    let head = std.bytes.Bytes.new()
+    head.push_str("RIFF")
+    // More than this it cannot say, and that is 37 hours.
+    head.push_u32_le(std.num.min(36 + size, 0xffff_ffff).to_u32())
+    head.push_bytes(wav.part(8, 28)?)
+    head.push_str("data")
+    head.push_u32_le(std.num.min(size, 0xffff_ffff).to_u32())
+    let out = std.sys.AtomicFile.create(to, 0o600)?
+    let done = try {
+        out.write_all(head.view_of())?
+        for (a, b) in parts { wav.between(a, b, { piece => out.write_all(piece)? })? }
+    }
+    if done.is_err() { out.abort() } else { out.commit()? }
+    done?
+    (kept, seconds)
+}
+
+priv fn bytes(seconds: f64) -> u64 { std.f64.floor(seconds * RATE + 0.5).to_u64() * SAMPLE }
+
+/// Times in the shorter recording as times in the whole one. A word on a cut belongs to the side with more of it.
+pub fn count_back(words: [core.captions.Segment], kept: [Stretch]) -> Vec<core.captions.Segment> {
+    let out: Vec<core.captions.Segment> = []
+    for w in words {
+        let (from, first, last, shift, most): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, -1.0e300)
+        for k in kept {
+            let to = from + k.end - k.start
+            let share = std.f64.min(w.end, to) - std.f64.max(w.start, from)
+            if share > most { most = share; first = from; last = to; shift = k.start - from }
+            from = to
+        }
+        out.push(.{
+            start: core.captions.thousandth(std.f64.min(std.f64.max(w.start, first), last) + shift)
+            end: core.captions.thousandth(std.f64.min(std.f64.max(w.end, first), last) + shift), text: w.text.clone()
+        })
+    }
+    out
+}

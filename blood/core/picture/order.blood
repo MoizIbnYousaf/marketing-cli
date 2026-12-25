@@ -1,0 +1,144 @@
+/// A post's picture in the brand's own colours and type. The agent fills a template, and nothing is paid for.
+namespace core.picture
+
+pub const FOLDER: str = "marketing/pictures"
+const SHAPES: [str; 3] = ["square", "wide", "tall"]
+const LAYOUTS: [str; 5] = ["statement", "steps", "compare", "fact", "picture"]
+const FIELDS: [str; 14] = ["name", "layout", "ground", "kicker", "text", "more", "steps", "left", "right", "figure", "image", "shape", "shapes", "alt"]
+
+@derive(std.Json)
+pub struct Side { label: str, text: str }
+/// One picture as an agent asks for it. `kicker`: a word or two above the text. `text`: what people read first, where
+/// *one part* may stand out.
+@derive(std.Json)
+pub struct Order {
+    pub name: str, layout: str, ground: str, kicker: Option<str>, text: str, more: Option<str>, steps: Vec<str>, left: Option<Side>, right: Option<Side>
+    figure: Option<str>, image: Option<str>, pub shapes: Vec<str>, alt: Option<str>
+}
+pub fn Order.layout(o: Order) -> str { o.layout.clone() }
+/// What counts where the agent says nothing.
+pub struct Usual { pub name: str, pub shape: str, pub ground: str }
+/// Every one at once.
+pub struct Faults { pub all: Vec<str> }
+
+/// Its words as the name of a file, with the letters of every language.
+priv fn slug(s: str) -> str needs { ground.text.Icu } {
+    let plain = ground.rx.of(r"[^\p{L}\p{M}\p{N}]+", "gu").replace_all(ground.text.normal(ground.text.lower(s), .Nfc), { _ => "-" })
+    let end = plain.len()
+    let count: u64 = 0
+    for i in 0..plain.len() { if plain.is_char_boundary(i) { if count == 48 { end = i; break }; count += 1 } }
+    let cut = ground.rx.of("^-+|-+$$", "g").replace_all(plain[0..end], { _ => "" })
+    if cut == "" { "picture" } else { cut }
+}
+
+struct Asked { raw: std.json.Value, at: str, faults: Vec<str> }
+priv fn Asked.wrong(mut a: Asked, what: str) { a.faults.push("${a.at}$what") }
+priv fn Asked.text(mut a: Asked, key: str, most: u64) -> Option<str> {
+    let v = core.shape.child(a.raw, key)
+    if v is .Null { return .None }
+    let .Str { value } = v else { a.wrong(".$key must be text"); return .None }
+    if value == "" { return .None }
+    let said = ground.rx.of(r"\s+", "g").replace_all(ground.text.trim(value), { _ => " " })
+    if ground.text.units(said) > most { a.wrong(".$key has ${ground.text.units(said)} characters; at most $most can be read in a picture") }
+    if said.contains("\u{2014}") { a.wrong(".$key has an em dash") }
+    if ground.rx.of("<[a-z][^<>]*>", "i").test(said) { a.wrong(".$key still holds a slot to fill in") }
+    .Some(said)
+}
+priv fn Asked.side(mut a: Asked, key: str) -> Option<Side> {
+    let v = core.shape.child(a.raw, key)
+    if v is .Null { return .None }
+    let (label, text) = (core.shape.text(v, "label"), core.shape.said(v, "text"))
+    if label is .None || ground.text.trim(text) == "" { a.wrong(".$key needs label and text"); return .None }
+    if ground.text.units(text) > 150 { a.wrong(".$key.text has ${ground.text.units(text)} characters; at most 150") }
+    .Some(Side { label: ground.text.first_units(ground.text.trim(label ?? ""), 40), text: ground.text.trim(text) })
+}
+/// One of these words, or what is usual.
+priv fn Asked.one_of(mut a: Asked, key: str, all: [str], usual: str) -> str {
+    let v = core.shape.child(a.raw, key)
+    if v is .Null { return usual.clone() }
+    for one in all { if v.as_str() == .Some(one.clone()) { return one.clone() } }
+    a.wrong(".$key must be one of ${std.text.join(all.to_vec(), ", ")}")
+    usual.clone()
+}
+
+/// `at`: what the order is called in a refusal.
+pub fn order(raw: std.json.Value, at: str, usual: Usual) -> Order needs { ground.text.Icu } fails { Faults } {
+    if !core.shape.is_object(raw) { fail Faults { all: ["$at must be an object"] } }
+    let a = Asked { raw: raw.clone(), at: at.clone(), faults: [] }
+    for key in core.shape.names(raw) { if !FIELDS.any({ f => f == key }) { a.wrong(".$key is not a field here; use: ${std.text.join(FIELDS.to_vec(), ", ")}") } }
+    let layout = a.one_of("layout", LAYOUTS, "statement")
+    let stands_on = a.one_of("ground", GROUNDS, usual.ground)
+    let given = core.shape.child(raw, "shapes")
+    if given is .Null { given = core.shape.child(raw, "shape") }
+    let asked: Vec<std.json.Value> = if given is .Null { [std.json.Value.Str { value: usual.shape.clone() }] } else if core.shape.is_list(given) { core.shape.items(given) } else { [given.clone()] }
+    let shapes: Vec<str> = [s.clone() for s in SHAPES if asked.any({ v => v.as_str() == .Some(s.clone()) })]
+    if shapes.is_empty() || asked.any({ v => !SHAPES.any({ s => v.as_str() == .Some(s.clone()) }) }) { a.wrong(".shapes must be from ${std.text.join(SHAPES.to_vec(), ", ")}") }
+    let steps: Vec<str> = [ground.text.trim(s) for s in core.shape.texts(raw, "steps") if ground.text.trim(s) != ""]
+    let words = a.text("text", 140)
+    if words is .None { a.wrong(".text is missing") }
+    if layout == "steps" && !(steps.len() is 2 | 3 | 4) { a.wrong(".steps needs two to four short lines") }
+    if steps.any({ s => ground.text.units(s) > 80 }) { a.wrong(".steps: at most 80 characters each") }
+    let left = a.side("left")
+    let right = a.side("right")
+    if layout == "compare" && (left is .None || right is .None) { a.wrong(" compares, so it needs left and right, each with label and text") }
+    let figure = a.text("figure", 9)
+    if layout == "fact" && figure is .None { a.wrong(".figure is missing: the number or word shown large") }
+    let image = a.text("image", 400)
+    if layout == "picture" && image is .None { a.wrong(".image is missing: a picture file in this project") }
+    let name = slug(a.text("name", 60) ?? usual.name)
+    let kicker = a.text("kicker", 40)
+    let more = a.text("more", 160)
+    let alt = a.text("alt", 1_000)
+    if !a.faults.is_empty() { fail Faults { all: a.faults.clone() } }
+    Order { name, layout, ground: stands_on, kicker, text: words ?? "", more, steps, left, right, figure, image, shapes, alt }
+}
+
+/// Every word a person sees in it, for the checks and for somebody who cannot see it.
+pub fn Order.words(o: Order) -> str {
+    let all: Vec<str> = [o.kicker.clone() ?? "", o.figure.clone() ?? "", o.text.clone(), o.more.clone() ?? ""]
+    all.append_cloned(o.steps)
+    for side in [o.left.clone(), o.right.clone()] { if side is .Some(s) { all.push("${s.label}: ${s.text}") } }
+    std.text.join([one.replace("*", "") for one in all if one != ""], "\n")
+}
+fn Order.for_the_blind(o: Order, name: str) -> str {
+    if o.alt is .Some(own) { return own.clone() }
+    let lines = [if l.ends_with(":") { l.clone() } else { core.say.sentence(l) } for l in o.words().split("\n")]
+    ground.text.first_units("${std.text.join(lines, " ")} $name's name stands below.", 1_000)
+}
+
+pub struct Drawn { pub file: str, pub alt: str, pub png: Vec<u8> }
+pub struct DrawnSet { pub files: Vec<Drawn> = [], pub notes: Vec<str> = [] }
+struct Planned { file: str, shape: str, order: Order }
+
+/// Draws every order in every shape it asks for. It saves nothing: the posts they are for may still be refused.
+pub fn draw_all(root: str, l: Look, orders: [Order]) -> DrawnSet needs { Drawing, Seeing } fails { No } {
+    let (planned, jobs): (Vec<Planned>, Vec<Job>) = ([], [])
+    let families: Vec<str> = []
+    for f in [l.headings.family.clone(), l.body.family.clone()] { if f is .Some(one) && !families.contains(one) { families.push(one.clone()) } }
+    for o in orders {
+        let image: Option<str> = .None
+        if o.image is .Some(file) {
+            let got = held(root, file)
+            if got is .Some(h) && !core.kinds.is_letters(h.kind) { image = .Some(h.url.clone()) } else { fail No { why: "${o.name}: $file is not a picture in this project", words: true } }
+        }
+        for shape in o.shapes {
+            let (width, height) = size(shape)
+            planned.push(Planned { file: "$FOLDER/${o.name}-$shape.png", shape: shape.clone(), order: o.clone() })
+            jobs.push(Job { html: page(l, o, shape, image), width, height })
+        }
+    }
+    let pages = draw(jobs, families)?
+    let long: Vec<str> = []
+    let is_named = false
+    for i in 0..planned.len() {
+        let (p, seen) = (planned[i].clone(), pages[i].seen.clone())
+        if seen.unseen { fail No { why: "${p.order.name}: ${p.order.image ?? "the picture"} cannot be opened as a picture", words: true } }
+        if seen.long || seen.foot { long.push("${p.order.name} (${p.shape})") }
+        if seen.named { is_named = true }
+    }
+    if !long.is_empty() { fail No { why: "The words do not fit in ${std.text.join(long, ", ")}. Shorten them", words: true } }
+    let notes: Vec<str> = []
+    if pages.len() > 0 { for f in families { if pages[0].seen.letters.lookup(f) == .Some(false) { notes.push("$f is not on this computer and came without its file, so the nearest typeface was used") } } }
+    if is_named { notes.push("${if l.logo is .Some(g) { g.file.clone() } else { "The logo" }} cannot be opened as a picture, so the name stands in its place") }
+    DrawnSet { files: [Drawn { file: planned[i].file.clone(), alt: planned[i].order.for_the_blind(l.name), png: pages[i].png.clone() } for i in 0..planned.len()], notes }
+}

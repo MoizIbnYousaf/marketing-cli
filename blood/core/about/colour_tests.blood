@@ -1,0 +1,23 @@
+namespace core.colour
+
+test "the same colour in every way that a page writes it" {
+    for (said, hex) in [
+        ("#1F6F5B", "#1f6f5b"), ("#abc", "#aabbcc"), ("#1f6f5bff", "#1f6f5b"), (" Tomato !important", "#ff6347"), ("rgb(31, 111, 91)", "#1f6f5b"), ("rgb(31 111 91 / 90%)", "#1f6f5b")
+        ("rgba(100%, 0%, 0%, 1)", "#ff0000"), ("hsl(0deg 100% 50%)", "#ff0000"), ("0 100% 50%", "#ff0000"), ("hsl(0.5turn 100 50)", "#00ffff"), ("oklch(1 0 0)", "#ffffff"), ("oklab(0 0 0)", "#000000")
+    ] { assert read(said) == .Some(hex.clone()) }
+    for none in ["", "#12", "#12345", "#1f6f5b20", "rgba(0,0,0,.2)", "linear-gradient(red, blue)", "var(--x)", "transparent", "rgb(a b c)", "hsl()", "#ggg"] { assert read(none) is .None }
+}
+
+test "what is read is always one colour, and ink on it can always be read" {
+    verify.property(seed: 41, trials: 300) { mut t =>
+        let said = match t.pick(4) {
+            0 => "rgb(${t.pick(300)} ${t.pick(300)} ${t.pick(300)})"
+            1 => "hsl(${t.pick(800)}deg ${t.pick(120)}% ${t.pick(120)}%)"
+            2 => "oklch(${t.pick(120)}% ${t.pick(120)}% ${t.pick(720)})"
+            _ => "oklab(${t.pick(120)}% -0.${t.pick(9)} 0.${t.pick(9)})"
+        }
+        let .Some(hex) = read(said) else { return false }
+        let ink = ink_on(hex, [], 4.5)
+        read(hex) == .Some(hex.clone()) && hex.len() == 7 && contrast(hex, ink) >= 4.5 && distance(hex, hex) == 0.0 && mix(hex, ink, 0.0) == hex && mix(hex, ink, 1.0) == ink
+    }
+}

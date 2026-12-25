@@ -1,0 +1,263 @@
+/// One question: the words of each engine, the pages it cites, and a place to paste an answer that no
+/// source can get.
+namespace studio
+
+pub fn answer_key(a: Reply) -> str { "answer-${a.key}" }
+/// The words of an answer that is read whole stand open under this name.
+pub fn said_key(a: Reply) -> str { "said-${a.key}" }
+
+/// So many lines are read at once. Longer ones open with a press.
+const SHORT_LINES: u64 = 10
+/// An answer with more letters than this starts short.
+const LONG: u64 = 700
+
+pub fn one_question(s: Studio, mut v: ui.View<Msg>, now: Aeo, agreed: Agreed, at: str, room: f32) {
+    let look = s.look
+    let back = link_to(look, "All questions", "/aeo/questions")
+    let found: Option<(str, str, str)> = if agreed.questions.find_index({ q => q.id == at }) is .Some(i) { let q = agreed.questions[i]; .Some((q.text.clone(), q.stage.clone(), q.buyer.clone())) } else { .None }
+    if found is .None && now.score is .Some(score) { if score.questions.find_index({ q => q.id == at }) is .Some(i) { let q = score.questions[i]; found = .Some((q.text.clone(), q.stage.clone(), q.buyer.clone())) } }
+    let .Some((text, stage, buyer)) = found else { top_with(mut v, look, [], "This question is not here", [back], .Nothing, room); return }
+    let aside = if now.aside.lookup(at) is .Some(why) { " ${aside_says(why)}." } else { "" }
+    top_with(mut v, look, [back], text, [quiet(look, "${stage_name(stage)}, $buyer.$aside")], .Nothing, room)
+    let known = if s.answers is .Some(all) { all.question == at } else { false }
+    unread_of(s, mut v, .Answers { question: at.clone() }, !known)
+    if !known { return }
+    let .Some(all) = s.answers else { return }
+    let brands: Vec<BrandName> = [agreed.brand.clone()]
+    for b in agreed.competitors { brands.push(b.clone()) }
+    for one in all.answers { an_answer(s, mut v, one, brands, room) }
+    paste(s, mut v, agreed, at, all.answers.len() == 0, room)
+}
+
+priv fn Reply.note(a: Reply) -> str {
+    if a.state != "answered" { return ended(a.say ?? "No answer") }
+    let .Some(judged) = a.judged else { return "Not read yet." }
+    if judged.recommended.len() > 0 { "It recommends ${list([r.name.clone() for r in judged.recommended])}." } else { "It recommends nobody." }
+}
+
+priv fn an_answer(s: Studio, mut v: ui.View<Msg>, a: Reply, brands: Vec<BrandName>, room: f32) {
+    let look = s.look
+    let is_again = if (try a.key.rfind("-")).ok() is .Some(i) { ((try std.num.parse_u64(a.key[i + 1..a.key.len()])).ok() ?? 1) > 1 } else { false }
+    let side: Side = .Says { text: "${s.clock.said_day(a.at)}${if is_again { ", asked again" } else { "" }}" }
+    part(mut v, look, answer_key(a), engine_name(a.engine), [quiet(look, a.note())], side, room) { mut v =>
+        if a.judged is .Some(judged) { for i in 0..judged.wrong.len() { judged.wrong[i].correction(mut v, "wrong-$i", look, room) } }
+        if a.state == "answered" {
+            if a.text is .Some(text) { the_words(s, mut v, a, text, brands, room) }
+                else { paragraph(mut v, "away", "Its words are on the computer that asked.", look.ink_3) }
+        }
+        if a.sources.len() > 0 {
+            many_rows(s, mut v, "cited-${a.key}", a.sources.len(), 3, LINE + 15.0) { mut v, i =>
+                let one = a.sources[i]
+                let site = fitted(mut v, host(one.url), room * 0.5, TEXT, 13.0)
+                in_column(mut v, "source-$i", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    in_row(mut v, "in", ui.Box { w: .Fill, h: .Fixed(LINE + 14.0), gap: 16.0, align: .Center }) { mut v =>
+                        away(mut v, "name", one.title ?? host(one.url), one.url, room - 16.0 - v.measure_text(site, ui.Font.sized(13.0, TEXT)), TEXT, 14.0, look.ink)
+                        v.space()
+                        words(mut v, "site", site, TEXT, 13.0, look.ink_3)
+                    }
+                    line(mut v, "under", look)
+                }
+            }
+        }
+    }
+}
+
+/// Blood mixes two colours by their light and a browser by their numbers, so words that fade evenly
+/// there fade along a curve here, drawn in so many pieces.
+const FADES: u64 = 6
+priv fn Look.hides(look: Look, piece: u64) -> f32 {
+    let part = piece.to_f32() / FADES.to_f32()
+    if look.light == .Day { part * part } else { 1.0 - (1.0 - part) * (1.0 - part) }
+}
+
+/// Let the layout engine wrap the correction as one readable sentence, even on a phone.
+priv fn Wrong.correction(w: Wrong, mut v: ui.View<Msg>, key: str, look: Look, room: f32) {
+    in_column(mut v, key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        strong(mut v, "heading", "Wrong.", look.bad)
+        paragraph(mut v, "correction", "It says \"${w.says}\". ${ended(w.truth)}", look.ink)
+        if w.from is .Some(from) {
+            away(mut v, "source", "From ${host(from)}", from, room, TEXT, 13.0, look.ink)
+        }
+    }
+}
+
+/// A machine wrote these words, so they are only ever shown as words.
+priv fn the_words(s: Studio, mut v: ui.View<Msg>, a: Reply, text: str, brands: Vec<BrandName>, room: f32) {
+    let look = s.look
+    let key = said_key(a)
+    let is_long = units(text) > LONG
+    let is_all = !is_long || s.opened.contains(key)
+    let marks = named_in(text, a.names, brands)
+    let lines = said_lines(text, marks, room, if is_all { .None } else { .Some(SHORT_LINES) }) { t, is_named => v.measure_text(t, ui.Font.sized(14.0, TEXT)) + (if is_named { 2.0 * ROUND_NAME } else { 0.0 }) }
+    let high = if is_all { lines.len().to_f32() * OPEN_LINE } else { std.f32.min(lines.len().to_f32(), SHORT_LINES.to_f32()) * OPEN_LINE }
+    v.stack(key, ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fixed(high) }) { mut v =>
+        let (from, to) = s.in_sight(v, key, lines.len(), OPEN_LINE)
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(from.to_f32() * OPEN_LINE))
+            for i in from..to { a_line(mut v, look, i, lines[i]) }
+            v.spacer("below", .Fill, .Fixed((lines.len() - to).to_f32() * OPEN_LINE))
+        }
+        if !is_all && lines.len() >= SHORT_LINES {
+            v.col("ends", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                for i in 0..FADES { v.rect("fade-$i", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: look.sheet.with_alpha(look.hides(i)), to: look.sheet.with_alpha(look.hides(i + 1)), vertical: true }) }), w: .Fill, h: .Fixed(high * 0.3 / FADES.to_f32()) }) }
+                v.decorative()
+            }
+        }
+    }
+    if is_long { link_of(mut v, "all", if is_all { "Show less" } else { "Show the whole answer" }, TEXT, 14.0, look.ink_2, .Toggle { what: key }) }
+}
+
+/// The room at both sides of a name that stands out.
+const ROUND_NAME: f32 = 3.0
+
+/// A stretch of one line, and whose name it is: nobody's, another's or the person's.
+pub struct Piece { text: str, is_named: bool = false, is_mine: bool = false }
+
+priv fn a_line(mut v: ui.View<Msg>, look: Look, i: u64, line: Vec<Piece>) {
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(OPEN_LINE), align: .Center }) { mut v =>
+        for n in 0..line.len() {
+            let one = line[n]
+            if one.is_named {
+                let shape = v.style(ui.Style { bg: .Some(if one.is_mine { hex(GO) } else { look.softer }), radius: 4.0 })
+                v.row("name-$n", ui.Box { style: shape, w: .Hug, h: .Fixed(19.0), align: .Center, pad: ui.Insets.xy(ROUND_NAME, 0.0) }) { mut v => words(mut v, "is", one.text, TEXT, 14.0, if one.is_mine { hex(DAY) } else { look.ink }) }
+            } else { words(mut v, "words-$n", one.text, TEXT, 14.0, look.ink) }
+        }
+    }
+}
+
+/// A word longer than so many bytes is laid out piece by piece. Chinese has no spaces, and some answers are all signs.
+const ONE_WORD: u64 = 1_024
+
+/// The words in lines no wider than `room`, with their own line ends. A word that is wider is cut.
+/// No more than `most` lines are laid out.
+pub fn said_lines(text: str, marks: Vec<Named>, room: f32, most: Option<u64>, measure: |str, bool| -> f32) -> Vec<Vec<Piece>> {
+    let out: Vec<Vec<Piece>> = []
+    let (at, next) = (0u64, 0u64)
+    let space = measure(" ", false)
+    for said in text.split("\n") {
+        if most is .Some(n) && out.len() >= n { break }
+        let end = at + said.len()
+        let line: Vec<Piece> = []
+        let taken: f32 = 0.0
+        let from = at
+        while from < end {
+            if most is .Some(n) && out.len() >= n { break }
+            while next < marks.len() && marks[next].to <= from { next += 1 }
+            // One word, up to the next space or the edge of a name.
+            let (stop, is_named, is_mine) = (end, false, false)
+            if next < marks.len() && marks[next].from < end {
+                if marks[next].from <= from { stop = std.num.min(marks[next].to, end); is_named = true; is_mine = marks[next].is_mine } else { stop = marks[next].from }
+            }
+            let to = from
+            if text.byte(from) == ' ' { while to < stop && text.byte(to) == ' ' { to += 1 } } else { while to < stop && text.byte(to) != ' ' && (to < from + ONE_WORD || text.byte(to) & 0xC0 == 0x80) { to += 1 } }
+            let word = text[from..to].clone()
+            if text.byte(from) == ' ' {
+                // Room between words, and none at the start of a line that the page began.
+                if taken > 0.0 || line.len() > 0 { add(mut line, " ", is_named, is_mine); taken += space }
+                from = to
+                continue
+            }
+            let is_new = if line.len() > 0 { let last = line[line.len() - 1]; !(last.is_named && is_named) } else { true }
+            let wide = measure(word, is_named && is_new)
+            // A word goes on to the next line with what hangs on it.
+            if taken + wide > room && taken > 0.0 && line[line.len() - 1].text.ends_with(" ") {
+                drop_space(mut line)
+                out.push(std.mem.replace(mut line, []))
+                taken = 0.0
+                continue
+            }
+            while taken + wide > room {
+                // Not even its first letter has room behind what stands there.
+                if taken > 0.0 && taken + measure(word[0..std.text.next_grapheme(word, 0)].clone(), is_named) > room { out.push(std.mem.replace(mut line, [])); taken = 0.0; wide = measure(word, is_named); continue }
+                let fits = as_much(word, room - taken, { t => measure(t, is_named) })
+                add(mut line, word[0..fits].clone(), is_named, is_mine)
+                out.push(std.mem.replace(mut line, []))
+                taken = 0.0
+                from += fits
+                word = word[fits..word.len()].clone()
+                wide = measure(word, is_named)
+                if word.is_empty() { break }
+            }
+            if !word.is_empty() { add(mut line, word, is_named, is_mine); taken += wide }
+            from = to
+        }
+        drop_space(mut line)
+        out.push(line)
+        at = end + 1
+    }
+    out
+}
+
+priv fn add(mut line: Vec<Piece>, text: str, is_named: bool, is_mine: bool) {
+    let n = line.len()
+    if n > 0 && line[n - 1].is_named == is_named && line[n - 1].is_mine == is_mine { line[n - 1].text.push(text) } else { line.push(Piece { text: text.clone(), is_named, is_mine }) }
+}
+priv fn drop_space(mut line: Vec<Piece>) {
+    let n = line.len()
+    if n > 0 && line[n - 1].text.ends_with(" ") { line[n - 1].text = line[n - 1].text.trim_end().clone(); if line[n - 1].text.is_empty() { let _ = (try line.pop()).ok() } }
+}
+/// The bytes of a word that have room, at least one letter of it. Looked for by halves.
+priv fn as_much(word: str, room: f32, measure: |str| -> f32) -> u64 {
+    let ends: Vec<u64> = [std.text.next_grapheme(word, 0)]
+    // No letter that can be seen is narrower than a point and a half.
+    while ends[ends.len() - 1] < word.len() && ends.len().to_f32() * 1.5 <= room { ends.push(std.text.next_grapheme(word, ends[ends.len() - 1])) }
+    let (has_room, has_none) = (0u64, ends.len())
+    while has_none - has_room > 1 {
+        let half = (has_room + has_none) / 2
+        if measure(word[0..ends[half]].clone()) > room { has_none = half } else { has_room = half }
+    }
+    ends[has_room]
+}
+
+/// Which engine said it, its words, and the press that keeps them.
+priv fn paste(s: Studio, mut v: ui.View<Msg>, agreed: Agreed, question: str, is_first: bool, room: f32) {
+    let look = s.look
+    let field = paste_field(question)
+    let text = s.typed.lookup(field) ?? ""
+    let engine = s.paste_engine(question)
+    part(mut v, look, "paste", if is_first { "Nobody has been asked yet" } else { "Add an answer" }, [quiet(look, "Ask in a new chat that knows nothing about you. Paste the whole answer with its links.")], .Nothing, room) { mut v =>
+        let widest: f32 = 0.0
+        for e in agreed.engines { widest = std.f32.max(widest, v.measure_text(engine_name(e), ui.Font.sized(14.0, TEXT))) }
+        select(mut v, look, "Engine", engine_name(engine), "engine/$question", widest)
+        let is_open = s.pasting == .Some(question.clone())
+        let shape = v.style(ui.Style { bg: .Some(look.paper), border: .Some(if is_open { look.ink_2 } else { look.line_field }), border_w: 1.0, radius: 14.0 })
+        in_column(mut v, "The whole answer", ui.Box { style: shape, w: .Fill, h: .Hug, min_h: 5.0 * LINE + 26.0, pad: ui.Insets.xy(15.0, 13.0) }) { mut v =>
+            if is_open { v.surface("words", WORDS, .Fill, .Fixed(std.f32.max(s.words_high, 5.0 * LINE))); return }
+            v.on_click(.Paste { question: question.clone() })
+            v.describe(0u8, if text.is_empty() { "The whole answer" } else { "The whole answer. $text" })
+            if text.is_empty() { paragraph(mut v, "hint", "Paste the answer here", hex(0x757575)) } else {
+                let lines = said_lines(text, [], room - 30.0, .Some(MANY)) { t, _ => v.measure_text(t, ui.Font.sized(14.0, TEXT)) }
+                for i in 0..std.num.min(lines.len(), MANY) { in_row(mut v, "line-$i", ui.Box { w: .Fill, h: .Fixed(LINE), align: .Center }) { mut v => if lines[i].len() > 0 { words(mut v, "is", lines[i][0].text, TEXT, 14.0, look.ink) } } }
+            }
+        }
+        let is_busy = s.is_doing({ d => if d is .Aeo { what } { if what is .Save { question: of, .. } { of == question } else { false } } else { false } })
+        in_row(mut v, "do", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, look, Act { key: "save", name: while_busy(is_busy, "Save the answer"), msg: .KeepAnswer { question: question.clone() } }) }
+    }
+}
+
+/// The engine whose answer is pasted: the one chosen, or the first.
+pub fn Studio.paste_engine(s: Studio, question: str) -> str {
+    let .Some(now) = s.aeo else { return "" }
+    let .Some(agreed) = now.program.agreed else { return "" }
+    let chosen = s.typed.lookup(engine_field(question)) ?? ""
+    if agreed.engines.contains(chosen) { chosen } else { agreed.engines.get_cloned(0) ?? "" }
+}
+pub fn engine_field(question: str) -> str { "aeo-engine-$question" }
+
+/// Keeps the pasted answer. Without words there is nothing to keep, so the keyboard goes there.
+pub fn Studio.keep_answer(mut s: Studio, question: str) {
+    let text = s.typed.lookup(paste_field(question)) ?? ""
+    if trimmed(text).is_empty() { s.pasting = .Some(question.clone()); return }
+    s.pasting = .None
+    s.decide(.Aeo { what: .Save { engine: s.paste_engine(question), question: question.clone(), text } }, .None)
+}
+
+/// The engines to choose from.
+pub fn Studio.aeo_choices(s: Studio, of: str) -> Vec<Choice> {
+    let halves = of.splitn("/", 2)
+    if halves.len() < 2 || halves[0] != "engine" { return [] }
+    let .Some(now) = s.aeo else { return [] }
+    let .Some(agreed) = now.program.agreed else { return [] }
+    let is_now = s.paste_engine(halves[1])
+    [Choice { name: engine_name(e), msg: .Choose { what: engine_field(halves[1]), text: e.clone() }, is_now: e == is_now } for e in agreed.engines]
+}

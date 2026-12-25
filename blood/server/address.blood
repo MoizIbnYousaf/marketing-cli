@@ -1,0 +1,59 @@
+/// Where Studio listens, and the names it answers to. A request for any other name is another site's name
+/// that was pointed at this computer, and gets nothing.
+namespace server.address
+
+const HERE: [str; 3] = ["localhost", "127.0.0.1", "[::1]"]
+
+/// Where Studio binds: an IPv4 address or IPv6 loopback (`::1`).
+@derive(Copy, std.Eq)
+pub enum Listen { V4(u32), V6Loopback }
+
+/// `more`: DASHBOARD_HOST. Without it only this computer reaches Studio. With `0.0.0.0` every address of the
+/// computer does, and nothing else than an address in numbers or a name that stands for one is a name here.
+pub fn from(more: Option<str>) -> (Listen, Vec<str>) needs { std.sys.Process } fails { core.Refusal } {
+    let names: Vec<str> = []
+    for n in HERE { names.push(n.clone()) }
+    let host = std.text.ascii_lower_str(more ?? "localhost")
+    if host == "localhost" || host == "127.0.0.1" { return (.V4(http.LOOPBACK), names) }
+    if host == "::1" || host == "[::1]" { return (.V6Loopback, names) }
+    if host != "0.0.0.0" {
+        // Listening everywhere instead would open Studio to more than was asked for.
+        fail core.Refusal {
+            code: "NOT_IMPLEMENTED", exit: 6, message: "DASHBOARD_HOST=$host is not in this version yet: it listens on this computer only, or on every address"
+            fixes: ["Leave DASHBOARD_HOST out", "Use 0.0.0.0 when every computer in this network may reach it"]
+        }
+    }
+    let own = ground.text.trim(ground.programs.run("hostname", [], 5_000, .None).out)
+    if own != "" { names.push(std.text.ascii_lower_str(own)) }
+    for a in addresses(ground.programs.run("ifconfig", ["-a"], 5_000, .None).out) { names.push(a.clone()) }
+    (.V4(0), names)
+}
+
+/// Binds an IPv4 listener.
+pub fn bind(addr: u32, port: u16, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { std.sys.Net } fails { std.sys.IoError } {
+    http.BoundServer.bind(http.ServerConfig { addr, port, ..config })?
+}
+
+/// Binds an IPv6 loopback (`::1`) listener alongside IPv4 `127.0.0.1`, matching `studio/lib/address.ts`.
+pub fn bind_v6_loopback(port: u16, move config: http.ServerConfig) -> (http.BoundServer, http.ServerHandle) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port }, std.sys.ListenOptions { reuse_addr: true })?
+    let nb = try { std.sys.Net.set_nonblocking(fd, true)?; () }
+    if nb is .Err(err) { std.sys.Net.close_quiet(move fd); fail err }
+    let bound_port = if port == 0 {
+        match (try std.sys.Net.local_port(fd)) {
+            .Ok(p) => p
+            .Err(err) => { std.sys.Net.close_quiet(move fd); fail err }
+        }
+    } else { port }
+    http.BoundServer.from_listener(move fd, http.BoundAddr.Tcp { addr: http.LOOPBACK, port: bound_port }, move config)
+}
+
+/// The IPv4 addresses in what `ifconfig` prints.
+priv fn addresses(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for found in ground.rx.of("\\binet (?:addr:)?(\\d{1,3}(?:\\.\\d{1,3}){3})\\b", "").all(said) {
+        let a = found.text(said, 1)
+        if !out.contains(a) && a != "127.0.0.1" { out.push(a) }
+    }
+    out
+}

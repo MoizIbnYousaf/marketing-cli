@@ -1,0 +1,292 @@
+/// AI answers: what it reads and says, what a press there decides, and thousands of its rows.
+/// The store of the stand-in, `Shelf`, is asked afterwards, never the page.
+namespace studio
+
+priv fn json_question() -> str { "{\"id\":\"q1\",\"text\":\"What is the best coffee subscription?\",\"stage\":\"find\",\"buyer\":\"home brewer\"}" }
+priv fn json_settings() -> str { "{\"brand\":{\"name\":\"Harbor Coffee\",\"domain\":\"harbor.example\",\"aliases\":[\"Harbor\"]},\"competitors\":[{\"name\":\"Bigroaster\",\"domain\":\"bigroaster.example\",\"aliases\":[]}],\"country\":\"US\",\"engines\":[\"chatgpt\",\"perplexity\"],\"questions\":[${json_question()}],\"by\":\"Dana Reed\",\"on\":\"2026-11-23\"}" }
+priv fn json_counts() -> str { "{\"counted\":69,\"read\":81,\"you\":{\"name\":\"Harbor Coffee\",\"named\":{\"n\":22,\"of\":69,\"low\":0.22,\"high\":0.43},\"cited\":{\"n\":6,\"of\":69,\"low\":0.04,\"high\":0.17},\"recommended\":{\"n\":16,\"of\":69,\"low\":0.14,\"high\":0.34},\"place\":1.26},\"competitors\":[{\"name\":\"Bigroaster\",\"named\":{\"n\":47,\"of\":69},\"cited\":{\"n\":33,\"of\":69},\"recommended\":{\"n\":36,\"of\":69},\"place\":1}],\"engines\":[{\"engine\":\"chatgpt\",\"named\":{\"n\":8,\"of\":25},\"cited\":{\"n\":2,\"of\":25},\"recommended\":{\"n\":6,\"of\":25}}],\"untracked\":[{\"name\":\"Mill & Moon\",\"answers\":14,\"questions\":8}],\"repeated\":{\"of\":11,\"mixed\":4},\"pages\":[{\"url\":\"https://coffeeblog.example/best\",\"title\":\"the list\",\"answers\":72,\"yours\":false,\"competitor\":null}],\"questions\":[{\"id\":\"q1\",\"text\":\"What is the best coffee subscription?\",\"stage\":\"find\",\"buyer\":\"home brewer\",\"cells\":[{\"engine\":\"chatgpt\",\"answers\":3,\"named\":1,\"recommended\":1,\"others\":[\"Bigroaster\",\"Mill & Moon\"]},{\"engine\":\"perplexity\",\"answers\":0,\"named\":0,\"recommended\":null,\"others\":[]}]}]}" }
+priv fn json_fixes() -> str { "[{\"id\":\"closed/readers\",\"kind\":\"closed\",\"name\":\"Let Perplexity read harbor.example\",\"why\":\"robots.txt closes the site to it.\",\"do\":\"Open the site in robots.txt\",\"who\":\"person\",\"evidence\":[\"PerplexityBot\"],\"questions\":[\"q1\"],\"inPlan\":null}]" }
+
+/// AI answers with this about its questions, this about the last check, and this as the one next step.
+priv fn answers_now(path: str, program: str, more: str, step: str) -> Studio {
+    let s = read_of(path, .Aeo, 200, "{\"data\":{\"program\":{$program},$more\"next\":{\"step\":\"$step\",\"say\":\"Go on\",\"do\":\"This\"}}}")
+    s.home.has_posts = true
+    s
+}
+/// With everything on it.
+priv fn engines_said(path: str) -> Studio { answers_now(path, "\"agreed\":${json_settings()},\"weekly\":true", "\"score\":${json_counts()},\"fixes\":${json_fixes()},\"check\":{\"on\":\"2026-12-23\",\"asks\":87,\"left\":0},\"aside\":{\"q1\":\"names you\"},", "fix") }
+/// 21 questions wait for a yes, one more than the fewest.
+priv fn waits_for_yes() -> Studio {
+    let all = std.text.join(["{\"id\":\"q$i\",\"text\":\"Question $i of a buyer?\",\"stage\":\"${if i < 4 { "find" } else { "compare" }}\",\"buyer\":\"home brewer\"}" for i in 1..FEWEST + 2], ",")
+    answers_now("/aeo", "\"proposed\":{\"competitors\":[],\"country\":\"US\",\"engines\":[\"chatgpt\"],\"questions\":[$all]}", "", "check")
+}
+priv fn aeo_column(at: str) -> ui.Id { under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "aeo", "under-bar", "answers-$at", "middle", "column"]) }
+
+test "what the engines did is said as on the web page" {
+    let s = engines_said("/aeo")
+    let .Some(now) = s.aeo else { assert false; return }
+    assert now.headline() == "AI recommends you in 16 of 69 answers"
+    let .Some(score) = now.score else { assert false; return }
+    assert score.questions[0].picks("Harbor Coffee") == "Harbor Coffee, Bigroaster and Mill & Moon"
+    assert [c.mark().says() for c in score.questions[0].cells] == ["recommends you", "gave no answer"]
+    let .Some(agreed) = now.program.agreed else { assert false; return }
+    assert agreed.about() == "Harbor Coffee, United States. ChatGPT and Perplexity"
+    assert now.fixes[0].is_wrong() && score.pages[0].whose(.None, "Harbor Coffee") == ""
+    let none = QuestionScore { cells: [], ..score.questions[0].clone() }
+    assert none.picks("x") == "No answer"
+}
+
+test "the words of an answer stand without their marks, as today's Studio takes them away" {
+    let cases: Vec<(str, str)> = [
+        ("# Best\n\n- **Harbor** is `good`\n* two\n1. three", "Best\n\nHarbor is good\ntwo\n1. three")
+        ("See [the list](https://a.example/x). [1](https://a.example/x) [[2]](https://b.example)", "See the list.")
+        ("Use [acme.com](https://acme.com) for this", "Use acme.com for this")
+        ("![a](b.png)One\n\n\n\nTwo 1\\. three", "One\n\nTwo 1. three")
+        ("- \nHarbor", "Harbor")
+        ("[a [b] c](https://c.example/z) [x][y](https://b.example/q", "a [b] c [x][y](https://b.example/q")
+        ("[open", "[open"), ("", ""), ("\u{3000}漢字 👩\u{3000}", "漢字 👩")
+    ]
+    for (markdown, plain) in cases { assert trimmed(plain_text(markdown)) == plain }
+}
+
+test "the first place each followed brand is named stands out, counted as a browser counts" {
+    let brands: Vec<BrandName> = [BrandName { name: "Harbor Coffee", domain: "harbor.example", aliases: ["Harbor"] }, BrandName { name: "Beans.example", domain: "https://www.beans.example/" }]
+    let text = "👩 Harbor, then BEANS and Harbor Coffee"
+    let found = named_in(text, [Name { name: "Beans.example", at: 16.0 }, Name { name: "Harbor Coffee", at: 3.0 }, Name { name: "Nobody", at: 0.0 }, Name { name: "Harbor Coffee", at: 1.0 }, Name { name: "Harbor Coffee", at: 1e9 }, Name { name: "Harbor Coffee", at: -1.0 }], brands)
+    assert [(text[n.from..n.to].clone(), n.is_mine) for n in found] == [("Harbor", true), ("BEANS", false)]
+}
+
+test "a yes to the questions leaves out what was taken out, and is asked of the store" {
+    provide { OnTheShelf } {
+        let s = waits_for_yes()
+        let t = opened(s, 1280.0, 2_600.0)
+        press_on(mut t, mut s, under(aeo_column(""), ["find", "check-find", "rows", "at-1", "q2"]))?
+        assert s.left_out() == ["q2"]
+        press_on(mut t, mut s, under(aeo_column(""), ["say-yes", "do", "agree"]))?
+        s.hand_over()
+        assert Shelf.has().agreed == .Some(["q2"]) && s.left_out().len() == 0
+    }
+}
+
+test "fewer questions than the fewest cannot be agreed to, and a refused yes keeps what was taken out" {
+    provide { OnTheShelf } {
+        let s = waits_for_yes()
+        s.opened.insert(without("q1"))
+        Shelf.refuse(.Some("The questions have changed"))
+        let t = opened(s, 1280.0, 2_600.0)
+        press_on(mut t, mut s, under(aeo_column(""), ["say-yes", "do", "agree"]))?
+        s.hand_over()
+        assert Shelf.has().agreed is .None && s.left_out() == ["q1"]
+        s.opened.insert(without("q2"))
+        shows(mut t, s)
+        assert t.rect_of(under(aeo_column(""), ["say-yes", "do", "agree"])) is .None && t.rect_of(under(aeo_column(""), ["say-yes", "few"])) is .Some(_)
+    }
+}
+
+test "the yes stands over the page as long as its place is below, and goes there when it is reached" {
+    let s = waits_for_yes()
+    let t = opened(s, 1280.0, 420.0)
+    let over = under(ui.Id.root(), ["all", "window", "sheet-room", "sheet", "aeo", "under-bar", "yes"])
+    s.look_for_yes(t)
+    shows(mut t, s)
+    assert s.is_yes_below && t.rect_of(over) is .Some(_) && t.rect_of(under(aeo_column(""), ["say-yes", "do", "agree"])) is .None
+    hand_to(mut t, mut s, .Wheel { x: 700.0, y: 200.0, dy: 5_000.0 })
+    s.look_for_yes(t)
+    shows(mut t, s)
+    assert !s.is_yes_below && t.rect_of(over) is .None && t.rect_of(under(aeo_column(""), ["say-yes", "do", "agree"])) is .Some(_)
+}
+
+test "the price is looked up first, and nobody is asked before the press" {
+    provide { OnTheShelf } {
+        let s = answers_now("/aeo", "\"agreed\":${json_settings()}", "", "ask")
+        assert [d.what.clone() for d in s.decided] == [.Aeo { what: .Price }]
+        s.hand_over()
+        assert Shelf.has().paid.len() == 0 && s.asking is .Known { .. }
+        let t = opened(s, 1280.0, 900.0)
+        let said = spoken(s, 1280.0, 900.0)
+        assert said.contains("Up to 87 cents., text") && said.contains("button, Ask now")
+        press_on(mut t, mut s, under(aeo_column(""), ["next", "in", "do", "ask"]))?
+        s.hand_over()
+        assert Shelf.has().paid == ["Up to 87 cents"]
+    }
+}
+
+test "an answer is kept for the engine that was chosen, and one that is refused stays in the field" {
+    provide { OnTheShelf } {
+        let s = engines_said("/aeo/q1")
+        s.take_in(Said { ask: .Answers { question: "q1" }, status: 200, body: "{\"data\":{\"answers\":[]}}" })
+        let t = opened(s, 1280.0, 1_200.0)
+        let paste = under(aeo_column("q1"), ["paste"])
+        // Without words there is nothing to keep, so the field opens.
+        press_on(mut t, mut s, under(paste, ["do", "save"]))?
+        assert s.decided.len() == 0 && s.pasting == .Some("q1")
+        s.pasting = .None
+        shows(mut t, s)
+        press_on(mut t, mut s, paste.child("Engine"))?
+        opens_menu(mut t, mut s)
+        press_on(mut t, mut s, under(ui.Id.root(), ["all", "menu", "place", "panel", "list", "Perplexity"]))?
+        on(mut s, .Typed { what: paste_field("q1"), text: "Take **Harbor Coffee**." }, mut ui.Cmds.new<Msg>())
+        Shelf.refuse(.Some("Nobody can write here"))
+        shows(mut t, s)
+        press_on(mut t, mut s, under(paste, ["do", "save"]))?
+        s.hand_over()
+        assert Shelf.has().saved.len() == 0 && s.typed.lookup(paste_field("q1")) is .Some(_)
+        Shelf.refuse(.None)
+        shows(mut t, s)
+        press_on(mut t, mut s, under(paste, ["do", "save"]))?
+        s.hand_over()
+        assert Shelf.has().saved == [("perplexity", "q1", "Take **Harbor Coffee**.")] && s.typed.lookup(paste_field("q1")) is .None
+    }
+}
+
+test "a rival is followed by its name and site, and one that the engines name by its site alone" {
+    provide { OnTheShelf } {
+        let s = engines_said("/aeo")
+        for (what, text) in [(RIVAL_FIELD.clone(), " Mill &  Moon millmoon.example "), (RIVAL_FIELD.clone(), "beans.example"), (RIVAL_FIELD.clone(), "Small Batch"), (stranger_field("Mill & Moon"), "millmoon.example")] {
+            let _ = s.typed.insert(what.clone(), text.clone())
+            s.send_words(what, "", ui.Id.none(), mut ui.Cmds.new<Msg>())
+            s.hand_over()
+            assert s.typed.lookup(what) is .None
+        }
+        assert Shelf.has().rivals == [("Mill & Moon", "millmoon.example"), ("beans.example", "beans.example"), ("Small Batch", ""), ("Mill & Moon", "millmoon.example")]
+        let _ = s.typed.insert(CHANGE_FIELD.clone(), "add agencies")
+        s.send_words(CHANGE_FIELD, "", ui.Id.none(), mut ui.Cmds.new<Msg>())
+        s.hand_over()
+        assert Shelf.has().asked == [ToAsk { text: "Change the questions for AI: add agencies" }]
+    }
+}
+
+test "beside the Studio of today nobody is asked and no price is made up" {
+    provide { OnItsPage } {
+        let s = answers_now("/aeo", "\"agreed\":${json_settings()}", "", "ask")
+        s.hand_over()
+        assert s.asking is .OnPage
+        let said = spoken(s, 1280.0, 900.0)
+        assert said.contains("button, Open its page") && !said.any({ one => one.contains("Ask now") || one.contains("cents") })
+    }
+}
+
+test "a screen reader hears the bars, the marks and whether a question is in the list" {
+    assert spoken(engines_said("/aeo"), 1280.0, 2_000.0).any({ one => one.contains("16 of 69") })
+    let marks = spoken(engines_said("/aeo/questions"), 1280.0, 1_200.0)
+    assert marks.any({ one => one.contains("ChatGPT recommends you. Perplexity gave no answer") }) && marks.contains("button, What is the best coffee subscription?")
+    let s = waits_for_yes()
+    s.opened.insert(without("q2"))
+    let ticks = spoken(s, 1280.0, 2_600.0)
+    assert ticks.contains("Question 1 of a buyer?, switch, checked") && ticks.contains("Question 2 of a buyer?, switch")
+    assert spoken(engines_said("/aeo/fixes"), 1280.0, 1_200.0).contains("button, Let Perplexity read harbor.example, 1 question")
+    let open = engines_said("/aeo/fixes")
+    open.opened.insert("fix-closed/readers")
+    assert spoken(open, 1280.0, 1_200.0).contains("button, Let Perplexity read harbor.example, 1 question, expanded")
+}
+
+test "ten thousand questions, rivals, pages and lines cost no more than those in sight" {
+    let n: u64 = 10_000
+    for path in ["/aeo", "/aeo/questions", "/aeo/pages", "/aeo/setup"] {
+        let s = engines_said(path)
+        let .Some(now) = s.aeo else { assert false; return }
+        let .Some(score) = now.score else { assert false; return }
+        let .Some(agreed) = now.program.agreed else { assert false; return }
+        let all = now.clone()
+        all.program.agreed = .Some(Agreed { questions: [Question { id: "q$i", ..agreed.questions[0].clone() } for i in 0..n], competitors: [BrandName { name: "Rival $i", domain: "r$i.example" } for i in 0..n], ..agreed.clone() })
+        all.score = .Some(Score { untracked: [Stranger { name: "Other $i", answers: 1.0, questions: 1.0 } for i in 0..n], pages: [CitedPage { url: "https://p$i.example/", ..score.pages[0].clone() } for i in 0..n], ..score.clone() })
+        s.aeo = .Some(all)
+        for list in ["aeo-strangers", "aeo-cited", "aeo-rivals", "aeo-find"] { s.opened.insert(list.clone()) }
+        let t = opened(s, 1280.0, 860.0)
+        assert t.node_count() < 3_000
+        for _ in 0..3 { hand_to(mut t, mut s, .Wheel { x: 700.0, y: 500.0, dy: 100_000.0 }); s.look_along(t); shows(mut t, s) }
+        assert t.node_count() < 3_000 && s.sights.values().any({ from => from > 1_000 })
+    }
+    let s = waits_for_yes()
+    let .Some(now) = s.aeo else { assert false; return }
+    let .Some(p) = now.program.proposed else { assert false; return }
+    let all = now.clone()
+    all.program.proposed = .Some(Proposed { questions: [Question { id: "q$i", ..p.questions[0].clone() } for i in 0..n], ..p.clone() })
+    s.aeo = .Some(all)
+    let t = opened(s, 1280.0, 860.0)
+    let row = under(aeo_column(""), ["find", "check-find", "rows", "at-5000"])
+    assert t.rect_of(row) is .None
+    hand_to(mut t, mut s, .Wheel { x: 700.0, y: 500.0, dy: 5_000.0 * TWO_LINES })
+    s.look_along(t)
+    shows(mut t, s)
+    assert t.rect_of(row) is .Some(_) && t.node_count() < 3_000
+}
+
+test "a very long answer is read whole in a few lines at a time" {
+    let s = engines_said("/aeo/q1")
+    let long = std.text.join(["Harbor Coffee is a very good choice for people who like coffee." for _ in 0..20_000], "\\n")
+    s.take_in(Said { ask: .Answers { question: "q1" }, status: 200, body: "{\"data\":{\"answers\":[{\"key\":\"chatgpt/q1-1\",\"engine\":\"chatgpt\",\"at\":\"2026-12-23T10:42:53.422Z\",\"state\":\"answered\",\"say\":null,\"judged\":null,\"sources\":[],\"names\":[{\"name\":\"Harbor Coffee\",\"at\":0}],\"text\":\"$long\"}]}}" })
+    let t = opened(s, 1280.0, 860.0)
+    assert t.node_count() < 2_000
+    s.opened.insert("said-chatgpt/q1-1")
+    shows(mut t, s)
+    s.look_along(t)
+    shows(mut t, s)
+    let .Some(is) = t.rect_of(under(aeo_column("q1"), ["answer-chatgpt/q1-1", "said-chatgpt/q1-1"])) else { assert false; return }
+    assert is.h > 20_000.0 * 20.0 && t.node_count() < 2_000
+}
+
+test "past answers higher than the window the keyboard comes to what follows them, and back" {
+    let s = engines_said("/aeo/q1")
+    s.wide = 1_280.0
+    let lines = std.text.join(["Line $i." for i in 0..30], "\\n")
+    let all = std.text.join(["{\"key\":\"chatgpt/q1-$i\",\"engine\":\"chatgpt\",\"at\":\"2026-12-23T10:42:53.422Z\",\"state\":\"answered\",\"say\":null,\"judged\":null,\"sources\":[],\"names\":[],\"text\":\"$lines\"}" for i in 1..4], ",")
+    s.take_in(Said { ask: .Answers { question: "q1" }, status: 200, body: "{\"data\":{\"answers\":[$all]}}" })
+    let t = ui.Scene.open<Msg>(4_000, s.wide, 600.0)
+    t.prefer(.Instant)
+    turns(mut s, mut t)
+    let heard: Vec<str> = []
+    // Once down to the end, and from there up again.
+    for back in [false, true] {
+        for _ in 0..40 {
+            s.do_by_hand(mut t, .Key { key: .Tab, mods: ui.Mods { shift: back } })
+            s.keep_over(mut t)
+            for _ in 0..2 { turns(mut s, mut t) }
+            heard.push(t.a11y.speak(t.eph.focus))
+            if heard[heard.len() - 1] == (if back { "button, All questions" } else { "button, Save the answer" }) { break }
+        }
+    }
+    let from = heard.find_index({ h => h == "button, All questions" }) ?? 0
+    assert std.text.join([h.clone() for h in heard[from..heard.len()]], " | ") == "button, All questions | Engine, button, ChatGPT | button, The whole answer | button, Save the answer | button, The whole answer | Engine, button, ChatGPT | button, All questions"
+}
+
+test "AI answers draw for any answer, section and width" {
+    verify.property(seed: 59, trials: 200) { mut t =>
+        let at = ["", "questions", "fixes", "pages", "setup", "q1", "nowhere"][t.pick(7)].clone()
+        let s = if t.pick(4) == 0 { waits_for_yes() } else { engines_said(if at.is_empty() { "/aeo" } else { "/aeo/$at" }) }
+        let odd = ODD[t.pick(16)].clone()
+        let much = [0.0f64, -4.0, 0.5, 41.0, 1e18, 1e300, 1.0 / 0.0, 0.0 / 0.0][t.pick(8)]
+        let when = MOMENTS[t.pick(6)].clone()
+        let some: Option<f64> = if t.pick(3) == 0 { .None } else { .Some(much) }
+        let n = Count { n: much, of: [0.0f64, 3.0, much][t.pick(3)], low: some, high: some }
+        let stage = ["learn", "find", "compare", "check", ""][t.pick(5)].clone()
+        let brand = BrandName { name: odd.clone(), domain: odd.clone(), aliases: [odd.clone()] }
+        let who = Standing { name: odd.clone(), named: n, cited: n, recommended: n, place: some }
+        let change = Change { before: n, is: ["up", "down", "noise", "too few"][t.pick(4)].clone() }
+        if s.aeo is .Some(now) {
+            let all = now.clone()
+            let q = Question { id: "q1", text: odd.clone(), stage: stage.clone(), buyer: odd.clone() }
+            if all.program.agreed is .Some(_) { all.program.agreed = .Some(Agreed { brand: brand.clone(), competitors: [brand.clone() for _ in 0..t.pick(4)], country: odd.clone(), engines: [odd.clone() for _ in 0..t.pick(4)], questions: [q.clone() for _ in 0..t.pick(4)], by: odd.clone(), on: when.clone() }) }
+            if t.pick(3) == 0 { all.program.proposed = .Some(Proposed { competitors: [brand.clone()], country: odd.clone(), engines: [odd.clone()], questions: [q.clone() for _ in 0..t.pick(90)] }) }
+            let _ = all.aside.insert("q1", odd.clone())
+            all.check = if t.pick(3) == 0 { .None } else { .Some(LastCheck { on: when.clone(), asks: much, left: much, look: .Some(Seen { readers: [Reader { agent: odd.clone(), of: odd.clone(), does: odd.clone(), state: ["closed", "refused", "unsure", "open", ""][t.pick(5)].clone(), say: odd.clone() }], pages: [SeenPage { url: odd.clone(), read: true, names: [odd.clone()] }] }) }) }
+            all.score = if t.pick(4) == 0 { .None } else { .Some(Score { counted: much, read: much, you: who.clone(), competitors: [who.clone() for _ in 0..t.pick(4)], engines: [EngineStanding { engine: odd.clone(), named: n, cited: n, recommended: n }], untracked: [Stranger { name: odd.clone(), answers: much, questions: much }], repeated: Repeated { of: much, mixed: much }, pages: [CitedPage { url: odd.clone(), title: .Some(odd.clone()), answers: much, yours: false, competitor: if t.pick(2) == 0 { .None } else { .Some(odd.clone()) } }], questions: [QuestionScore { id: "q1", text: odd.clone(), stage: stage.clone(), buyer: odd.clone(), cells: [Cell { engine: odd.clone(), answers: much, named: much, recommended: some, others: [odd.clone()] } for _ in 0..t.pick(20)] }] }) }
+            all.comparison = if t.pick(2) == 0 { .None } else { .Some(Comparison { days: much, named: change.clone(), cited: change.clone(), recommended: change.clone(), engines: [EngineChange { engine: odd.clone(), named: change.clone() }] }) }
+            all.fixes = [Fix { id: "$i", kind: ["wrong", "closed", "page", ""][t.pick(4)].clone(), name: odd.clone(), why: odd.clone(), does: odd.clone(), who: odd.clone(), questions: [odd.clone()], evidence: [odd.clone(), "https://$odd"], in_plan: .Some(odd.clone()) } for i in 0..t.pick(4)]
+            all.next = AeoNext { step: ["ask", "check", "read", "look", "fix", "wait", ""][t.pick(7)].clone(), say: odd.clone(), does: odd.clone() }
+            all.busy = if t.pick(4) == 0 { .Some(["asking", "looking", ""][t.pick(3)].clone()) } else { .None }
+            all.stopped = [Stop { engines: [odd.clone()], say: odd.clone(), fix: .Some(odd.clone()), link: .Some(["https://a.example", "javascript:x", ""][t.pick(3)].clone()) }]
+            all.trouble = .Some(odd.clone())
+            all.unread = much
+            s.aeo = .Some(all)
+        }
+        s.answers = .Some(Answers { question: "q1", answers: [Reply { key: "${ODD[t.pick(16)]}-$i", engine: odd.clone(), at: when.clone(), state: ["answered", "failed"][t.pick(2)].clone(), say: .Some(odd.clone()), judged: if t.pick(3) == 0 { .None } else { .Some(Judged { recommended: [Name { name: odd.clone() }], wrong: [Wrong { says: odd.clone(), truth: odd.clone(), from: .Some(odd.clone()) }] }) }, sources: [Cited { url: odd.clone(), title: .None }], names: [Name { name: odd.clone(), at: much }, Name { name: odd.clone(), at: 0.0 }], text: if t.pick(4) == 0 { .None } else { .Some(odd.clone()) } } for i in 0..t.pick(4)] })
+        s.asking = match t.pick(5) { 0 => .Not, 1 => .OnPage, 2 => .No { why: odd.clone() }, _ => .Known { list: PriceList { say: odd.clone(), engines: [EnginePrice { name: odd.clone(), answers: much, can: i == 0, say: odd.clone() } for i in 0..t.pick(4)] } } }
+        s.opened.insert("fix-0")
+        s.is_yes_below = t.pick(2) == 0
+        let _ = s.typed.insert(paste_field("q1"), odd.clone())
+        if t.pick(5) == 0 { s.pasting = .Some("q1") }
+        if t.pick(3) == 0 { on(mut s, .More { of: "engine/q1", at: ui.Id.none() }, mut ui.Cmds.new<Msg>()) }
+        drawn(s, [320u64, 480, 561, 899, 3000][t.pick(5)].to_f32()) == 1
+    }
+}

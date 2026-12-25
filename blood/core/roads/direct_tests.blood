@@ -1,0 +1,118 @@
+namespace core.direct
+
+fn an_item(content: str, metadata: str) -> core.roads.Item { .{ content: content.clone(), metadata: ground.js.or_null(metadata) } }
+fn a_run(root: str, items: Vec<core.roads.Item>, confirm: bool) -> core.roads.Run { .{ root: root.clone(), campaign: "launch", items: items.clone(), confirm } }
+fn first(root: str, content: str, metadata: str, confirm: bool) -> core.roads.Told needs { Sends } { publish("$root/home", a_run(root, [an_item(content, metadata)], confirm), .None, { _ => () }).results[0].clone() }
+fn no_settings() -> std.sys.EnvMap { std.sys.EnvMap.empty() }
+fn posts(root: str) -> Vec<core.sending.Post> needs { ground.files.Turns } fails { core.Refusal } { core.sending.read("$root/home")?.posts }
+/// A project folder with two accounts of this computer.
+fn shop(tmp: str) -> str needs { ground.files.Turns } fails { core.Refusal, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$tmp/home")?
+    let root = std.sys.Fs.resolve(tmp)?
+    for place in ["bluesky", "discord"] { let _ = core.accounts.save("$root/home", place, .{ id: "$place:1", name: "@harbor.example", keys: Map.new() })? }
+    root
+}
+const NOW: str = "{\"platforms\":[\"bluesky\",\"discord\"],\"publish_at\":\"now\"}"
+
+test "an item goes to all its places or to none" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = shop(tmp.path())?
+        ground.files.write_whole("$root/words.txt", "Only words")?
+        provide { std.sys.Env.Fixed(no_settings()) } {
+            // One place refuses, or one word is wrong: nothing is put in for the other.
+            for (content, metadata, says) in [
+                ("bad for discord", NOW, "Too long for discord. Nothing was sent."), ("Hi", "{\"platforms\":[\"bluesky\",\"fax\"],\"publish_at\":\"now\"}", "mktg knows no place called fax.")
+                ("Hi", "{\"platforms\":[\"bluesky\",\"bluesky\"],\"publish_at\":\"now\"}", "names a platform twice"), ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"settings\":{\"x\":{}}}", "this item does not go there")
+                ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"settings\":[]}", "one entry per platform"), ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"account\":\"@nobody\"}", "@nobody")
+                ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaPaths\":[\"words.txt\"]}", "words.txt: only JPG"), ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaPaths\":[1]}", "must be lists of text")
+                ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\",\"mediaAlt\":[\"Tea\"]}", "describes more files"), ("Hi", "{\"publish_at\":\"now\"}", "must name at least one"), ("Hi", "{\"platforms\":[\"bluesky\"]}", "Say when it goes out")
+                ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"next-free-slot\"}", "Give the time itself"), ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"2031-01-05T09:00:00\"}", "with its time zone"), ("Hi", "{\"platforms\":[\"bluesky\"],\"publish_at\":7}", "(got 7)")
+            ] {
+                for confirm in [false, true] { let t = first(root, content, metadata, confirm); assert (t.status, t.detail.contains(says), t.detail.ends_with("Nothing was sent.")) == (core.roads.Status.Failed, true, true) }
+            }
+            assert posts(root)?.is_empty()
+            let sent = first(root, "Two new teas", NOW, true)
+            assert sent.status == .Sent && sent.remote_id is .None && (sent.posts ?? []).len() == 2 && posts(root)?.all({ p => p.state == .Sent })
+            // The same again, and with a place more: that one is named, and nobody sends anything twice.
+            assert first(root, "Two new teas", NOW, true).status == .Skipped && posts(root)?.len() == 2
+            let more = first(root, "Two new teas", "{\"platforms\":[\"bluesky\",\"discord\",\"mastodon\"],\"publish_at\":\"now\"}", true)
+            assert more.status == .Skipped && more.detail.contains("It is not in there for Mastodon") && posts(root)?.len() == 2
+        }
+    }
+}
+
+test "what was put in before the outbox failed is taken back, and one that is out by then is named" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = shop(tmp.path())?
+        provide { std.sys.Env.Fixed(no_settings()) } {
+            assert first(root, "Later", "{\"platforms\":[\"bluesky\",\"discord\"],\"publish_at\":\"2099-01-05T09:00:00Z\"}", true).status == .Sent
+            let full = core.conflict("The disk is full.", "")
+            let why = taken_back("$root/home", posts(root)?, full).why
+            assert why == "Could not use the outbox: The disk is full. Nothing was sent." && posts(root)?.all({ p => p.state == .Cancelled })
+            assert first(root, "Now", "{\"platforms\":[\"bluesky\"],\"publish_at\":\"now\"}", true).status == .Sent
+            let out: Vec<core.sending.Post> = [p.clone() for p in posts(root)? if p.state == .Sent]
+            assert out.len() == 1 && taken_back("$root/home", out, full).why == "Could not use the outbox: The disk is full. Already on its way, and not taken back: ${out[0].id} on Bluesky. Look at mktg outbox before you try again."
+        }
+    }
+}
+
+test "eight runs with the same item put it out once" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = shop(tmp.path())?
+        let all: Vec<core.roads.Status> = []
+        scope {
+            let going: Vec<std.tasks.Task<core.roads.Status, std.tasks.NoError>> = []
+            for _ in 0..8 { going.push(fork { provide { std.sys.Env.Fixed(no_settings()) } { first(root, "Two new teas", NOW, true).status } }) }
+            for t in move going { all.push(t.join_ok()) }
+        }
+        let sent: Vec<core.roads.Status> = [s for s in all if s == .Sent]
+        assert sent.len() == 1 && all.all({ s => s == .Sent || s == .Skipped }) && posts(root)?.len() == 2 && posts(root)?.all({ p => p.state == .Sent && p.tries == 1 })
+    }
+}
+
+test "what changed after the person was asked is not sent, and a time that came meanwhile is no change" {
+    provide { std.os.Libc, std.sys.Host, core.Mac, std.tasks.Tasks = std.tasks.PoolTasks, core.publishing.Shore } {
+        let tmp = std.r#test.TempDir.with_prefix("direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = shop(tmp.path())?
+        provide { std.sys.Clock.Test } { provide { std.sys.Env.Fixed(no_settings()) } {
+            ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+            let at = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + 60_000_000_000 })
+            let items: Vec<core.roads.Item> = [an_item("Two new teas", "{\"platforms\":[\"bluesky\",\"mastodon\"],\"publish_at\":\"$at\",\"mediaPaths\":[\"tea.gif\"]}")]
+            let look = publish("$root/home", a_run(root, items, false), .None, { _ => () })
+            assert look.failed == 0 && look.results[0].yours == .Some([]) && look.results[0].detail.contains("as the account they connect.") && posts(root)?.is_empty()
+            // The picture, the account, the words.
+            ground.files.write_whole("$root/tea.gif", "GIF89a two")?
+            assert publish("$root/home", a_run(root, items, true), .Some(look.clone()), { _ => () }).results[0].detail.starts_with("This changed after the person was asked. By now: Would send at $at on Bluesky as @harbor.example.")
+            ground.files.write_whole("$root/tea.gif", "GIF89a one")?
+            let _ = core.accounts.save("$root/home", "mastodon", .{ id: "mastodon:1", name: "@harbor", keys: Map.new() })?
+            assert publish("$root/home", a_run(root, items, true), .Some(look.clone()), { _ => () }).failed == 1 && posts(root)?.is_empty()
+            let _ = core.accounts.remove("$root/home", "mastodon:1")?
+            let _ = core.accounts.save("$root/home", "bluesky", .{ id: "bluesky:1", name: "@harbor.example", keys: Map.new(), sign_in_until: .Some("1970-01-01T00:00:30.000Z") })?
+            // Its time has come, and its sign-in has ended.
+            std.sys.Clock.TestControl.advance(std.time.seconds(120))
+            let done = publish("$root/home", a_run(root, items, true), .Some(look.clone()), { _ => () })
+            assert done.queued_local == 1 && posts(root)?.len() == 2 && posts(root)?.all({ p => p.state == .SignIn })
+        } }
+    }
+}
+
+test "a time is on time for five minutes, and never as if it were another" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_900_000_000))
+        verify.property(seed: 95, trials: 300) { mut t =>
+            let by = t.pick(1_200).to_i64() - 600
+            let at = ground.dates.iso(std.time.Timestamp { ns: std.sys.Clock.wall().ns + by * 1_000_000_000 })
+            match (try time_of(ground.js.of(at))) {
+                .Ok((when, now)) => by >= -300 && now == (by <= 0) && ground.dates.iso(when) == at
+                .Err(_) => by < -300
+            }
+        }
+    } }
+}

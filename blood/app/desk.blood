@@ -1,0 +1,453 @@
+/// What the person does with the posts that wait for them. The screen changes at once and goes back
+/// if Studio says no, with its reason under the post.
+namespace studio
+
+pub struct Desk {
+    /// The cards that waited since the window opened, in their order. A decided one stays, folded, so
+    /// nothing jumps and Undo has a place. New ones join below.
+    cards: Vec<u64> = []
+    /// Where a post stood in the list when that came, by its number.
+    places: Map<u64, u64>
+    /// So many cards of Home are drawn. More are when their end comes near, so the first picture is there at once.
+    drawn: u64 = CARDS
+    /// What is being written to the CMO, by post.
+    writing: Map<u64, str>
+    /// Why the last change to a post did not work, by post.
+    troubles: Map<u64, str>
+    /// The post whose card has the keyboard.
+    has_keys: Option<u64> = .None
+    /// The last post that left the desk, for Z.
+    last_left: Option<u64> = .None
+    /// A second press right after a yes would fall on the next post.
+    is_settling: bool = false
+    /// The post they may leave out. They are asked once more.
+    leaving: Option<u64> = .None
+    /// The post that may go out without the change they asked for. They are asked before.
+    as_it_is: Option<u64> = .None
+    /// Where they looked and did not find a post: by post and platform, the moment of the delivery they saw.
+    not_found: Map<u64, Vec<On>>
+    /// The posts about which a service is being asked, and what is asked after it said yes.
+    busy: Set<u64>
+    later: Vec<Decision> = []
+    draft: Option<Draft> = .None
+    /// The posts the person sends themselves, with the page that was opened for each.
+    sending: Map<u64, Sending>
+}
+
+/// A page on a platform with a post in it, or beside it on the clipboard. The person presses Post there.
+pub struct Sending { platform: str, words: str, link: Option<str>, is_open: bool }
+
+pub fn Desk.new() -> Desk { Desk { places: Map.new(), writing: Map.new(), troubles: Map.new(), not_found: Map.new(), busy: Set.new(), sending: Map.new() } }
+
+/// The words of a post for one platform while the person changes them. `rev` is what they started
+/// from: if an agent changes the post meanwhile, Studio says so.
+pub struct Draft { post: u64, platform: str, text: str, rev: u64, is_refused: bool = false, is_by_hand: bool = false }
+
+/// Studio takes what a person decides from its own web page alone, and this window is none.
+pub const PAGE_ONLY: str = "Not saved. Studio takes this only from its own page."
+const CHANGED: str = "This changed while you were reading. Here is the latest version."
+const KEPT: str = "Your agent changed this while you were writing. Save again to keep your words, or cancel to see the new ones."
+const LOOK: str = "Nothing was changed. Look there first."
+const SETTLES: std.time.Duration = std.time.Duration { ns: 500_000_000 }
+
+pub fn Studio.post(s: Studio, id: u64) -> Option<Post> { if s.place(id) is .Some(at) { s.home.posts.get_cloned(at) } else { .None } }
+
+/// Where it stands in the list.
+pub fn Studio.place(s: Studio, id: u64) -> Option<u64> {
+    if s.desk.places.lookup(id) is .Some(at) && at < s.home.posts.len() && s.home.posts[at].id == id { return .Some(at) }
+    s.home.posts.find_index { p => p.id == id }
+}
+
+/// So many cards are drawn at once, and as many more each time.
+const CARDS: u64 = 20
+
+/// The posts that have a card on Home, in their order: what waited, and what is being worked on.
+pub fn Studio.feed_order(s: Studio) -> Vec<u64> {
+    let out = [id for id in s.desk.cards if s.place(id) is .Some(at) && s.shows(s.home.posts[at])]
+    let on_the_desk = Set.new<u64>()
+    for id in s.desk.cards { let _ = on_the_desk.insert(id) }
+    for p in s.home.posts { if p.status == .Working && !on_the_desk.contains(p.id) && s.shows(p) { out.push(p.id) } }
+    out
+}
+
+/// Those whose card is drawn now. J and K, and what the CMO points at, turn to the part they need.
+pub fn Studio.drawn_cards(s: Studio) -> Vec<u64> {
+    let all = s.feed_order()
+    let (from, to) = s.part_of(FEED, all.len())
+    all.slice(from, std.num.min(to, from + s.desk.drawn))
+}
+pub const FEED: str = "feed"
+
+/// The card of this post is drawn from now on.
+pub fn Studio.turn_to_card(mut s: Studio, id: u64) {
+    let .Some(at) = s.feed_order().find_index({ one => one == id }) else { return }
+    let from = at / MANY * MANY
+    let _ = s.starts.insert(FEED.clone(), from)
+    s.desk.drawn = std.num.max(s.desk.drawn, at - from + CARDS)
+}
+
+/// More cards are drawn once the end of those that are is less than a window away.
+priv fn Studio.draw_more(mut s: Studio, scene: ui.Scene<Msg>) {
+    let .Some(at) = scene.rect_of(home_id([FEED])) else { return }
+    if at.y + at.h > 2.0 * scene.vp().h { return }
+    let n = s.feed_order().len()
+    let (from, to) = s.part_of(FEED, n)
+    if s.desk.drawn < to - from { s.desk.drawn += CARDS; s.news += 1 }
+}
+
+/// Which of its places a post is shown for.
+pub fn Studio.shown(s: Studio, post: Post) -> u64 {
+    if s.draft_of(post) is .Some(draft) { return post.versions.find_index { w => w.platform == draft.platform } ?? 0 }
+    let at = s.seen_as.lookup(post.id) ?? post.first_place()
+    post.versions.find_index { w => w.platform == at } ?? 0
+}
+
+/// A card is open while the post waits for the person, or for what they asked for it.
+pub fn Studio.is_open(s: Studio, post: Post) -> bool {
+    s.desk.cards.contains(post.id) && (post.needs_person(s.clock.now) || post.status == .Working)
+}
+
+/// New posts that wait join the cards. What is gone from the project leaves them.
+pub fn Studio.lay_out(mut s: Studio) {
+    s.desk.places.clear()
+    for i in 0..s.home.posts.len() { let _ = s.desk.places.insert(s.home.posts[i].id, i) }
+    let kept = [id for id in s.desk.cards if s.desk.places.contains(id)]
+    let known = Set.new<u64>()
+    for id in kept { let _ = known.insert(id) }
+    let fresh = [p.clone() for p in s.home.posts if p.needs_person(s.clock.now) && !known.contains(p.id)]
+    fresh.sort_by(by_due)
+    for p in fresh { kept.push(p.id) }
+    s.desk.cards = move kept
+    // Once the change is here there is nothing to ask about.
+    if s.desk.as_it_is is .Some(id) { if !(s.post(id) is .Some(post) && post.change_open) { s.desk.as_it_is = .None } }
+    // Refused words have now been compared with the post as it is.
+    if s.desk.draft.clone() is .Some(draft) && draft.is_refused {
+        if s.post(draft.post) is .Some(post) { s.desk.draft = .Some(Draft { rev: post.rev, is_refused: false, ..draft.clone() }) }
+    }
+}
+
+/// True for the first of two quick presses.
+pub fn Studio.settles(mut s: Studio, mut cmds: ui.Cmds<Msg>, after: std.time.Duration = SETTLES) -> bool {
+    if s.desk.is_settling { return false }
+    s.desk.is_settling = true
+    cmds.after(after, .Settled)
+    true
+}
+
+/// The post leaves the desk, and the keyboard goes on to the next one that waits.
+priv fn Studio.leave(mut s: Studio, post: Post, move what: Decision, move next: Post, mut cmds: ui.Cmds<Msg>) {
+    if !s.settles(mut cmds) { return }
+    s.desk.last_left = .Some(post.id)
+    let below = s.beside(post.id, 1)
+    let after = if below is .Some(_) { below } else { s.beside(post.id, -1) }
+    s.change(post, move what, move next)
+    // Whoever pressed it with the pointer stays where the pointer is.
+    if s.here() == .Home && s.desk.has_keys == .Some(post.id) && (s.is_by_letter || !s.is_by_pointer) { if after is .Some(id) { s.go_to(id) } }
+}
+
+fn Studio.change(mut s: Studio, post: Post, move what: Decision, move next: Post) {
+    let _ = s.desk.troubles.remove(post.id)
+    s.put(next)
+    s.decide(move what, .Some(post.clone()))
+}
+
+/// The screen shows a post as it will be before Studio has answered.
+priv fn Studio.put(mut s: Studio, post: Post) { if s.place(post.id) is .Some(at) { s.home.posts[at] = post.clone() } }
+
+/// The next open card after this one, or before it.
+priv fn Studio.beside(s: Studio, id: u64, step: i64) -> Option<u64> {
+    let open = [p for p in s.desk.cards if s.post(p) is .Some(post) && s.is_open(post)]
+    // From a card that is closed they go on to the first one that is open.
+    let to = (if open.find_index({ p => p == id }) is .Some(at) { at.to_i64() } else { -1 }) + step
+    if to < 0 { return .None }
+    open.get_cloned(to.to_u64())
+}
+
+/// Which post has the keyboard, as it was drawn. A letter is for that one.
+pub fn Studio.look_at_cards(mut s: Studio, scene: ui.Scene<Msg>) {
+    if s.here() != .Home { s.desk.drawn = CARDS } else { s.draw_more(scene) }
+    if s.takes is .Some(_) { return }
+    let card: Option<ui.Id> = if s.here() == .Home { child_with(scene, scene.focused(), home_id([FEED])) } else { .None }
+    let was: Option<ui.Id> = if s.desk.has_keys is .Some(id) { .Some(card_id(id)) } else { .None }
+    if card == was { return }
+    let .Some(at) = card else { s.desk.has_keys = .None; return }
+    for id in s.drawn_cards() { if card_id(id) == at { s.desk.has_keys = .Some(id) } }
+}
+
+priv fn Studio.go_to(mut s: Studio, id: u64) {
+    s.turn_to_card(id)
+    s.desk.has_keys = .Some(id)
+    s.reveal = .Some(card_id(id))
+    s.takes = .Some(head_of(id))
+}
+
+/// J and K, and the arrows. The first press takes the first card.
+pub fn Studio.step(mut s: Studio, step: i64) {
+    if s.here() is .Posts { .. } { if s.next_post(step) is .Some(id) { s.path = "/posts/$id" }; return }
+    let next = match s.desk.has_keys {
+        .Some(id) => s.beside(id, step)
+        .None => {
+            let open = [p for p in s.desk.cards if s.post(p) is .Some(post) && s.is_open(post)]
+            open.get_cloned(0)
+        }
+    }
+    if next is .Some(id) { s.go_to(id) }
+}
+
+pub fn Studio.approve(mut s: Studio, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.post(id) else { return }
+    if !s.acts(post).any({ a => a.msg is .Approve { .. } }) { return }
+    if s.asks_as_it_is(post, mut cmds) { return }
+    let goes_out = [On { platform: w.platform.clone(), what: w.goes_out.clone() } for w in post.versions]
+    let next = Post { status: .Scheduled, can_undo: post.status != .Failed, question: .None, change_open: false, ..post.clone() }
+    s.leave(post, .Approve { post: id, rev: post.rev, goes_out, as_it_is: post.change_open }, move next, mut cmds)
+}
+
+/// True as long as they have not said that the old words may go out. Then the question stands where the buttons are.
+priv fn Studio.asks_as_it_is(mut s: Studio, post: Post, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !post.change_open || s.stage(post) is .AsItIs { .. } { return false }
+    if s.settles(mut cmds) {
+        s.desk.as_it_is = .Some(post.id)
+        s.takes = .Some(s.button_of(post.id, "wait"))
+    }
+    true
+}
+
+/// A button under a post, on its card or on its page.
+priv fn Studio.button_of(s: Studio, post: u64, key: str) -> ui.Id {
+    let way = ["decide", "row-0", key.clone()]
+    if s.here() == .Home { under(card_id(post).child("in"), way) } else { in_story(post, way) }
+}
+
+pub fn Studio.skip(mut s: Studio, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.post(id) else { return }
+    s.leave(post, .Skip { post: id, not_out: [] }, Post { status: .Idea, due_at: .None, can_undo: true, ..post.clone() }, mut cmds)
+}
+
+pub fn Studio.undo(mut s: Studio, id: u64) {
+    let .Some(post) = s.post(id) else { return }
+    if post.can_undo { s.change(post, .Undo { post: id }, post.clone()) }
+}
+
+/// For what asks a service first: the card promises nothing early, and one question waits for the other.
+priv fn Studio.ask_first(mut s: Studio, id: u64, move all: Vec<Decision>, mut cmds: ui.Cmds<Msg>) {
+    if s.desk.busy.contains(id) || !s.settles(mut cmds) { return }
+    let _ = s.desk.troubles.remove(id)
+    s.desk.busy.insert(id)
+    for i in 0..all.len() { if i == 0 { s.decide(all[i].clone(), .None) } else { s.desk.later.push(all[i].clone()) } }
+    s.to_post(id)
+}
+
+/// The keyboard goes to a post as a whole, to its card. On its own page it goes back to where it was
+/// before somebody wrote.
+pub fn Studio.to_post(mut s: Studio, id: u64) { s.takes = .Some(if s.here() == .Home { head_of(id) } else { s.wrote_from }) }
+
+/// The keyboard goes into the field that is open on a post.
+pub fn Studio.to_say_field(mut s: Studio, id: u64) {
+    s.wrote_from = s.had_focus ?? ui.Id.none()
+    s.reveal = .Some(s.say_field(id))
+    s.takes = s.reveal
+}
+
+pub fn Studio.open_it(mut s: Studio, id: u64, platform: str, mut cmds: ui.Cmds<Msg>) { s.ask_first(id, [.Open { post: id, platform: platform.clone(), outbox: s.outbox_of(id, platform) }], mut cmds) }
+pub fn Studio.browser_it(mut s: Studio, id: u64, platform: str, outbox: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.post(id) else { return }
+    if !s.can_use_browser(post) || !post.delivery.any({ d => d.platform == platform && d.outbox == .Some(outbox.clone()) && d.can_use_browser() }) { return }
+    s.ask_first(id, [.Browser { post: id, platform: platform.clone(), outbox: outbox.clone() }], mut cmds)
+}
+priv fn Studio.outbox_of(s: Studio, id: u64, platform: str) -> str {
+    if s.post(id) is .Some(post) { for d in post.delivery { if d.platform == platform { return d.outbox.clone() ?? "" } } }
+    ""
+}
+
+pub fn Studio.leave_out(mut s: Studio, id: u64, mut cmds: ui.Cmds<Msg>) {
+    s.ask_first(id, [.Skip { post: id, not_out: s.desk.not_found.lookup(id) ?? [] }], mut cmds)
+}
+
+pub fn Studio.found(mut s: Studio, id: u64, platform: str, mut cmds: ui.Cmds<Msg>) {
+    let url: Option<str> = if s.desk.sending.contains(id) { link_in(s.typed.lookup("link-$id") ?? "") } else { .None }
+    s.ask_first(id, [.Found { post: id, platform: platform.clone(), url }], mut cmds)
+}
+
+/// One platform after the other. The first that is refused ends it.
+pub fn Studio.send_again(mut s: Studio, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.post(id) else { return }
+    if s.asks_as_it_is(post, mut cmds) { return }
+    let seen = s.desk.not_found.lookup(id) ?? []
+    let all: Vec<Decision> = []
+    for d in post.delivery {
+        if !(d.needs is .Some("look")) { continue }
+        let not_out: Option<str> = if seen.find_index({ o => o.platform == d.platform }) is .Some(at) { seen[at].what.clone() } else { .None }
+        all.push(.Retry { post: id, platform: d.platform.clone(), not_out, as_it_is: post.change_open })
+    }
+    s.ask_first(id, move all, mut cmds)
+}
+
+/// They looked on this platform, and the post is not there.
+pub fn Studio.not_there(mut s: Studio, id: u64, platform: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some(post) = s.post(id) else { return }
+    if !s.settles(mut cmds) { return }
+    let seen = [o.clone() for o in s.desk.not_found.lookup(id) ?? [] if o.platform != platform]
+    for d in post.delivery { if d.platform == platform { seen.push(On { platform: platform.clone(), what: d.at.clone() }) } }
+    let _ = s.desk.not_found.insert(id, seen)
+}
+
+/// One that got another try since they looked is asked about again.
+pub fn Desk.was_not_found(d: Desk, post: u64, there: Delivery) -> bool {
+    let .Some(seen) = d.not_found.lookup(post) else { return false }
+    seen.any { o => o.platform == there.platform && o.what == there.at }
+}
+
+/// What became of a decision. What was not kept is shown as it was.
+pub fn Studio.did(mut s: Studio, what: Decision, word: Word, before: Option<Post>) {
+    s.news += 1
+    // The page asked for these itself, and nothing has changed.
+    if what is .Aeo { what: .Price } { s.priced(word); return }
+    if what is .Leads { what: asked } && asked.is_question() { s.leads_settled(asked, word); return }
+    if !(what is .Seen { .. }) { s.asks.push(.Posts); s.asks.push(.Requests) }
+    // The open page shows what came of it.
+    s.wanted = []
+    let .Some(post) = what.post() else {
+        s.settled(what, word)
+        return
+    }
+    let for_page: Option<str> = match what { .Open { platform, .. } | .Browser { platform, .. } => .Some(platform.clone()), _ => .None }
+    if word is .Opened { words, link, is_open } && for_page is .Some(platform) {
+        if what is .Browser { .. } { s.refresh(.Posts); s.refresh(.Story { post }) }
+        let _ = s.desk.sending.insert(post, Sending { platform: platform.clone(), words: words.clone(), link: if what is .Browser { .. } { .None } else { link.clone() }, is_open })
+        let _ = s.desk.busy.remove(post)
+        return
+    }
+    if word is .Kept { problem } {
+        if s.desk.leaving == .Some(post) { s.desk.leaving = .None }
+        if s.desk.as_it_is == .Some(post) { s.desk.as_it_is = .None }
+        if what is .Edit { platform, text, .. } { s.saved(post, platform, text, problem) }
+        if what is .Found { .. } { let _ = s.desk.sending.remove(post); let _ = s.typed.remove("link-$post") }
+    } else {
+        if before is .Some(old) { s.put(old) }
+        let is_changed = word is .Changed
+        let is_edit = what is .Edit { .. }
+        let is_unsure = is_changed && (if s.post(post) is .Some(p) { p.delivery.any { d => d.needs is .Some("look") } } else { false })
+        let _ = s.desk.troubles.insert(post, if is_edit && is_changed { KEPT.clone() } else if is_unsure { LOOK.clone() } else { word.why() })
+        let _ = s.desk.not_found.remove(post)
+        s.desk.later = [one.clone() for one in s.desk.later if one.post() != .Some(post)]
+        if what is .Reply { text, .. } {
+            let _ = s.desk.writing.insert(post, text.clone())
+            // It was in this field a moment ago, unless they went on to another one.
+            if !s.is_typing || s.takes is .Some(_) { s.to_say_field(post) }
+            s.home.requests = [r.clone() for r in s.home.requests if !(r.post_id == .Some(post) && r.text == text)]
+        }
+        if is_edit { if s.desk.draft.clone() is .Some(draft) { s.desk.draft = .Some(Draft { is_refused: true, ..draft }) } }
+    }
+    if s.desk.later.find_index({ one => one.post() == .Some(post) }) is .Some(next) {
+        if (try s.desk.later.remove(next)).ok() is .Some(one) { s.decide(one, .None) }
+    } else { let _ = s.desk.busy.remove(post) }
+    if what is .Move { .. } { s.moved(post, word) }
+}
+
+/// Whether the CMO is being asked for this already.
+pub fn Studio.is_asked(s: Studio, what: ToAsk) -> bool {
+    s.is_doing({ d => if d is .Ask { what: one } { one.is_same(what) } else { false } })
+        || s.home.requests.any({ r => r.state != "done" && what.is_same(ToAsk { text: r.text.clone(), about: if what.about.is_empty() { "" } else if r.about is .Some(at) { at.label.clone() } else { "" } }) })
+}
+
+/// What became of a decision that is about no post.
+priv fn Studio.settled(mut s: Studio, what: Decision, word: Word) {
+    let is_kept = word.is_kept()
+    match what {
+        .Seo { what: does } => s.seo_did(does, word)
+        .Aeo { what: does } => s.aeo_did(does, word)
+        .Give { .. } => { if !is_kept { s.kept = .Some(word.why()) }; s.asks.push(.Lead) }
+        .Say { what: w } => { if is_kept { s.said_it(w) } else { s.not_said(w) }; s.asks.push(.Lines) }
+        .Rule { platform, .. } => { if is_kept { s.far_set(platform) }; s.asks.push(.Rules) }
+        .Connect { .. } | .Pasted { .. } => if word is .Data { body } { s.signed(body) }
+        .ConnectBy { .. } => if is_kept { s.keyed() }
+        .Limit { source, .. } => if is_kept { let _ = s.typed.remove(limit_field(source)) }
+        .Key { env, .. } => { if is_kept { let _ = s.typed.remove(key_field(env)) }; s.asks.push(.Rules) }
+        .Timer { .. } => s.asks.push(.Accounts)
+        .MadeSeen { id, .. } => s.refresh(.MadeOne { id: id.clone() })
+        .CreatePost { .. } => { s.new_post_settled(word); return }
+        .SetupBegin { .. } | .SetupAnswer { .. } | .SetupChange { .. } | .SetupOpen { .. } => { s.setup_settled(what, word); return }
+        .Sender { .. } => s.asks.push(.Rules)
+        .TakeBack { line, .. } => if is_kept { let _ = s.taken_back.insert(line) }
+        .Ask { what: w } => if is_kept {
+            let text = w.text.clone()
+            if text.starts_with(CHANGE_QUESTIONS) { let _ = s.typed.remove(CHANGE_FIELD) }
+            if s.wrong() == .Some(text.clone()) { let _ = s.typed.remove(WRONG) }
+        }
+        .Disconnect { account } => if is_kept { let _ = s.opened.remove(leaving(account)) }
+        .WouldDisconnect { account } => if word is .Data { body } { s.may_leave(account, body) }
+        .AnswerGap { part, answer, .. } => if word is .Answered { say, woke } { s.gap_answered(part, answer, say, woke) }
+        .AnswerMove { id, words, .. } => if !is_kept { s.move_refused(id, words) }
+        .Doubt { id, .. } => s.doubt_settled(id, is_kept)
+        .Leads { what: one } => s.leads_settled(one, word)
+        .Brand { what: one } => s.brand_settled(one, is_kept)
+        .Seen { only, text, .. } => s.seen_settled(only, text, is_kept)
+        _ => ()
+    }
+    if is_kept || what is .Give { .. } { return }
+    let its_page: Option<Press> = if word is .OnPage { .Some(Press { name: "Open its page", msg: .Web { to: s.path.clone() } }) } else { .None }
+    s.tell(word.why(), its_page, true)
+}
+
+/// Whether it was done.
+pub fn Word.is_kept(w: Word) -> bool { w is .Kept { .. } | .Answered { .. } | .Said { .. } | .Data { .. } }
+
+/// Why not, in plain words.
+pub fn Word.why(w: Word) -> str {
+    match w {
+        .OnPage => PAGE_ONLY.clone()
+        .Changed => CHANGED.clone()
+        .No { why } => why.clone()
+        .Kept { problem } => problem.clone() ?? ""
+        .Opened { .. } | .Answered { .. } | .Said { .. } | .Priced { .. } | .Data { .. } => ""
+    }
+}
+
+/// E: the words of a post, where they stand. One draft at a time, and it is never thrown away unasked.
+pub fn Studio.edit(mut s: Studio, id: u64, is_by_hand: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.desk.draft is .Some(open) { if s.here() == .Home { s.go_to(open.post) } else { s.path = "/posts/${open.post}" }; return }
+    let .Some(post) = s.post(id) else { return }
+    if !post.can_change() || (s.here() == .Home && !s.is_open(post)) { return }
+    let .Some(w) = post.versions.get_cloned(s.shown(post)) else { return }
+    s.desk.draft = .Some(Draft { post: id, platform: w.platform, text: w.text, rev: post.rev, is_by_hand })
+    s.wrote_from = s.had_focus ?? ui.Id.none()
+}
+
+pub fn Draft.is_changed(d: Draft, post: Post) -> bool { post.versions.any { w => w.platform == d.platform && w.text != d.text } }
+pub fn Studio.draft_of(s: Studio, post: Post) -> Option<Draft> { if s.desk.draft is .Some(d) && d.post == post.id { .Some(d.clone()) } else { .None } }
+
+pub fn Studio.save(mut s: Studio) {
+    let .Some(draft) = s.desk.draft else { return }
+    let text: str = draft.text.trim().clone()
+    if text.is_empty() { return }
+    let _ = s.desk.troubles.remove(draft.post)
+    s.decide(.Edit { post: draft.post, platform: draft.platform.clone(), text, rev: draft.rev }, .None)
+}
+
+/// The words are kept, also when the platform would not take them. Then it says why.
+priv fn Studio.saved(mut s: Studio, id: u64, platform: str, text: str, problem: Option<str>) {
+    if s.post(id) is .Some(next) {
+        for i in 0..next.versions.len() { if next.versions[i].platform == platform { next.versions[i].text = text.clone() } }
+        s.put(next)
+    }
+    if s.desk.draft is .Some(draft) && draft.post == id { s.desk.draft = .None }
+    if problem is .Some(why) { let _ = s.desk.troubles.insert(id, "Your words are saved, but they cannot go out like this. $why") }
+}
+
+/// Feedback for the CMO, or the answer to its question.
+pub fn Studio.reply(mut s: Studio, id: u64, text: str) {
+    let .Some(post) = s.post(id) else { return }
+    let said: str = text.trim().clone()
+    if said.is_empty() { return }
+    let _ = s.desk.writing.remove(id)
+    s.home.requests.push(Request { post_id: .Some(id), text: said.clone(), state: "open", created_at: std.time.format_rfc3339(s.clock.now) })
+    s.change(post, .Reply { post: id, text: said }, Post { status: .Working, doing: .None, question: .None, change_open: true, ..post.clone() })
+}
+
+/// What a card's open request says, and when it was asked.
+pub fn Studio.request(s: Studio, id: u64) -> Option<Request> {
+    let found: Option<Request> = .None
+    for r in s.home.requests { if r.post_id == .Some(id) && r.state != "done" { found = .Some(r.clone()) } }
+    found
+}

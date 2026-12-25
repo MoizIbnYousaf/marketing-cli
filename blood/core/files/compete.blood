@@ -1,0 +1,242 @@
+/// The pages of others that somebody watches: what stood there at the last look, and what is new since. The list and one
+/// file for each page lie in `.mktg/compete/`.
+namespace core.compete
+
+const FOLDER: str = ".mktg/compete"
+pub const LIST: str = ".mktg/compete/watchlist.json"
+/// The list is read and written in one turn, so of two who change it at once neither is lost.
+const TURN: core.project.Turn = .{ lock: ".mktg/compete/changing", busy: "Somebody else is changing the list. Try again in a moment" }
+/// So many pages are read side by side.
+const AT_ONCE: u64 = 8
+
+/// Hears of each page as soon as it was read, and why one could not be.
+pub shareable service Hears {
+    fn read(r: Result)
+    fn missed(url: str, why: str)
+}
+pub bundle Reads = { core.fetch.Web, ground.files.Turns, ground.hash.CommonCrypto, ground.text.Icu, Hears }
+
+// --- The list
+
+priv fn read(root: str) -> std.json.Value needs { std.sys.Fs } fails { core.Refusal } {
+    let v = core.project.read_json(root, LIST)? ?? ground.js.ours("{\"version\":1,\"entries\":[]}")
+    if !(core.shape.child(v, "entries") is .List { .. }) || core.shape.list(v, "entries").view_of().any({ e => core.shape.text(e, "url") is .None }) { fail core.project.damaged(LIST) }
+    v
+}
+/// Every page that is watched, as it stands in the file.
+pub fn watched(root: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { core.Refusal } { core.shape.list(read(root)?, "entries") }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Page { url: str, added_at: str, last_scan: Option<str> = .None, last_title: Option<str> = .None }
+
+/// False when it was watched already.
+pub fn watch(root: str, url: str, dry: bool) -> bool needs { ground.files.Turns } fails { core.Refusal } {
+    if has(read(root)?, url) { return false }
+    if dry { return true }
+    TURN.run(root, false, { =>
+        let v = read(root)?
+        if has(v, url) { return false }
+        let entries = core.shape.list(v, "entries")
+        entries.push(ground.js.of(Page { url: url.clone(), added_at: core.now() }))
+        core.project.write_json(root, LIST, ground.js.compact(core.shape.with(v, "entries", ground.js.list(entries))))?
+        true
+    })?
+}
+priv fn has(v: std.json.Value, url: str) -> bool { core.shape.list(v, "entries").view_of().any({ e => core.shape.said(e, "url") == url }) }
+
+// --- What stood on a page
+
+/// `prices`: up to 0.11 none were kept.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    pub url: str
+    pub fetched_at: str
+    pub title: str
+    pub description: str
+    pub headings: Vec<str>
+    @std.Json(omit_empty) pub prices: Option<Vec<str>> = .None
+    pub content_hash: str
+}
+
+priv fn in_plain_letters(url: str, most: u64) -> str {
+    ground.text.first_units(ground.rx.of("[^a-z0-9.-]", "gi").replace_all(ground.rx.of(r"^https?:\/\/", "").replace_all(url, { _ => "" }), { _ => "_" }), most)
+}
+/// Up to 0.11 addresses that look alike in plain letters shared one file.
+priv fn shared_file(url: str) -> str { "$FOLDER/${in_plain_letters(url, 100)}.json" }
+/// Where plain letters do not say the whole address, a piece of its hash tells it from the others.
+pub fn file_of(url: str) -> str needs { ground.hash.CommonCrypto } {
+    if ground.rx.of(r"^https:\/\/[a-z0-9.\/-]{1,100}$", "").test(url) { shared_file(url) } else { "$FOLDER/${in_plain_letters(url, 60)}-${ground.hash.sha256(std.bytes.of_str(url))[0..12]}.json" }
+}
+
+priv fn last(root: str, url: str) -> Option<Snapshot> needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    for file in [file_of(url), shared_file(url)] {
+        let v = core.project.read_json(root, file)? ?? continue
+        if core.shape.text(v, "title") is .None || core.shape.text(v, "description") is .None || !(core.shape.child(v, "headings") is .List { .. }) { fail core.project.damaged(file) }
+        if core.shape.said(v, "url") != url { continue }
+        return .Some(.{
+            url: url.clone(), fetched_at: core.shape.said(v, "fetchedAt"), title: core.shape.said(v, "title"), description: core.shape.said(v, "description"), headings: core.shape.texts(v, "headings")
+            prices: if core.shape.child(v, "prices") is .List { .. } { .Some(core.shape.texts(v, "prices")) } else { .None }, content_hash: core.shape.said(v, "contentHash")
+        })
+    }
+    .None
+}
+
+const MONEY: str = r"(?:\p{Sc}|(?<!\p{L})(?:USD|EUR|GBP|CAD|AUD|NZD|SGD|CHF|SEK|NOK|DKK|PLN|CZK|INR|BRL|kr|zł)(?!\p{L}))"
+const BEHIND: str = r"\s?\d+(?:[.,'’]\d+)*"
+const BEFORE: str = r"(?<![\d.,])(?:\d{1,3}(?:\s\d{3})+|\d+)(?:[.,'’]\d+)*\s?"
+/// An amount of money, in the signs of any country.
+pub fn amount_of_money() -> ground.rx.Pattern { ground.rx.of("$MONEY$BEHIND|$BEFORE$MONEY", "gu") }
+/// Every amount of money a reader sees, once: "$19", "1.299€".
+pub fn prices(html: str) -> Vec<str> {
+    let amount = amount_of_money()
+    let space = ground.rx.of(r"\s", "g")
+    let text = core.html.words(html, std.u64.MAX)
+    let out: Vec<str> = []
+    for f in amount.all(text) {
+        let one = space.replace_all(f.text(text, 0), { _ => "" })
+        if out.len() < 200 && !out.contains(one) { out.push(one) }
+    }
+    out
+}
+
+/// What is worth keeping of a page. The title and the headings as they are written there, so that they compare with what
+/// earlier versions kept.
+pub fn of(html: str, url: str, now: str) -> Snapshot needs { ground.hash.CommonCrypto } {
+    let title = if core.html.tags(html, ["title"]).get_cloned(0) is .Some(t) { line_of(t, html) } else { "" }
+    let headings: Vec<str> = []
+    for t in core.html.tags(html, ["h1", "h2", "h3"]) {
+        let line = line_of(t, html)
+        let n = ground.text.units(line)
+        if n > 2 && n < 200 && headings.len() < 20 { headings.push(line) }
+    }
+    let description = ""
+    for t in core.html.tags(html, ["meta"]) {
+        if std.text.ascii_lower_str(t.said("name")) != "description" { continue }
+        let raw = html[t.at..t.end].clone()
+        if ground.rx.of(r#"\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')"#, "i").first(raw, 0) is .Some(f) { description = ground.text.trim("${f.text(raw, 1)}${f.text(raw, 2)}") }
+        break
+    }
+    .{ url: url.clone(), fetched_at: now.clone(), content_hash: ground.hash.sha256(std.bytes.of_str("$title$description${std.text.join(headings, "|")}")), title, description, headings, prices: .Some(prices(html)) }
+}
+priv fn line_of(t: core.html.Tag, html: str) -> str { ground.rx.of(r"\s+", "g").replace_all(ground.text.trim(core.html.without_tags(t.inside(html), "")), { _ => " " }) }
+
+/// One that could not be read is told, with the reason.
+priv fn look(url: str, invented: str) -> Snapshot needs { Reads } fails { core.fetch.Missed } {
+    let got = core.fetch.get(url, .{ invented: invented.clone(), timeout_ms: 10_000, headers: ["User-Agent: mktg-cli/1.0 (competitive-scan)"] }) catch { m => { Hears.missed(url, m.why); fail m } }
+    of(got.text(), url, core.now())
+}
+
+// --- What is new
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Diff {
+    pub url: str
+    pub previous: Option<Snapshot>
+    pub current: Snapshot
+    pub title_changed: bool
+    pub description_changed: bool
+    pub headings_added: Vec<str>
+    pub headings_removed: Vec<str>
+    pub prices_added: Vec<str>
+    pub prices_removed: Vec<str>
+}
+
+priv fn not_in(before: Vec<str>, now: Vec<str>) -> Vec<str> { [n.clone() for n in now if !before.contains(n)] }
+
+/// What came and what went. Nothing is said about prices when the last look kept none.
+pub fn compared(before: Option<Snapshot>, now: Snapshot) -> Diff {
+    let shown = now.prices.clone() ?? []
+    let .Some(b) = before else {
+        return .{ url: now.url.clone(), previous: .None, current: now.clone(), title_changed: false, description_changed: false, headings_added: now.headings.clone(), headings_removed: [], prices_added: shown, prices_removed: [] }
+    }
+    .{
+        url: now.url.clone(), title_changed: b.title != now.title, description_changed: b.description != now.description && b.description != cut(now.description)
+        headings_added: not_in(b.headings, now.headings), headings_removed: not_in(now.headings, b.headings)
+        prices_added: not_in(b.prices.clone() ?? shown.clone(), shown), prices_removed: not_in(shown, b.prices.clone() ?? [])
+        previous: .Some(b.clone()), current: now.clone()
+    }
+}
+/// Up to 0.11 a description ended at its first quote sign: "It" was kept of "It's fresh".
+priv fn cut(description: str) -> str { ground.text.trim(ground.rx.of("[\"'][\\s\\S]*$", "").replace_all(description, { _ => "" })) }
+
+/// One page against its last look, read now. Nothing is kept of it.
+pub fn diff(root: str, url: str) -> Diff needs { Reads, std.sys.Env } fails { core.Refusal } {
+    let before = last(root, url)?
+    let now = look(url, core.fetch.invented()) catch { core.fetch.Missed { .. } => fail core.network("$url could not be read, so there is nothing to compare") }
+    compared(before, now)
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum State { Changed, Unchanged, New, Error }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Result { pub url: str, pub status: State, pub title: str, pub changes: Vec<str>, pub suggested_skill: Option<str> = .None, @std.Json(omit_empty) pub reason: Option<str> = .None }
+
+/// Which skill helps with a change, by the first of these words that is in it.
+const HELPS: [(str, str); 6] = [("pricing", "pricing-strategy"), ("price", "pricing-strategy"), ("feature", "competitive-intel"), ("launch", "competitive-intel"), ("blog", "seo-content"), ("content", "seo-content")]
+priv fn helps(changes: Vec<str>) -> str {
+    let text = std.text.ascii_lower_str(std.text.join(changes, " "))
+    for (word, skill) in HELPS { if text.contains(word) { return skill.clone() } }
+    "competitive-intel"
+}
+
+/// What a change says, one line for each kind.
+pub fn Diff.changes(d: Diff) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.title_changed && d.previous is .Some(p) { out.push("Title: \"${p.title}\" \u{2192} \"${d.current.title}\"") }
+    if d.description_changed { out.push("Description changed") }
+    for (what, those) in [("New headings", d.headings_added.clone()), ("Removed headings", d.headings_removed.clone()), ("New prices", d.prices_added.clone()), ("Prices gone", d.prices_removed.clone())] {
+        if those.len() > 0 { out.push("$what: ${std.text.join(those, ", ")}") }
+    }
+    out
+}
+
+struct Look { result: Result, page: Option<Snapshot> = .None }
+/// One page against its last look. Without a page, none was read.
+priv fn looked(root: str, entry: std.json.Value, dry: bool, invented: str) -> Look needs { Reads } {
+    let (url, title) = (core.shape.said(entry, "url"), core.shape.said(entry, "lastTitle"))
+    let before = last(root, url) catch { r => return .{ result: .{ url, status: .Error, title, changes: [core.project.reason(r)] } } }
+    if dry { return .{ result: .{ url, status: if before is .Some(_) { .Unchanged } else { .New }, title, changes: ["dry-run: would fetch and compare"] } } }
+    let page = look(url, invented) catch { core.fetch.Missed { why, .. } => return .{ result: .{ url, status: .Error, title, changes: ["Failed to fetch"], reason: .Some(why) } } }
+    if before is .None { return .{ result: .{ url, status: .New, title: page.title.clone(), changes: ["First scan \u{2014} baseline captured"] }, page: .Some(page) } }
+    let changes = compared(before, page).changes()
+    let skill: Option<str> = if changes.len() > 0 { .Some(helps(changes)) } else { .None }
+    .{ result: .{ url, status: if changes.len() > 0 { .Changed } else { .Unchanged }, title: page.title.clone(), changes, suggested_skill: skill }, page: .Some(page) }
+}
+
+/// Reads every page and keeps what stood there, in one step.
+pub fn scan(root: str, dry: bool) -> Vec<Result> needs { Reads, std.sys.Env, std.tasks.Tasks } fails { core.Refusal } {
+    let entries = watched(root)?
+    let invented = core.fetch.invented()
+    let looks = std.tasks.for_n_bounded(entries.len(), AT_ONCE, { i =>
+        let l = looked(root, entries[i], dry, invented)
+        Hears.read(l.result)
+        l
+    })
+    let results = [l.result.clone() for l in looks]
+    if !looks.view_of().any({ l => l.page is .Some(_) }) { return results }
+    // Reading takes a while, and a page that was added in the meantime stays.
+    TURN.run(root, false, { =>
+        let v = read(root)?
+        let files: Vec<(str, str)> = []
+        let list: Vec<std.json.Value> = []
+        for e in core.shape.list(v, "entries") {
+            let now = e.clone()
+            for l in looks {
+                if l.page is .Some(p) && p.url == core.shape.said(e, "url") {
+                    now = core.shape.with(core.shape.with(e, "lastScan", ground.js.of(p.fetched_at)), "lastTitle", ground.js.of(p.title))
+                }
+            }
+            list.push(now)
+        }
+        for l in looks { if l.page is .Some(p) { files.push((file_of(p.url), core.project.pretty(std.json.encode(p)))) } }
+        files.push((LIST, core.project.pretty(ground.js.compact(core.shape.with(v, "entries", ground.js.list(list))))))
+        core.project.write_all(root, files)?
+    })?
+    results
+}

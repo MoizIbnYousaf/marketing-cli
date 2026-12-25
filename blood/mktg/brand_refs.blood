@@ -1,0 +1,156 @@
+/// `mktg brand refs`: the references a brand works from. The rules are [[core.refs]].
+namespace mktg.brand_refs
+
+const STEPS: [str; 7] = ["list", "scan", "add", "update", "rename", "retire", "verify"]
+
+@derive(std.Json)
+struct List { refs: Vec<std.json.Value>, count: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Scan { read_only: bool, candidates: Vec<core.refs.Candidate>, added: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Added { ref: std.json.Value, @std.Json(omit_empty) target_exists: Option<bool>, @std.Json(omit_empty) replayed: Option<bool>, dry_run: bool }
+@derive(std.Json)
+struct Verified { verified: bool, count: u64, issues: Vec<core.refs.Issue> }
+
+pub fn run(c: mktg.call.Call, root: str) -> mktg.output.Done
+    needs { ground.cmem.CMemory, ground.files.Turns, ground.text.Icu, mktg.inside.Files } fails { core.Refusal }
+{
+    let step = c.words.get_cloned(1) ?? ""
+    if step == "" { fail core.invalid("Missing refs subcommand", ["Usage: mktg brand refs <list|scan|add|update|rename|retire|verify> [args] --json"]) }
+    if !STEPS.any({ s => s == step }) { fail core.invalid("Unknown refs subcommand: $step", ["Valid: ${mktg.brand.listed(STEPS)}"]) }
+    mktg.brand.no_stray(c, step)?
+    let writes = !c.shared.dry && (step is "add" | "update" | "rename" | "retire" || (step == "scan" && c.has("--write")))
+    core.project.in_turn(root, core.refs.INDEX, !writes, { => one(c, root, step)? })?
+}
+
+priv fn one(c: mktg.call.Call, root: str, step: str) -> mktg.output.Done
+    needs { ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, mktg.inside.Files, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let index = core.refs.load(root)?
+    match step {
+        "list" => {
+            let category = c.text("--category") ?? ""
+            let status = c.text("--status") ?? ""
+            if category != "" { known(category, core.refs.CATEGORIES, "category")? }
+            if status != "" { known(status, core.refs.STATUSES, "status")? }
+            let refs = index.listed(root, category, status)
+            .{ json: std.json.encode(List { count: refs.len(), refs }) }
+        }
+        "scan" => scan(c, root, index)?
+        "add" => add(c, root, index)?
+        "retire" => retire(c, root, index)?
+        "verify" => {
+            let issues = index.issues(root)?
+            if c.has("--strict") && issues.len() > 0 {
+                fail core.Refusal { code: "REFS_VERIFY_FAILED", exit: 1, message: "Brand refs verification failed with ${issues.len()} issue(s)", fixes: ["${i.slug}: [${i.code}] ${i.message}" for i in issues] }
+            }
+            .{ json: std.json.encode(Verified { verified: issues.len() == 0, count: index.refs.len(), issues }) }
+        }
+        _ => change(c, root, index, step)?
+    }
+}
+
+priv fn known(word: str, all: [str], what: str) fails { core.Refusal } {
+    if !all.any({ w => w == word }) { fail core.invalid("Unknown $what '$word'", ["Valid: ${mktg.brand.listed(all)}"]) }
+}
+
+priv fn scan(c: mktg.call.Call, root: str, index: core.refs.Index) -> mktg.output.Done
+    needs { ground.hash.CommonCrypto, ground.text.Icu, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let writes = c.has("--write") && !c.shared.dry
+    let folders: Vec<str> = []
+    for i in 2..c.words.len() { folders.push(c.words[i].clone()) }
+    let candidates = index.candidates(root, folders, c.has("--allow-external"))?
+    let added: Vec<str> = []
+    if writes {
+        let all = index.clone()
+        for r in all.save(root, index.found(candidates), false)? { added.push(core.shape.said(r, "slug")) }
+    }
+    .{ json: std.json.encode(Scan { read_only: !writes, candidates, added }) }
+}
+
+priv fn add(c: mktg.call.Call, root: str, index: core.refs.Index) -> mktg.output.Done
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let given = c.input()? ?? .Null
+    let slug = c.words.get_cloned(2) ?? core.shape.said(given, "slug")
+    if slug == "" { fail core.invalid("Usage: mktg brand refs add <slug> --title <t> --category <cat> --source <ref> [--json]", []) }
+    core.resource_id(slug, "reference slug")?
+    let new = core.refs.New {
+        slug: slug.clone(), title: said(c, "--title", given, "title") ?? slug.clone(), category: said(c, "--category", given, "category") ?? ""
+        when_to_use: said(c, "--when", given, "when") ?? "", how_to_use: said(c, "--how", given, "how") ?? "", owner: said(c, "--owner", given, "owner") ?? "brand", stale_after_days: 0
+    }
+    let from = said(c, "--source", given, "source") ?? ""
+    for (name, text) in [("title", new.title.clone()), ("source", from.clone()), ("when", new.when_to_use.clone()), ("how", new.how_to_use.clone()), ("owner", new.owner.clone())] { core.say.refuse_control(text, name)? }
+    if !core.refs.CATEGORIES.any({ k => k == new.category }) { fail core.invalid("Invalid category '${new.category}'. Valid: ${mktg.brand.listed(core.refs.CATEGORIES)}", []) }
+    new.stale_after_days = days_of(c, given) ?? fail core.invalid("--stale-days must be a whole number of days, 1 or more", [])
+    if from == "" { fail core.invalid("Missing --source <url|path|inline:...>", []) }
+    let source = core.refs.source(root, from, c.has("--allow-external"))?
+    let all = index.clone()
+    let (ref, replayed) = all.add(root, new, source, said(c, "--idempotency-key", given, "idempotencyKey") ?? "", c.shared.dry)?
+    let there: Option<bool> = if replayed { .None } else { .Some(core.refs.is_there(root, ref)) }
+    .{ json: std.json.encode(Added { ref, target_exists: there, replayed: .Some(replayed), dry_run: c.shared.dry }) }
+}
+
+priv fn said(c: mktg.call.Call, flag: str, given: std.json.Value, name: str) -> Option<str> { if c.text(flag) is .Some(t) { .Some(t) } else { core.shape.text(given, name) } }
+
+/// The days until a reference is checked again: 90 when nobody says, `.None` when it is no whole number from 1.
+priv fn days_of(c: mktg.call.Call, given: std.json.Value) -> Option<u64> {
+    let v = core.shape.child(given, "staleAfterDays")
+    let text = c.text("--stale-days") ?? if v is .Null { "90" } else { v.as_str() ?? if core.shape.number(given, "staleAfterDays") is .Some(n) { ground.js.float_text(n) } else { "" } }
+    let n = ground.text.number(ground.text.trim(text)) ?? 0.0
+    if n >= 1.0 && n == std.f64.round(n) && n < 1e15 { .Some(n.to_u64()) } else { .None }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Changed { title: str, when_to_use: str, how_to_use: str, last_verified_at: str }
+
+/// `update` and `rename`.
+priv fn change(c: mktg.call.Call, root: str, index: core.refs.Index, step: str) -> mktg.output.Done
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let slug = c.words.get_cloned(2) ?? ""
+    if slug == "" { fail core.invalid("Usage: mktg brand refs $step <slug> [--expected-sha <sha>] --json", []) }
+    let entry = index.need(slug)?
+    let expected = c.text("--expected-sha") ?? ""
+    let sha = core.shape.said(entry, "sha256")
+    if expected != "" && expected != sha { fail core.conflict("SHA mismatch for '$slug': expected $expected, current is $sha", "Re-read with: mktg brand refs list --json") }
+
+    let typed: Option<str> = if step == "rename" { c.words.get_cloned(3) } else { .None }
+    let title = if typed is .Some(_) { typed } else { c.text("--title") }
+    if step == "rename" && (title ?? "") == "" { fail core.invalid("Usage: mktg brand refs rename <slug> <new-title> --expected-sha <sha>", []) }
+    let from = c.text("--source") ?? ""
+    let new = Changed {
+        title: title ?? core.shape.said(entry, "title"), when_to_use: c.text("--when") ?? core.shape.said(entry, "whenToUse")
+        how_to_use: c.text("--how") ?? core.shape.said(entry, "howToUse"), last_verified_at: core.now()
+    }
+    for (name, text) in [("title", new.title.clone()), ("source", from.clone()), ("when", new.when_to_use.clone()), ("how", new.how_to_use.clone())] { core.say.refuse_control(text, name)? }
+    let next = core.refs.with_history(entry)
+    if from != "" { next = core.refs.with(next, core.refs.source(root, from, c.has("--allow-external"))?) }
+    saved(c, root, index, core.refs.with(next, new))?
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Retired { status: str, replaced_by: Option<str>, retire_reason: str, last_verified_at: str }
+
+priv fn retire(c: mktg.call.Call, root: str, index: core.refs.Index) -> mktg.output.Done
+    needs { ground.hash.CommonCrypto, std.sys.Clock, std.sys.Fs } fails { core.Refusal }
+{
+    let slug = c.words.get_cloned(2) ?? ""
+    if slug == "" { fail core.invalid("Usage: mktg brand refs retire <slug> [--replaced-by <slug>] [--reason <text>] --confirm", []) }
+    if !c.has("--confirm") && !c.shared.dry { fail core.invalid("refs retire requires --confirm (or --dry-run to preview)", []) }
+    let entry = index.need(slug)?
+    let by = c.text("--replaced-by")
+    if (by ?? "") != "" && (by == .Some(slug) || index.get(by ?? "") is .None) { fail core.not_found("brand reference to take over: ${by ?? ""}", []) }
+    saved(c, root, index, core.refs.with(entry, Retired { status: "retired", replaced_by: by, retire_reason: c.text("--reason") ?? "retired", last_verified_at: core.now() }))?
+}
+
+priv fn saved(c: mktg.call.Call, root: str, index: core.refs.Index, entry: std.json.Value) -> mktg.output.Done needs { ground.hash.CommonCrypto, std.sys.Fs } fails { core.Refusal } {
+    let all = index.clone()
+    let now = all.save(root, [entry.clone()], c.shared.dry)?
+    .{ json: std.json.encode(Added { ref: now[0].clone(), target_exists: .None, replayed: .None, dry_run: c.shared.dry }) }
+}

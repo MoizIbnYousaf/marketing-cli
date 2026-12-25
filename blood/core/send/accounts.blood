@@ -1,0 +1,226 @@
+/// The accounts this computer may post with: `~/.mktg/send/accounts.json`. Never in a project, and only its owner
+/// reads it. A project that arrives from somebody else brings no account.
+///
+/// Everybody who needs an account goes through here. A key comes out in one place, [[Account.key]], and nothing that
+/// can be shown has one in it.
+namespace core.accounts
+
+/// One signed-in account.
+pub struct Account {
+    /// "bluesky:did:plc:abc". Safe to show, and the same after signing in again.
+    pub id: str
+    pub platform: str
+    /// What a person calls it: "@harbor.example".
+    pub name: str
+    pub connected_at: str
+    /// When the person has to sign in again. `.None`: never by itself.
+    pub sign_in_until: Option<str>
+    pub facts: Map<str, str>
+    /// They cannot be shown or written into JSON by accident.
+    pub keys: Map<str, std.Redacted<str>>
+}
+
+/// "" when it has none of that name.
+pub fn Account.key(a: Account, name: str) -> str {
+    let .Some(k) = a.keys.lookup(name) else { return "" }
+    k.expose().to_owned()
+}
+pub fn Account.fact(a: Account, name: str) -> str { a.facts.lookup(name) ?? "" }
+
+/// Its last day has come, or the platform said that it is over.
+pub fn Account.has_ended(a: Account) -> bool needs { std.sys.Clock } {
+    let .Some(until) = a.sign_in_until else { return false }
+    core.days.moment(until) is .Some(at) && at.ns <= std.sys.Clock.wall().ns
+}
+
+/// What may be shown: everything but the keys.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Shown { pub id: str, pub platform: str, pub name: str, pub connected_at: str, pub sign_in_until: Option<str>, pub facts: Map<str, str> }
+pub fn Account.shown(a: Account) -> Shown {
+    Shown { id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), connected_at: a.connected_at.clone(), sign_in_until: a.sign_in_until.clone(), facts: a.facts.clone() }
+}
+
+/// As it stands in the file.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Row { id: str, platform: str, name: str, connected_at: str, sign_in_until: Option<str>, facts: Map<str, str>, secrets: Map<str, str> }
+
+priv fn Row.is_whole(r: Row) -> bool { r.id != "" && r.platform != "" && r.name != "" && r.connected_at != "" && r.sign_in_until != .Some("") }
+priv fn Row.account(r: Row) -> Account {
+    let keys: Map<str, std.Redacted<str>> = Map.new()
+    for (name, key) in r.secrets.entries() { keys.insert(name.clone(), std.Redacted.new<str>(key.clone())) }
+    Account { id: r.id.clone(), platform: r.platform.clone(), name: r.name.clone(), connected_at: r.connected_at.clone(), sign_in_until: r.sign_in_until.clone(), facts: r.facts.clone(), keys }
+}
+priv fn Account.row(a: Account) -> Row {
+    let secrets: Map<str, str> = Map.new()
+    for (name, key) in a.keys.entries() { secrets.insert(name.clone(), key.expose().to_owned()) }
+    Row { id: a.id.clone(), platform: a.platform.clone(), name: a.name.clone(), connected_at: a.connected_at.clone(), sign_in_until: a.sign_in_until.clone(), facts: a.facts.clone(), secrets }
+}
+
+pub fn of(accounts: [Account], id: str) -> Option<Account> {
+    for a in accounts { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+
+pub fn file(home: str) -> str { "$home/.mktg/send/accounts.json" }
+
+/// All of them. No file: none yet. A damaged one is a refusal, so that nobody takes it for "none" and signs in over it.
+pub fn all(home: str) -> Vec<Account> needs { std.sys.Fs } fails { core.Refusal } { [r.account() for (r, _) in rows(home)?] }
+
+/// Each account with the words that stand for it in the file: a newer version may have put more there than we know.
+priv fn rows(home: str) -> Vec<(Row, std.json.Value)> needs { std.sys.Fs } fails { core.Refusal } {
+    let path = file(home)
+    let text = ground.files.read(path) catch { std.sys.IoError { .. } => fail unreadable("Could not read $path.") }
+    let .Some(json) = text else { return [] }
+    let damaged = unreadable("$path is damaged, so no account can be used. Move it away and connect again.")
+    let v = ground.js.or_null(json)
+    if core.shape.number(v, "version") != .Some(1.0) { fail damaged }
+    let .Some(.List { items }) = v.get_view("accounts") else { fail damaged }
+    let out: Vec<(Row, std.json.Value)> = []
+    for i in items.view_of() {
+        let .Some(row) = ground.js.decoded<Row>(ground.js.compact(i)) else { fail damaged }
+        // "For ever" is written down. A file that does not say when a sign-in ends was cut short or typed by hand.
+        if !row.is_whole() || i.get_view("signInUntil") is .None { fail damaged }
+        out.push((row, i.clone()))
+    }
+    out
+}
+priv fn unreadable(why: str) -> core.Refusal { core.Refusal { code: "ACCOUNTS_UNREADABLE", exit: 1, message: why.clone() } }
+
+// --- Changing them
+
+/// A sign-in that has just worked. The platform and the day it was first connected are added here.
+pub struct New { pub id: str, pub name: str, pub sign_in_until: Option<str> = .None, pub facts: Map<str, str> = Map.new(), pub keys: Map<str, std.Redacted<str>> }
+
+/// As an account, for asking its platform before anything is kept.
+pub fn New.account(n: New, platform: str) -> Account {
+    Account { id: n.id.clone(), platform: platform.clone(), name: n.name.clone(), connected_at: "", sign_in_until: n.sign_in_until.clone(), facts: n.facts.clone(), keys: n.keys.clone() }
+}
+
+/// True when `id` belongs to `platform` (`<platform>:<non-empty-id>`) with no whitespace or control characters.
+pub fn has_provider_id(platform: str, id: str) -> bool {
+    let prefix = "$platform:"
+    platform != "" && !ground.rx.of(r"[\s\x00-\x1f\x7f:]", "").test(platform) && id.starts_with(prefix) && id.len() > prefix.len() && !ground.rx.of(r"[\s\x00-\x1f\x7f]", "").test(id)
+}
+
+/// Adds an account, or takes the new sign-in for one that is already there.
+pub fn save(home: str, platform: str, new: New) -> Account needs { ground.files.Turns } fails { core.Refusal } {
+    if !has_provider_id(platform, new.id) || ground.text.trim(new.name) == "" {
+        fail core.Refusal {
+            code: "ACCOUNT_MISMATCH", exit: 4, message: "Refused to save an account whose identity does not match $platform."
+            fixes: ["Verify the provider and account identity before connecting again."]
+        }
+    }
+    change(home, { mut all =>
+        let before = of(all, new.id)
+        let next = Account {
+            id: new.id.clone(), platform: platform.clone(), name: new.name.clone(), sign_in_until: new.sign_in_until.clone(), facts: new.facts.clone(), keys: new.keys.clone()
+            connected_at: if before is .Some(b) { b.connected_at.clone() } else { core.now() }
+        }
+        all = without(all, [next.id.clone()])
+        all.push(next.clone())
+        next
+    })?
+}
+
+/// Keeps keys that a platform renewed while something was sent. An account that was removed meanwhile stays removed.
+/// One whose keys last longer by now was renewed once more, by somebody else: those are the only ones that still work.
+pub fn keep(home: str, renewed: Account) needs { ground.files.Turns } fails { core.Refusal } {
+    change(home, { mut all => for i in 0..all.len() { if all[i].id == renewed.id && !all[i].lasts_longer(renewed) { all[i] = renewed.clone() } } })?
+}
+priv fn Account.lasts_longer(a: Account, other: Account) -> bool {
+    let (.Some(mine), .Some(theirs)) = (ground.dates.moment(a.sign_in_until ?? ""), ground.dates.moment(other.sign_in_until ?? "")) else { return false }
+    if mine.ns != theirs.ns { return mine.ns > theirs.ns }
+    // At Bluesky the end of the whole sign-in stays where it was, and only the key gets a new one.
+    ground.dates.moment(a.fact("tokenUntil")) is .Some(key) && ground.dates.moment(other.fact("tokenUntil")) is .Some(other_key) && key.ns > other_key.ns
+}
+
+/// The platform says that this sign-in is over. `false` when there is a newer one by now, which nobody has tried yet.
+pub fn end(home: str, tried: Account) -> bool needs { ground.files.Turns } fails { core.Refusal } {
+    change(home, { mut all =>
+        for i in 0..all.len() {
+            if all[i].id != tried.id { continue }
+            if !same_keys(all[i], tried) { return false }
+            if !all[i].has_ended() { all[i].sign_in_until = .Some(core.now()) }
+        }
+        true
+    })?
+}
+/// Nobody signed in again or renewed anything between the two.
+pub fn same_keys(a: Account, b: Account) -> bool {
+    if a.keys.len() != b.keys.len() { return false }
+    for (name, key) in a.keys.entries() { if !(b.keys.lookup(name) is .Some(other) && key.eq_str(other.expose())) { return false } }
+    true
+}
+
+/// Lets go of the ended ones that this account stands in for, and says which they were.
+pub fn take_over(home: str, by: Account, stands: |Account| -> bool from { stands }) -> Vec<str> needs { ground.files.Turns } fails { core.Refusal } {
+    change(home, { mut all =>
+        let gone: Vec<str> = []
+        for a in all { if a.platform == by.platform && a.id != by.id && a.has_ended() && stands(a) { gone.push(a.id.clone()) } }
+        all = without(all, gone)
+        gone
+    })?
+}
+priv fn without(all: [Account], ids: Vec<str>) -> Vec<Account> {
+    let out: Vec<Account> = []
+    for a in all { if !ids.contains(a.id) { out.push(a.clone()) } }
+    out
+}
+
+pub fn remove(home: str, id: str) -> Account needs { ground.files.Turns } fails { core.Refusal } {
+    change(home, { mut all =>
+        let gone = of(all, id) ?? fail none_as(id)
+        all = without(all, [id.clone()])
+        gone
+    })?
+}
+
+/// Reads and writes in one turn: a key that was renewed meanwhile must not be lost. The file is written only when
+/// something is new.
+priv fn change<T>(home: str, edit: |mut Vec<Account>| -> T from { edit } fails E) -> T needs { ground.files.Turns } fails { core.Refusal, E } {
+    let path = file(home)
+    let turn = core.turns.hold_in_send(home, "accounts.json", core.turns.MOMENT_MS) catch { n => fail unreadable(n.why()) }
+    defer turn.release()
+    let before = rows(home)?
+    let accounts: Vec<Account> = [r.account() for (r, _) in before]
+    let told = edit(mut accounts)?
+    let after: Vec<std.json.Value> = []
+    for a in accounts {
+        let known = ground.js.of(a.row())
+        let old = std.json.Value.Null
+        for (r, v) in before { if r.id == a.id { old = v.clone() } }
+        after.push(if old is .Null { known } else { core.shape.merged(old, known) })
+    }
+    let was: Vec<std.json.Value> = [v.clone() for (_, v) in before]
+    if ground.js.compact(ground.js.list(after)) != ground.js.compact(ground.js.list(was)) {
+        core.turns.put(path, "${ground.js.pretty(ground.js.of(File { version: 1, accounts: after }))}\n")?
+    }
+    told
+}
+@derive(std.Json)
+struct File { version: i64, accounts: Vec<std.json.Value> }
+
+// --- Which one is meant
+
+/// The one account that fits. Several fit: the caller has to say which, nobody guesses. `asked`: a name or an id.
+pub fn choose(accounts: [Account], platform: str, place: str, asked: Option<str>) -> Account fails { No } {
+    let fits: Vec<Account> = [a.clone() for a in accounts if a.platform == platform]
+    if fits.is_empty() { fail No { why: "No $place account is connected. See what comes next with mktg accounts connect $platform --json." } }
+    if asked is .Some(name) {
+        for a in fits { if a.id == name || a.name == name { return a.clone() } }
+        fail No { why: "No $place account is called ${std.json.encode(name)}. Connected: ${std.text.join([a.name.clone() for a in fits], ", ")}." }
+    }
+    if fits.len() > 1 {
+        fail No { why: "${fits.len()} $place accounts are connected: ${std.text.join(["${a.name} (${a.id})" for a in fits], ", ")}. Name one in metadata.account." }
+    }
+    fits[0].clone()
+}
+pub struct No { pub why: str }
+
+/// Whether others on this computer could read the sign-ins.
+pub fn is_exposed(home: str) -> bool needs { std.sys.Fs } {
+    let there = std.sys.Fs.stat(file(home)) catch { std.sys.IoError { .. } => return false }
+    there.mode & 0o077 != 0
+}

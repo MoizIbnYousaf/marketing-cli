@@ -1,0 +1,26 @@
+/// The sources of data: which are connected, what they can answer, and what they may cost this month. The rules are in
+/// [[core.sources]].
+namespace server.sources
+
+const IN_THE_WAY: str = "Look at the file named in the message. It is in your own home folder"
+
+pub fn list(a: server.asked.Asked) -> http.Response needs { core.sources.Asks } fails { core.Refusal } {
+    a.shown(std.json.encode(core.sources.all() catch { r => fail told(r) }))?
+}
+
+/// The most that a source may cost in one month. An agent can only make it less.
+pub fn limit(a: server.asked.Asked) -> http.Response needs { core.spending.Turns, server.live.Shows } fails { core.Refusal } {
+    let set = Limit { source: a.must("source"), limit: core.shape.number(a.body, "limit") }
+    core.sources.set_limit(set.source, set.limit, .{ by_person: a.is_person, dry: a.dry }) catch { r => fail told(r) }
+    if !a.dry { server.live.show("sources-changed", Changed { source: set.source.clone() }) }
+    a.changed(200, std.json.encode(set))?
+}
+@derive(std.Json)
+struct Limit { source: str, limit: Option<f64> }
+@derive(std.Json)
+struct Changed { source: str }
+
+/// The file of what was spent is the person's own, so nothing here may guess what stood in it.
+priv fn told(r: core.Refusal) -> core.Refusal {
+    if r.code == "IO_ERROR" { core.Refusal { code: "INTERNAL_ERROR", exit: 1, message: core.project.reason(r), fixes: [IN_THE_WAY.clone()] } } else { r.clone() }
+}

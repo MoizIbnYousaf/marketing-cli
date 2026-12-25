@@ -1,0 +1,298 @@
+/// What an email's HTML holds: read the way a browser reads it, checked before it is sent, and made safe to look at.
+namespace core.email_html
+
+pub const NOTE: str = "Approximate layout preview only; not a Gmail/Outlook rendering engine or deliverability certification."
+
+// --- Reading it
+
+struct Attr { name: str, value: Option<str> }
+/// `inside`: what stands in a script, a style and the like, up to its end. It is no HTML.
+struct Tag { name: str, closes: bool, ends_itself: bool, attrs: Vec<Attr>, inside: str }
+/// `Note`: a comment, or a line for the reader of the file such as `<!doctype html>`.
+enum Piece { Text(str), Note(str), Tag(Tag) }
+
+const RAW: [str; 8] = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
+
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_blank(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+/// `word` in small letters.
+priv fn stands(s: str, i: u64, word: str) -> bool { i + word.len() <= s.len() && std.text.ascii_lower_str(s[i..i + word.len()].clone()) == word }
+/// Right after the first `word` from `i` on, or the end.
+priv fn past(s: str, i: u64, word: str) -> u64 { if i < s.len() && ground.text.place_from(s, word, i) is .Some(n) { n + word.len() } else { s.len() } }
+
+/// `outlook`: what stands in `<!--[if mso]>` counts too, as only Outlook reads it.
+priv fn pieces(html: str, outlook: bool) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let (from, i): (u64, u64) = (0, 0)
+    while i < html.len() {
+        i = ground.text.place_from(html, "<", i) ?? html.len()
+        let closes = at(html, i + 1) == '/'
+        let name = if closes { i + 2 } else { i + 1 }
+        let sign = at(html, i + 1)
+        let is_note = sign == '!' || sign == '?' || (closes && name < html.len() && !is_letter(at(html, name)))
+        if i < html.len() && !is_note && !is_letter(at(html, name)) { i += 1; continue }
+        if i == html.len() { break }
+        if i > from { out.push(.Text(html[from..i].clone())) }
+        from = i
+        if is_note {
+            i = note_end(html, i, outlook)
+            out.push(.Note(html[from..i].clone()))
+        } else {
+            let (tag, end) = tag(html, name, closes)
+            i = end
+            // One that never ends is not there for a browser either.
+            if tag is .Some(t) { out.push(.Tag(t)) }
+        }
+        from = i
+    }
+    if from < html.len() { out.push(.Text(html[from..].clone())) }
+    out
+}
+
+priv fn note_end(html: str, i: u64, outlook: bool) -> u64 {
+    if !stands(html, i, "<!--") || (outlook && stands(html, i, "<!--[if")) { return past(html, i, ">") }
+    if at(html, i + 4) == '>' { return i + 5 }
+    if stands(html, i + 4, "->") { return i + 6 }
+    std.num.min(past(html, i + 4, "-->"), past(html, i + 4, "--!>"))
+}
+
+priv fn tag(html: str, start: u64, closes: bool) -> (Option<Tag>, u64) {
+    let i = start
+    while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '/' && at(html, i) != '>' { i += 1 }
+    let t = Tag { name: std.text.ascii_lower_str(html[start..i].clone()), closes, ends_itself: false, attrs: [], inside: "" }
+    loop {
+        while is_blank(at(html, i)) || at(html, i) == '/' { i += 1 }
+        if i >= html.len() { return (.None, i) }
+        if at(html, i) == '>' { break }
+        let a = i
+        i += 1
+        while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '/' && at(html, i) != '>' && at(html, i) != '=' { i += 1 }
+        let name = std.text.ascii_lower_str(html[a..i].clone())
+        let end = i
+        while is_blank(at(html, i)) { i += 1 }
+        if at(html, i) != '=' { i = end; t.attrs.push(Attr { name, value: .None }); continue }
+        i += 1
+        while is_blank(at(html, i)) { i += 1 }
+        let quote = at(html, i)
+        let v = i
+        if quote == '"' || quote == '\'' {
+            i = past(html, i + 1, if quote == '"' { "\"" } else { "'" })
+            if i - v < 2 || at(html, i - 1) != quote { return (.None, html.len()) }
+            t.attrs.push(Attr { name, value: .Some(html[v + 1..i - 1].clone()) })
+        } else {
+            while i < html.len() && !is_blank(at(html, i)) && at(html, i) != '>' { i += 1 }
+            t.attrs.push(Attr { name, value: .Some(html[v..i].clone()) })
+        }
+    }
+    t.ends_itself = at(html, i - 1) == '/'
+    i += 1
+    if !closes && RAW.any({ r => r == t.name }) {
+        let end = i
+        loop {
+            end = if end < html.len() { ground.text.place_from(html, "</", end) ?? html.len() } else { html.len() }
+            let next = at(html, end + 2 + t.name.len())
+            if end == html.len() || (stands(html, end + 2, t.name) && (is_blank(next) || next == '/' || next == '>')) { break }
+            end += 2
+        }
+        t.inside = html[i..end].clone()
+        i = end
+    }
+    (.Some(t), i)
+}
+
+priv fn Tag.has(t: Tag, name: str) -> bool { t.attrs.any({ a => a.name == name }) }
+/// Without the blanks around it; "" also when it is not there.
+priv fn Tag.said(t: Tag, name: str) -> str {
+    for a in t.attrs { if a.name == name { return ground.text.trim(a.value ?? "") } }
+    ""
+}
+priv fn is_handler(name: str) -> bool { name.len() > 2 && name.starts_with("on") && is_letter(name.byte(2)) }
+
+/// Tags that do not part a word: `<b>20</b>%` reads as 20%.
+const IN_A_WORD: [str; 14] = ["a", "b", "big", "em", "font", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"]
+
+/// The words that a reader sees, in one line. An inbox that loads no pictures shows what stands for them.
+pub fn plain(html: str) -> str {
+    let out = ""
+    for p in pieces(html, false) {
+        match p {
+            .Text(t) => out.push(t)
+            .Note(_) => {}
+            .Tag(t) => {
+                if t.name == "img" { out.push(" ${t.said("alt")}") }
+                if !IN_A_WORD.any({ n => n == t.name }) { out.push(" ") }
+            }
+        }
+    }
+    let nbsp = ground.rx.of("&nbsp;", "gi").replace_all(out, { _ => " " })
+    ground.text.trim(ground.rx.of(r"\s+", "g").replace_all(ground.rx.of("&amp;", "gi").replace_all(nbsp, { _ => "&" }), { _ => " " }))
+}
+
+// --- Checking it
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Pictures { pub embedded_data: u64, pub external_http: u64 }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Promise { pub pass: bool, pub unmatched_numbers: Vec<str> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Checks {
+    pub layout_note: str, pub img_count: u64, pub missing_alt: u64, pub embedded_vs_external_images: Pictures, pub empty_href: u64, pub placeholder_href: u64, pub em_dashes: u64
+    pub unresolved_tokens: Vec<str>, pub external_script_blocked: u64, pub inline_event_handlers: u64, pub subject_length: u64, pub missing_preheader: bool
+    pub preheader_duplicates_subject: bool, pub missing_unsubscribe_or_footer: bool, pub cta_count: u64, pub promise_integrity: Promise, pub ok: bool
+}
+
+/// The subject that was given, or the title of the page.
+pub fn subject(html: str, given: Option<str>) -> str {
+    if given is .Some(s) { return s.clone() }
+    for p in pieces(html, false) { if p is .Tag(t) && t.name == "title" && !t.closes { return ground.text.trim(t.inside) } }
+    ""
+}
+
+/// `given`: the subject, when it is known.
+pub fn check(html: str, given: Option<str>, preheader: str) -> Checks needs { ground.text.Icu } {
+    let c = Checks {
+        layout_note: NOTE, img_count: 0, missing_alt: 0, embedded_vs_external_images: .{ embedded_data: 0, external_http: 0 }, empty_href: 0, placeholder_href: 0, em_dashes: 0, unresolved_tokens: []
+        external_script_blocked: 0, inline_event_handlers: 0, subject_length: 0, missing_preheader: preheader == "", preheader_duplicates_subject: false, missing_unsubscribe_or_footer: false, cta_count: 0
+        promise_integrity: .{ pass: true, unmatched_numbers: [] }, ok: false
+    }
+    let web = ground.rx.of(r"^(?:https?:)?\/\/", "i")
+    let made_up = ground.rx.of(r"^(?:https?:\/\/example\.(?:com|org)(?![\w.-])|TODO|TBD|javascript:)", "i")
+    for p in pieces(html, true) {
+        let .Tag(t) = p else { continue }
+        if t.closes { continue }
+        match t.name {
+            "img" => {
+                c.img_count += 1
+                if !t.has("alt") { c.missing_alt += 1 }
+                if web.test(t.said("src")) { c.embedded_vs_external_images.external_http += 1 }
+                if stands(t.said("src"), 0, "data:") { c.embedded_vs_external_images.embedded_data += 1 }
+            }
+            "a" | "button" => c.cta_count += 1
+            "script" => c.external_script_blocked += 1
+            _ => {}
+        }
+        if t.has("href") {
+            let href = t.said("href")
+            if href is "" | "#" { c.empty_href += 1 } else if made_up.test(href) { c.placeholder_href += 1 }
+        }
+        for a in t.attrs { if is_handler(a.name) { c.inline_event_handlers += 1 } }
+    }
+    c.em_dashes = ground.rx.of(r"\u2014|&mdash;|&#8212;|&#x2014;", "gi").all(html).len()
+    for m in ground.rx.of(r"\[(?:TO FILL OUT|NEED[^\]]*)\]|\{\{[^}]+\}\}", "gi").all(html) {
+        let token = m.text(html, 0)
+        if !c.unresolved_tokens.contains(token) { c.unresolved_tokens.push(token) }
+    }
+    let subject = subject(html, given)
+    c.subject_length = ground.text.units(subject)
+    c.preheader_duplicates_subject = subject != "" && preheader != "" && ground.text.lower(ground.text.trim(subject)) == ground.text.lower(ground.text.trim(preheader))
+    c.missing_unsubscribe_or_footer = !ground.rx.of(r"unsubscribe|manage preferences|physical address|opt out|<footer\b", "i").test(html)
+    let missing = not_kept("$subject $preheader", plain(html))
+    c.promise_integrity = .{ pass: missing.is_empty(), unmatched_numbers: missing }
+    c.ok = c.missing_alt + c.empty_href + c.placeholder_href + c.em_dashes + c.unresolved_tokens.len() + c.external_script_blocked + c.inline_event_handlers == 0 && c.promise_integrity.pass
+    c
+}
+
+/// Prices, shares and "3x" that the subject or the line below it names and the email itself does not. $20 is not in $200.
+pub fn not_kept(head: str, body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in ground.rx.of(r"\$\d+(?:,\d{3})*(?:\.\d+)?|(?<![\d.,])\d+(?:,\d{3})*(?:\.\d+)?(?:%|x\b)", "gi").all(head) {
+        let n = m.text(head, 0)
+        let there = ground.rx.of("(?<![0-9])(?<![0-9][.,])${n.replace("$", "\\$").replace(".", "\\.")}${if n.ends_with("%") { "" } else { r"(?:\.0+)?(?![\w]|[.,]\d)" }}", "i")
+        if !out.contains(n) && !there.test(body) { out.push(n) }
+    }
+    out
+}
+
+/// What keeps it from being sent.
+pub fn Checks.errors(c: Checks) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.missing_alt > 0 { out.push("${c.missing_alt} image(s) missing alt text") }
+    if c.empty_href > 0 { out.push("${c.empty_href} empty href(s)") }
+    if c.placeholder_href > 0 { out.push("${c.placeholder_href} placeholder/unsafe href(s)") }
+    if c.em_dashes > 0 { out.push("${c.em_dashes} literal em dash(es)") }
+    if !c.unresolved_tokens.is_empty() { out.push("Unresolved tokens: ${std.text.join(c.unresolved_tokens, ", ")}") }
+    if !c.promise_integrity.pass { out.push("Promise integrity mismatch: ${std.text.join(c.promise_integrity.unmatched_numbers, ", ")} in subject/preheader not found in body") }
+    out
+}
+/// What the person should know before it is.
+pub fn Checks.warnings(c: Checks) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.missing_preheader { out.push("Missing preheader text") }
+    if c.preheader_duplicates_subject { out.push("Preheader duplicates subject") }
+    if c.missing_unsubscribe_or_footer { out.push("Missing unsubscribe or footer marker") }
+    out
+}
+
+// --- Making it safe to look at
+
+/// The email without anything that runs, leads away or asks the web for something, and what was taken out for that.
+pub struct Safe { pub html: str, pub scripts: u64 = 0, pub handlers: u64 = 0, pub links: u64 = 0, pub hrefs: u64 = 0 }
+
+/// They go with all that stands in them.
+const OUT: [str; 5] = ["script", "iframe", "object", "embed", "form"]
+
+/// `no_pictures`: as an inbox shows it that loads none.
+pub fn safe(html: str, no_pictures: bool) -> Safe {
+    let s = Safe { html: "" }
+    let all = pieces(html, false)
+    let last: Map<str, u64> = Map.new()
+    for i in 0..all.len() { if all[i] is .Tag(t) && t.closes { last.insert(t.name.clone(), i) } }
+    // What is left out until its end.
+    let gone = ""
+    let good = ground.rx.of(r"^[a-z][a-z0-9:_.-]*$", "")
+    for i in 0..all.len() {
+        match all[i] {
+            // A "<" that begins no tag here could begin one once something behind it is gone.
+            .Text(t) => { if gone == "" { s.html.push(t.replace("<", "&lt;")) } }
+            .Note(t) => { if gone == "" && stands(t, 0, "<!doctype") { s.html.push(t) } }
+            .Tag(t) => {
+                if gone != "" { if t.closes && t.name == gone { gone = "" }; continue }
+                if OUT.any({ n => n == t.name }) {
+                    if !t.closes {
+                        s.scripts += 1
+                        if (last.lookup(t.name) ?? 0) > i { gone = t.name.clone() }
+                    }
+                } else if t.name == "link" || (t.name == "meta" && std.text.ascii_lower_str(t.said("http-equiv")) == "refresh") {
+                    s.links += 1
+                } else if good.test(t.name) { s.put(t, no_pictures) }
+            }
+        }
+    }
+    s
+}
+
+priv fn Safe.put(mut s: Safe, t: Tag, no_pictures: bool) {
+    if t.closes { s.html.push("</${t.name}>"); return }
+    s.html.push("<${t.name}")
+    let blind = no_pictures && t.name == "img"
+    for a in t.attrs {
+        if is_handler(a.name) { s.handlers += 1; continue }
+        if blind && a.name == "srcset" { continue }
+        if a.name == "href" || (a.name == "xlink:href" && t.name == "a") {
+            s.hrefs += 1
+            let to = a.value ?? ""
+            let shown = if ground.rx.of(r"^\s*javascript:", "i").test(to) { "#blocked-js" } else { quoted(to) }
+            s.html.push(" data-preview-href=\"$shown\" href=\"#preview-blocked\"")
+        } else if blind && a.name == "src" { s.html.push(" src=\"\"") }
+        else { s.html.push(if a.value is .Some(v) { " ${a.name}=\"${quoted(v)}\"" } else { " ${a.name}" }) }
+    }
+    if blind { s.html.push(" data-images-off=\"true\"") }
+    s.html.push(if t.ends_itself { " />" } else { ">" })
+    if t.name == "style" {
+        let n: u64 = 0
+        let css = ground.rx.of(r"@import\b[^;]+;", "gi").replace_all(t.inside, { _ => { n += 1; "" } })
+        css = ground.rx.of("url\\(\\s*[\"']?(?:https?:)?\\/\\/[^)]+\\)", "gi").replace_all(css, { _ => { n += 1; "none" } })
+        s.links += n
+        // Inside a drawing a style is read like the rest of the page, so nothing in it may look like a tag.
+        s.html.push(ground.rx.of("<(?=[a-z!/?])", "gi").replace_all(css.replace("<!--", "").replace("-->", ""), { _ => "\\3c " }))
+    } else { s.html.push(t.inside.replace("<", "&lt;")) }
+}
+
+/// Between two quotes of a tag.
+priv fn quoted(v: str) -> str { v.replace("\"", "&quot;") }
+/// A text of somebody else in a page.
+pub fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }

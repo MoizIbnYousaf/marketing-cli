@@ -1,0 +1,67 @@
+/// Which project this is, and what it can post with: `/api/project/current`. `mktg studio do` asks here
+/// before it does anything, so that nothing lands in another project than the one Studio has open. Asking
+/// sets nothing up.
+namespace server.project
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Card {
+    name: str, root: str, root_label: str, health: str, brand: Brand, db_path: str, session_id: Option<str>, launch_intent: Option<str>
+    logo: std.json.Value, posting: Posting, awake: Vec<str>, moves: u64, native_publish: OldQueue, fetched_at: str
+}
+@derive(std.Json, Copy)
+struct Brand { populated: u64, template: u64, missing: u64, stale: u64, total: u64 }
+/// Where posts can go from here. `accounts` is nothing when they could not be read, which is not the same as
+/// none. Names stay out: agents in a browser read this.
+@derive(std.Json)
+struct Posting { accounts: Option<u64>, platforms: Vec<str>, services: Vec<str> }
+/// The queue of 0.9 in the project folder. Posts do not go through it any more.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+struct OldQueue { configured: bool, provider_count: u64, post_count: u64 }
+
+pub fn current(a: server.asked.Asked, app: server.routes.App) -> http.Response needs { core.World, server.awake.Reads, server.command.Mktg } fails { core.Refusal } {
+    let root = core.Place.root()
+    let label = std.path.file_name(root) ?? root.clone()
+    let company = server.company.read()
+    // That it is not known is an answer here: the rest of the card is still right.
+    let status: std.json.Value = match server.command.Mktg.run(["status"], .None, 60_000) { .Data(v) => v, .No { .. } => .Null }
+    let open = server.awake.now()
+    a.shown(std.json.encode(Card {
+        name: company.name, root: root.clone(), root_label: label, health: core.shape.text(status, "health") ?? "unknown", brand: brand(status)
+        db_path: app.database.clone(), session_id: app.session.clone(), launch_intent: app.intent.clone(), logo: company.logo, posting: posting()?
+        awake: open.awake, moves: open.moves, native_publish: old_queue(root), fetched_at: core.now()
+    }))?
+}
+
+priv fn brand(status: std.json.Value) -> Brand {
+    let all = core.shape.child(status, "brandSummary")
+    let (populated, template, missing) = (count(all, "populated"), count(all, "template"), count(all, "missing"))
+    Brand { populated, template, missing, stale: count(all, "stale"), total: populated + template + missing }
+}
+priv fn count(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(n) { n.as_u64() ?? 0 } else { 0 } }
+
+priv fn posting() -> Posting needs { core.World } fails { core.Refusal } {
+    let services: Vec<str> = []
+    for r in core.rules.all()? {
+        // These three are this computer itself.
+        if r.adapter is .Some(by) && by != "direct" && by != "mktg-native" && by != "file" && !services.contains(by) { services.push(by.clone()) }
+    }
+    services.sort()
+    let accounts = server.ways.connected()
+    let platforms: Vec<str> = []
+    for p in accounts ?? [] { if !platforms.contains(p) { platforms.push(p.clone()) } }
+    platforms.sort()
+    Posting { accounts: if accounts is .Some(all) { .Some(all.len()) } else { .None }, platforms, services }
+}
+
+priv fn old_queue(root: str) -> OldQueue needs { std.sys.Fs } {
+    let folder = std.path.join(root, ".mktg/native-publish")
+    OldQueue {
+        configured: std.sys.Fs.exists(std.path.join(folder, "account.json")) ?? false
+        provider_count: listed(folder, "providers"), post_count: listed(folder, "posts")
+    }
+}
+priv fn listed(folder: str, name: str) -> u64 needs { std.sys.Fs } {
+    core.shape.list(core.disk.json_or_null(std.path.join(folder, "$name.json")), name).len()
+}

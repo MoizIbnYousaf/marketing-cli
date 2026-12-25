@@ -1,0 +1,103 @@
+/// What comes next for the Notebook, in the shape that every command answers in.
+namespace core.notebook
+
+pub const WRITE: str = "mktg notebook write --input - --json"
+priv fn answer_command(to: str) -> str { "mktg notebook answer $to --input - --json" }
+pub const DO_NOT_KNOW: str = "I do not know"
+
+@derive(std.Json)
+struct ReplyShape { choice: str, said: str }
+@derive(std.Json)
+struct ToldShape { said: str }
+
+priv fn reply(choice: str) -> std.json.Value { ground.js.of(ReplyShape { choice: choice.clone(), said: "<their exact words>" }) }
+priv fn Page.gap_question(p: Page, o: Offer, growth: core.growth.Growth) -> core.next.Step {
+    let command = answer_command(o.part)
+    let seen = o.title.clone()
+    let costs = ""
+    if p.parts.lookup(o.part) is .Some(about) { seen = about.why.clone(); if about.costs is .Some(c) { costs = " ${core.say.sentence(c)}" } }
+    let say: Vec<str> = [
+        core.say.sentence(p.headline.text), "One gap: ${core.say.sentence(seen)}$costs", "What I would do: ${core.say.sentence(o.ours)}"
+        "What it takes from you: ${o.takes(growth)}"
+    ]
+    .{
+        id: "gap", who: "person", say: .Some(std.text.join(say, "\n\n")), example: .Null, command: .None
+        do: ["Say this one gap and ask. Then wait for them.", "Later and not for us are good answers. Do not argue, and bring up no other gap today."]
+        question: .Some(.{ header: "One gap", ask: "Shall I?", answers: [
+            .{ label: "Yes", means: "I begin at once", command: command.clone(), input: .Some(reply("yes")) }
+            .{ label: "Later", means: "I ask again in 30 days", command: command.clone(), input: .Some(reply("later")) }
+            .{ label: "Not for us", means: "I do not bring it up again", command, input: .Some(reply("not-for-us")) }
+        ] })
+    }
+}
+
+priv fn from_them(label: str, means: str) -> core.next.Answer { .{ label: label.clone(), means: means.clone(), command: answer_command("customers"), input: .Some(ground.js.of(ToldShape { said: label.clone() })) } }
+priv fn customers_question() -> core.next.Step {
+    .{
+        id: "customers", who: "person", say: .None, example: .Null, command: .None, do: ["Ask this once. When they answer in other words, pass on theirs."]
+        question: .Some(.{ header: "Last buyers", ask: "Where did your last few customers come from?", answers: [
+            from_them("Friends and people I know", "Your next ones may come the same way"), from_them("They found us online", "Then I look at where they found you")
+            from_them(DO_NOT_KNOW, "That is fine. I begin with what I can see")
+        ] })
+    }
+}
+
+/// What the person is asked now: the first gap, or where their customers came from.
+pub fn Page.question(p: Page, growth: core.growth.Growth) -> Option<core.next.Step> needs { ground.hash.CommonCrypto } {
+    if p.waiting(growth).get_cloned(0) is .Some(first) { return .Some(p.gap_question(first, growth)) }
+    if p.asks_for_customers(growth) { .Some(customers_question()) } else { .None }
+}
+
+priv fn for_agent(id: str, say: Option<str>, how: Vec<str>, command: str, example: std.json.Value) -> core.next.Step {
+    .{ id: id.clone(), who: "agent", say: say.clone(), do: how.clone(), example: example.clone(), question: .None, command: .Some(command.clone()) }
+}
+
+@derive(std.Json)
+struct ClosingShape { what: str }
+/// After a yes: the work, and no question.
+pub fn work_step(gap: core.growth.PlannedGap) -> core.next.Step {
+    let (how, command) = gap.planned.gap_work()
+    let example: std.json.Value = if gap.planned.once { ground.js.of(ClosingShape { what: "<what is there now, in one sentence>" }) } else { .Null }
+    for_agent("gap", .Some("I begin with \"${gap.planned.title}\"."), how, command, example)
+}
+/// They said yes, and something keeps it out of the plan for now.
+pub fn held_step(o: Offer, reason: str) -> core.next.Step {
+    for_agent("plan", .Some("Your yes to \"${o.title}\" is saved. I begin as soon as there is room for it."), ["Why not now: ${core.say.sentence(reason)}", "Finish something of the plan first. This one goes in by itself then."], "mktg grow --json", .Null)
+}
+/// Nothing starts, so go on with the day.
+pub fn rest_step(say: str, first: Vec<str>) -> core.next.Step {
+    let how = first.clone()
+    how.push("Go on with what is due. Bring up no other gap today.")
+    for_agent("go-on", .Some(say.clone()), how, "mktg cmo brief --json", .Null)
+}
+
+@derive(std.Json)
+struct JudgementShape { @std.Json(rename: "is") verdict: str = "<works, leaks, missing, not-for-you or not-looked>", why: str = "<what you saw, in one sentence>", proof: Vec<str> = ["<seen>"] }
+@derive(std.Json)
+struct SeenShape { url: str = "<https://their-page>", words: str = "<what stands there now, word for word>" }
+@derive(std.Json)
+struct LineShape { text: str = "<how it goes, in one sentence>", proof: Vec<str> = ["<seen>"] }
+@derive(std.Json)
+struct Shape { rev: f64, @std.Json(omit_empty) headline: Option<LineShape>, parts: ground.by_name.ByName<JudgementShape>, proof: ground.by_name.ByName<std.json.Value> }
+priv fn shape(rev: f64, part: str, headline: bool, look: Option<str>) -> std.json.Value {
+    let s = Shape { rev, headline: if headline { .Some(LineShape {}) } else { .None }, parts: ground.by_name.ByName.new(), proof: ground.by_name.ByName.new() }
+    s.parts.insert(part.clone(), JudgementShape {})
+    s.proof.insert("<seen>", ground.js.of(SeenShape {}))
+    if look is .Some(id) { let one = std.json.object(); one.push("look", .Str { value: id.clone() }); s.proof.insert(id.clone(), one.finish()) }
+    ground.js.of(s)
+}
+
+pub fn judge_step(part: str, rev: f64, why: str, say: Option<str>) -> core.next.Step {
+    for_agent("judge", say, [why.clone(), "Judge \"${name_of(part)}\" again with what you see now, and save it."], WRITE, shape(rev, part, false, .None))
+}
+
+/// What a look leaves to whoever can open a page and search.
+pub fn look_step(looked: [Seen], rev: f64) -> core.next.Step {
+    let how: Vec<str> = []
+    if looked.any({ s => s.open is .Some(_) }) { how.push("Open each page under \"looked\" that has \"open\", once.") }
+    how.push("Search their name, and three things a buyer would type. Look at the lists and maps that come first.")
+    how.push("Find two places where their buyers talk, and take the exact words.")
+    how.push("Judge every part. What nobody could look at is \"not-looked\", with what would make it possible in \"needs\".")
+    let first: Option<str> = if looked.len() > 0 { .Some(looked[0].id.clone()) } else { .None }
+    for_agent("judge", .None, how, WRITE, shape(rev, "<part>", true, first))
+}
