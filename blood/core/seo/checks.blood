@@ -74,29 +74,29 @@ priv fn Read.faults(r: Read, strict: bool) -> Vec<Finding> {
 
 /// Pages of which `says` says the same.
 priv fn same_as(id: str, pages: [Read], says: |Read| -> str) -> Vec<Finding> {
-    let groups: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let groups: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
     for r in pages {
         let text = says(r)
         if text == "" { continue }
-        let all = groups.get_cloned(text) ?? []
+        let all = groups.lookup(text) ?? []
         all.push(r.at.clone())
         groups.insert(text, all)
     }
     let out: Vec<Finding> = []
-    groups.for_each({ _, all =>
-        if all.len() < 2 { return }
+    for (_, all) in groups.entries() {
+        if all.len() < 2 { continue }
         for one in all {
             let others = [o.clone() for o in all if o != one]
             out.push(.{ id: id.clone(), address: one.clone(), more: .Some("the same as ${some(others)}") })
         }
-    })
+    }
     out
 }
 
 /// Where addresses lead.
-struct Ways { priv seen: Vec<core.site.walk.Seen>, priv by_address: Map<str, u64>, priv by_key: Map<str, u64> }
+struct Ways { priv seen: Vec<core.site.walk.Seen>, priv by_address: std.BTreeMap<str, u64>, priv by_key: std.BTreeMap<str, u64> }
 priv fn ways(seen: [core.site.walk.Seen]) -> Ways {
-    let w = Ways { seen: seen.to_vec(), by_address: Map.new(), by_key: Map.new() }
+    let w = Ways { seen: seen.to_vec(), by_address: std.BTreeMap.new(), by_key: std.BTreeMap.new() }
     for i in 0..seen.len() {
         w.by_address.insert(seen[i].address.clone(), i)
         w.by_key.insert(core.site.address.key(seen[i].address), i)
@@ -107,14 +107,14 @@ priv fn ways(seen: [core.site.walk.Seen]) -> Ways {
 struct Way { priv stops: Vec<str>, priv end: Option<u64>, priv circle: bool }
 priv fn Ways.follow(w: Ways, address: str) -> Way {
     let out = Way { stops: [address.clone()], end: .None, circle: false }
-    if w.by_address.lookup(address) is .Some(i) { out.end = .Some(i) } else { out.end = w.by_key.lookup(core.site.address.key(address)) }
+    if w.by_address.get_cloned(address) is .Some(i) { out.end = .Some(i) } else { out.end = w.by_key.get_cloned(core.site.address.key(address)) }
     loop {
         let .Some(i) = out.end else { return out }
         let .Some(next) = w.seen[i].moved_to else { return out }
         let is_known = out.stops.contains(next)
         out.stops.push(next.clone())
         if is_known { out.circle = true; return out }
-        out.end = w.by_address.lookup(next)
+        out.end = w.by_address.get_cloned(next)
     }
 }
 priv fn Ways.is_gone(w: Ways, end: Option<u64>) -> bool { end is .Some(i) && !w.seen[i].refused && w.seen[i].status >= 400 && w.seen[i].status < 500 }
@@ -158,26 +158,26 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
         for s in walk.seen { if !s.refused && s.status >= 400 && s.status < 500 { out.push(.{ id: "broken-page", address: s.address.clone(), more: .Some("it answered ${s.status}") }) } }
     }
     for s in walk.seen { if !s.refused && (s.status == 0 || s.status >= 500) { out.push(.{ id: "down", address: s.address.clone(), more: .Some(s.say.clone() ?? "it answered ${s.status}") }) } }
-    let dead: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    let dead: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
     for r in read {
         for link in r.page.links {
             if !w.is_gone(w.follow(link).end) { continue }
-            let from = dead.get_cloned(link) ?? []
+            let from = dead.lookup(link) ?? []
             if !from.contains(r.at) { from.push(r.at.clone()) }
             dead.insert(link.clone(), from)
         }
     }
-    dead.for_each({ link, from =>
+    for (link, from) in dead.entries() {
         let also = if from.len() > 1 { ", also on ${some(from.slice(1, from.len()))}" } else { "" }
         out.push(.{ id: "dead-link", address: from[0].clone(), more: .Some("leads to ${path_of(link)}$also"), leads_to: .Some(link.clone()), on: from.clone() })
-    })
+    }
 
     // --- Each page, and pages that say the same
 
     for r in read { for f in r.faults(strict) { if f.id != "hidden" || f.address != start { out.push(f.clone()) } } }
     let twins = same_as("same-text", wanted, { r => if r.page.words > 0 { r.page.text.clone() } else { "" } })
     for f in twins { out.push(f.clone()) }
-    let is_twin: Set<str> = Set.new()
+    let is_twin: std.BTreeSet<str> = std.BTreeSet.new()
     for f in twins { let _ = is_twin.insert(f.address.clone()) }
     let own = [r.clone() for r in wanted if !is_twin.contains(r.at)]
     for f in same_as("same-title", own, { r => r.page.title.clone() }) { out.push(f.clone()) }
@@ -192,7 +192,7 @@ pub fn find_faults_with(walk: core.site.walk.Walk, strict: bool) -> Vec<Finding>
         let how = if problem.starts_with("asks") { "a page that $problem" } else { problem.clone() }
         out.push(.{ id: "wrong-canonical", address: r.at.clone(), more: .Some("${path_of(canonical)} is $how") })
     }
-    let passed: Set<str> = Set.new()
+    let passed: std.BTreeSet<str> = std.BTreeSet.new()
     for s in walk.seen { if s.moved_to is .Some(to) { let _ = passed.insert(to.clone()) } }
     for s in walk.seen {
         if s.moved_to is .None { continue }

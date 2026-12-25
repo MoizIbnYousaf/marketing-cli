@@ -139,6 +139,7 @@ pub fn leave_behind(args: [str]) needs { Package, std.sys.Process } {
     options.stderr = .Null
     options.detached = true
     let c = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return }
+    // Releasing the detached child handle is best-effort; the spawned process keeps running either way.
     ground.programs.let_go(move c) ?? ()
 }
 

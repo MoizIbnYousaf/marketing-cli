@@ -193,6 +193,9 @@ static void rx_clear_history(RexIo *r) {
     free(r->hashes);
     free(r->index);
     free(r->next);
+    r->hashes = NULL;
+    r->index = NULL;
+    r->next = NULL;
     r->width = r->height = 0;
 }
 

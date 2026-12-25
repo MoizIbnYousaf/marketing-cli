@@ -28,8 +28,13 @@ priv fn read_cited(url: str, brands: Vec<Brand>, mut v: core.site.visit.Visitor)
 
 /// Several sites side by side, and each of them gets one request a second.
 pub fn look_at_pages(urls: Vec<str>, brands: Vec<Brand>) -> Vec<CitedPage> needs { core.site.visit.Web, std.tasks.Tasks } {
-    let sites: Map<str, Vec<str>> = Map.new()
-    for url in urls { sites.push_entry(host_of(url), url.clone()) }
+    let sites: ground.by_name.ByName<Vec<str>> = ground.by_name.ByName.new()
+    for url in urls {
+        let host = host_of(url)
+        let list = sites.lookup(host) ?? []
+        list.push(url.clone())
+        sites.insert(host, list)
+    }
     let lists: Vec<Vec<str>> = [sites.lookup(host) ?? [] for host in sites.keys_view()]
     let read = std.tasks.par_map(lists, { list =>
         let v = core.site.visit.visitor(.None)

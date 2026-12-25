@@ -63,10 +63,9 @@ class RadarLab(Lab):
         # restore. Exercise the actual palette layouts and the home-only rule.
         home_project = Path(self.env["HOME"]) / "Harbor Coffee"
         home_project.mkdir()
-        launches = [("mktg_studio_beside", "--rex"), ("mktg_studio_pane", "--rex"),
-                    ("mktg_studio_tui", "--tui")]
+        launches = [("mktg_studio_beside", "--rex"), ("mktg_studio_pane", "--rex")]
         if not self.native and not self.mirror:
-            launches.append(("mktg_studio_radar", "--tui"))
+            launches.append(("mktg_studio_radar", "--rex"))
         for action, mode in launches:
             opened = self.action(action, "project=" + str(home_project))
             self.studio = opened["block_ids"][0]
@@ -75,7 +74,7 @@ class RadarLab(Lab):
             until(lambda: self.studio not in str(self.rex_cli("block", "ls", "-s", self.session, "--json")),
                   "close home Studio")
             self.studio = None
-        print("PASS trusted split, tab and TUI resume with the original program and owner", flush=True)
+        print("PASS trusted split, tab and fallback resume with the original program and owner", flush=True)
 
     def check_exclusive(self):
         # Check the CLI too. Palette launches take a different path and focus

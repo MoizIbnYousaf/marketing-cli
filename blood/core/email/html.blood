@@ -235,12 +235,17 @@ pub struct Safe { pub html: str, pub scripts: u64 = 0, pub handlers: u64 = 0, pu
 /// They go with all that stands in them.
 const OUT: [str; 5] = ["script", "iframe", "object", "embed", "form"]
 
+priv fn out_index(name: str) -> Option<u64> {
+    for i in 0..OUT.len() { if OUT[i] == name { return .Some(i) } }
+    .None
+}
+
 /// `no_pictures`: as an inbox shows it that loads none.
 pub fn safe(html: str, no_pictures: bool) -> Safe {
     let s = Safe { html: "" }
     let all = pieces(html, false)
-    let last: Map<str, u64> = Map.new()
-    for i in 0..all.len() { if all[i] is .Tag(t) && t.closes { last.insert(t.name.clone(), i) } }
+    let last: [u64; 5] = [0, 0, 0, 0, 0]
+    for i in 0..all.len() { if all[i] is .Tag(t) && t.closes && out_index(t.name) is .Some(k) { last[k] = i } }
     // What is left out until its end.
     let gone = ""
     let good = ground.rx.of(r"^[a-z][a-z0-9:_.-]*$", "")
@@ -251,10 +256,10 @@ pub fn safe(html: str, no_pictures: bool) -> Safe {
             .Note(t) => { if gone == "" && stands(t, 0, "<!doctype") { s.html.push(t) } }
             .Tag(t) => {
                 if gone != "" { if t.closes && t.name == gone { gone = "" }; continue }
-                if OUT.any({ n => n == t.name }) {
+                if out_index(t.name) is .Some(k) {
                     if !t.closes {
                         s.scripts += 1
-                        if (last.lookup(t.name) ?? 0) > i { gone = t.name.clone() }
+                        if last[k] > i { gone = t.name.clone() }
                     }
                 } else if t.name == "link" || (t.name == "meta" && std.text.ascii_lower_str(t.said("http-equiv")) == "refresh") {
                     s.links += 1

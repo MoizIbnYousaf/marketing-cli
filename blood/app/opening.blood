@@ -92,7 +92,7 @@ pub fn started_with(args: [str]) -> Opening fails { core.Refusal } {
         }
     }
     if o.is_rex && (o.is_asked || o.frames > 0 || o.headless_render is .Some(_)) {
-        fail core.invalid("Use one display at a time. --rex and --tui need the terminal", [HELP])
+        fail core.invalid("Use one display at a time. --rex needs the terminal", [HELP])
     }
     if o.is_asked && (o.frames > 0 || o.headless_render is .Some(_)) {
         fail core.invalid("Use the picture request over standard input with --asked or --unseen", [HELP])
@@ -113,8 +113,7 @@ pub fn help() -> str {
     Marketing Studio on macOS and headless Linux
 
       studio                       open the project of this folder
-      mktg studio --rex            draw Studio in this Rex pane (Ctrl+C to close)
-      mktg studio --tui            open the keyboard-friendly terminal radar
+      mktg studio --rex            open Marketing Studio in this terminal (auto-falls back to text)
       studio --project <folder>    open this one
       studio --day | --night       choose light or dark
       studio --wide <n> --high <n> how large, in points

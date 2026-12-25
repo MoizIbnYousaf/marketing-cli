@@ -38,7 +38,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
         let port = ground.text.after(args[i], "--port=") ?? args.get_cloned(i + 1) ?? "$USUAL"
         fail core.invalid("mktg studio takes its port from STUDIO_PORT, not from --port", ["STUDIO_PORT=$port mktg studio"])
     } }
-    if args.contains("--rex") || args.contains("--tui") { return pane(s, args)? }
+    if args.contains("--rex") || args.contains("--tui") || should_auto_pane(s, args, std.os.linux()) { return pane(s, args)? }
     check_flags(args)?
     let words = forward(args)
     let project = std.sys.Env.var_non_empty("MKTG_PROJECT_ROOT") ?? s.cwd
@@ -49,7 +49,7 @@ pub fn run(s: mktg.call.Shared, args: Vec<str>, shell: Vec<str>) -> mktg.shell.N
     if found is .None && !s.dry {
         fail core.Refusal {
             code: "MISSING_DEPENDENCY", exit: 3, message: "Required dependency not found: mktg-studio launcher not found locally or on PATH", docs: .Some(WHY)
-            fixes: ["Leave out MKTG_STUDIO_DISABLE_LOCAL: this program is Studio too", "Or set MKTG_STUDIO_BIN=/absolute/path/to/mktg-studio", "Or link the one of a sibling checkout, from its root: bun link && bun link mktg-studio", "Verify installation: which mktg-studio", "Docs: $WHY"]
+            fixes: ["Leave out MKTG_STUDIO_DISABLE_LOCAL: this program is Studio too", "Or set MKTG_STUDIO_BIN=/absolute/path/to/mktg-studio", "Or build both binaries from a checkout: ./blood/check.sh", "Verify installation: which mktg-studio", "Docs: $WHY"]
         }
     }
     let port = std.sys.Env.var("STUDIO_PORT") ?? "$USUAL"
@@ -388,6 +388,23 @@ priv fn listens_at(port: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process
 
 @derive(std.Json)
 priv struct PanePreview { mode: str, argv: Vec<str>, shell: str }
+
+priv fn has_flag(args: [str], name: str) -> bool {
+    args.any({ a => a == name || a.starts_with("$name=") })
+}
+
+/// Bare interactive `mktg studio` inside a Rex pane or on Linux opens full-pixel
+/// terminal Studio (`--rex`, auto-falling back to text). Outside Rex on macOS,
+/// `mktg studio` keeps its desktop behavior.
+pub fn should_auto_pane(s: mktg.call.Shared, args: [str], is_linux: bool) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if s.json || s.dry || !s.fields.is_empty() { return false }
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return false }
+    if !is_linux && std.sys.Env.var_non_empty("REX_BLOCK") is .None { return false }
+    let server_flags: [str; 9] = ["--behind", "--close", "--open", "--no-open", "--as", "--app", "--intent", "--session", "--browser"]
+    if server_flags.any({ f => has_flag(args, f) }) { return false }
+    let pane_flags: [str; 5] = ["--day", "--night", "--project", "--page", "--scale"]
+    args.is_empty() || args.any({ a => pane_flags.any({ f => a == f || a.starts_with("$f=") }) })
+}
 
 /// Keep terminal mode on the foreground PTY. Only accept window options. A
 /// machine-readable preview never opens a window or starts a server.

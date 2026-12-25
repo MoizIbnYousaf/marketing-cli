@@ -54,6 +54,7 @@ pub fn Door.port(d: Door) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(
 pub fn Door.close(move d: Door) needs { Opening } {
     let Door { fd, poll, callers } = move d
     for c in callers { hang_up(c.raw) }
+    // Best-effort poller teardown during Door.close; all client and listener fds are closed alongside it.
     std.sys.Poll.close(mut poll) ?? ()
     std.sys.Net.close_quiet(move fd)
 }

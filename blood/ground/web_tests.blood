@@ -1,10 +1,44 @@
 namespace ground.web
 
+priv layer TestRoutes: http.Exchange needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/health", 1)?
+        b.add_with_plan(.Post, "/api/news", 2, .Buffer { max_bytes: .Some(26_214_400) })?
+        b.add_stream(.Get, "/api/wait/{after}/{ms}", 3)?
+        b.add_with_plan(.Post, "/api/echo", 4, .Buffer { max_bytes: .Some(26_214_400) })?
+        b.add_with_plan(.Put, "/api/echo", 5, .Buffer { max_bytes: .Some(26_214_400) })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        match meta.route_id {
+            1 => .Reply(http.Response.text(200, "{\"ok\":true,\"news\":0}").with_content_type("application/json; charset=utf-8"))
+            2 => .Reply(http.Response.text(201, "{\"count\":1,\"told\":0}").with_content_type("application/json; charset=utf-8"))
+            3 => {
+                // Non-numeric route params fall back to 0 ms delay in this test fixture.
+                let ms = (try std.num.parse_u64(req.param(1) ?? "0")).ok() ?? 0
+                .Pull { head: http.ResponseHead.ok(), flight: http.FlightId.new(std.num.min(ms, 60_000)) }
+            }
+            4 | 5 => {
+                let out: Vec<u8> = std.bytes.of_str("type=${req.header("content-type") ?? "none"} length=${req.header("content-length") ?? "none"} expect=${req.header("expect") ?? "none"}\n")
+                out.push_bytes(req.body_bytes())
+                .Reply(http.Response.bytes(200, move out))
+            }
+            _ => .Reply(http.Response.text(if meta.match_status == 0 { 404 } else { meta.match_status }, "{\"error\":\"Nothing here.\"}"))
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if std.sys.Clock.now() < meta.start_ns + flight.raw() * 1_000_000 { return .Wait }
+        out.push_str("{\"news\":[],\"count\":0}")
+        .Done
+    }
+}
+
 /// Asks our own server on a free port, so no test needs the internet.
 test "status, headers and body come back, a slow answer ends at the limit, and what libcurl refuses is not sent" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, Curl, MemoryFile, ground.cmem.CMemory,
-        learn.server.News.Kept, http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
+        http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
     } {
         start()
         let (server, handle) = http.BoundServer.bind(http.ServerConfig { tick_ms: .Some(50), drain_ms: 100 })?
@@ -27,7 +61,7 @@ test "status, headers and body come back, a slow answer ends at the limit, and w
                     (sent, missing, cut, short, late is .Err(.NoAnswer { timeout: true, .. }), large is .Err(.TooLarge), refused is .Err(.NotSent { .. }))
                 }
             }
-            provide { learn.server.Routes("/nowhere") } { server.run() ?? () }
+            provide { TestRoutes } { server.run() ?? () }
             let (sent, missing, cut, short, late, large, refused) = asking.join_ok()
             assert sent is .Some(a) && a.status == 201 && std.text.from_utf8_lossy(a.body) == "{\"count\":1,\"told\":0}"
             assert sent is .Some(a) && a.header("content-type") == Option.Some("application/json; charset=utf-8")
@@ -43,7 +77,7 @@ test "status, headers and body come back, a slow answer ends at the limit, and w
 test "words, a part of a file and a form go out as they are, and a file that got shorter does not" {
     provide {
         std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, Curl, MemoryFile, ground.cmem.CMemory,
-        learn.server.News.Kept, http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
+        http.SseHub.Memory(http.SseHubConfig {}), http.WorkerLane.None, http.PipeLane.None, http.Ticker.None,
     } {
         start()
         let tmp = std.r#test.TempDir.with_prefix("ground-web")?
@@ -70,7 +104,7 @@ test "words, a part of a file and a form go out as they are, and a file that got
                 told.shutdown()
                 (put, last, short, gone, empty, form, lost)
             }
-            provide { learn.server.Routes("/nowhere") } { server.run() ?? () }
+            provide { TestRoutes } { server.run() ?? () }
             let (put, last, short, gone, empty, form, lost) = asking.join_ok()
             assert put == "type=video/mp4 length=70000 expect=none\n${all[100_000..170_000]}"
             assert last == "type=none length=5 expect=none\n${all[all.len() - 5..all.len()]}"

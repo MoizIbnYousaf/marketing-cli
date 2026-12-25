@@ -71,3 +71,17 @@ test "the list that ships names a file and a kind for every command" {
         assert wrong == []
     }
 }
+
+test "Runner.leaves handles empty words without indexing out of bounds" {
+    provide { std.os.Libc, std.sys.Host, ground.hash.CommonCrypto } {
+        let tmp = std.r#test.TempDir.with_prefix("tools-leaves")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        ground.files.write_whole("$dir/stub.sh", "printf '%s' '{\"method\":\"POST\",\"url\":\"https://api.resend.com/emails\",\"body\":{\"to\":\"a@b.example\"}}'\n")?
+        let t = tool("resend", r#"{"send":"sends"}"#)
+        t.file = "stub.sh"
+        let r = Runner { js: "/bin/sh", folder: dir.clone(), env: [] }
+        let out = r.leaves(t, .Sends, Asked { words: [], flags: Map.new() }, [], ["re_test"]) catch { Failed { why } => { assert false; return } }
+        assert out.what == "resend " && out.parts.lookup("request") == .Some("POST https://api.resend.com/emails") && out.parts.lookup("broadcast") is .None
+    }
+}

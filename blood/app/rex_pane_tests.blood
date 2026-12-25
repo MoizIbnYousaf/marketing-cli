@@ -152,6 +152,13 @@ test "palette replies change even between dark themes and preserve fixed preview
     assert d.palette.background == .Some(0xffffff)
     assert rex_rgb("rgb:zz/00/00") is .None
     assert rex_rgb("rgb:/fa/34") is .None
+    // 7-byte non-ASCII OSC payloads must never trap on UTF-8 byte-slice boundaries.
+    assert rex_rgb("#日本") is .None
+    assert rex_rgb("#ééé") is .None
+    assert rex_rgb("#aééa") is .None
+    assert rex_rgb("#83bbfc") == .Some(0x83bbfc)
+    rex_line(mut d, "\u{1b}]4;4;#aééa\u{7}\u{1b}]11;#日本\u{1b}\\")
+    assert d.palette.background == .Some(0xffffff)
 }
 
 test "program status, signed resume and clear use the documented wire bytes" {

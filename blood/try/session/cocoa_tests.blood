@@ -1,7 +1,0 @@
-namespace session
-
-test "an address where nobody listens gives Apple's own number" {
-    provide { Cocoa, Shared, objc.BlockSys, objc.DarwinBlockRuntime, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
-        assert fetch(c"http://127.0.0.1:1/") == "-1004, 0 bytes"
-    }
-}

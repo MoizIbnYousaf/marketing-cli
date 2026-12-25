@@ -91,8 +91,6 @@ pub fn Hub.open(mut h: Hub, folder: str, project: str) needs { Host, ground.hash
     }
 }
 
-pub fn Hub.has(h: Hub, project: str) -> bool { h.rooms.any({ r => r.project == project }) }
-
 /// Lets go of the socket of a project. Whoever listened there loses the line, and comes again when it is open again.
 pub fn Hub.close(mut h: Hub, project: str) needs { std.sys.Fs } {
     let kept: Vec<Room> = []

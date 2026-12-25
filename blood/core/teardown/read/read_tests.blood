@@ -1,0 +1,35 @@
+namespace core.teardown.read
+
+priv fn about_with_tiktok(tiktok: str) -> About {
+    let accounts: Map<str, str> = Map.new()
+    accounts.insert("tiktok", tiktok.clone())
+    let home = core.teardown.HomeFacts { pricing: .None, start: .None, app: .None, accounts }
+    let facts = core.teardown.Facts { brand: "Breadbox", search: "breadbox", domain: "breadbox.example", country: "US", question: .None, together: [], home: .Some(home) }
+    About { facts, day: "2026-12-22", look: "https://breadbox.example/ads" }
+}
+
+test "capital handles empty strings and leading multi-byte utf8 without trapping" {
+    assert capital("") == ""
+    assert capital("breadbox") == "Breadbox"
+    assert capital("éclair") == "éclair"
+    assert capital("日本語") == "日本語"
+    assert capital("🚀launch") == "🚀launch"
+}
+
+test "tiktok_ads handles empty or at-less tiktok account strings without underflow" {
+    provide { ground.text.Icu } {
+        let library = ground.js.ours(r#"{"handle":"breadbox","brand_ads":[{"desc":"Fresh bread","url":"https://tiktok.example/ad/1"}]}"#)
+        // Empty tiktok account string used to underflow u64 (at.len() - 1).
+        let empty_acc = tiktok_ads(library, about_with_tiktok(""))
+        assert empty_acc is .Some(r) && r.doubt is .Some(_) && r.findings.is_empty()
+        // Account without '@' also leaves own handle empty cleanly.
+        let no_at = tiktok_ads(library, about_with_tiktok("https://www.tiktok.com/breadbox"))
+        assert no_at is .Some(r) && r.doubt is .Some(_)
+        // Trailing '@' with empty handle after it does not panic.
+        let trailing_at = tiktok_ads(library, about_with_tiktok("https://www.tiktok.com/@"))
+        assert trailing_at is .Some(r) && r.doubt is .Some(_)
+        // Matching handle after '@' accepts the ads.
+        let matched = tiktok_ads(library, about_with_tiktok("https://www.tiktok.com/@BreadBox"))
+        assert matched is .Some(r) && r.doubt is .None && r.findings.len() == 1 && r.pieces.len() == 1
+    }
+}

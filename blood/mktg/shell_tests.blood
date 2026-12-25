@@ -160,3 +160,55 @@ test "mktg outbox browser --dry-run previews without mutating and real run witho
         assert no_rex.exit != 0 && std.sys.Fs.read_text(file)? == post_json
     }
 }
+
+test "bare mktg studio routes to terminal pane inside Rex or on Linux and keeps macOS desktop outside Rex" {
+    provide { Machine } {
+        let tmp = std.r#test.TempDir.with_prefix("studio-route")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = tmp.path()
+        ground.files.make_folder("$at/shop", 0o777)?
+        let base = mktg.call.Shared { json: false, cwd: "$at/shop" }
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.set_tty(true)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("REX_BLOCK", "block:pane-1")])?) } {
+                assert mktg.studio.should_auto_pane(base, [], false)
+                assert mktg.studio.should_auto_pane(base, ["--page", "/review"], false)
+                assert !mktg.studio.should_auto_pane(mktg.call.Shared { json: true, ..base.clone() }, [], false)
+                assert !mktg.studio.should_auto_pane(mktg.call.Shared { dry: true, ..base.clone() }, [], false)
+                assert !mktg.studio.should_auto_pane(base, ["--behind"], false)
+                assert !mktg.studio.should_auto_pane(base, ["--close"], false)
+                assert !mktg.studio.should_auto_pane(base, ["--open"], false)
+                assert !mktg.studio.should_auto_pane(base, ["--no-open"], false)
+                assert !mktg.studio.should_auto_pane(base, ["--intent", "cmo"], false)
+                assert !mktg.studio.should_auto_pane(base, ["--unknown"], false)
+                // Full shell routing inside Rex launches terminal Studio (--rex).
+                let next = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    run(["studio"], "$at/shop")
+                }
+                assert next is .Pane { args } && args == ["--rex", "--project", "$at/shop"]
+                // Silent --tui remains accepted for backward compatibility.
+                let tui = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                    run(["studio", "--tui"], "$at/shop")
+                }
+                assert tui is .Pane { args } && args == ["--tui", "--project", "$at/shop"]
+            }
+            // Outside Rex: auto-pane on Linux, preserved desktop mode on macOS.
+            // Pin STUDIO_PORT=9 (like said_with) so a live process on default port 3001 never flakes this test.
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("STUDIO_PORT", "9")])?) } {
+                assert mktg.studio.should_auto_pane(base, [], true)
+                assert !mktg.studio.should_auto_pane(base, [], false)
+                if !std.os.linux() {
+                    let mac_next = provide { core.Stock.None, core.calls.Line.Cut, core.calls.Kept, mktg.place.At(.Some(at.clone()), "$at/mktg", "", ""), std.sys.Dns.Cut } {
+                        run(["studio"], "$at/shop")
+                    }
+                    assert mac_next is .Studio { .. }
+                }
+            }
+            // Non-TTY never auto-routes to terminal pane.
+            std.sys.Stdio.Capture.set_tty(false)
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "/usr/bin:/bin"), ("REX_BLOCK", "block:pane-1")])?) } {
+                assert !mktg.studio.should_auto_pane(base, [], true)
+            }
+        }
+    }
+}

@@ -24,11 +24,11 @@ Three tools come first, each for its own job. This table is the one place that s
 
 | Tool | Role | Wrapped By | Install |
 |---|---|---|---|
-| `ffmpeg` / `ffprobe` | Video encode, loudnorm, sampling, readability | `video-content`, `mktg media` | `brew install ffmpeg` |
+| `ffmpeg` / `ffprobe` | Video encode, loudnorm, sampling, readability | `video-content`, `mktg media` | `brew install ffmpeg` (or your Linux package manager) |
 | `remotion` | Programmatic React video rendering | `remotion-video` | `npx create-video@latest` (+ plugin at `https://remotion.dev/plugins`) |
-| `whisper-cli` + `yt-dlp` | Media download & transcription | `mktg transcribe` | `brew install whisper-cpp yt-dlp` |
+| `whisper-cli` + `yt-dlp` | Media download & transcription | `mktg transcribe` | `brew install whisper-cpp yt-dlp` (or your Linux package manager) |
 | `playwright-cli` / Chromium | Browser audits, email snapshots, HTML ads | `mktg email snapshot`, `page-cro` | `npm i -g @playwright/cli` |
-| `gh` | GitHub CLI (releases, PRs, repo intel) | `startup-launcher`, dev workflows | `brew install gh` |
+| `gh` | GitHub CLI (releases, PRs, repo intel) | `startup-launcher`, dev workflows | `brew install gh` (or your Linux package manager) |
 | `higgsfield` | Multi-mode AI imagery, video, Marketing Studio | `higgsfield-generate` | `npm i -g @higgsfield/cli && higgsfield auth login` |
 
 ## Services with their own account

@@ -29,6 +29,7 @@ pub fn led(program: str, args: [str], ms: u64, cwd: str, env: Vec<str>) -> Ran n
     options.own_group = true
     try {
         let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+        // Signal watcher teardown on exit; ignoring close errors loses no child process state.
         defer std.sys.Signals.close(move signals) ?? ()
         let c = std.sys.spawn_io(cmd, options)?
         listened(move c, signals, std.sys.Clock.now() + ms * 1_000_000)?

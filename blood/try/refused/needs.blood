@@ -1,4 +1,0 @@
-namespace refused
-
-/// A function that is handed over cannot say what it uses: the bundle `Here` of a command cannot be passed on.
-pub fn named_needs(body: || -> u64 needs { std.sys.Clock }) -> u64 needs { std.sys.Clock } { body() }

@@ -115,7 +115,13 @@ pub fn at_the_door(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Studio, mut le
         "say" => Views.say(std.bytes.of_str(wanted.text).view_of())
         "go" => { let cmds = ui.Cmds.new<Msg>(); on(mut s, .Go { to: wanted.text.clone() }, mut cmds); let _ = cmds.len() }
         "light" => Door.put(Paper { is_night: wanted.is_night, ..Door.paper() })
-        "picture" => if screen_of(r) is .Some(host) { let _ = ui.WindowHost.screenshot(host, std.bytes.of_str(wanted.file).view_of()) }
+        "picture" => {
+            let ok = if screen_of(r) is .Some(host) { ui.WindowHost.screenshot(host, std.bytes.of_str(wanted.file).view_of()) != 0 } else { false }
+            if !ok {
+                tell("{\"error\":\"Studio could not save the picture\"}")
+                return true
+            }
+        }
         _ => ()
     }
     left = TURNS
@@ -129,6 +135,7 @@ priv fn next_timed_hl(host: u64, mut timed: Timed) needs { std.sys.Clock, std.sy
     timed.from = std.time.wall_ns()
     if timed.events[at].len() == 4 {
         let e = timed.events[at]
+        // A dropped synthetic test event surfaces directly in the harness response.
         let _ = HeadlessUi.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3])
     }
 }
@@ -150,6 +157,7 @@ pub fn at_the_door_headless(host: u64, mut scene: ui.Scene<Msg>, mut s: Studio, 
     match wanted.ask {
         "close" => return false
         "beat" => { tell("{}"); return true }
+        // A dropped synthetic test event surfaces directly in the harness response.
         "events" => for e in wanted.events { if e.len() == 4 { let _ = HeadlessUi.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3]) } }
         "time" => { timed = Timed { events: wanted.events.clone() }; next_timed_hl(host, mut timed); return true }
         "mac" => for e in wanted.events { if e.len() == 5 { Unseen.event(e[0].to_u64(), e[1].to_f64(), e[2].to_f64(), e[3].to_u16(), e[4].to_u64(), std.bytes.of_str(wanted.text).view_of()) } }
@@ -177,6 +185,7 @@ priv fn next_timed(r: ui.app.Runner<ui.app.Main, Msg>, mut timed: Timed) needs {
     if timed.events[at].len() == 4 { as_the_mac(r, timed.events[at]) }
 }
 
+// A closed harness pipe ends the loop via listen_at_the_door(), so a failed reply write is harmless.
 priv fn tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
 priv fn screen_of(r: ui.app.Runner<ui.app.Main, Msg>) -> Option<u64> {
@@ -185,6 +194,7 @@ priv fn screen_of(r: ui.app.Runner<ui.app.Main, Msg>) -> Option<u64> {
 }
 
 priv fn as_the_mac(r: ui.app.Runner<ui.app.Main, Msg>, e: Vec<i64>) needs { ui.WindowHost } {
+    // A dropped synthetic test event surfaces directly in the harness response.
     if screen_of(r) is .Some(host) { let _ = ui.WindowHost.post_event(host, e[0].to_u64(), e[1].to_u64(), e[2], e[3]) }
 }
 

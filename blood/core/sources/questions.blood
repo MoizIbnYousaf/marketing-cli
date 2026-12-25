@@ -61,19 +61,3 @@ pub fn About.question(a: About) -> str {
         .Addresses => "company/addresses", .People => "company/people"
     }
 }
-
-/// Each question as a person would say it, by its name. Also what somebody did with other tools, such as `teardown`, may
-/// stand in the book: "".
-pub fn say(question: str) -> str {
-    match question {
-        "web/page" => "the words and links of a page", "web/search" => "what a web search finds"
-        "company/facts" => "what a company does, how big it is and where", "company/tools" => "the tools a company uses", "company/roles" => "the open roles of a company"
-        "company/news" => "the news about a company", "company/similar" => "companies like one you know", "company/addresses" => "work addresses a company published, with the page"
-        "company/people" => "who does a job at a company, with the page", "companies/find" => "companies of one kind, in one place", "news/find" => "the news on a topic", "tool/run" => "whatever one tool answers"
-        "search/found-for" => "the searches a site is found for", "search/ideas" => "what else people search for", "search/metrics" => "volume, difficulty and CPC for keywords", "search/competitors" => "domains competing in search for those keywords", "search/results" => "who comes up for a search"
-        "links/count" => "how many sites link to a site", "links/list" => "which sites link to a site"
-        "ai/chatgpt" => "what ChatGPT tells a buyer", "ai/gemini" => "what Gemini tells a buyer", "ai/copilot" => "what Copilot tells a buyer", "ai/google-ai-mode" => "what Google's AI Mode tells a buyer"
-        "ai/google-ai-overview" => "the AI answer above Google's results", "ai/claude" => "what Claude tells a buyer", "ai/perplexity" => "what Perplexity tells a buyer"
-        _ => ""
-    }
-}

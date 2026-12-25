@@ -26,20 +26,69 @@ priv fn is_nowhere(host: str) -> bool { ["0", "0.0.0.0", "::", "::1", "[::]", "[
 /// Whether an address in numbers, such as a name leads to, is private, local or reserved.
 pub fn is_private(address: str) -> bool {
     if four(address) is .Some(n) { return is_private_four(n) }
-    let a = std.text.ascii_lower_str(address.replace("[", "").replace("]", ""))
-    if a == "::" || a == "::1" || ["fe8", "fe9", "fea", "feb", "fc", "fd"].any({ s => a.starts_with(s) && a.contains(":") }) { return true }
-    // An address of the older kind in the newer one: `::ffff:10.0.0.1`, or `::ffff:a00:1`.
-    let .Some(rest) = ground.text.after(a, "::ffff:") else { return false }
-    if four(rest) is .Some(n) { return is_private_four(n) }
-    let halves: Vec<u64> = []
-    for h in rest.split(":") { halves.push(std.num.parse_u64_radix(h, 16) ?? return false) }
-    if halves.is_empty() || halves.len() > 2 || halves.any({ h => h > 0xffff }) { return false }
-    let high = if halves.len() == 2 { halves[0] } else { 0 }
-    is_private_four((high >> 8, high & 255))
+    let .Some(g) = six(address) else { return false }
+    // Unspecified (::), loopback (::1), and IPv4-compatible (::0.0.0.0/96, e.g. ::7f00:1).
+    if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 { return true }
+    // IPv4-mapped (::ffff:0:0/96): private iff the embedded IPv4 address is private.
+    if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0xffff { return is_private_four((g[6] >> 8, g[6] & 255)) }
+    // SIIT (::ffff:0:0:0/96), NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48), and discard (100::/64).
+    if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0xffff && g[5] == 0 { return true }
+    if g[0] == 0x0064 && g[1] == 0xff9b && ((g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0) || g[2] == 1) { return true }
+    if g[0] == 0x0100 && g[1] == 0 && g[2] == 0 && g[3] == 0 { return true }
+    // Unique local (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
+    (g[0] & 0xfe00) == 0xfc00 || (g[0] & 0xffc0) == 0xfe80 || (g[0] & 0xff00) == 0xff00
 }
 
-/// The first two numbers of four: they decide.
-priv fn four(host: str) -> Option<(u64, u64)> {
+priv fn is_hex_word(s: str) -> bool {
+    if s.is_empty() || s.len() > 4 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn six_part(part: str, allow_four: bool) -> Option<Vec<u64>> {
+    if part == "" { return .Some([]) }
+    let items = part.split(":")
+    let out: Vec<u64> = []
+    for i in 0..items.len() {
+        let item = items[i]
+        if item == "" { return .None }
+        if allow_four && i + 1 == items.len() && item.contains(".") {
+            let (a, b, c, d) = four_all(item)?
+            out.push((a << 8) | b)
+            out.push((c << 8) | d)
+            continue
+        }
+        if !is_hex_word(item) { return .None }
+        let n = std.num.parse_u64_radix(item, 16) ?? return .None
+        out.push(n)
+    }
+    .Some(out)
+}
+
+/// Parses an IPv6 address into its 8 16-bit groups, supporting `::` compression and trailing dotted-quad IPv4.
+priv fn six(raw: str) -> Option<[u64; 8]> {
+    let a = std.text.ascii_lower_str(raw.replace("[", "").replace("]", ""))
+    if ground.text.place(a, "%") is .Some(z) { a = a[0..z].clone() }
+    if !a.contains(":") { return .None }
+    let halves = a.split("::")
+    if halves.len() > 2 { return .None }
+    let left = six_part(halves[0], halves.len() == 1)?
+    let right: Vec<u64> = if halves.len() == 2 { six_part(halves[1], true)? } else { [] }
+    if halves.len() == 1 {
+        if left.len() != 8 { return .None }
+    } else if left.len() + right.len() > 7 { return .None }
+    let out: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..left.len() { out[i] = left[i] }
+    let start = 8 - right.len()
+    for i in 0..right.len() { out[start + i] = right[i] }
+    .Some(out)
+}
+
+/// All four octets of a dotted-quad IPv4 address.
+priv fn four_all(host: str) -> Option<(u64, u64, u64, u64)> {
     let parts = host.split(".")
     if parts.len() != 4 { return .None }
     let all: Vec<u64> = []
@@ -48,7 +97,13 @@ priv fn four(host: str) -> Option<(u64, u64)> {
         if n > 255 { return .None }
         all.push(n)
     }
-    .Some((all[0], all[1]))
+    .Some((all[0], all[1], all[2], all[3]))
+}
+
+/// The first two numbers of four: they decide.
+priv fn four(host: str) -> Option<(u64, u64)> {
+    let (a, b, _, _) = four_all(host)?
+    .Some((a, b))
 }
 priv fn is_private_four(n: (u64, u64)) -> bool {
     let (a, b) = n

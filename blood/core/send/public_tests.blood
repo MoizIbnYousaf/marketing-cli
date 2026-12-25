@@ -21,3 +21,20 @@ test "the first two numbers decide, in all four ways to write them" {
         one == is_private("::ffff:$a.$b.$c.$d") && one == is_private("[::FFFF:$four:$rest]") && one == (try url("http://${((a * 256 + b) * 256 + c) * 256 + d}/")).is_err()
     }
 }
+
+test "special ipv6 ranges (nat64, siit, ipv4-compatible, multicast, discard) are blocked" {
+    let blocked: Vec<str> = [
+        "64:ff9b::127.0.0.1", "64:ff9b::7f00:1", "0064:ff9b::a00:1", "64:ff9b:1::127.0.0.1"
+        "::ffff:0:127.0.0.1", "::ffff:0:7f00:1", "0:0:0:0:ffff:0:7f00:1"
+        "::127.0.0.1", "::7f00:1", "::10.0.0.1", "0:0:0:0:0:0:7f00:1", "::93.184.216.34"
+        "ff00::1", "ff02::1", "ffff::1", "fe80::1%lo0"
+        "100::", "100::1", "0100::ffff:127.0.0.1"
+    ]
+    assert [a.clone() for a in blocked if !is_private(a)] == []
+    for raw in ["http://[64:ff9b::7f00:1]/", "http://[::ffff:0:7f00:1]/", "http://[::7f00:1]/", "http://[ff02::1]/", "http://[100::1]/"] {
+        assert (try url(raw)).is_err()
+    }
+    for open in ["2606:4700::1111", "2001:4860:4860::8888", "100:1::1", "64:ff9b:2::1", "::ffff:93.184.216.34"] {
+        assert !is_private(open)
+    }
+}

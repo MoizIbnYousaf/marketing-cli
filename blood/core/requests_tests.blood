@@ -44,3 +44,23 @@ test "one agent takes a request, says when it is done, and does not take it from
         assert answer(left.id, "other", .Taken, .None, [], false)?.agent == .Some("other")
     } }
 }
+
+test "picture names require a known extension and never slice mid-codepoint on utf8 input" {
+    let hex64 = "0123456789abcdef".repeat(4)
+    for ext in ["png", "jpg", "webp", "gif"] { assert is_picture("$hex64.$ext") }
+    // 65-byte extensionless UTF-8 name whose 2-byte char crosses byte 64 must return false without trapping.
+    let multibyte65 = "${"a".repeat(63)}é"
+    assert multibyte65.len() == 65 && !is_picture(multibyte65)
+    // 68-byte UTF-8 name with .png extension where bytes 62..64 are a 2-byte char and byte 64 is '.'.
+    let multibyte68 = "${"a".repeat(62)}é.png"
+    assert multibyte68.len() == 68 && !is_picture(multibyte68)
+    // 69-byte UTF-8 name with .png extension where 2-byte char crosses byte 64.
+    let split69 = "${"a".repeat(63)}é.png"
+    assert split69.len() == 69 && !is_picture(split69)
+    // 68-byte UTF-8 name with invalid 2-char extension where 2-byte char crosses byte 64.
+    let mid68 = "${"a".repeat(63)}é.pn"
+    assert mid68.len() == 68 && !is_picture(mid68)
+    for bad in ["", "$hex64.svg", "$hex64.PNG", "../$hex64.png", "${"A".repeat(64)}.png", "${"a".repeat(63)}_.png"] {
+        assert !is_picture(bad)
+    }
+}

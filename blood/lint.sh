@@ -9,5 +9,5 @@ if [ $code -gt 1 ] || printf '%s\n' "$said" | grep -E '^error|rejected|unsupport
   printf '%s\n' "$said" | tail -5 >&2
   exit 2
 fi
-printf '%s\n' "$said" | grep -E '^(ground|core|mktg|server|try|app|studio)[./]'
+printf '%s\n' "$said" | grep -E '^(ground|core|mktg|server|app|studio)[./]'
 [ $? -eq 1 ]

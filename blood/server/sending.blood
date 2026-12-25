@@ -190,6 +190,7 @@ priv fn look_on(database: str, behind: bool) needs { Work, Dropped, http.SseHub,
         if behind {
             let is_used = waits || is_signing_in || server.live.listeners() > 0 || (try { core.outbox.next()?.is_some() } catch { core.Refusal { .. } => true })
             if is_used { quiet = 0 }
+            // Best-effort self-SIGINT after the idle timeout; if sending the signal fails, the loop simply keeps checking.
             if quiet == QUIET_LOOKS { std.sys.Process.kill(std.sys.Process.pid().to_u64(), 2) ?? () }
         }
         // Every look already checked the outbox files on disk, so the next regular look is a full interval from now.

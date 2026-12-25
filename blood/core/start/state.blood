@@ -33,7 +33,6 @@ pub struct Yours {
     @std.Json(omit_empty, rename: "for") pub whom: Option<str> = .None
     @std.Json(omit_empty) pub sounds: Option<str> = .None
 }
-pub fn Yours.has_any(y: Yours) -> bool { y.name is .Some(_) || y.one_line is .Some(_) || y.whom is .Some(_) || y.sounds is .Some(_) }
 
 /// Given for exactly what `shown` names. `later` is the time they want, when that is not now. It is good for one go, and
 /// `marketing/yes.json` tells what came of it.

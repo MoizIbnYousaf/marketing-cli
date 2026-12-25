@@ -1,8 +1,0 @@
-/// Half of a pair, which JavaScript keeps in a string and writes back as it came: `"\ud800"`.
-/// A Blood `str` is UTF-8 and cannot hold it, so it comes back as U+FFFD.
-namespace walls.surrogate
-
-pub fn there_and_back(json: str) -> str {
-    let v = std.json.Value.parse(json) catch { _ => return "refused" }
-    v.as_str() ?? ""
-}

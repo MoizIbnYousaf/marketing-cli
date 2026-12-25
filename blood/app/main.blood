@@ -22,6 +22,7 @@ pub fn main() -> u8 {
         std.os.Libc, std.sys.Host, std.sys.FsSys, std.sys.ProcSys, std.tasks.PoolTasks, core.page_check.Scripts, core.tables.Steps, ground.cmem.CMemory, ground.db.Sqlite, ground.hash.CommonCrypto, ground.names.System, ground.p256.Security, ground.programs.Family, ground.text.Icu
         ground.web.Curl, ground.web.MemoryFile, mktg.inside.Files, mktg.place.Files, core.stock.File, server.table.Inside, ui.WindowHost, HeadlessUi, RexWire, Views, Unseen, Ring, Sizes
     } {
+        ground.web.start()
         let args = std.os.args()
         try {
             let o = if is_command(mktg.called(), args) {
@@ -30,6 +31,7 @@ pub fn main() -> u8 {
                 else { return provide { server.near.Near.Nobody } { mktg.finish(next) } }
             } else { started_with(args)? }
             if o.is_help || o.is_version {
+                // A closed stdout pipe (e.g. `head`) when printing help or version is no failure.
                 std.sys.Stdio.write_out(if o.is_help { help() } else { "${server.version()}\n" }) ?? ()
                 return 0
             }
@@ -57,7 +59,7 @@ priv fn terminal_studio(o: Opening) -> u8 needs { Window, HeadlessUi, RexSurface
     let sz = RexSurface.size()
     let text = o.text_only
     if !RexSurface.start(text) { return 1 }
-    let argv: Vec<str> = ["mktg", "studio", if o.text_only { "--tui" } else { "--rex" }, "--project", project.clone()]
+    let argv: Vec<str> = ["mktg", "studio", "--rex", "--project", project.clone()]
     if o.open_path is .Some(path) { argv.push("--page"); argv.push(path.clone()) }
     if !RexSurface.set_resume(argv) { return 1 }
     with_studio(Opening { text_only: text, wide: sz.wide().to_f32(), high: sz.high().to_f32(), scale: sz.scale.to_f32(), project: .Some(project), ..o.clone() })?
@@ -154,6 +156,7 @@ priv fn hold(project: str, keep_open: bool) needs { mktg.Studio } {
         let program = server.place.real(std.os.self_path() ?? "")
         let package = mktg.place.around(program)
         match provide { core.Stock.Own, core.calls.Https, core.calls.Kept, mktg.place.At(package, program.clone(), mktg.place.home(), std.sys.Env.var("TMPDIR") ?? "") } { mktg.studio.port_for_window(project, keep_open) } {
+            // Decimal port strings cannot fail EnvPatch.set; hold() retries while Near is open so the exit code is ignored.
             .Some(port) => provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("STUDIO_PORT", "$port") ?? std.sys.EnvPatch.new()) } { let _ = mktg.studio(project, server.opening.Asked { open: .Some(false), quiet: keep_open }) }
             .None => {
                 server.near.Near.say(.Over { why: if keep_open { "This project is already open in Studio. Use its existing window." } else { "Another Studio has this project open, and does not close. Press Ctrl+C where it runs." } })
@@ -214,6 +217,7 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
     // The Mac takes a while to make the first window of a program. It does so out of sight, while Studio opens.
     s.ask_all(mut talk, o.answers)
     r.wake_now()
+    // Warmup turn only creates the hidden window; the live loop below checks exit on every turn.
     let _ = turn(mut r, mut s, views, o.window(false))
     if o.is_unseen { Unseen.unseen() }
 
@@ -252,6 +256,7 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         if s.reduce_motion != reduced { s.reduce_motion = reduced }
         let at = s.look_around(mut r)
         s.measure_pictures()
+        // The main window slot may already be closing; skipping picture requests then drops no state.
         let _ = r.with_window(ui.app.MAIN) { mut w => s.ask_pictures(mut w) }
         screen.follow(s, talk.port, at.page)
         s.run_pages(talk.port, at.made)
@@ -265,6 +270,7 @@ pub fn live(o: Opening, each: |mut ui.app.Runner<ui.app.Main, Msg>, mut Studio| 
         // This comes last, for what it changes has to be drawn before the keyboard can go there.
         s.read_choice()
         for line in heard_views() {
+            // The main window slot may already be closing; dropping a late decoded picture then is harmless.
             if line.starts_with("picture ") { let _ = r.with_window(ui.app.MAIN) { mut w => s.take_picture(mut w, line) }; continue }
             if s.open_inline_picker(line) { continue }
             if !s.wrote(line) && !s.picked_day(line) && !s.picked_colour(line) && !s.picked_file(line) { s.follow(mut screen, line) }

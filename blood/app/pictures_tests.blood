@@ -89,3 +89,22 @@ test "the size of a picture is known before it is drawn, and read again when its
         assert pixels[3] == 0 && pixels[4] == 0 && pixels[7] == 255 && pixels[11] == 0
     }
 }
+
+test "take_picture rejects oversized, overflowing, or malformed dimensions without trapping" {
+    provide { ui.WindowHost, Views } {
+        let s = answered([])
+        let _ = s.pictures.insert("big.png", Picture { id: ui.ImageId.none(), is: .Asked { number: 7 } })
+        let win = ui.Window.headless(ui.tokens.Theme.Dark)
+        for bad in [
+            "picture 7 16385 1"
+            "picture 7 1 16385"
+            "picture 7 10000 10000"
+            "picture 7 18446744073709551615 18446744073709551615"
+            "picture 7 nope 10"
+            "picture 7 10"
+        ] {
+            s.take_picture(mut win, bad)
+            assert s.pictures.lookup("big.png") is .Some(p) && p.is == (.Asked { number: 7 })
+        }
+    }
+}

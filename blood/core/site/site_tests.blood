@@ -39,6 +39,8 @@ fn paths(w: Walk) -> str { let all: Vec<str> = [ground.text.without_start(s.addr
 
 test "a site is read page by page, with what only its sitemap knows, and what robots.txt closes is left alone" {
     provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        std.sys.DnsTable.set("mine.example", ["93.184.216.34"])
+        std.sys.DnsTable.set("www.mine.example", ["93.184.216.34"])
         says("/robots.txt", "User-agent: mktg-health\nDisallow: /b # not this\nUser-agent: *\nDisallow: /\nSitemap: /index.xml\nSitemap: https://elsewhere.example/map.xml")
         says("/", links(["/a", "/b", "/a?utm_source=x", "/a.pdf", "https://elsewhere.example/", "mailto:x@mine.example", "#top"]))
         says("/a", links(["/", "/deep/", "https://www.mine.example/a"]))
@@ -55,6 +57,7 @@ test "a site is read page by page, with what only its sitemap knows, and what ro
 
 test "it is polite: a second between two requests, and it goes away when somebody asks it to" {
     provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        std.sys.DnsTable.set("mine.example", ["93.184.216.34"])
         let start = std.sys.Clock.now()
         says("/robots.txt", "")
         says("/", links(["/a", "/b", "/c", "/d", "/e"]))
@@ -89,6 +92,7 @@ test "it is polite: a second between two requests, and it goes away when somebod
 
 test "nobody is led to a private address, by a name, a link or a redirect" {
     provide { Computer } { provide { std.sys.Clock.Test, std.sys.Dns.Memory, Site.Made, core.sources.Settings.Of([]) } { provide { Line.Made } {
+        std.sys.DnsTable.set("mine.example", ["93.184.216.34"])
         std.sys.DnsTable.set("inside.example", ["93.184.216.34", "10.0.0.7"])
         std.sys.DnsTable.set("keys.example", ["169.254.169.254"])
         let v = core.site.visit.visitor(.None)

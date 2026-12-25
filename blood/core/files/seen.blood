@@ -83,7 +83,7 @@ pub fn shifts(before: [Fact], after: [Fact]) -> Vec<Shift> {
     let now = [f.clone() for f in after if plain(f.text) != ""]
     // For each line of before the one of now that it is, and the other way round.
     let (known, from): (Vec<Option<u64>>, Vec<Option<u64>>) = (Vec.filled(was.len(), .None), Vec.filled(now.len(), .None))
-    let keys: Set<str> = Set.new()
+    let keys: std.BTreeSet<str> = std.BTreeSet.new()
     for f in now {
         if !keys.insert(f.key.clone()) { continue }
         let old = [i for i in 0..was.len() if was[i].key == f.key]
@@ -117,11 +117,11 @@ priv fn alike(a: [str], b: [str]) -> Vec<(u64, u64)> {
     let out = stayed.clone()
     for (o, n) in stayed { left[o] = false; right[n] = false }
     // The first line with these words that is still free, and for each the next one with the same words.
-    let (first, next): (Map<str, u64>, Vec<Option<u64>>) = (Map.new(), Vec.filled(a.len(), .None))
-    for i in 1..=a.len() { let o = a.len() - i; if left[o] { next[o] = first.lookup(a[o]); first.insert(a[o].clone(), o) } }
+    let (first, next): (std.BTreeMap<str, u64>, Vec<Option<u64>>) = (std.BTreeMap.new(), Vec.filled(a.len(), .None))
+    for i in 1..=a.len() { let o = a.len() - i; if left[o] { next[o] = first.get_cloned(a[o]); first.insert(a[o].clone(), o) } }
     for n in 0..b.len() {
         if !right[n] { continue }
-        let .Some(o) = first.lookup(b[n]) else { continue }
+        let .Some(o) = first.get_cloned(b[n]) else { continue }
         if next[o] is .Some(more) { first.insert(b[n].clone(), more) } else { let _ = first.remove(b[n]) }
         left[o] = false; right[n] = false
         out.push((o, n))

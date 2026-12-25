@@ -82,7 +82,7 @@ Looking and acting are two things: a daily look at customers about to leave writ
 
 **Say what it needs before they rely on it:** the computer on, the app open, a program installed. Check that yourself.
 
-Do not build again what exists: planned posts leave through `mktg outbox` once its timer is on (`mktg outbox timer on`). The weekly looks at search and at the AI engines (`mktg studio do seo.weekly` and `aeo.weekly`) run while Studio is open. Each asks for the person's yes, and you pass it on. With Studio closed, schedule `mktg aeo ask --due`: it asks only when that switch is on and a week has passed.
+Do not build again what exists: planned posts leave through `mktg outbox` once its timer is on (`mktg outbox timer on` on macOS via `launchd`; on Linux, schedule `mktg outbox run --timer --json` every minute via `cron` or a `systemd --user` timer). The weekly looks at search and at the AI engines (`mktg studio do seo.weekly` and `aeo.weekly`) run while Studio is open. Each asks for the person's yes, and you pass it on. With Studio closed, schedule `mktg aeo ask --due --confirm --json`: it asks only when that switch is on and a week has passed.
 
 ## A whole channel
 

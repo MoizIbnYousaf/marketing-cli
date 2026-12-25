@@ -56,7 +56,7 @@ priv fn summary(ads: [Ad], total: f64, place: str, all: str, today: str) -> Vec<
         let words = if or(ad.title, ad.words) is .Some(w) { ": ${quoted(w, QUOTE)}" } else { "" }
         findings.push(.{ text: "One ad on $place has run for ${count(days_to(s, today), "day", "days")}$words", seen: true, url: ad.url.clone() })
     }
-    let (read, lines, places): (f64, Map<str, f64>, Map<str, f64>) = (0.0, Map.new(), Map.new())
+    let (read, lines, places): (f64, ground.by_name.ByName<f64>, ground.by_name.ByName<f64>) = (0.0, ground.by_name.ByName.new(), ground.by_name.ByName.new())
     for ad in ads {
         read += ad.copies
         if ad.words is .Some(w) { lines.insert(w.clone(), (lines.lookup(w) ?? 0.0) + ad.copies) }
@@ -123,7 +123,7 @@ priv fn google_ads(library: std.json.Value, about: About) -> Option<Read> {
 
 /// TikTok's library is searched by name, so the account has to be the one that the home page links to.
 priv fn tiktok_ads(library: std.json.Value, about: About) -> Option<Read> needs { ground.text.Icu } {
-    let own = if about.facts.home is .Some(h) && h.accounts.lookup("tiktok") is .Some(at) { ground.text.lower(at[(ground.text.place(at, "@") ?? at.len() - 1) + 1..at.len()].clone()) } else { "" }
+    let own = if about.facts.home is .Some(h) && h.accounts.lookup("tiktok") is .Some(at) && ground.text.place(at, "@") is .Some(pos) { ground.text.lower(at[pos + 1..at.len()].clone()) } else { "" }
     if text(library, "handle", 60) is .Some(handle) && ground.text.lower(handle) != own {
         let bio = if text(core.shape.child(library, "advertiser_data"), "signature", 90) is .Some(b) { ", whose page says ${quoted(b, QUOTE)}" } else { "" }
         return .Some(left_out("The ads that came back belong to @$handle$bio. The home page does not link to that account, so they may be somebody else's"))
