@@ -35,6 +35,7 @@ pub fn opened(a: server.asked.Asked, for_browser: bool = false) -> str needs { s
         }
     }
     let args: Vec<str> = ["outbox", if for_browser { "browser" } else { "open" }, a.name.clone()]
+    if for_browser && core.shape.yes(a.body, "useExisting") { args.push("--use-existing") }
     if a.dry { args.push("--dry-run") }
     match server.command.Mktg.run(args, .None, 60_000) {
         .Data(data) => ground.js.compact(data)

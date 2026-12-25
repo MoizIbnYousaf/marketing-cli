@@ -439,9 +439,9 @@ static void rx_publish_rows(RexIo *r) {
 
 // Each column compares only to that column in the last ordered write. A
 // matching row can borrow its hash. Always compare the actual bytes too.
-static void rx_match_column(RexIo *r, const uint8_t *pixels, int32_t *rows,
+static void rx_match_column(RexIo *r, const uint8_t *pixels, size_t stride, int32_t *rows,
                             size_t col, size_t columns, size_t left, size_t width, bool fresh) {
-    size_t stride = (size_t)r->width * 4, h = r->height, bytes = width * 4;
+    size_t h = r->height, bytes = width * 4;
     RxColumn *history = &r->history[col];
     const uint8_t *previous = history->visible;
     history->changed = false;
@@ -481,15 +481,16 @@ static void rx_match_column(RexIo *r, const uint8_t *pixels, int32_t *rows,
 
 // A single viewport-wide column uses left = right = 0. On wide windows
 // Blood can request three columns, with cell-aligned cuts at left and right.
-int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
+// Only the input can have padding. Keep history tightly packed in each column.
+int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, uint32_t pitch, const uint8_t *p,
                            uint64_t len, uint32_t left, uint32_t right, int32_t tentative,
                            int32_t *out, uint64_t cap) {
     RexIo *r = (RexIo *)(uintptr_t)handle;
     size_t columns = left ? 3 : 1;
-    if (!r || !w || !h || h > 32768 || (uint64_t)w*h > RX_LIMIT ||
-        !p || len != (uint64_t)w*h*4 || !out || cap < columns*h ||
+    if (!r || !w || !h || h > 32768 || pitch < w || (uint64_t)pitch*h > RX_LIMIT ||
+        !p || len != (uint64_t)pitch*h*4 || !out || cap < columns*h ||
         (left ? right <= left || right >= w : right != 0)) return 0;
-    size_t stride = (size_t)w * 4;
+    size_t stride = (size_t)pitch * 4;
     bool fresh = r->width != w || r->height != h || r->left != left || r->right != right;
     if (tentative && fresh) return 0;
     r->draft_ready = false;
@@ -514,7 +515,7 @@ int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, const uint8_
     for (size_t col = 0; col < columns; ++col) {
         size_t span = cuts[col+1] - cuts[col], bytes = 4 * span;
         RxColumn *history = &r->history[col];
-        rx_match_column(r, p, out + col*h, col, columns, cuts[col], span, fresh);
+        rx_match_column(r, p, stride, out + col*h, col, columns, cuts[col], span, fresh);
         if (!history->changed) continue;
         if (tentative && !history->draft) {
             history->draft = malloc(h * bytes);
@@ -533,12 +534,12 @@ int32_t studio_rex_columns(uint64_t handle, uint32_t w, uint32_t h, const uint8_
 
 int32_t studio_rex_rows(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
                         uint64_t len, int32_t *out, uint64_t cap) {
-    return studio_rex_columns(handle, w, h, p, len, 0, 0, false, out, cap);
+    return studio_rex_columns(handle, w, h, w, p, len, 0, 0, false, out, cap);
 }
 
 int32_t studio_rex_draft(uint64_t handle, uint32_t w, uint32_t h, const uint8_t *p,
                          uint64_t len, int32_t *out, uint64_t cap) {
-    return studio_rex_columns(handle, w, h, p, len, 0, 0, true, out, cap);
+    return studio_rex_columns(handle, w, h, w, p, len, 0, 0, true, out, cap);
 }
 
 int32_t studio_rex_commit(uint64_t handle) {

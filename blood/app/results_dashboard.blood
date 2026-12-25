@@ -19,7 +19,39 @@ pub struct Dashboard {
     follower_series: Vec<SeriesPoint> = []
     engagement_series: Vec<SeriesPoint> = []
     observed_metrics: Vec<str> = []
+    discovery: Discovery = Discovery {}
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Discovery {
+    website: Option<WebsiteCheck> = .None
+    linked: bool = false
+    country: str = ""
+    searches: u64 = 0
+    ranks: Vec<RankSummary> = []
+    inspected_at: Option<str> = .None
+    tracker: Option<RankSettings> = .None
+    console: Option<SearchWindow> = .None
+    ai_questions: u64 = 0
+    ai_engines: u64 = 0
+    ai_proposed: bool = false
+    lead_profile: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct RankSummary { words: str, place: Option<f64>, on: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RankSettings { device: str, language: str, depth: u64, interval: str, keywords: u64, saved_keywords: Option<u64> = .None }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchWindow { from: str, through: str, has_rows: bool }
+
+@derive(std.Json)
+pub struct WebsiteCheck { host: str, day: str, read: u64, fine: u64, tidy: u64, limited: bool }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -32,6 +64,9 @@ pub struct PlatformSummary {
     followers: Option<i64> = .None
     followers_before: Option<i64> = .None
     followers_at: Option<str> = .None
+    observed_at: Option<str> = .None
+    source: Option<str> = .None
+    road: Option<str> = .None
     posted: u64 = 0
     scheduled: u64 = 0
     needs_you: u64 = 0
@@ -142,6 +177,8 @@ pub fn command_center(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Dashbo
             in_column(mut v, "slot-platforms", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => platforms_card(s, mut v, dash, card_w) }
         }
         v.spacer("bento-gap", .Fill, .Fixed(BENTO_GAP))
+        discovery_strip(s, mut v, dash, room)
+        v.spacer("before-activity", .Fill, .Fixed(BENTO_GAP))
         in_row(mut v, "bento-bottom", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP, align: .Start }) { mut v =>
             in_column(mut v, "slot-velocity", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_velocity_card(s, mut v, dash, card_w) }
             in_column(mut v, "slot-breakdown", ui.Box { w: .Fixed(card_w), h: .Hug }) { mut v => activity_breakdown_card(s, mut v, dash, card_w) }
@@ -150,12 +187,11 @@ pub fn command_center(s: Studio, mut v: ui.View<Msg>, now: Results, dash: Dashbo
         in_column(mut v, "bento-stack", ui.Box { w: .Fill, h: .Hug, gap: BENTO_GAP }) { mut v =>
             audience_card(s, mut v, dash, room)
             platforms_card(s, mut v, dash, room)
+            discovery_strip(s, mut v, dash, room)
             activity_velocity_card(s, mut v, dash, room)
             activity_breakdown_card(s, mut v, dash, room)
         }
     }
-    v.spacer("after-bento", .Fill, .Fixed(16.0))
-    pulse_strip(s, mut v, dash.snapshot, room)
 }
 
 priv fn dash_header(s: Studio, mut v: ui.View<Msg>, now: Results, room: f32) {
@@ -205,7 +241,7 @@ priv fn notice_summary(now: Results, dash: Dashboard) -> (str, str) {
     }
     if now.next is .Some(n) { return ("${n.ask}. ${ended(n.why)}", "/activity") }
     if sn.tracked_platforms > 0 && sn.connected_platforms == 0 {
-        return ("Profiles tracked. Connect publishing apps in Accounts.", "/accounts")
+        return ("Tracking ${sn.tracked_platforms} ${if sn.tracked_platforms == 1 { "profile" } else { "profiles" }} · No publishing apps connected", "/accounts")
     }
     let why = if now.why is .Some(w) { ". ${ended(w)}" } else { "" }
     ("${now.say}$why", "/activity")
@@ -255,14 +291,18 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
     let has_followers = sn.total_followers is .Some(_)
     let total_eng = sn.total_likes + sn.total_replies + sn.total_reposts
     let toggled_eng = s.opened.contains("dash-tl-eng")
-    let show_eng = if has_followers { toggled_eng } else { !toggled_eng && total_eng > 0 }
+    let has_eng = total_eng > 0 || dash.observed_metrics.any({ key => key is "likes" | "replies" | "reposts" })
+    let show_eng = if has_followers || !has_eng { toggled_eng } else { !toggled_eng }
     let pill_label = if show_eng { "Engagement" } else { "Followers" }
 
     in_column(mut v, "card-audience", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.all(CARD_PAD), gap: 14.0 }) { mut v =>
         v.describe(0u8, "Audience and followers")
         in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
             in_column(mut v, "kpi", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                if show_eng {
+                if show_eng && !has_eng {
+                    small(mut v, "no-count", "No readings", look.ink)
+                    small(mut v, "sub", "Studio post results", look.ink_3)
+                } else if show_eng {
                     in_row(mut v, "num-row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .End }) { mut v =>
                         words(mut v, "num", count(total_eng.to_u64()), TITLE, 30.0, look.ink)
                         if sn.total_views > 0 { words(mut v, "views", "${compact_num(sn.total_views)} views", TEXT, 12.0, look.ink_3) }
@@ -276,7 +316,8 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
                     let label = if dash.platforms.any({ p => p.platform == "youtube" && p.followers is .Some(_) }) { "Followers and subscribers" } else { "Followers" }
                     small(mut v, "sub", "$label across ${sn.tracked_platforms} ${if sn.tracked_platforms == 1 { "platform" } else { "platforms" }}", look.ink_3)
                 } else {
-                    words(mut v, "num", "Not tracked yet", TITLE, 24.0, look.ink)
+                    if inner < 300.0 { small(mut v, "num", "Not tracked yet", look.ink) }
+                    else { words(mut v, "num", "Not tracked yet", TITLE, 24.0, look.ink) }
                     small(mut v, "sub", "Track followers and subscribers by platform", look.ink_3)
                 }
             }
@@ -292,8 +333,8 @@ priv fn audience_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: f
             first_audience(mut v, look, dash, series[0], inner)
         } else {
             in_column(mut v, "no-data", ui.Box { style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), w: .Fill, h: .Fixed(180.0), align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-                words(mut v, "title", if show_eng { "No engagement recorded" } else { "No audience counts yet" }, STRONG, 13.0, look.ink_2)
-                small(mut v, "note", if show_eng { "Record results from a published post to see engagement here." } else { "Ask your CMO to record the current follower or subscriber count for each profile." }, look.ink_3)
+                words(mut v, "title", if show_eng && has_eng { "No recent activity" } else if show_eng { "No post readings yet" } else { "No audience counts yet" }, STRONG, 13.0, look.ink_2)
+                small(mut v, "note", if show_eng { "Only posts measured in Studio appear in this chart." } else { "Ask your CMO to record the current follower or subscriber count for each profile." }, look.ink_3)
             }
         }
 
@@ -443,18 +484,19 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
         in_row(mut v, "head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
             in_column(mut v, "titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 words(mut v, "name", "Platforms", STRONG, 16.0, look.ink)
-                small(mut v, "sub", "Posts and audience by channel", look.ink_3)
+                small(mut v, "sub", "Publishing and audience", look.ink_3)
             }
-            card_pill(mut v, look, "connected", "${sn.connected_platforms} connected", .Go { to: "/accounts" })
+            let grant = if sn.connected_platforms == 0 { "No apps linked" } else { "${sn.connected_platforms} connected" }
+            card_pill(mut v, look, "connected", grant, .Go { to: "/accounts" })
         }
 
         if chart_count > 0 {
             let has_posts = dash.platforms.any({ p => p.posted + p.scheduled + p.needs_you + p.failed > 0 })
             if has_posts { grouped_platform_bars(mut v, look, dash.platforms, chart_count, inner, 122.0) }
             else {
-                in_column(mut v, "no-posts", ui.Box { w: .Fill, h: .Fixed(122.0), gap: 6.0, style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), justify: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+                in_column(mut v, "no-posts", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { bg: .Some(look.soft), radius: 10.0 }), justify: .Center, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
                     words(mut v, "heading", "No posts in Studio yet", STRONG, 13.0, look.ink_2)
-                    small(mut v, "explain", "Scheduled and published posts will appear here by channel.", look.ink_3)
+                    small(mut v, "explain", "Earlier posts outside Studio are excluded.", look.ink_3)
                     link_of(mut v, "calendar", "View calendar", TEXT, 12.0, look.ink, .Go { to: "/calendar" })
                 }
             }
@@ -465,13 +507,13 @@ priv fn platforms_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, card_w: 
                     legend_dot(mut v, look, "leg-sched", "Scheduled", bar_secondary(look))
                     if inner > 340.0 { legend_dot(mut v, look, "leg-wait", "Needs you", hex(WAIT)) }
                     if any_failed { legend_dot(mut v, look, "leg-fail", "Failed", look.bad) }
-                } else { words(mut v, "profiles", "Profile · audience · approval", TEXT, 12.0, look.ink_3) }
+                } else { words(mut v, "profiles", if inner < 272.0 { "Profiles" } else { "Profile · audience" }, TEXT, 12.0, look.ink_3) }
                 v.space()
                 link_of(mut v, "manage", "Accounts", TEXT, 12.0, look.ink_2, .Go { to: "/accounts" })
             }
             line(mut v, "plat-rule", look)
             in_column(mut v, "plat-rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                for i in 0..chart_count {
+                for i in 0..dash.platforms.len() {
                     platform_compact_row(mut v, look, dash.platforms[i], inner)
                 }
             }
@@ -562,38 +604,64 @@ priv fn grouped_platform_bars(mut v: ui.View<Msg>, look: Look, all: Vec<Platform
     }
 }
 
-priv fn platform_compact_row(mut v: ui.View<Msg>, look: Look, p: PlatformSummary, room: f32) {
-    let dest = if p.connected || p.posted > 0 || p.scheduled > 0 { "/posts" } else { "/accounts" }
-    let rule_text = rule_pill_text(p.rule)
-    let rule_w = v.measure_text(rule_text, ui.Font.sized(11.0, STRONG)) + 16.0
-    let fol_text = if p.followers is .Some(f) { compact_num(f) } else { "–" }
-    let fol_delta: Option<i64> = if p.followers is .Some(f) && p.followers_before is .Some(was) && f != was { .Some(f - was) } else { .None }
-    let number_w: f32 = if fol_delta is .Some(_) { 78.0 } else { 49.0 }
-    let left_w = std.f32.max(72.0, room - rule_w - number_w - 60.0)
+priv fn road_text(p: PlatformSummary) -> str {
+    match p.road {
+        .Some("window") => "Browser composer"
+        .Some("by-hand") => "Manual"
+        .Some("direct") if p.connected => "Direct"
+        _ => if p.connected { "App connected" } else { "Local profile" }
+    }
+}
 
-    in_row(mut v, "plat-${p.platform}", ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 8.0 }), w: .Fill, h: .Fixed(34.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+priv fn observation(p: PlatformSummary) -> str {
+    let parts: Vec<str> = []
+    if p.source is .Some(source) {
+        let label = match source {
+            "profile" => "Profile"
+            "profile-and-metadata" => "Public profile"
+            "youtube-studio" => "YouTube Studio"
+            "provider-api" => "Provider API"
+            "manual" => "Manual count"
+            _ => ""
+        }
+        if label != "" { parts.push(label) }
+    }
+    // The server sends normalized UTC. A legacy row may have only a date.
+    if p.observed_at is .Some(at) && at.len() >= 20 && at.ends_with("Z") && (try std.time.parse_rfc3339(at)) is .Ok(_) {
+        parts.push("${at[0..10]} · ${at[11..16]} UTC")
+    } else if p.followers_at is .Some(day) { parts.push(day.clone()) }
+    std.text.join(parts, " · ")
+}
+
+priv fn platform_compact_row(mut v: ui.View<Msg>, look: Look, p: PlatformSummary, room: f32) {
+    let dest = if p.posted + p.scheduled + p.needs_you + p.failed > 0 { "/posts" } else { "/accounts" }
+    let rule = rule_pill_text(p.rule)
+    let road = road_text(p)
+    let proof = observation(p)
+    let value = if p.followers is .Some(f) { compact_num(f) } else { "–" }
+    let change = if p.followers is .Some(f) && p.followers_before is .Some(w) && f != w { f - w } else { 0 }
+    let delta = if change == 0 { "" } else if change > 0 { "↑${compact_num(change)}" } else { "↓${compact_num(-change)}" }
+    let title = if p.handle is .Some(h) { "${p.name} $h" } else { p.name.clone() }
+    let unit = if p.platform == "youtube" { "subscribers" } else { "followers" }
+    let right = v.measure_text(value, ui.Font.sized(13.0, STRONG)) + v.measure_text(delta, ui.Font.sized(11.0, TEXT))
+    let title_room = std.f32.max(40.0, room - 62.0 - right)
+    in_column(mut v, "plat-${p.platform}", ui.Box { style: v.style(ui.Style { hover_bg: .Some(look.soft), radius: 8.0 }), w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
         v.on_click(.Go { to: dest.clone() })
-        v.describe(0u8, "${p.name}, $fol_text ${if p.platform == "youtube" { "subscribers" } else { "followers" }}, $rule_text")
-        platform(mut v, "icon", p.platform, 16.0, look)
-        in_row(mut v, "who", ui.Box { w: .Fixed(left_w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            words(mut v, "name", p.name, STRONG, 13.0, look.ink)
-            if p.handle is .Some(h) {
-                let h_room = std.f32.max(0.0, left_w - v.measure_text(p.name, ui.Font.sized(13.0, STRONG)) - 8.0)
-                if h_room > 36.0 { cut(mut v, "handle", h, h_room, TEXT, 12.0, look.ink_3) }
-            } else if !p.connected && left_w > 174.0 {
-                words(mut v, "off", "Not connected", TEXT, 11.5, look.off_ink)
-            }
+        v.describe(0u8, "$title, $value $unit, $road, $rule, $proof")
+        in_row(mut v, "who", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            platform(mut v, "icon", p.platform, 16.0, look)
+            let name_w = v.measure_text(p.name, ui.Font.sized(13.0, STRONG))
+            if name_w <= title_room { words(mut v, "name", p.name, STRONG, 13.0, look.ink) }
+            else { cut(mut v, "name", p.name, title_room, STRONG, 13.0, look.ink) }
+            if p.handle is .Some(h) && title_room > name_w + 34.0 {
+                cut(mut v, "handle", h, title_room - name_w - 6.0, TEXT, 12.0, look.ink_3)
+            } else if name_w <= title_room { v.space() }
+            words(mut v, "val", value, STRONG, 13.0, if p.followers is .Some(_) { look.ink } else { look.ink_3 })
+            if change != 0 { words(mut v, "delta", delta, TEXT, 11.0, if change > 0 { look.up } else { look.bad }) }
         }
-        v.space()
-        in_row(mut v, "followers", ui.Box { w: .Fixed(number_w), h: .Hug, gap: 4.0, justify: .End, align: .Center }) { mut v =>
-            words(mut v, "val", fol_text, STRONG, 13.0, if p.followers is .Some(_) { look.ink } else { look.ink_3 })
-            if fol_delta is .Some(d) {
-                words(mut v, "d", "${if d > 0 { "↑" } else { "↓" }}${compact_num(if d < 0 { -d } else { d })}", TEXT, 11.0, if d > 0 { look.up } else { look.bad })
-            }
-        }
-        in_row(mut v, "rule", ui.Box { style: v.style(ui.Style { bg: .Some(look.softer), corners: .Capsule }), w: .Fixed(rule_w), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v =>
-            words(mut v, "is", rule_text, STRONG, 11.0, look.ink_2)
-        }
+        let permission = if rule == "Ask" { "Approval required" } else { rule.clone() }
+        small(mut v, "method", "$road · $permission", look.ink_2)
+        if !proof.is_empty() { small(mut v, "proof", proof, look.ink_3) }
     }
 }
 
@@ -719,16 +787,103 @@ priv fn activity_breakdown_card(s: Studio, mut v: ui.View<Msg>, dash: Dashboard,
 
 priv struct PulseMetric { key: str, label: str, val: str, sub: str, to: str }
 
-/// Calm 3-column summary strip connecting Search, AI answers, and Leads directly underneath the bento grid.
-priv fn pulse_strip(s: Studio, mut v: ui.View<Msg>, sn: DashSnapshot, room: f32) {
+priv fn tracker_caption(r: RankSettings, country: str) -> str {
+    let lang = if r.language == "en" { "English" } else { r.language.clone() }
+    let device = if r.device == "both" { "mobile and desktop" } else { r.device.clone() }
+    let mode = if r.interval == "manual" { "by hand" } else { r.interval.clone() }
+    "${country_name(country)} · $lang · $device · top ${r.depth} · $mode"
+}
+
+priv fn console_caption(c: SearchWindow) -> str {
+    let status = if c.has_rows { "Data available" } else { "No rows returned" }
+    "Search Console · $status · ${c.from} to ${c.through} PT"
+}
+
+/// A site crawl, a saved search and a measured position are three different things.
+priv fn discovery_strip(s: Studio, mut v: ui.View<Msg>, dash: Dashboard, room: f32) {
     let look = s.look
-    let search_val = if sn.search_clicks is .Some(c) { count(c.to_u64()) } else { "Not checked" }
+    let d = dash.discovery
+    in_column(mut v, "discovery", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        if d.website is .Some(_) || d.searches > 0 || d.tracker is .Some(_) || d.console is .Some(_) {
+            in_column(mut v, "website", ui.Box { style: dash_card_style(mut v, look), w: .Fill, h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
+                let inner = room - 36.0
+                if d.website is .Some(w) {
+                    let title = if w.host == "" { "Website" } else { w.host.clone() }
+                    let summary = if w.read == 0 { "No URLs checked" } else { "${w.fine} of ${w.read} URLs clear of major issues" }
+                    let minor = if w.tidy > 0 { " · ${many(w.tidy, "minor finding")}" } else { "" }
+                    let scope = if w.limited { " · Partial check" } else { "" }
+                    in_column(mut v, "site", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0), gap: 5.0 }) { mut v =>
+                        in_row(mut v, "link", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            cut(mut v, "host", title, inner - 92.0, STRONG, 16.0, look.ink)
+                            v.space()
+                            link_of(mut v, "audit", "Site audit", STRONG, 13.0, look.ink_2, .Go { to: "/seo/site" })
+                        }
+                        let date = if w.day.is_empty() { "" } else { " · ${w.day}" }
+                        small(mut v, "status", "$summary$minor$scope$date", look.ink_2)
+                    }
+                }
+                if d.console is .Some(c) && dash.snapshot.search_clicks is .None {
+                    small(mut v, "gsc", console_caption(c), look.ink_2)
+                }
+                if d.tracker is .Some(r) {
+                    in_column(mut v, "tracker", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                        small(mut v, "market", tracker_caption(r, d.country), look.ink_2)
+                    }
+                }
+                if d.searches > 0 || d.tracker is .Some(_) {
+                    let name = if d.linked { "OpenSEO · Rank tracking" } else { "Rank tracking" }
+                    let country = if d.country.is_empty() || d.tracker is .Some(_) { "" } else { " · ${d.country}" }
+                    let note = if inner < 370.0 { "${d.searches}$country" } else { "${of_many(d.searches.to_f64(), "search", "searches")}$country" }
+                    fold(s, mut v, "dash-ranks", name, note, inner) { mut v =>
+                        if d.tracker is .Some(settings) {
+                            let amount = if settings.keywords == 0 { "No keywords in the remote tracker" } else { "${many(settings.keywords, "keyword")} in the remote tracker" }
+                            let seen = if d.inspected_at is .Some(at) && at.len() >= 20 && (try std.time.parse_rfc3339(at)) is .Ok(_) { " · Checked ${at[0..10]} at ${at[11..16]} UTC" } else { "" }
+                            if settings.saved_keywords is .Some(n) { small(mut v, "list", "${many(n, "keyword")} saved in OpenSEO", look.ink_2) }
+                            small(mut v, "remote", "$amount$seen", look.ink_3)
+                        }
+                        if d.searches > 0 && !d.ranks.any({ r => r.on is .Some(_) }) { small(mut v, "saved", "Saved in Studio. No ranking data yet.", look.ink_3) }
+                        for i in 0..d.ranks.len() {
+                            let r = d.ranks[i]
+                            let label = if r.on is .Some(day) {
+                                if r.place is .Some(n) { "#${number(n)} · $day" } else { "Outside results · $day" }
+                            } else { "Planned" }
+                            if v.measure_text(label, ui.Font.sized(12.0, TEXT)) > inner * 0.42 {
+                                in_column(mut v, "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                                    small(mut v, "term", r.words, look.ink)
+                                    small(mut v, "rank", label, look.ink_3)
+                                }
+                            } else {
+                                in_row(mut v, "query-$i", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                                    small(mut v, "term", r.words, look.ink)
+                                    words(mut v, "rank", label, TEXT, 12.0, look.ink_3)
+                                }
+                            }
+                        }
+                        link_of(mut v, "searches", "View all searches", STRONG, 13.0, look.ink, .Go { to: "/seo" })
+                    }
+                }
+            }
+        }
+        pulse_strip(s, mut v, dash.snapshot, d, room)
+    }
+}
+
+priv fn pulse_strip(s: Studio, mut v: ui.View<Msg>, sn: DashSnapshot, d: Discovery, room: f32) {
+    let look = s.look
+    let search_val = if sn.search_clicks is .Some(c) { count(c.to_u64()) }
+        else if d.console is .Some(report) { if report.has_rows { "Awaiting import" } else { "No rows returned" } }
+        else { "No click data yet" }
     let search_sub = if sn.search_clicks is .Some(c) && sn.search_clicks_before is .Some(was) { "Clicks · was ${count(was.to_u64())}" } else { "Google Search Console" }
-    let ai_val = sn.ai_mentioned.clone() ?? "Not checked"
+    let ai_val = sn.ai_mentioned.clone() ?? if d.ai_questions > 0 { many(d.ai_questions, "question") } else { "Not checked" }
+    let ai_note = if sn.ai_mentioned is .Some(_) { "Answers that name you" }
+        else if d.ai_proposed { "Review · ${many(d.ai_engines, "engine")}" }
+        else if d.ai_questions > 0 { "No answers recorded" } else { "Set up questions" }
     let leads_val = if sn.leads_total > 0 { "${count(sn.leads_total)} total" } else { "No leads yet" }
-    let leads_sub = if sn.leads_total > 0 { "${count(sn.leads_answered)} answered · ${count(sn.leads_customers)} ${if sn.leads_customers == 1 { "customer" } else { "customers" }}" } else { "Pipeline starts in Leads" }
+    let leads_sub = if sn.leads_total > 0 { "${count(sn.leads_answered)} answered · ${many(sn.leads_customers, "customer")}" }
+        else if d.lead_profile == .Some("proposed") { "Review lead criteria" }
+        else if d.lead_profile == .Some("agreed") { "Find matching leads" } else { "Define who fits" }
     let search = PulseMetric { key: "search", label: "Search clicks", val: search_val, sub: search_sub, to: "/seo" }
-    let ai = PulseMetric { key: "ai", label: "AI answers", val: ai_val, sub: "Answers that name you", to: "/aeo" }
+    let ai = PulseMetric { key: "ai", label: "AI answers", val: ai_val, sub: ai_note, to: "/aeo" }
     let leads = PulseMetric { key: "leads", label: "Leads", val: leads_val, sub: leads_sub, to: "/leads" }
     let shape = dash_card_style(mut v, look)
 

@@ -80,16 +80,19 @@ pub fn list(kind: str, skill: str, limit: i64, offset: i64) -> Vec<Line> needs {
 
 /// `line`: its number and its time are given here.
 pub fn log(line: Line, dry: bool) -> Line needs { core.World } fails { core.Refusal } {
+    if dry { let preview = line.opened(); preview.created_at = core.now(); return preview }
+    core.change<Line, core.Refusal>(false) { mut told => recorded(line, mut told)? }?
+}
+
+/// Use the caller's transaction when the evidence belongs to one specific measurement.
+fn recorded(line: Line, mut told: core.Told) -> Line needs { core.World } fails { core.Refusal } {
     let one = line.opened()
     one.created_at = core.now()
-    if dry { return one }
-    core.change<(), core.Refusal>(false) { mut told =>
-        let r = core.sql.rows("INSERT INTO activity (kind, skill, summary, detail, files_changed, meta) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", [
-            .Text(one.kind.clone()), core.sql.maybe(one.skill), .Text(one.summary.clone()), core.sql.maybe(one.detail), given(one.files_changed), given(line.meta)
-        ])?
-        one.id = r.int(0, "id")
-        told.tell(.ActivityNew { line: std.json.encode(one) })
-    }?
+    let r = core.sql.rows("INSERT INTO activity (kind, skill, summary, detail, files_changed, meta) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", [
+        .Text(one.kind.clone()), core.sql.maybe(one.skill), .Text(one.summary.clone()), core.sql.maybe(one.detail), given(one.files_changed), given(line.meta)
+    ])?
+    one.id = r.int(0, "id")
+    told.tell(.ActivityNew { line: std.json.encode(one) })
     one
 }
 

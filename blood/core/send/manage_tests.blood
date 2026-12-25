@@ -46,7 +46,7 @@ test "the browser respects evidence of delivery, retries, the post lock, local p
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = ground.files.real(tmp.path())
         let shop = "$home/shop"
-        for i in 0..8 {
+        for i in 0..11 {
             let f = in_state(home, "x", "Tea $i", .Failed)?
             let p = changed(home, f.id, { mut w => match i {
                 0 => w.send_at = FAR.clone()
@@ -56,10 +56,15 @@ test "the browser respects evidence of delivery, retries, the post lock, local p
                 4 => w.next_try_at = .Some(FAR.clone())
                 5 => w.opened_at = .Some(w.created_at.clone())
                 6 => w.tries = MOST_TRIES
+                7 => w.detail = .Some("X is limiting how often you post")
+                8 => w.detail = .Some("HTTP 429")
+                9 => w.detail = .Some("Too Many Requests")
                 _ => w.account = nobody("x")
             } })?
             assert (try reserve_browser(home, p.id, shop, false)) is .Err(_)
         }
+        let other = in_state(home, "threads", "Other", .Failed)?
+        assert no(try reserve_browser(home, other.id, shop, false)).contains("no verified browser destination")
         let f = in_state(home, "x", "Same", .Failed)?
         let _ = in_state(home, "x", "Same", .Sent)?
         assert no(try reserve_browser(home, f.id, shop, false)).contains("Another copy")

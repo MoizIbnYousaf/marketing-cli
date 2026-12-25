@@ -108,3 +108,61 @@ test "falls back to post_results followers when metric_baselines is empty" {
         }
     }
 }
+
+test "a dashboard credits only the current UTC reading and never copies a note" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let _b = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES ('@harbor', 'x', 'followers', 0, 1, '2025-12-03T10:01:00.000Z')", [])?
+            let valid = """
+            {"agent":"codex","period":"point-in-time","measurement":{"source":"profile","platform":"x","handle":"@Harbor","value":0,"measuredAt":"2025-12-03T10:01:00.000Z"}}
+            """
+            for bad in ["not JSON", valid.replace("profile", "private note"), valid.replace("10:01", "10:00"), valid.replace("Harbor", "Roast"), valid.replace("point-in-time", "monthly"), valid.replace("value\":0", "value\":2")] {
+                let _a = core.sql.run("INSERT INTO activity (kind, skill, summary, meta, created_at) VALUES ('custom', 'audience', 'private note', ?, '2025-12-03T11:00:00Z')", [.Text(bad.clone())])?
+            }
+            let first = dashboard(root, root)?
+            assert first.platforms[0].source is .None && first.platforms[0].followers == .Some(0)
+            assert first.platforms[0].observed_at == .Some("2025-12-03T10:01:00.000Z")
+            assert first.platforms[0].road == .Some(.Window) && !first.platforms[0].connected
+            let _a = core.sql.run("INSERT INTO activity (kind, skill, summary, meta, created_at) VALUES ('custom', 'audience', 'private note', ?, '2025-12-03T11:00:00Z')", [.Text(valid.clone())])?
+            let d = dashboard(root, root)?
+            assert d.platforms[0].source == .Some("profile")
+            assert !ground.js.compact(ground.js.of(d)).contains("private note")
+            assert d.snapshot.posts_out == 0 && d.snapshot.total_followers == .Some(0)
+            assert dashboard(root, root)?.activity.total == d.activity.total
+        }
+    }
+}
+
+test "dashboard separates a tracker, a planned query, a measured rank and a miss" {
+    provide { std.os.Libc, std.sys.Host, std.sys.ProcSys, ground.db.Sqlite, ground.cmem.CMemory, ground.hash.CommonCrypto, ground.text.Icu, core.tables.Steps } {
+        let tmp = std.r#test.TempDir.with_prefix("dash-seo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        provide { ground.db.Db.Open(":memory:"), core.Place.At(root, root), core.Seal.With(std.Redacted.new<str>("dash-test-seal")), core.Live.Nobody, core.Ways.None } {
+            core.tables.bring_up()?
+            let _c = core.seo.change(root, .{ site: .Some("harbor.example"), country: .Some("gb"), follow: ["coffee club", "roast", "green tea"] }, false)?
+            let _l = core.seo.link(root, ground.js.parse("{\"projectId\":\"harbor-project\",\"domain\":\"harbor.example\"}")?, .{ sure: true })?
+            let obs = """
+            {"projectId":"harbor-project","site":"https://harbor.example/","country":"GB","observedAt":"2025-10-01T00:00:01Z","tracker":{"language":"en","device":"mobile","depth":30,"interval":"manual","keywords":0,"savedKeywords":3},"console":{"from":"2025-07-01","through":"2025-09-30","hasRows":false}}
+            """
+            core.seo.hand_in(root, "setup", "openseo", ground.js.parse(obs)?, false)?
+            let before = dashboard(root, root)?
+            assert before.discovery.linked && before.discovery.ranks.len() == 3 && before.discovery.searches == 3
+            assert before.discovery.tracker is .Some(t) && t.keywords == 0 && t.depth == 30 && t.saved_keywords == .Some(3)
+            assert before.discovery.console is .Some(g) && !g.has_rows && before.snapshot.search_clicks is .None
+            assert !ground.js.compact(ground.js.of(before)).contains("harbor-project")
+            assert before.discovery.ranks.all({ r => r.place is .None && r.on is .None })
+            let rows = ground.js.parse("{\"rows\":[{\"words\":\"coffee club\",\"place\":4},{\"words\":\"roast\",\"place\":null}]}")?
+            core.seo.hand_in(root, "places", "openseo", rows, false)?
+            let after = dashboard(root, root)?
+            assert after.discovery.ranks.any({ r => r.words == "coffee club" && r.on is .Some(_) && r.place == .Some(4.0) })
+            assert after.discovery.ranks.any({ r => r.words == "roast" && r.on is .Some(_) && r.place is .None })
+            assert after.discovery.ranks.any({ r => r.words == "green tea" && r.on is .None && r.place is .None })
+            assert after.activity.total == 0 && after.snapshot.search_clicks is .None && !core.seo.read(root)?.weekly
+        }
+    }
+}

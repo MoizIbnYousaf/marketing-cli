@@ -15,6 +15,71 @@ pub struct Dashboard {
     pub engagement_series: Vec<SeriesPoint>
     /// Distinguish a measured zero from the absence of any reading.
     pub observed_metrics: Vec<str>
+    /// Local evidence of work on the site and research setup. No network calls or inferred grants.
+    pub discovery: Discovery = Discovery {}
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Discovery {
+    pub website: Option<WebsiteCheck> = .None
+    pub linked: bool = false
+    pub country: str = ""
+    pub searches: u64 = 0
+    pub ranks: Vec<RankSummary> = []
+    pub inspected_at: Option<str> = .None
+    pub tracker: Option<core.seo.RankSettings> = .None
+    pub console: Option<core.seo.SearchWindow> = .None
+    pub ai_questions: u64 = 0
+    pub ai_engines: u64 = 0
+    pub ai_proposed: bool = false
+    pub lead_profile: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct RankSummary { pub words: str, pub place: Option<f64>, pub on: Option<str> }
+
+/// Only a measured search has an observation date. No rank on that date means the
+/// domain was outside the results checked. A planned search has no date at all.
+priv fn ranks(kept: core.seo.Kept) -> Vec<RankSummary> needs { std.sys.Clock } {
+    let rows: Vec<RankSummary> = []
+    for i in 0..std.num.min(kept.searches.len(), 10) {
+        let key = kept.searches[i].trim()
+        let item = RankSummary { words: core.say.one_line(key, 120), place: .None, on: .None }
+        for row in kept.places {
+            if row.words != key { continue }
+            let day = day_of_sql(row.at)
+            if day != "" {
+                item.on = .Some(day)
+                item.place = row.place
+            }
+            break
+        }
+        rows.push(item)
+    }
+    rows
+}
+
+@derive(std.Json)
+pub struct WebsiteCheck {
+    pub host: str
+    pub day: str
+    pub read: u64
+    pub fine: u64
+    pub tidy: u64
+    pub limited: bool
+}
+
+/// A date from an SEO check is evidence of a crawl only. Search Console supplies clicks separately.
+priv fn site_check(h: core.seo.Health) -> WebsiteCheck needs { std.sys.Clock, ground.text.Icu } {
+    let tidy: u64 = 0
+    for fault in h.faults { if fault.level == "tidy" { tidy += fault.pages.len() } }
+    let host = core.aeo.host_of(h.site)
+    WebsiteCheck {
+        host: if ground.rx.of(r"^[a-zA-Z0-9.-]{1,253}$", "").test(host) { host } else { "" }
+        day: day_of_sql(h.at), read: h.read, fine: h.fine, tidy
+        limited: h.stopped is .Some(_) || h.closed > 0
+    }
 }
 
 @derive(std.Json)
@@ -29,6 +94,9 @@ pub struct PlatformSummary {
     pub followers: Option<i64>
     pub followers_before: Option<i64>
     pub followers_at: Option<str>
+    pub observed_at: Option<str> = .None
+    pub source: Option<str> = .None
+    pub road: Option<core.places.Road> = .None
     pub posted: u64
     pub scheduled: u64
     pub needs_you: u64
@@ -88,6 +156,25 @@ pub struct Snapshot {
 }
 
 priv struct BaselinePoint { platform: str, day: str, value: i64 }
+
+@derive(std.Json)
+struct Evidence { measurement: core.rules.Audience, period: str }
+
+/// Attach only the measurement that produced the current count. Old, missing or unrelated
+/// activity must never identify the source of a newer count or leak a free-text activity note.
+priv fn credit(mut platforms: Vec<PlatformSummary>, data: str) {
+    let .Ok(e) = try std.json.decode<Evidence>(data) else { return }
+    let m = e.measurement
+    if e.period != "point-in-time" || !(m.source is "profile" | "profile-and-metadata" | "youtube-studio" | "provider-api" | "manual") { return }
+    for i in 0..platforms.len() {
+        let p = platforms[i]
+        if p.platform != m.platform || p.observed_at != .Some(m.measured_at.clone()) || p.followers != .Some(m.value) { continue }
+        if p.handle is .Some(h) && std.text.ascii_lower_str(h) == std.text.ascii_lower_str(m.handle) {
+            platforms[i].source = .Some(m.source.clone())
+        }
+        return
+    }
+}
 
 priv fn add_platform(mut list: Vec<PlatformSummary>, id: str) -> u64 {
     let key = std.text.ascii_lower_str(id.trim())
@@ -315,6 +402,9 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         if platforms[idx].followers is .None {
             platforms[idx].followers = .Some(val)
             platforms[idx].followers_at = if day == "" { .None } else { .Some(day) }
+            if (try std.time.parse_rfc3339(base_rows.text(i, "computed_at"))) is .Ok(moment) {
+                platforms[idx].observed_at = .Some(ground.dates.iso(moment))
+            }
         } else if platforms[idx].followers_before is .None {
             platforms[idx].followers_before = .Some(val)
         }
@@ -339,6 +429,10 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     let (sum_now, sum_before, tracked_platforms, any_before): (i64, i64, u64, bool) = (0, 0, 0, false)
     for i in 0..platforms.len() {
         platforms[i].rule = rule_label(platforms[i].platform)?
+        if core.places.of(platforms[i].platform) is .Some(place) {
+            let road = core.channels.road_for(place, core.channels.used(root, place.id), platforms[i].connected, .None)
+            if road != .Some(.Direct) || platforms[i].connected { platforms[i].road = road }
+        }
         if platforms[i].followers is .Some(now) {
             tracked_platforms += 1
             sum_now += now
@@ -384,10 +478,11 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     let prev_start = core.days.add(today, -13)
     let prev_end = core.days.add(today, -7)
 
-    let act_rows = core.sql.rows("SELECT kind, skill, created_at FROM activity", [])?
+    let act_rows = core.sql.rows("SELECT kind, skill, created_at, CASE WHEN kind = 'custom' AND skill = 'audience' AND length(meta) <= 2048 THEN meta END AS evidence FROM activity", [])?
     for i in 0..act_rows.rows.len() {
         total_act += 1
         let k = classify_activity(act_rows.text(i, "kind"), act_rows.text(i, "skill"))
+        if k == "audience" { credit(mut platforms, act_rows.text(i, "evidence")) }
         bump_kind(mut by_kind, k)
         let sk = act_rows.text(i, "skill").trim()
         bump_actor(mut by_actor, if sk == "" { "system" } else { "cmo" })
@@ -416,7 +511,22 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     // 7. Search, AI answers, and Leads snapshot counts from their own records.
     // A missing or damaged sidecar file leaves only its own KPI empty and never breaks SQLite results.
     let (search_clicks, search_clicks_before): (Option<i64>, Option<i64>) = (.None, .None)
+    let discovery = Discovery {}
     if (try core.seo.standing(root)) is .Ok(seo) {
+        if seo.kept.health is .Some(h) { discovery.website = .Some(site_check(h)) }
+        discovery.country = core.say.one_line(seo.kept.country, 2)
+        discovery.searches = seo.kept.searches.len()
+        discovery.ranks = ranks(seo.kept)
+        // A local domain match indicates a linked project only. It says nothing about OAuth or spend.
+        if seo.kept.site is .Some(site) && (try core.seo.linked(root)) is .Ok(.Some(link)) {
+            let host = core.aeo.host_of(site)
+            discovery.linked = !host.is_empty() && !link.project_id.trim().is_empty() && host == core.aeo.host_of(link.domain)
+            if discovery.linked && (try core.seo.observation(root, link, site, seo.kept.country)) is .Ok(.Some(o)) {
+                discovery.tracker = o.tracker.clone()
+                discovery.console = o.console.clone()
+                discovery.inspected_at = .Some(o.observed_at.clone())
+            }
+        }
         if seo.kept.found is .Some(f) && f.clicks_in() is .Some(c) {
             search_clicks = .Some(std.f64.round(c.now).to_i64())
             search_clicks_before = .Some(std.f64.round(c.before).to_i64())
@@ -424,12 +534,23 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
     }
     let ai_mentioned: Option<str> = .None
     if (try core.aeo.now(root)) is .Ok(aeo) {
+        if aeo.program.proposed is .Some(q) {
+            discovery.ai_questions = q.questions.len()
+            discovery.ai_engines = q.engines.len()
+            discovery.ai_proposed = true
+        } else if aeo.program.agreed is .Some(q) {
+            discovery.ai_questions = q.questions.len()
+            discovery.ai_engines = q.engines.len()
+        }
         if aeo.score is .Some(sc) && sc.you.named.of > 0 {
             ai_mentioned = .Some("${sc.you.named.n} of ${sc.you.named.of}")
         }
     }
     let (leads_total, leads_answered, leads_customers): (u64, u64, u64) = (0, 0, 0)
     if (try core.leads.load(root)) is .Ok(leads) {
+        if leads.fit is .Some(fit) {
+            discovery.lead_profile = .Some(if fit.agreed is .Some(_) { "agreed" } else { "proposed" })
+        }
         leads_total = leads.rows.len()
         for r in leads.rows {
             match r.state {
@@ -454,5 +575,6 @@ pub fn dashboard(root: str, home: str) -> Dashboard needs { ground.db.Db, core.S
         follower_series
         engagement_series
         observed_metrics
+        discovery
     }
 }

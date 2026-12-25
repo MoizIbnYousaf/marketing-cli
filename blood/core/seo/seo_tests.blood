@@ -373,3 +373,37 @@ test "keyword metrics capture cpc and intent, and serp competitors exclude the o
         }
     } }
 }
+
+test "a dated search setup is local, guarded, replayable and bound to the right project" {
+    provide { Computer } {
+        let tmp = std.r#test.TempDir.with_prefix("seo-setup")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        says(root, .{ site: .Some("harbor.example"), country: .Some("GB") })?
+        let obs = """
+        {"projectId":"harbor","site":"https://harbor.example/","country":"GB","observedAt":"2025-12-02T12:30:00Z","tracker":{"language":"en","device":"mobile","depth":30,"interval":"manual","keywords":0},"console":{"from":"2025-11-01","through":"2025-11-30","hasRows":false}}
+        """
+        let v = ground.js.parse(obs)?
+        assert (try hand_in(root, "setup", "openseo", v, false)) is .Err(_)
+        let _b = link(root, ground.js.parse("{\"projectId\":\"harbor\",\"domain\":\"harbor.example\"}")?, .{ sure: true })?
+        hand_in(root, "setup", "openseo", v, true)?
+        assert core.project.read_json(root, ".seo/open-observation.json")? is .None
+        for bad in [obs.replace("mobile", "other"), obs.replace("2025-11-01", "2025-12-01"), obs.replace("GB", "US"), obs.replace("harbor.example", "other.example"), obs.replace("\"harbor\"", "\"other\""), obs.replace("2025-12-02", "2999-12-02")] {
+            assert (try hand_in(root, "setup", "openseo", ground.js.parse(bad)?, false)) is .Err(_)
+        }
+        assert (try hand_in(root, "setup", "other", v, false)) is .Err(_)
+        hand_in(root, "setup", "openseo", v, false)?
+        let path = "$root/.seo/open-observation.json"
+        let original = std.sys.Fs.read_text(path)?
+        hand_in(root, "setup", "openseo", v, false)?
+        for bad in [obs.replace("12:30", "12:29"), obs.replace("mobile", "desktop")] {
+            assert (try hand_in(root, "setup", "openseo", ground.js.parse(bad)?, false)) is .Err(_)
+        }
+        assert std.sys.Fs.read_text(path)? == original && !read(root)?.weekly
+        let other = Linked { version: 1, project_id: "someone", domain: "harbor.example", mcp_url: OPENSEO, linked_at: "", updated_at: "" }
+        assert observation(root, other, "https://harbor.example/", "GB")? is .None
+        ground.files.write_whole(path, "{")?
+        assert (try hand_in(root, "setup", "openseo", v, false)) is .Err(_)
+        assert std.sys.Fs.read_text(path)? == "{"
+    }
+}

@@ -183,6 +183,10 @@ priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, s
         fail refused("Only a due post with no pending delivery can move to Terminal Browser.")
     }
     if p.tries >= MOST_TRIES { fail refused("Retries were exhausted. Resolve the provider error or rate limit before continuing.") }
+    let reason = std.text.ascii_lower_str(p.detail ?? "")
+    if reason.contains("limiting how often") || reason.contains("rate limit") || reason.contains("rate_limit") || reason.contains("too many requests") || reason.contains("http 429") {
+        fail refused("Wait for the provider's rate limit to reset. Do not use the browser to retry.")
+    }
     if p.opened_at is .Some(_) || (p.browser_at is .Some(_) && !dry) {
         fail refused("This post already has a browser handoff. Check the existing tab and the live account before continuing.")
     }
@@ -204,10 +208,10 @@ priv fn reserve_browser(home: str, id: str, project: str, dry: bool) -> (Post, s
 }
 
 /// A single browser attempt. No account defaults, posting rules or sibling posts change.
-pub fn browser(home: str, id: str, project: str, dry: bool) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
+pub fn browser(home: str, id: str, project: str, dry: bool, tab: core.by_hand.Tab = .OpenNew) -> core.by_hand.Opened needs { ground.files.Turns, std.sys.Env, std.sys.Process } fails { core.Refusal } {
     if !dry && !ground.desktop.in_pane() { fail refused("Choose the Rex pane for Terminal Browser first. No post has moved.") }
     let (p, page) = reserve_browser(home, id, project, dry)?
-    core.by_hand.for_cmo(p, page, dry)
+    core.by_hand.for_cmo(p, page, dry, tab)
 }
 
 /// A receipt never opens a page, sends a post, or fabricates a person's words.

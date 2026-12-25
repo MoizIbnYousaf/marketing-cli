@@ -106,6 +106,12 @@ pub fn Studio.led(mut s: Studio, kind: str, line: str) {
         s.turn_to_card(id)
         s.reveal = .Some(card_id(id))
     } else if !s.show(shown) { return }
+    if kind == "navigate" && shown.page == .Some("review") && shown.post is .None && shown.filter is .Some(f) {
+        let id = core.shape.count(f, "returnToReview")
+        if id > 0 && core.shape.number(f, "returnToReview") == .Some(id.to_f64()) {
+            s.return_to_review(id)
+        }
+    }
     if kind == "highlight" && shown.reason is .Some(why) { s.tell(why, .None, false) }
 }
 

@@ -3,8 +3,12 @@
 /// before the keyboard is at its edge.
 namespace studio
 
-/// The bar over a page is so high.
-const IN_BAR: f32 = 56.0
+/// The sheet can be inset from the window. Its toolbar ends below its own height.
+priv fn bar_bottom(scene: ui.Scene<Msg>, x: f32) -> f32 {
+    let .Some(bar) = scene.rect_of(under(ui.Id.root(), SHEET).child("bar")) else { return BAR }
+    if x >= bar.x && x < bar.x + bar.w { bar.y + bar.h } else { BAR }
+}
+
 /// So near an edge of the window the page moves.
 const NEAR: f32 = 170.0
 
@@ -14,11 +18,19 @@ pub fn follow(mut scene: ui.Scene<Msg>, id: ui.Id) {
     let .Some(at) = scene.rect_of(id) else { return }
     let high = scene.vp().h
     let is_over = !is_in_page(scene, id)
-    if is_over && at.y + at.h > IN_BAR { return }
-    let (y, by): (f32, f32) = if is_over { (high / 2.0, -1.0e9) }
-        else if at.y + at.h > high - NEAR { (at.y + at.h / 2.0, std.f32.max(at.y - high * 0.35, 0.0)) }
-        else if at.y < NEAR { (at.y + at.h / 2.0, at.y - high * 0.55) } else { return }
-    let .Some(range) = scene.scroll_range(at.x + 1.0, std.f32.clamp(y, 1.0, high - 1.0)) else { return }
+    let x = at.x + 1.0
+    let edge = bar_bottom(scene, x)
+    if is_over && at.y + at.h > edge { return }
+    // In a short pane both edges can be near. Uncover the top of the control first.
+    let y = if is_over { high / 2.0 } else { at.y + at.h / 2.0 }
+    let by = if is_over { -1.0e9 }
+        else if at.y >= UNDER_BAR && at.y + at.h > high - NEAR {
+            std.f32.max(at.y - std.f32.max(high * 0.35, edge + ROOM), 0.0)
+        } else if at.y < NEAR {
+            at.y - std.f32.min(high * 0.55, std.f32.max(UNDER_BAR, high - at.h - ROOM))
+        } else { return }
+    // A sliver of a control can take Tab while its centre still hits the floating bar.
+    let .Some(range) = scene.scroll_range(x, std.f32.min(std.f32.max(y, edge + 1.0), high - 1.0)) else { return }
     let _ = scene.eph.scroll_by(ui.Id { bits: range.key }, by, range.most, scene.now_ns)
 }
 
@@ -58,7 +70,7 @@ priv fn pressable(d: ui.engine.Decl, from: i64, step: i64) -> Option<u64> {
 }
 
 /// Whether the window ends before it, or the bar lies over all of it.
-priv fn is_out(scene: ui.Scene<Msg>, at: ui.Rect) -> bool { at.y + at.h <= IN_BAR || at.y >= scene.vp().h }
+priv fn is_out(scene: ui.Scene<Msg>, at: ui.Rect) -> bool { at.y + at.h <= bar_bottom(scene, at.x + 1.0) || at.y >= scene.vp().h }
 
 /// Whether it moves with something that scrolls.
 priv fn is_in_page(scene: ui.Scene<Msg>, id: ui.Id) -> bool {

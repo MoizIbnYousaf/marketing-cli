@@ -247,7 +247,8 @@ struct Would { dry_run: bool, would: str }
 priv fn save(c: mktg.call.Call, word: Option<str>) -> mktg.output.Done needs { Outside } fails { core.Refusal } {
     let what = word ?? ""
     if !core.seo.HAND_INS.any({ h => h == what }) { fail core.invalid("What is it?", ["One of ${std.text.join(core.seo.HAND_INS.to_vec(), ", ")}"]) }
-    let like = "mktg seo save $what --source openseo --input '{\"rows\":[...]}' --json. Each row holds ${core.seo.row_says(what)}"
+    let like = if what == "setup" { "Give projectId, site, country, observedAt and a tracker or console snapshot with --source openseo --input" }
+        else { "mktg seo save $what --source openseo --input '{\"rows\":[...]}' --json. Each row holds ${core.seo.row_says(what)}" }
     if c.shared.input is .None { fail core.invalid("Send the numbers with --input", [like.clone()]) }
     let .Some(given) = c.any_input("--input is not valid JSON: ", [like.clone()])? else { fail core.invalid("Send the numbers with --input", [like]) }
     core.seo.hand_in(c.shared.cwd, what, c.text("--source") ?? "", given, c.shared.dry)?

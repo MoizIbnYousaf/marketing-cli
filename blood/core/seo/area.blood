@@ -21,7 +21,7 @@ priv fn numbers_of(k: Kept) -> Vec<core.areas.AreaNumber> {
     if k.found is .Some(f) && f.clicks_in() is .Some(c) { out.push(.{ id: "seo.clicks", name: "Clicks from Google in ${c.days} days", value: ground.js.number(c.now), before: ground.js.number(c.before), at: c.on.clone() }) }
     if k.health is .Some(h) {
         let before = if h.before is .Some(b) { ground.js.of(b.fine) } else { std.json.Value.Null }
-        out.push(.{ id: "seo.pages-fine", name: "Pages without a fault, of ${h.read}", value: ground.js.of(h.fine), before, at: h.at.clone() })
+        out.push(.{ id: "seo.pages-fine", name: "URLs clear of major issues, of ${h.read}", value: ground.js.of(h.fine), before, at: h.at.clone() })
     }
     if k.links is .Some(l) {
         let before = if k.links_before is .Some(b) { ground.js.number(b.sites) } else { std.json.Value.Null }

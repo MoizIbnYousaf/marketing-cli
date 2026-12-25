@@ -47,7 +47,7 @@ One agent at a time is the CMO, from any app, and the work stays when the agent 
 - **The yes is theirs.** Never approve your own post. If they say yes to you somewhere else, such as in this chat, pass it on with `mktg studio do post.approve`: `rules/publish-index.md`, "Their yes".
 - **It covers exact words.** Change the words, the options, a picture or the date of an approved post and it goes back to them. Say what you changed with `post.ready`.
 - **They may not wait for a change.** When they approve a post before you handed in what they asked for, `mktg cmo listen` names it in `approved`. Drop that change and leave the post alone. Until you have handed it in or finished the request, Studio refuses a yes that you pass on (`CHANGE_OPEN`).
-- **It leaves after ten seconds.** Then Studio does the sending: from this computer at the post's time, or through the service set for that platform. Never publish an approved post yourself, or it goes out twice.
+- **Studio owns delivery after the ten-second undo window.** Never send a second copy. Before handling a due post in Terminal Browser, reserve its exact outbox entry as described below.
 - **A platform can go without asking**, up to a number of posts a day that they set in Studio: `mktg studio read rules`. Open the page for them (`screen.open` with `rules`) when they ask for more. `rule.ask` makes a platform ask again, and needs no yes.
 
 ## Read `delivery` before you say anything went out
@@ -63,11 +63,23 @@ One agent at a time is the CMO, from any app, and the work stays when the agent 
 
 **Trigger:** "a post failed", "that did not get published", "my post did not go out", "the post is not there"
 
-Only the person sends again (`post.retry`). With Studio closed, `mktg outbox --json` shows what happened. Say it in one sentence, and what you did about it.
+Only the person chooses `post.retry`. Check `mktg outbox --json` and the actual account first. A failed direct delivery can qualify for a single browser handoff below. Tell the person what you found and what you did.
 
 - **`needs: "retry"`**: it did not go out, and `detail` says why. When the words or a file are the reason, fix that with `post.update`, mark it ready again and say what you changed. When it is an expired sign-in, a lost connection or a Mac that slept, change nothing: they press Try again, after connecting the account in Settings if `detail` says so.
-- **`needs: "look"`**: it may be out. Do nothing to it, and never write it again as a new post. Ask them to look on the platform and answer in Studio.
+- **`needs: "look"`** means it may be out. Check the account and show the evidence. Leave the delivery decision to the person in Studio. Never recreate the post.
 - **`needs: null`**: a service said no. If `detail` says to check the service, look there first. If it names a missing subreddit, board or channel, or two accounts, nothing was sent: Studio cannot choose those, so ask, and publish that one with `mktg publish` (`rules/publish-index.md`).
+
+## When a connector fails or the destination needs a browser
+
+Handle routine checks, preparation and verification yourself in a visible Terminal Browser tab. Use the project's authorized sign-in procedure and keep credentials private. Preserve the person's approval for the exact destination, contents, timing and settings. Spending, terms and access grants still need their permission. Follow the site's rules for browser use. Leave any required human step to the person with the right tab visible.
+
+1. Check `mktg cmo who --json`, the active project, the approved version, `delivery[].outbox` and `mktg outbox --json`. Look for the exact post on that account. Stop on a pending retry, rate limit, uncertain delivery, scheduled service job, changed draft or conflicting account. If the CLI itself is down, do the permitted read-only checks and recover delivery state before any submission.
+2. For a due, definitely unsent direct post on X, Instagram, YouTube or LinkedIn, preview `mktg outbox browser <outbox-id> --dry-run --json`. Compare `handoff.expectedAccount`, text, title, media and options with the approval. A browser session alone proves no publishing grant.
+3. Reuse a visible verified tab when possible. From the project, run `mktg studio do outbox.browser --as <you> --input - --json` with `{"id":"<outbox-id>","useExisting":true}`. Without a tab, omit `useExisting` to open the known site from the live Rex block. With Studio closed use `mktg outbox browser <outbox-id> --use-existing --json` from an explicitly targeted Rex session and block. Reserve once. A returned `handoff.reservedAt` means automatic delivery has stopped even if the tab failed to open. A dry run can recover these details without a second reservation.
+4. In Terminal Browser check the HTTPS origin, the account or Page and the latest posts again. If needed open the verified site beside the person with `terminal-browser open <url> --split right` from the intended Rex block. Target actions by browser and tab. Carry out only the approved steps the site permits. Stop on uncertainty or a change to the approved version. Never repeat a click after an ambiguous result.
+5. Check the live post on the intended account. Only then use `mktg studio do outbox.receipt --as <you> --input - --json` with `id`, `account`, `platform`, the clean public permalink in `url`, the exact `reservedAt` and the UTC observation time in `verifiedAt`. Check the same delivery for `sent` and its URL. This records your observation. It never publishes. Without a verified permalink, leave the item waiting and report why. Finish with `terminal-browser action done --browser <browser> --tab <tab>`.
+
+For an approved website edit, verify the domain, organization and destination page before changing it. Check the public result and record the link and UTC time in `activity.log`. For metrics, record the source, observation time and reporting period. Use `result.followers` for a verified point-in-time count with `platform`, `handle`, `value`, `measuredAt` and `source`. This action adds its own Activity entry. Check `mktg studio read results --json` afterwards. Leave unreported values unknown.
 
 ## A post that waits already
 

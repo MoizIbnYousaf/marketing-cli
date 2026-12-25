@@ -53,6 +53,15 @@ What the numbers mean for the work belongs to another skill: `keyword-research` 
 
 ## Save the numbers
 
+### Show the checked setup on Results
+
+After reading the linked project, use `mktg seo save setup --source openseo --input - --dry-run --json` with a JSON object on standard input. For a valid observation, repeat without `--dry-run`. Supply the binding's `projectId`, the exact `site` and `country` from `mktg seo overview`, and the UTC `observedAt` timestamp. Include the sections you verified in the same observation.
+
+- `tracker` describes the rank tracker for the same domain and market. Include `device`, `language`, `depth`, `interval` and the actual tracker keyword count in `keywords`. If checked, `savedKeywords` is the separate count on the project's saved list.
+- `console` uses `from` and `through` in YYYY-MM-DD Pacific dates, with `hasRows` from an unfiltered Search Console web performance response by date. An empty response leaves clicks unknown.
+
+Keep credentials and raw provider responses out of the snapshot. It replaces the prior observation only when newer, and never starts a check. Use the measured-results commands below for actual numbers. Verify the saved setup under `dashboard.discovery` in `mktg studio read results --json`.
+
 What stays in a conversation is lost. Hand it in, and it shows up in Search in Studio and in `mktg seo overview`:
 
 ```bash

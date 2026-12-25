@@ -11,6 +11,45 @@ test "the phone threshold is in points, including a 3x iPhone" {
     assert rex_size(80, 24, 640, 384, 0).at(35) == ("\u{1b}[3;1H", 3)
 }
 
+test "partial points fill the pane without counting padding as a change" {
+    let desktop = rex_size(85, 33, 1445, 1089, 0)
+    assert desktop.scale == 2 && desktop.wide() == 723 && desktop.high() == 545
+    assert rex_size(56, 42, 1680, 2520, 0).wide() == 560
+    assert rex_size(56, 42, 1681, 2520, 0).wide() == 561
+    let fractional = rex_size(42, 42, 1261, 2521, 0)
+    assert fractional.at(59) == ("\u{1b}[1;1H", 59)
+    assert fractional.at(60) == ("\u{1b}[2;1H", 0)
+    assert fractional.at(2520) == ("\u{1b}[42;1H", 60)
+    let sz = rex_size(5, 3, 121, 127, 0)
+    assert sz.scale == 3 && sz.wide() == 41 && sz.high() == 43
+    provide { RexWire } {
+        let handle = RexWire.open(0)
+        assert handle != 0
+        defer { assert RexWire.close(handle) == 1 }
+        let pane = RexPane {}
+        let pixels = Vec.filled<u8>(123 * 129 * 4, 255)
+        for y in 0..129 { pixels[y * 123 * 4] = y.to_u8() }
+        assert pane.frame(handle, sz, 120, 129, pixels[0..120 * 129 * 4], 10) is .None
+        assert pane.frame(handle, sz, 123, 126, pixels[0..123 * 126 * 4], 11) is .None
+        let first = pane.frame(handle, sz, 123, 129, pixels, 20)
+        assert first is .Some(p) && p.uploaded == 127 && p.body.contains("s=121,v=127,")
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+        // Right padding and the first invisible row.
+        for y in 0..127 { pixels[(y * 123 + 121) * 4] = 0 }
+        pixels[127 * 123 * 4] = 0
+        assert pane.frame(handle, sz, 123, 129, pixels, 30) is .Some(same) && same.body.is_empty() && same.bytes == 0
+        pixels[(126 * 123 + 120) * 4] = 0
+        let last = pane.frame(handle, sz, 123, 129, pixels, 40)
+        assert last is .Some(one) && one.uploaded == 1 && one.body.contains("s=121,v=1,")
+        assert pane.accept(pane.waiting, pane.placement)
+        RexWire.acked(handle)
+        let bigger = rex_size(5, 3, 122, 128, 0)
+        assert bigger.wide() == sz.wide() && bigger.high() == sz.high()
+        assert pane.frame(handle, bigger, 123, 129, pixels, 50) is .Some(p) && p.uploaded == 128 && p.body.contains("s=122,v=128,")
+    }
+}
+
 test "a resize during a paint requests fresh layout without retiring the visible scene" {
     let phone = rex_size(42, 42, 1260, 2520, 0)
     let short = rex_size(76, 17, 1064, 476, 0)
@@ -210,6 +249,27 @@ test "the feed moves between two fixed cell-aligned margins with one final ACK" 
         pane.full = true
         assert pane.frame(handle, grid, 1280, 120, pixels, 120) is .Some(p) && p.uploads == 3
     }
+}
+
+test "a wheel that moves nothing keeps the last scroll and its original deadline" {
+    let term = RexTerminal {}
+    let p = RexPane { waiting: 47, placement: 9 }
+    term.queue.sent(mut p, 2)
+    term.queue.moving = true
+    term.draft = .Some(RexDraft { next: RexPane {}, packet: RexPacket { uploads: 3 }, due: 100 })
+    // The wheel can arrive over the sidebar or at the end of the feed.
+    assert term.take_due(95, true) is .None
+    term.flush_at = 112
+    assert term.draft_due() == .Some(100) && term.queue.room() == 8
+    assert term.take_due(99, false) is .None
+    assert term.take_due(100, false) is .Some(d) && d.packet.uploads == 3
+    assert term.draft_due() is .None && term.queue.used == 2
+    // An ACK in the same read as a new wheel must not leave the draft asleep.
+    term.draft = .Some(RexDraft { next: RexPane {}, packet: RexPacket { uploads: 4 }, due: 112 })
+    assert term.queue.reply(47, 9, true) == 2
+    assert term.take_due(101, true) is .None && term.draft_due() == .Some(0)
+    assert term.take_due(101, false) is .Some(d) && d.packet.uploads == 4
+    assert term.take_due(112, false) is .None
 }
 
 test "a full-width motion frame has room for a dirty strip in every column" {

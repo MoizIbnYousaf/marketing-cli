@@ -221,8 +221,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
     // mutably during layout, so keep a second snapshot for its text runs.
     sh.metrics = metrics.clone()
     let screen = Screen {}
-    let has_screen = false
-    let screen_news: u64 = 0
+    let screen_news: Option<u64> = .None
     let evs: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let force_draw = true
 
@@ -249,11 +248,7 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
             break
         }
 
-        if !has_screen || s.news != screen_news {
-            server.near.Near.set_screen(std.json.encode(window_in_words_scene(mut session.scene, s)))
-            has_screen = true
-            screen_news = s.news
-        }
+        s.report_window(mut session.scene, mut screen_news)
 
         // Wait for events, wake pipe, or next timer.
         let wait_ms: u64 = if target_frames > 0 || o.is_asked { 2u64 } else if session.scene.wants_frame_now() { 8u64 } else { 50u64 }

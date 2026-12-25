@@ -10,6 +10,7 @@ export const MORE: [string, object][] = [
       required: ["id"],
       properties: {
         id: { ...text(40), description: "delivery[].outbox for a due post that needs retry, connect or post" },
+        useExisting: { type: "boolean", description: "Reserve the handoff using an existing verified Terminal Browser tab. Opens no new tab" },
         agent: { ...text(64), pattern: "^[^<>]*$", description: "your own name, such as codex" },
       },
     },
@@ -45,6 +46,7 @@ export const MORE: [string, object][] = [
         platform: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
         handle: { type: "string", pattern: "^@[A-Za-z0-9_.-]{1,100}$" },
         value: { type: "integer", minimum: 0, maximum: 100000000000 },
+        source: { type: "string", enum: ["manual", "profile", "profile-and-metadata", "youtube-studio", "provider-api"], description: "Where this point-in-time count was observed" },
         measuredAt: { type: "string", format: "date-time", minLength: 17, maxLength: 40 },
       },
     },

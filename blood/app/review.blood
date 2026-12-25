@@ -132,6 +132,22 @@ pub fn Studio.review_approve(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
     s.review.swipe_start_x = .None
 }
 
+/// Restore only the parked card. This changes the local deck, never the post or its delivery.
+pub fn Studio.return_to_review(mut s: Studio, id: u64) {
+    if s.here() != .Review || s.is_writing_something() { return }
+    let .Some(post) = s.post(id) else { return }
+    if post.change_open || post.group(s.clock.now) != .NeedsYou { return }
+    if !s.review.left_pile.contains(id) { return }
+    s.review.left_pile = [x for x in s.review.left_pile if x != id]
+    if s.review.piled_count > 0 { s.review.piled_count -= 1 }
+    s.review.deck = .ToReview
+    s.review.active_post = .Some(id)
+    s.review.drag_start = .None
+    s.review.drag_now = .None
+    s.review.swipe_dx = 0.0
+    s.review.swipe_start_x = .None
+}
+
 /// Left action: park in Review pile (or send feedback + markups to CMO first if present).
 pub fn Studio.review_park(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
     let .Some(post) = s.review_active_post() else { return }
@@ -213,6 +229,7 @@ pub fn Studio.on_review(mut s: Studio, what: ReviewMsg, mut cmds: ui.Cmds<Msg>) 
         }
         .Step { by } => s.review_step(by)
         .Park => s.review_park(mut cmds)
+        .ReturnToReview { post } => s.return_to_review(post)
         .Approve => s.review_approve(mut cmds)
         .SendFeedback => s.review_send_feedback()
         .Platform { idx } => {
@@ -465,6 +482,13 @@ priv fn review_deck_stage(s: Studio, mut v: ui.View<Msg>, post: Post, active_ids
         in_column(mut v, "deck-center", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: if is_short { 8.0 } else { 12.0 }, pad: ui.Insets { left: gutter, top: if is_short { 10.0 } else { 16.0 }, right: gutter, bottom: 14.0 } }) { mut v =>
             // Quiet meta bar above the card: title, slot, rule badge, and centered one-line Why.
             review_meta_row(s, mut v, post, std.f32.min(room - 2.0 * gutter, 820.0))
+            if s.review.deck == .ReviewPile && !post.change_open && post.group(s.clock.now) == .NeedsYou && s.review.left_pile.contains(post.id) {
+                if s.is_writing_something() {
+                    words(mut v, "return-later", "Finish your feedback before returning this post.", TEXT, 12.0, look.ink_2)
+                } else {
+                    button(mut v, look, Act { key: "return-to-review", name: "Back to review", msg: .Review { what: .ReturnToReview { post: post.id } } })
+                }
+            }
 
             if room < 820.0 {
                 in_column(mut v, "stage-controls", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>

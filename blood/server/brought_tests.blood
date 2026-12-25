@@ -18,6 +18,10 @@ test "results summary reflects recorded follower baselines instead of saying not
 
             let today = core.days.today()
             let prev = core.days.add(today, -2)
+            let future = core.days.add(today, 2)
+            let rejected = try core.rules.followers(core.rules.Audience { platform: "x", handle: "@harbor", value: 120, measured_at: "${future}T10:00:00Z" }, "codex", false)
+            assert rejected is .Err(reason) && reason.code == "INVALID_ARGS"
+            assert core.shape.said(payload()?, "say") == "Nothing is measured yet"
             let _ = core.rules.followers(core.rules.Audience { platform: "x", handle: "@harbor", value: 120, measured_at: "${prev}T10:00:00Z" }, "codex", false)?
             let first = payload()?
             assert core.shape.said(first, "say") == "First audience count recorded"

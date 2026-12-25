@@ -51,7 +51,7 @@ pub fn area(root: str) -> core.areas.Area needs { ground.hash.CommonCrypto, grou
     let on = core.days.today()
     let day = l.today(on)
     let next = l.next(on, day.picks)
-    if l.rows.is_empty() { return core.areas.Area { state: if next.len() > 0 && next[0].who == "person" { .NeedsPerson } else { .Work }, now: if l.fit is .Some(_) { "Who fits is said, and nobody is found yet" } else { "No leads yet" }, next, ..base } }
+    if l.rows.is_empty() { return core.areas.Area { state: if next.len() > 0 && next[0].who == "person" { .NeedsPerson } else { .Work }, now: if l.fit is .Some(_) { "Lead criteria are saved. No leads have been added yet" } else { "No leads yet" }, next, ..base } }
     let at = ""
     let (answered, customers, written) = (0u64, 0u64, 0u64)
     for r in l.rows {

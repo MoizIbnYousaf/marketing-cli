@@ -25,6 +25,14 @@ const EXPANDED: u8 = 2
 const SELECTED: u8 = 4
 const DISABLED: u8 = 8
 
+/// A resize, edit, focus move or scroll can change the accessible scene
+/// without changing the Studio model. Share the same tree that was drawn.
+pub fn Studio.report_window(s: Studio, mut scene: ui.Scene<Msg>, mut reported: Option<u64>, stepped: bool = true) needs { server.near.Near } {
+    if reported == .Some(s.news) && (!stepped || scene.a11y.update.is_empty()) { return }
+    server.near.Near.set_screen(std.json.encode(window_in_words_scene(mut scene, s)))
+    reported = .Some(s.news)
+}
+
 pub fn window_in_words_scene(mut scene: ui.Scene<Msg>, s: Studio) -> WindowInWords needs { server.near.Near } {
     let nodes: Vec<ui.engine.A11yNode> = []
     let gone: Vec<u64> = []
