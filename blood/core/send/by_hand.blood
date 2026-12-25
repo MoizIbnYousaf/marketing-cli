@@ -72,7 +72,8 @@ pub fn in_chat(place: core.places.Place, d: core.sending.Draft, here: bool, link
 /// Only a page we know. Neither a project nor the draft can supply a browser destination.
 /// The operator verifies the account before any words or media reach the site.
 pub fn destination(place: str) -> Option<str> {
-    if place == OWN_WORDS { return .None }
+    // Only places with a public permalink we can record in BrowserReceipt.
+    if !(place is "x" | "instagram" | "youtube" | "linkedin") { return .None }
     if window(place, "") is .Some(page) { return .Some(page.clone()) }
     hand(place).page
 }
@@ -82,7 +83,7 @@ pub fn destination(place: str) -> Option<str> {
 @std.Json(rename_all: "camelCase")
 pub struct Handoff {
     pub platform: str, pub expected_account: str, pub draft: core.sending.Draft
-    pub reserved_at: Option<str>, pub dry_run: bool, pub automatic_retry: bool = false, pub receipt_required: bool = true
+    pub reserved_at: Option<str>, pub dry_run: bool, pub use_existing: bool, pub automatic_retry: bool = false, pub receipt_required: bool = true
 }
 
 /// What `mktg outbox open` and `mktg outbox browser` answer.
@@ -92,13 +93,20 @@ pub struct Opened {
     @std.Json(omit_empty) pub handoff: Option<Handoff> = .None
 }
 
+@derive(Copy)
+pub enum Tab { OpenNew, UseExisting }
+
 /// The browser never gets the post as a URL, shell argument or clipboard entry.
-pub fn for_cmo(p: core.sending.Post, page: str, dry: bool) -> Opened needs { std.sys.Env, std.sys.Process } {
-    let opened = !dry && ground.desktop.in_pane() && ground.desktop.open_page(page)
+pub fn for_cmo(p: core.sending.Post, page: str, dry: bool, tab: Tab) -> Opened needs { std.sys.Env, std.sys.Process } {
+    let existing = tab is .UseExisting
+    let opened = !dry && !existing && ground.desktop.in_pane() && ground.desktop.open_page(page)
     let who = p.account.name.clone()
-    let what = if dry { "Preview only. Nothing changed." } else if opened { "Opened Terminal Browser. Automatic delivery is paused for this post." } else { "Terminal Browser did not confirm opening. This post is reserved. Check existing tabs before reopening." }
+    let what = if dry { "Preview only. Nothing changed." }
+        else if existing { "This post is reserved. Use the existing Terminal Browser tab." }
+        else if opened { "Opened Terminal Browser. Automatic delivery is paused for this post." }
+        else { "Terminal Browser did not confirm opening. This post is reserved. Check existing tabs before reopening." }
     let words = "$what Verify $who on ${core.places.name(p.platform)} and check for the post before continuing. Record the live link only after verification."
-    let handoff = Handoff { platform: p.platform.clone(), expected_account: who, draft: p.draft.clone(), reserved_at: p.browser_at.clone(), dry_run: dry }
+    let handoff = Handoff { platform: p.platform.clone(), expected_account: who, draft: p.draft.clone(), reserved_at: p.browser_at.clone(), dry_run: dry, use_existing: existing }
     let steps: Vec<str> = if dry { ["Review the account, scheduled time, approved text, settings and media before reserving this post."] } else { [
         "Use the visible Terminal Browser tab. Check the site, signed-in account, current approval and recent posts. Stop for a mismatch or uncertain delivery."
         "Keep the exact approved text, media and settings. Respect the site's rules. Leave any required human action to the person."
@@ -106,7 +114,7 @@ pub fn for_cmo(p: core.sending.Post, page: str, dry: bool) -> Opened needs { std
     ] }
     let next = core.next.Step {
         id: "browser", who: "agent", say: .Some(words.clone()), do: steps
-        command: .Some(if dry && p.browser_at is .None { "mktg outbox browser ${p.id} --json" } else { "mktg outbox --json" })
+        command: .Some(if dry && p.browser_at is .None { "mktg outbox browser ${p.id}${if existing { " --use-existing" } else { "" }} --json" } else { "mktg outbox --json" })
     }
     Opened { post: p.id.clone(), link: .Some(page.clone()), words, opened, copied: false, folder: .None, next, handoff: .Some(handoff) }
 }

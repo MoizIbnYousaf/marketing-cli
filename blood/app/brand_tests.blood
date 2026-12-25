@@ -182,6 +182,50 @@ test "the keyboard comes to everything on a long page, as low as the window may 
     assert all > 180 && stops(860.0) == all && stops(400.0) == all
 }
 
+test "Shift Tab from the brand correction field reveals the last type choice under the toolbar" {
+    for (wide, high) in [(1280.0f32, 400.0f32), (532.0, 238.0)] {
+        check_brand_focus(wide, high)
+    }
+}
+
+priv fn check_brand_focus(wide: f32, high: f32) {
+    let s = branded()
+    let .Some(now) = s.brand.now.clone() else { assert false; return }
+    let types = [BrandLine { field: name.clone(), name: name.clone(), guess: false } for name in ["Type of headings", "Type of the text"]]
+    s.brand.now = .Some(Brand { parts: [now.parts[0].clone(), BrandPart { part: "look", card: types, lines: [] }], logo: .None, ..now })
+    s.wide = wide
+    let t = ui.Scene.open<Msg>(4_000, wide, high)
+    t.prefer(.Instant)
+    turns(mut s, mut t)
+    let .Some(bar) = t.rect_of(under(ui.Id.root(), SHEET).child("bar")) else { assert false; return }
+    let edge = bar.y + bar.h
+    let choice = ui.Id.none()
+    for _ in 0..80 {
+        s.do_by_hand(mut t, .Key { key: .Tab })
+        s.keep_over(mut t)
+        for _ in 0..2 { turns(mut s, mut t) }
+        if t.a11y.speak(t.eph.focus).contains("Type of the text") { choice = t.eph.focus; break }
+    }
+    assert !choice.is_none()
+    // The native font can leave the choice covered or just its bottom edge exposed.
+    for visible in [-1.0f32, 0.25, 2.0, 18.0] {
+        s.do_by_hand(mut t, .Key { key: .Tab })
+        s.keep_over(mut t)
+        for _ in 0..2 { turns(mut s, mut t) }
+        assert t.a11y.speak(t.eph.focus).contains("Such as our logo")
+        let .Some(at) = t.rect_of(choice) else { assert false; return }
+        let .Some(page) = t.scroll_range(at.x + 1.0, high / 2.0) else { assert false; return }
+        let _ = t.eph.scroll_by(ui.Id { bits: page.key }, at.y + at.h - edge - visible, page.most, t.now_ns)
+        shows(mut t, s)
+        assert t.rect_of(choice) is .Some(r) && std.f32.abs(r.y + r.h - edge - visible) < 0.01
+        s.do_by_hand(mut t, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        s.keep_over(mut t)
+        for _ in 0..2 { turns(mut s, mut t) }
+        assert t.eph.focus == choice
+        assert t.rect_of(choice) is .Some(r) && r.y >= edge
+    }
+}
+
 test "a ring shows what has the keyboard, and Enter presses it" {
     let s = branded()
     s.wide = 1_280.0

@@ -40,7 +40,7 @@ pub extern service RexWire {
     fn release(handle: u64, n: u32) = "studio_rex_release"
     fn abort(handle: u64, n: u32) = "studio_rex_abort"
     fn acked(handle: u64) = "studio_rex_acked"
-    fn columns(handle: u64, width: u32, height: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
+    fn columns(handle: u64, width: u32, height: u32, stride: u32, bgra: [u8], left: u32, right: u32, tentative: i32, mut from: [i32]) -> i32 = "studio_rex_columns"
     fn commit(handle: u64) -> i32 = "studio_rex_commit"
 }
 
@@ -147,9 +147,9 @@ fn RexQueue.reply(mut q: RexQueue, image: u64, place: u64, ok: bool) -> u64 {
     released
 }
 
-/// A newer gesture can replace this command list up to the instant we
-/// write it. Its image names have never appeared on the terminal.
-struct RexDraft { next: RexPane, packet: RexPacket }
+/// A newer frame can replace this command list up to the instant we
+/// write it. A wheel over a fixed panel may produce no frame at all.
+struct RexDraft { next: RexPane, packet: RexPacket, due: u64 }
 
 pub struct RexTerminal {
     draft: Option<RexDraft> = .None
@@ -162,6 +162,20 @@ pub struct RexTerminal {
     scale: u64 = 1
     layout: Option<RexSize> = .None
     ask_after: u64 = 0
+}
+
+/// The draft owns its original deadline even when more input arrives.
+/// Once the previous frame is acknowledged it can go out immediately.
+fn RexTerminal.draft_due(t: RexTerminal) -> Option<u64> {
+    let .Some(d) = t.draft else { return .None }
+    .Some(if t.queue.flying.is_empty() { 0u64 } else { d.due })
+}
+
+fn RexTerminal.take_due(mut t: RexTerminal, now: u64, wheel: bool) -> Option<RexDraft> {
+    let .Some(due) = t.draft_due() else { return .None }
+    let reset = t.queue.retry || t.decoder.input.redraw || t.decoder.input.resized
+    if !reset && (wheel || now < due) { return .None }
+    std.mem.replace(mut t.draft, .None)
 }
 
 priv fn measure_rex(handle: u64, scale: u64) -> RexSize needs { RexWire } {
@@ -259,16 +273,14 @@ priv fn RexTerminal.hear(mut t: RexTerminal, handle: u64, ms: i32) -> RexInput n
     t.decoder.replies.clear()
     let wheel = t.decoder.input.events.any({ e => e is .Wheel { .. } })
     let moved = wheel || t.decoder.input.resized
-    if t.draft is .Some(_) && (moved || t.queue.retry || t.queue.flying.is_empty() || now >= t.flush_at) {
-        if std.mem.replace(mut t.draft, .None) is .Some(staged) {
-            if moved || t.queue.retry || !t.matches_layout(measure_rex(handle, t.scale)) {
-                RexWire.abort(handle, staged.packet.uploads.to_u32())
-            } else {
-                t.pane = move staged.next
-                t.pane.tentative = false
-                t.pane.sent_at = now
-                if !t.transmit(handle, staged.packet) || RexWire.commit(handle) == 0 { t.display = .Closed }
-            }
+    if t.take_due(now, wheel) is .Some(staged) {
+        if t.queue.retry || t.decoder.input.redraw || !t.matches_layout(measure_rex(handle, t.scale)) {
+            RexWire.abort(handle, staged.packet.uploads.to_u32())
+        } else {
+            t.pane = move staged.next
+            t.pane.tentative = false
+            t.pane.sent_at = now
+            if !t.transmit(handle, staged.packet) || RexWire.commit(handle) == 0 { t.display = .Closed }
         }
     }
     if t.queue.retry && t.queue.flying.is_empty() {
@@ -309,6 +321,11 @@ priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width:
     if !t.matches_layout(sz) { return true }
     t.pane.slots = t.queue.room()
     if t.display != .Pixels || t.pane.waiting != 0 || t.pane.slots == 0 { return false }
+    // Only an actual replacement supersedes an unsent scroll. At the end
+    // of a list the scene can stay idle after one more wheel event.
+    if std.mem.replace(mut t.draft, .None) is .Some(previous) {
+        RexWire.abort(handle, previous.packet.uploads.to_u32())
+    }
     let now = std.sys.Clock.now()
     // A large paint can run past the quiet interval while the next wheel
     // is already waiting in the PTY. Drain it before spending credit two.
@@ -316,7 +333,7 @@ priv fn RexTerminal.present(mut t: RexTerminal, handle: u64, sz: RexSize, width:
         let next = t.pane.clone()
         next.tentative = true
         if next.frame(handle, sz, width, height, bgra, now) is .Some(packet) {
-            if !packet.body.is_empty() { t.draft = .Some(RexDraft { next, packet }) }
+            if !packet.body.is_empty() { t.draft = .Some(RexDraft { next, packet, due: t.flush_at }) }
             else { t.queue.moving = false; t.flush_at = 0 }
             return true
         }
@@ -353,10 +370,9 @@ pub layer Kitty(handle: u64, override_scale: u64): RexSurface needs { RexWire, g
     fn sources() -> Vec<i32> { [0, RexWire.wake(handle)] }
     fn start(text_only: bool) -> bool { std.sync.Mutex.with(terminal, { mut t => t.start(handle, text_only) }) }
     fn read_input(wait_ms: i32) -> RexInput { std.sync.Mutex.with(terminal, { mut t => t.hear(handle, wait_ms) }) }
-    fn ready() -> RexReady { std.sync.Mutex.with(terminal, { t => if t.display == .Pixels && (t.pane.waiting != 0 || t.draft is .Some(_) || t.queue.room() == 0) { .Waiting } else { t.display } }) }
+    fn ready() -> RexReady { std.sync.Mutex.with(terminal, { t => if t.display == .Pixels && (t.pane.waiting != 0 || t.queue.room() == 0) { .Waiting } else { t.display } }) }
     fn wait_ns(limit: u64) -> u64 {
-        let until = std.sync.Mutex.with(terminal, { t => if t.draft is .Some(_) { t.flush_at } else { 0u64 } })
-        if until == 0 { return limit }
+        let .Some(until) = std.sync.Mutex.with(terminal, { t => t.draft_due() }) else { return limit }
         let now = std.sys.Clock.now()
         if now >= until { 0 } else { std.num.min(limit, until - now) }
     }

@@ -431,7 +431,9 @@ class Terminal:
         assert 0 < width <= self.dims[2] and 0 < high <= self.dims[3], (width, high, self.dims)
         assert int(opts["X"]) == 0 and (image, place) not in self.placement
         left = self.column * self.dims[2] // self.dims[0]
-        top = self.cursor * self.dims[3] // self.dims[1] + int(opts["Y"])
+        origin = self.cursor * self.dims[3] // self.dims[1]
+        top = origin + int(opts["Y"])
+        assert origin <= top < (self.cursor + 1) * self.dims[3] // self.dims[1]
         assert 0 <= top <= self.dims[3] - high and 0 <= left <= self.dims[2] - width
         self.placement[image, place] = left, top, high, source, image
         # Count each affected screen row once even across adjacent strips.
@@ -683,7 +685,47 @@ def run(binary, output, rtt, medium, page="/"):
         assert t.frames[-1]["new_pixels"] == DESKTOP[2] * DESKTOP[3]
         assert before == t.snapshot(None)
         print("PASS cell reflow at constant pixel size")
-        print("Frames", len(t.frames), "status", t.status, "peak in flight 1")
+        # Both sizes in each pair lay out the same whole points. The smaller
+        # backing viewport must be an exact top-left crop, with every pixel
+        # covered and no stretching or padding in the transmitted strips.
+        for cols, rows, width, height, scale in (
+                (85, 33, 1445, 1089, 2), (42, 42, 1261, 2521, 3)):
+            sw = width + (-width % scale)
+            sh = height + (-height % scale)
+            t.resize((cols, rows, sw, sh))
+            full = t.snapshot(None)
+            t.resize((cols, rows, width, height))
+            crop = b"".join(full[y*sw*3:(y*sw+width)*3] for y in range(height))
+            assert t.snapshot(output / f"partial-{scale}x.png") == crop
+            t.change(mouse(width*2//3, height//2, 65), "scroll on a partial point")
+            moved = t.snapshot(None)
+            t.change(b"\033[108;5u", "repaint the partial point")
+            assert t.snapshot(None) == moved
+        print("PASS exact 2x and 3x crops and dirty rows on partial points")
+        print("Frames", len(t.frames), "status", t.status, "peak in flight", t.peak)
+
+    # The second scroll can be staged while the first waits for its ACK.
+    # A wheel over the fixed sidebar then moves nothing. It must not erase
+    # the staged image or require a new post to make it appear.
+    with tempfile.TemporaryDirectory(dir="/tmp") as temp, Terminal(
+            binary, Path(temp), DESKTOP, rtt, medium) as t:
+        t.wait(lambda: t.frames, 7, "scroll fixture")
+        t.settle(.4)
+        t.credits = 2
+        t.rtt = 200
+        for button in (65, 64):
+            t.write(mouse(750, 500, button))
+            t.wait(lambda: len(t.pending) == 1, label="scroll credit")
+            first = t.snapshot(None)
+            t.write(mouse(750, 500, button))
+            sleep(.006)
+            t.write(mouse(0, 0, button))
+            t.settle(.3)
+            visible = t.snapshot(None)
+            assert visible != first and t.peak <= 2 and not t.pending
+            t.change(b"\033[108;5u", "repaint after the last wheel")
+            assert visible == t.snapshot(None)
+        print("PASS final scroll survives a wheel over the sidebar")
 
     # A shell can start at a provisional size while Rex places the split.
     # Change it after the resume report, before accepting the first image.
@@ -706,8 +748,36 @@ def run(binary, output, rtt, medium, page="/"):
         assert t.snapshot(None) == reference
         print("PASS resize during startup and forced paint")
 
-    # The accessibility node can have an empty value during editing. Verify
-    # the actual write and its reply through Studio in a fresh fixture.
+    # No new post or theme change should be needed to refresh click targets.
+    # Check both sides of the phone breakpoint, then use the new Chat button.
+    with tempfile.TemporaryDirectory(dir="/tmp") as temp, Terminal(
+            binary, Path(temp), PHONE, rtt, medium) as t:
+        t.wait(lambda: t.frames, 7, "phone screen")
+        t.cli("cmo", "take", "--as", "codex", "--json")
+        t.settle(.6)
+
+        def chat_button():
+            nodes = {n["id"]: n for n in t.screen()["nodes"]}
+            return next((nodes[n["parent"]] for n in nodes.values()
+                         if n["name"] == "Chat" and 740 < n["y"] < 840), None)
+
+        assert chat_button()["x"] < 420
+        t.resize((56, 42, 1681, 2520))
+        assert chat_button() is None
+        t.resize((56, 42, 1679, 2520))
+        chat = chat_button()
+        assert chat["role"] == "button" and chat["x"] > 420 and chat["h"] >= 44
+        t.change(click(*center(chat, 3)), "chat after resize")
+        focused = t.screen()
+        assert any(n["id"] == focused["focus"] and n["role"] == "field"
+                   and n["name"].startswith("Tell") for n in focused["nodes"])
+        field = next(n for n in focused["nodes"] if n["id"] == focused["focus"])
+        t.change(mouse(820, 1280, 65), "scroll the focused form")
+        moved = next(n for n in t.screen()["nodes"] if n["id"] == field["id"])
+        assert moved["y"] < field["y"] and chat_button()["y"] == chat["y"]
+        print("PASS phone resize, current Chat hit target, CMO focus and scroll")
+
+    # Verify the actual write and its reply through Studio in a fresh fixture.
     with tempfile.TemporaryDirectory(dir="/tmp") as temp, Terminal(
             binary, Path(temp), DESKTOP, rtt, medium) as t:
         t.wait(lambda: t.frames, 7, "message fixture")
@@ -716,7 +786,9 @@ def run(binary, output, rtt, medium, page="/"):
         field = next(n for n in t.screen()["nodes"] if n["role"] == "field" and n["name"].startswith("Tell"))
         t.change(click(*center(field)), "CMO focus")
         t.change(b"\033[104;1u", "typed prefix")
+        assert next(n for n in t.screen()["nodes"] if n["id"] == field["id"])["value"] == "h"
         t.change(b"\033[200~arbor Coffee 93\033[201~", "pasted suffix")
+        assert next(n for n in t.screen()["nodes"] if n["id"] == field["id"])["value"] == "harbor Coffee 93"
         t.change(b"\033[13;1u", "send to the local CMO")
         t.settle(.5)
         item, = t.cli("cmo", "listen", "--as", "codex", "--json")["said"]

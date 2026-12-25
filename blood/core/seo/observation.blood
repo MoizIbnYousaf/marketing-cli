@@ -1,0 +1,93 @@
+/// A dated, local description of the project that was inspected. No authorization,
+/// scheduled work or measured positions are created by saving this observation.
+namespace core.seo
+
+const OBSERVATION: str = ".seo/open-observation.json"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RankSettings {
+    pub device: str
+    pub language: str
+    pub depth: u64
+    pub interval: str
+    pub keywords: u64
+    pub saved_keywords: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SearchWindow {
+    pub from: str
+    pub through: str
+    pub has_rows: bool
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Inspection {
+    pub project_id: str
+    pub site: str
+    pub country: str
+    pub observed_at: str
+    pub tracker: Option<RankSettings> = .None
+    pub console: Option<SearchWindow> = .None
+}
+
+priv fn inspection(v: std.json.Value) -> Inspection needs { std.sys.Clock } fails { core.Refusal } {
+    let hint = "Use the dated settings of the linked OpenSEO project. Leave out credentials and URLs with parameters."
+    let .Ok(o) = try std.json.decode<Inspection>(ground.js.compact(v)) else { fail core.invalid("Incomplete search observation", [hint]) }
+    let .Ok(t) = try std.time.parse_rfc3339(o.observed_at) else { fail core.invalid("Give the observation time in UTC", [hint]) }
+    if !o.observed_at.ends_with("Z") || t.ns > std.sys.Clock.wall().ns || o.observed_at.len() < 20 {
+        fail core.invalid("Use a UTC time that has already passed", [hint])
+    }
+    if o.tracker is .None && o.console is .None { fail core.invalid("Include the rank tracker or Search Console", [hint]) }
+    if o.tracker is .Some(r) {
+        if !(r.device is "mobile" | "desktop" | "both") || !(r.interval is "manual" | "weekly" | "monthly" | "daily") ||
+            !ground.rx.of(r"^[a-z]{2,3}(-[a-zA-Z]{2,4})?$", "").test(r.language) || r.depth == 0 || r.depth > 1000 {
+            fail core.invalid("Check the tracker device, language, interval and depth", [hint])
+        }
+    }
+    if o.console is .Some(g) {
+        if !core.days.is_day(g.from) || !core.days.is_day(g.through) || core.days.between(g.from, g.through) < 0 || core.days.between(g.through, o.observed_at[0..10]) < 0 {
+            fail core.invalid("Give the Search Console period in date order, ending by the observation day", [hint])
+        }
+    }
+    o
+}
+
+priv fn matches_observation(o: Inspection, b: Linked, site: str, country: str) -> bool {
+    o.project_id == b.project_id && !o.project_id.is_empty() && o.site == site && o.country == country &&
+        core.site.address.site_of(site) == ground.text.without_start(b.domain, "www.")
+}
+
+/// Ignore stale evidence after a change of site, country or project. A damaged file
+/// must not break Results and remains protected from writes by keep_observation.
+pub fn observation(root: str, b: Linked, site: str, country: str) -> Option<Inspection> needs { std.sys.Fs, std.sys.Clock } fails { core.Refusal } {
+    let .Some(v) = core.project.read_json(root, OBSERVATION)? else { return .None }
+    let o = inspection(v)?
+    if matches_observation(o, b, site, country) { .Some(o) } else { .None }
+}
+
+fn keep_observation(root: str, source: str, v: std.json.Value, dry: bool) needs { ground.files.Turns, Knows } fails { core.Refusal } {
+    if source != "openseo" { fail core.invalid("Only OpenSEO settings can be saved here", []) }
+    let next = inspection(v)?
+    TURN.run(root, dry, { =>
+        let me = mine(root)?
+        let .Some(b) = linked(root)? else { fail core.invalid("Link this folder to the OpenSEO project first", []) }
+        if !matches_observation(next, b, me.site, me.country) {
+            fail core.invalid("The OpenSEO project, website and country must match this folder", [])
+        }
+        let json = ground.js.compact(ground.js.of(next))
+        if core.project.read_json(root, OBSERVATION)? is .Some(was) {
+            let prior = inspection(was)?
+            if matches_observation(prior, b, me.site, me.country) {
+                if ground.js.compact(ground.js.of(prior)) == json { return }
+                if core.days.moment(prior.observed_at) is .Some(before) && core.days.moment(next.observed_at) is .Some(after) && before.ns >= after.ns {
+                    fail core.invalid("A search observation already exists at this time or later", [])
+                }
+            }
+        }
+        if !dry { core.project.write_json(root, OBSERVATION, json)? }
+    })?
+}

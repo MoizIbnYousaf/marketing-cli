@@ -4,13 +4,17 @@ test "follower observations are separate from grants, posts and approvals" {
     provide { std.os.Libc, core.Mac } { provide { ground.db.Db.Open(":memory:"), core.Place.At("/harbor", "/home/harbor"), core.Seal.With(std.Redacted.new<str>("fixture")), core.Harbor } {
         core.tables.bring_up()?
         let _ = core.agents.take("codex", .None, .None, false)?
-        let r = Audience { platform: "x", handle: "@Harbor", value: 7, measured_at: core.now() }
+        let r = Audience { platform: "x", handle: "@Harbor", value: 7, measured_at: core.now(), source: "profile" }
         let _ = followers(r, "codex", true)?
         assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "0"
+        assert core.stored("SELECT COUNT(*) FROM activity WHERE skill = 'audience'")? == "0"
         let _ = followers(r, "codex", false)?
         let _ = followers(r, "codex", false)?
         let _ = followers(Audience { platform: "youtube", value: 0, ..r.clone() }, "codex", false)?
         assert core.stored("SELECT COUNT(*) FROM metric_baselines")? == "2"
+        assert core.stored("SELECT COUNT(*) FROM activity WHERE skill = 'audience'")? == "2"
+        assert core.stored("SELECT meta FROM activity WHERE skill = 'audience' LIMIT 1")?.contains("point-in-time")
+        assert core.no(try followers(Audience { source: "youtube-studio", ..r.clone() }, "codex", false)).starts_with("INVALID_ARGS")
         assert core.stored("SELECT group_name, platform, CAST(baseline_value AS INTEGER) FROM metric_baselines ORDER BY id")?.contains("@harbor")
         assert core.no(try followers(Audience { handle: "@Other", ..r.clone() }, "codex", false)).starts_with("CONFLICT")
         assert core.no(try followers(Audience { value: 8, ..r.clone() }, "codex", false)).starts_with("CONFLICT")

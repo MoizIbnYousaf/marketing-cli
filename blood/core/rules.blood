@@ -18,7 +18,28 @@ pub struct Reading { pub post_id: i64, pub platform: str, pub metric: str, pub v
 /// One observation for a profile. It creates neither a post nor an authorized account.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-pub struct Audience { pub platform: str, pub handle: str, pub value: i64, pub measured_at: str }
+pub struct Audience { pub platform: str, pub handle: str, pub value: i64, pub measured_at: str, pub source: str = "manual" }
+
+@derive(std.Json)
+struct Observed { agent: str, period: str, measurement: Audience }
+
+priv fn Audience.record(r: Audience, agent: str, mut told: core.Told) needs { core.World } fails { core.Refusal } {
+    let source = match r.source {
+        "profile" => "Terminal Browser · profile"
+        "profile-and-metadata" => "Terminal Browser · profile and public metadata"
+        "youtube-studio" => "Terminal Browser · YouTube Studio current subscribers"
+        "provider-api" => "Provider API"
+        _ => "Manual observation"
+    }
+    let unit = if r.platform == "youtube" { "subscribers" } else { "followers" }
+    let _ = core.activity.recorded(core.activity.Line {
+        kind: "custom", skill: .Some("audience")
+        summary: "${core.places.name(r.platform)} ${r.handle} · ${r.value} $unit"
+        detail: .Some("$source · Snapshot at ${r.measured_at}"), files_changed: ground.js.list([])
+        meta: ground.js.of(Observed { agent: agent.clone(), period: "point-in-time", measurement: r.clone() })
+    }, mut told)?
+    told.tell(.ResultsChanged)
+}
 
 /// Keep the most recent observation for each UTC day. A replay is a no-op.
 pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.World } fails { core.Refusal } {
@@ -26,6 +47,9 @@ pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.Wo
         core.agents.may_sign(agent)?
         core.agents.for_the_cmo(agent)?
         let fix = "Check the profile, count and observation time before recording the audience"
+        if !(r.source is "manual" | "profile" | "profile-and-metadata" | "youtube-studio" | "provider-api") || (r.source == "youtube-studio" && r.platform != "youtube") {
+            fail core.invalid("Choose the source where you verified the count", [fix.clone()])
+        }
         if core.places.of(r.platform) is .None || r.value < 0 || r.value > 100_000_000_000 || !ground.rx.of(r"^@[A-Za-z0-9_.-]{1,100}$", "").test(r.handle) {
             fail core.invalid("Give a known platform, an @handle and a whole number of followers", [fix.clone()])
         }
@@ -33,6 +57,7 @@ pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.Wo
         if when.ns > std.sys.Clock.wall().ns { fail core.invalid("A follower count cannot be from the future", [fix.clone()]) }
         let at = ground.dates.iso(when)
         let name = std.text.ascii_lower_str(r.handle)
+        let normalized = Audience { handle: name.clone(), measured_at: at.clone(), ..r.clone() }
         let profiles = core.native.connected(core.Place.root())
         if profiles.providers_state == .Unreadable { fail core.conflict("Studio cannot read the local profiles", fix) }
         for p in profiles.integrations {
@@ -49,7 +74,7 @@ pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.Wo
         let same = core.sql.rows("SELECT id, group_name, baseline_value, computed_at FROM metric_baselines WHERE platform = ? AND LOWER(metric) = 'followers' AND substr(computed_at, 1, 10) = ?", [.Text(r.platform.clone()), .Text(at[0..10].clone())])?
         if same.rows.len() == 0 {
             let _ = core.sql.run("INSERT INTO metric_baselines (group_name, platform, metric, baseline_value, window_days, computed_at) VALUES (?, ?, 'followers', ?, 1, ?)", [.Text(name.clone()), .Text(r.platform.clone()), .Int(r.value), .Text(at.clone())])?
-            told.tell(.ResultsChanged)
+            normalized.record(agent, mut told)?
         } else {
             if same.rows.len() != 1 || std.text.ascii_lower_str(same.text(0, "group_name")) != name { fail core.conflict("This day already has another source for that platform", fix) }
             let old = same.text(0, "computed_at")
@@ -57,10 +82,10 @@ pub fn followers(r: Audience, agent: str, dry: bool) -> Audience needs { core.Wo
             if before.ns > when.ns || (before.ns == when.ns && same.real(0, "baseline_value") != r.value.to_f64()) { fail core.conflict("There is already a count at this time or later", fix) }
             if before.ns < when.ns {
                 let _ = core.sql.run("UPDATE metric_baselines SET baseline_value = ?, computed_at = ? WHERE id = ?", [.Int(r.value), .Text(at.clone()), .Int(same.int(0, "id"))])?
-                told.tell(.ResultsChanged)
+                normalized.record(agent, mut told)?
             }
         }
-        Audience { platform: r.platform.clone(), handle: name, value: r.value, measured_at: at }
+        normalized
     }?
 }
 @derive(std.Json)

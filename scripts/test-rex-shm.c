@@ -131,41 +131,57 @@ static void columns(void) {
         }
     }
     const uint8_t *src = &first[0][0][0];
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, 0, right, 0, map, 3*h));
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, left, 0, map, 3*h));
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, right, left, 0, map, 3*h));
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, w, 0, map, 3*h));
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left, right, 0, map, 3*h-1));
-    assert(studio_rex_columns(handle, w, h, src, sizeof first, left, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w-1, src, 4*(w-1)*h, left, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w+1, src, sizeof first, left, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, UINT32_MAX, src, sizeof first, left, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, 0, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, left, left, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, right, left, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, left, w, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, left, right, 0, map, 3*h-1));
+    assert(studio_rex_columns(handle, w, h, w, src, sizeof first, left, right, 0, map, 3*h));
     for (int i = 0; i < 3*h; ++i) assert(map[i] == -1);
     memcpy(next, first, sizeof next);
     for (int y = 0; y < h - 7; ++y) memcpy(next[y]+left, first[y+7]+left, 4*span);
     for (int y = h - 7; y < h; ++y) memset(next[y]+left, 0, 4*span);
     // Preview a center-only scroll and replace it before the ACK.
-    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
     assert(!r->history[0].draft && r->history[1].draft && !r->history[2].draft);
     studio_rex_abort(handle, 0);
     assert(!studio_rex_commit(handle));
     next[3][left-1][3] ^= 1;
     next[9][right][0] ^= 1;
-    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
     for (int y = 0; y < h; ++y) {
         assert(map[y] == (y == 3 ? -1 : y));
         assert(map[h+y] == (y < h - 7 ? y + 7 : -1));
         assert(map[2*h+y] == (y == 9 ? -1 : y));
     }
     assert(studio_rex_commit(handle) && !studio_rex_commit(handle));
-    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
     for (int i = 0; i < 3*h; ++i) assert(map[i] == i % h);
     memcpy(next[3]+left-1, first[3]+left-1, 4);
     uint8_t *center = r->history[1].visible;
-    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 1, map, 3*h));
     assert(studio_rex_commit(handle) && r->history[1].visible == center);
-    assert(studio_rex_columns(handle, w, h, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, &next[0][0][0], sizeof next, left, right, 0, map, 3*h));
     for (int i = 0; i < 3*h; ++i) assert(map[i] == i % h);
-    assert(!studio_rex_columns(handle, w, h, src, sizeof first, left+1, right, 1, map, 3*h));
-    assert(studio_rex_columns(handle, w, h, src, sizeof first, left+1, right, 0, map, 3*h));
+    assert(!studio_rex_columns(handle, w, h, w, src, sizeof first, left+1, right, 1, map, 3*h));
+    assert(studio_rex_columns(handle, w, h, w, src, sizeof first, left+1, right, 0, map, 3*h));
     for (int i = 0; i < 3*h; ++i) assert(map[i] == -1);
+    // A 3x surface can contain two extra pixels after the visible right edge.
+    // Repacking the same rows with padding keeps all three columns reusable.
+    uint8_t padded[h][w+2][4];
+    memset(padded, 0x71, sizeof padded);
+    for (int y = 0; y < h; ++y) memcpy(padded[y], first[y], sizeof first[y]);
+    assert(studio_rex_columns(handle, w, h, w+2, &padded[0][0][0], sizeof padded, left+1, right, 0, map, 3*h));
+    for (int i = 0; i < 3*h; ++i) assert(map[i] == i % h);
+    padded[0][w][0] ^= 1;
+    padded[h-1][w-1][0] ^= 1;
+    assert(studio_rex_columns(handle, w, h, w+2, &padded[0][0][0], sizeof padded, left+1, right, 1, map, 3*h));
+    for (int i = 0; i < 3*h-1; ++i) assert(map[i] == i % h);
+    assert(map[3*h-1] == -1);
+    studio_rex_abort(handle, 0);
     assert(!studio_rex_strip(handle, src, sizeof first, 0, left, span, RX_SHM, name, sizeof name));
     assert(!studio_rex_strip(handle, src, sizeof first - 4, w, left, span, RX_SHM, name, sizeof name));
     assert(!studio_rex_strip(handle, src, sizeof first, w, UINT32_MAX, span, RX_SHM, name, sizeof name));

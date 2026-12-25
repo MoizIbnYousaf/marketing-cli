@@ -281,8 +281,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
     session.set_motion(.Instant)
     session.sync_clock(ui.WindowHost.now_ns())
     let deadlines: Map<str, u64> = Map.new()
-    let has_screen = false
-    let screen_news: u64 = 0
+    let screen_news: Option<u64> = .None
     let evs: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let force_draw = true
 
@@ -295,7 +294,8 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
             cur_theme = want_theme
             force_draw = true
         }
-        if RexSurface.ready() != .Text {
+        let stepped = RexSurface.ready() != .Text
+        if stepped {
             if force_draw {
                 session.scene.invalidate()
                 force_draw = false
@@ -305,11 +305,7 @@ priv fn live_mac_rex_run(o: Opening) -> u8 needs { Window, RexSurface, std.sys.S
         }
         if !pane.show(mut window, session.scene.slab.v.decl.bytes.view_of(), s) { return 1 }
 
-        if !has_screen || s.news != screen_news {
-            server.near.Near.set_screen(std.json.encode(window_in_words_scene(mut session.scene, s)))
-            has_screen = true
-            screen_news = s.news
-        }
+        s.report_window(mut session.scene, mut screen_news, stepped)
 
         let state = RexSurface.ready()
         if state == .Closed { return 1 }

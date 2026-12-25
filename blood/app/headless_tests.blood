@@ -34,6 +34,31 @@ priv fn hl_sample_studio() -> Studio {
     s
 }
 
+test "screen reads follow a panel resize even while the model stays put" {
+    provide { std.sys.Host, server.near.Knock.Silent, server.near.Near.Kept } {
+        let s = hl_sample_studio()
+        let seen: Option<u64> = .None
+        let scene = ui.Scene.open<Msg>(2_000, 420.0, 840.0)
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        // The assertions inspect the accessibility tree submitted by each frame.
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        s.report_window(mut scene, mut seen)
+        let phone = server.near.Near.screen()
+        assert phone is .Some(page) && page.contains("Quick actions")
+        let news = s.news
+        s.do_by_hand(mut scene, .Resize { width: 561.0, height: 840.0 })
+        scene.invalidate()
+        // Read the presented tree below, independently of frame timing.
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert news == s.news && !scene.a11y.update.is_empty()
+        s.report_window(mut scene, mut seen)
+        let wide = server.near.Near.screen()
+        assert wide != phone && wide is .Some(page) && !page.contains("Quick actions")
+        assert wide == .Some(std.json.encode(window_in_words_scene(mut scene, s)))
+    }
+}
+
 test "phone ergonomics show sticky bottom bar at <= 560 pt and debounce touch jitter" {
     let s = hl_sample_studio()
     assert s.shows_phone_bar(420.0)

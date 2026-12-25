@@ -6,6 +6,7 @@ pub bundle Way = { core.platforms.Platforms, mktg.shell.Here, std.tasks.Tasks }
 pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Refusal } {
     c.no_more_than(2)?
     let what = c.words.get_cloned(0) ?? "list"
+    if c.has("--use-existing") && what != "browser" { fail core.invalid("Only browser can reuse a Terminal Browser tab.", []) }
     match what {
         "list" => return list(c)?
         "run" => return go(c)?
@@ -24,7 +25,7 @@ pub fn run(c: mktg.call.Call) -> mktg.output.Done needs { Way } fails { core.Ref
     let home = mktg.place.home()
     match what {
         "browser" => {
-            let o = core.sending.browser(home, id, c.shared.cwd, c.shared.dry)?
+            let o = core.sending.browser(home, id, c.shared.cwd, c.shared.dry, if c.has("--use-existing") { .UseExisting } else { .OpenNew })?
             .{ json: ground.js.compact(ground.js.of(o)), display: .Some(o.words.clone()) }
         }
         "open" => {

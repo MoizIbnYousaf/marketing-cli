@@ -67,6 +67,51 @@ test "to review and review pile partition waiting vs change_open and parked post
     assert (if s.review_active_post() is .Some(p) { p.id == 1 } else { false })
 }
 
+test "Back to review restores a single parked post without approval or a revision" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = asked(mut s)
+    let rev = s.home.posts[0].rev
+    on(mut s, .Review { what: .Park }, mut cmds)
+    on(mut s, .Review { what: .Park }, mut cmds)
+    on(mut s, .Review { what: .Deck { which: .ReviewPile } }, mut cmds)
+    assert s.review_pile_ids() == [1, 2, 3]
+    for w in [420.0f32, 873.0, 1200.0] { assert all_said(s, w).contains("Back to review") }
+    on(mut s, .Review { what: .ReturnToReview { post: 1 } }, mut cmds)
+    assert s.review.deck == .ToReview && s.review.active_post == .Some(1)
+    assert s.to_review_ids() == [1, 4] && s.review_pile_ids() == [2, 3]
+    assert s.review.piled_count == 1 && s.review.passed_count == 0
+    assert s.home.posts[0].status == .NeedsYou && s.home.posts[0].rev == rev
+    assert !all_said(s, 873.0).contains("Back to review")
+    assert asked(mut s).is_empty()
+}
+
+test "screen navigation restores just the requested card and protects feedback and changes" {
+    let s = review_fixture()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Review { what: .Park }, mut cmds)
+    on(mut s, .Review { what: .Park }, mut cmds)
+    let notice = "{\"type\":\"navigate\",\"payload\":{\"page\":\"review\",\"filter\":{\"returnToReview\":1}}}"
+    on(mut s, .Typed { what: REVIEW_FIELD.clone(), text: "Keep this" }, mut cmds)
+    s.led("navigate", notice)
+    assert s.review_pile_ids() == [1, 2, 3] && s.typed.lookup(REVIEW_FIELD) == .Some("Keep this")
+    on(mut s, .Review { what: .ClearFeedback }, mut cmds)
+    s.led("highlight", notice)
+    s.led("navigate", "{\"payload\":{\"page\":\"review\",\"filter\":{\"returnToReview\":1.25}}}")
+    assert s.review_pile_ids() == [1, 2, 3]
+    s.led("navigate", notice)
+    s.led("navigate", notice)
+    assert s.review.deck == .ToReview && s.review.active_post == .Some(1)
+    assert s.review_pile_ids() == [2, 3] && s.review.piled_count == 1
+    s.home.posts[1].change_open = true
+    s.return_to_review(2)
+    assert s.review.left_pile == [2]
+    s.home.posts[1].change_open = false
+    s.home.posts[1].status = .Scheduled
+    s.return_to_review(2)
+    assert s.review.left_pile == [2] && s.home.posts[1].status == .Scheduled
+}
+
 test "approve advances deck and blocks posts with open questions or manual delivery" {
     let s = review_fixture()
     let cmds = ui.Cmds.new<Msg>()

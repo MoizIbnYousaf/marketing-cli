@@ -7,7 +7,7 @@ namespace core.seo
 enum Kind { Words, Text, Link, Number, Place, Yes, Sites }
 struct Field { priv name: str, priv kind: Kind, priv needed: bool = false }
 
-pub const HAND_INS: [str; 4] = ["found", "ideas", "places", "links"]
+pub const HAND_INS: [str; 5] = ["found", "ideas", "places", "links", "setup"]
 priv fn fields_of(what: str) -> Vec<Field> {
     match what {
         "found" => [.{ name: "words", kind: .Words, needed: true }, .{ name: "place", kind: .Place, needed: true }, .{ name: "page", kind: .Link }, .{ name: "volume", kind: .Number }, .{ name: "difficulty", kind: .Number }, .{ name: "cpc", kind: .Number }]
@@ -56,6 +56,7 @@ priv fn link_or_none(row: std.json.Value, key: str) -> Option<str> { if core.sha
 
 /// Keeps the rows as the numbers of `source`. A refusal names every fault. `dry`: only looks whether they can be kept.
 pub fn hand_in(root: str, what: str, source: str, given: std.json.Value, dry: bool) needs { ground.files.Turns, Knows } fails { core.Refusal } {
+    if what == "setup" { keep_observation(root, source, given, dry)?; return }
     let me = mine(root)?
     let bad: Vec<str> = []
     if !ground.rx.of("^[a-z\\d][a-z\\d .-]{0,39}$$", "i").test(source) { bad.push("Say where the numbers come from with --source, such as openseo") }

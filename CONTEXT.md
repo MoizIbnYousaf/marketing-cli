@@ -200,6 +200,7 @@ mktg seo fixes --json                       # what to do about search, the first
 mktg seo found --file <zip> --json          # the Search Console export, free. Without --file: an estimate, which costs
 mktg seo ideas "coffee beans" --dry-run --json   # the price first. Also: places, links, others
 mktg seo save places --source openseo --input '{"rows":[...]}' --json   # numbers from another tool
+mktg seo save setup --source openseo --input - --dry-run --json  # check a dated setup snapshot on stdin, with no provider call
 mktg seo status --json                      # OpenSEO, when the person has an account there
 mktg seo link-project --input '{"projectId":"proj_123","domain":"example.com"}' --json
 mktg seo sync-keywords --dry-run --json

@@ -85,7 +85,7 @@ pub fn results(root: str, home: str) -> Area needs { Reads } fails { core.Refusa
     let empty = !is_out && counts.len() == 0 && lessons.len() == 0
     .{
         area: "results", state: if empty { .Empty } else if next.len() > 0 { .Work } else { .Good }
-        now: if newest is .Some(l) { "Learned on ${on_day(l.on)}: ${l.text}" } else if empty { "Nothing is out yet, so there is nothing to count." } else { "Nothing is learned yet." }
+        now: if newest is .Some(l) { "Learned on ${on_day(l.on)}: ${l.text}" } else if empty { "No published posts in Studio yet." } else { "Nothing is learned yet." }
         numbers: two_most_counted(sent, counts, today), next, more: "mktg grow --json", skill: "cmo"
     }
 }

@@ -54,7 +54,7 @@ pub fn followers(a: server.asked.Asked) -> http.Response needs { core.World } fa
     let agent = a.agent()?
     let .To(measured_at) = a.time("measuredAt")? else { fail server.body.wrong("measuredAt", "Give the time you saw the count") }
     let .Some(value) = a.number("value") else { fail server.body.wrong("value", "Give the observed count") }
-    let reading = core.rules.Audience { platform: a.must("platform"), handle: a.must("handle"), value, measured_at }
+    let reading = core.rules.Audience { platform: a.must("platform"), handle: a.must("handle"), value, measured_at, source: a.maybe("source") ?? "manual" }
     a.changed(200, std.json.encode(core.rules.followers(reading, agent, a.dry)?))?
 }
 

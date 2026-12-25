@@ -154,3 +154,49 @@ test "empty command center stays honest with zero fabricated counts" {
     assert said.contains("Not checked")
     assert said.contains("No leads yet")
 }
+
+test "results shows the search setup and publishing method without claiming a grant or an unmeasured zero" {
+    let additions = """
+    "platforms":[{"platform":"x","name":"X","handle":"@harbor","source":"profile","observedAt":"2025-12-03T10:01:00.000Z","followers":0,"road":"window"},
+    {"platform":"youtube","name":"YouTube","handle":"@roast","source":"youtube-studio","observedAt":"2025-12-03T10:04:05.000Z","followers":8,"road":"by-hand"}],
+    "discovery":{"website":{"host":"harbor.example","day":"2025-12-01","read":5,"fine":5,"tidy":4,"limited":false},"linked":true,
+    "country":"GB","searches":3,"ranks":[{"words":"coffee club","place":7,"on":"2025-12-01"},{"words":"roast","place":null,"on":"2025-12-01"},{"words":"how long should you brew green tea for an iced latte","place":null,"on":null}],
+    "inspectedAt":"2025-12-03T09:32:37Z","console":{"from":"2025-11-01","through":"2025-11-30","hasRows":false},
+    "tracker":{"device":"mobile","language":"en","depth":30,"interval":"manual","keywords":2,"savedKeywords":3},"aiQuestions":24,"aiEngines":3,"aiProposed":true,"leadProfile":"proposed"}
+    """
+    let body = DASH_EMPTY.replace("\"platforms\":[]", additions).replace("\"trackedPlatforms\":0", "\"trackedPlatforms\":2").replace("\"totalFollowers\":null", "\"totalFollowers\":8")
+    for theme in [Light.Day, Light.Night] {
+        let s = dash_studio(body, theme, "Harbor")
+        let said = all_said(s, 1280.0)
+        assert said.contains("harbor.example") && said.contains("5 of 5 URLs") && said.contains("4 minor findings")
+        assert said.contains("OpenSEO") && said.contains("United Kingdom") && said.contains("No rows returned") && said.contains("2025-11-30")
+        assert said.contains("YouTube Studio") && said.contains("10:04 UTC") && said.contains("10:01 UTC")
+        assert said.contains("Browser composer") && said.contains("Manual") && said.contains("Approval required")
+        assert said.contains("24 questions") && said.contains("3 engines") && said.contains("Review lead criteria")
+        assert !said.contains("coffee club")
+        on(mut s, .Toggle { what: "dash-ranks" }, mut ui.Cmds.new<Msg>())
+        on(mut s, .Toggle { what: "dash-tl-eng" }, mut ui.Cmds.new<Msg>())
+        for w in [320.0f32, 420.0, 873.0, 1280.0] {
+            assert drawn(s, w) == 1
+            let open = all_said(s, w)
+            assert open.contains("coffee club") && open.contains("Planned") && open.contains("No readings")
+            assert open.contains("3 keywords saved in OpenSEO")
+            assert open.contains("09:32 UTC") && open.contains("top 30")
+        }
+        let large = all_said(s, 1280.0)
+        assert large.contains("#7") && large.contains("Outside results")
+    }
+}
+
+test "an observed zero is shown even when there has been no engagement" {
+    let body = DASH_EMPTY.replace("\"followerSeries\":[]", "\"observedMetrics\":[\"likes\"],\"followerSeries\":[]").replace("\"searchClicks\":null", "\"searchClicks\":0")
+    let s = dash_studio(body, .Night, "Roast")
+    // With a likes observation and no audience baseline, engagement opens first.
+    assert all_said(s, 1280.0).contains("Engagement")
+    on(mut s, .Toggle { what: "dash-tl-eng" }, mut ui.Cmds.new<Msg>())
+    assert all_said(s, 1280.0).contains("Not tracked yet")
+    on(mut s, .Toggle { what: "dash-tl-eng" }, mut ui.Cmds.new<Msg>())
+    let t = all_said(s, 1280.0)
+    assert t.contains("Engagement") && t.contains("Search clicks: 0")
+    assert !t.contains("No click data yet") && !t.contains("No readings")
+}
