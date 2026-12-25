@@ -20,7 +20,7 @@ import struct
 import subprocess
 import tempfile
 import termios
-from time import monotonic as now
+from time import monotonic as now, sleep
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,6 +111,7 @@ class Terminal:
         self.buffer = b""
         self.eof = False
         self.cursor = 0
+        self.column = 0
         self.token = secrets.token_urlsafe(24)
 
     def __enter__(self):
@@ -171,11 +172,21 @@ class Terminal:
 
     def snapshot(self, path):
         assert self.frames and not self.frame
-        out = bytearray()
         width, height = self.frames[-1]["size"]
-        for top, high, source, image in sorted(self.placement.values()):
-            assert len(out) == top * width * 3, "visible gap or overlap"
-            out.extend(self.images[image][1][source * width * 3:(source + high) * width * 3])
+        out = bytearray(3 * width * height)
+        # Complete has verified exact coverage of every column. Reassemble
+        # the actual uploaded RGB rectangles, independent of their order.
+        for left, top, high, source, image in self.placement.values():
+            span, data = self.images[image]
+            stride = 3 * span
+            rect = memoryview(data)[source * stride:(source + high) * stride]
+            assert len(rect) == stride * high
+            if span == width:
+                out[top * stride:(top + high) * stride] = rect
+            else:
+                for row in range(high):
+                    start = ((top + row) * width + left) * 3
+                    out[start:start + stride] = rect[row * stride:(row + 1) * stride]
         if path:
             png(path, width, height, out)
         return bytes(out)
@@ -241,7 +252,7 @@ class Terminal:
             width, high, source = int(opts["s"]), int(opts["v"]), 0
             self.images[image] = (width, rgb)
             self.frame["bytes"] += int(opts["S"])
-            self.frame["new"] += high
+            self.frame["new_pixels"] += width * high
             self.frame["uploads"] += 1
             self.frame["compressed"] += int(opts.get("o") == "z")
         else:
@@ -249,9 +260,16 @@ class Terminal:
             width, high, source = int(opts["w"]), int(opts["h"]), int(opts["y"])
             assert self.images[image][0] == width
             assert (source + high) * width * 3 <= len(self.images[image][1])
-            self.frame["reused"] += high
+            assert int(opts["x"]) == 0
+            self.frame["reused_pixels"] += width * high
+        assert 0 < width <= self.dims[2] and 0 < high <= self.dims[3], (width, high, self.dims)
+        assert int(opts["X"]) == 0 and (image, place) not in self.placement
+        left = self.column * self.dims[2] // self.dims[0]
         top = self.cursor * self.dims[3] // self.dims[1] + int(opts["Y"])
-        self.placement[image, place] = top, high, source, image
+        assert 0 <= top <= self.dims[3] - high and 0 <= left <= self.dims[2] - width
+        self.placement[image, place] = left, top, high, source, image
+        # Count each affected screen row once even across adjacent strips.
+        self.frame["new" if op == "T" else "reused"] |= ((1 << high) - 1) << top
 
     def complete(self):
         if self.frame is None:
@@ -259,17 +277,26 @@ class Terminal:
         frame, self.frame = self.frame, None
         assert frame["ack"] and frame["uploads"] <= 16
         sources = {}
-        rows = 0
-        width = self.images[frame["ack"][0]][0]
-        for top, high, y, image in sorted(self.placement.values()):
+        rows = left_edge = span = 0
+        for left, top, high, y, image in sorted(self.placement.values()):
+            if left != left_edge:
+                assert rows == self.dims[3], "incomplete column"
+                assert left == left_edge + span, "horizontal gap or overlap"
+                rows, left_edge = 0, left
+            if not rows:
+                span = self.images[image][0]
             assert rows == top, (rows, top, "gap or overlap")
-            assert self.images[image][0] == width
+            assert self.images[image][0] == span
             for start, end in sources.setdefault(image, []):
                 assert start >= y + high or y >= end, "a row was placed twice"
             sources[image].append((y, y + high))
             rows += high
         assert self.images.keys() == sources.keys(), "hidden image retained"
+        width = left_edge + span
         assert (width, rows) == self.dims[2:], (width, rows, self.dims)
+        assert frame["new_pixels"] + frame["reused_pixels"] <= width * rows
+        for key in ("new", "reused"):
+            frame[key] = frame[key].bit_count()
         frame.update(size=[width, rows], end=now(), placements=len(self.placement))
         self.frames.append(frame)
         self.defer(kitty_ack(*frame.pop("ack")))
@@ -326,11 +353,13 @@ class Terminal:
             self.buffer = chunk[len(code):]
             if code == BEGIN and self.medium in ("s", "t"):
                 assert self.frame is None and len(self.pending) < self.credits, "began frame without credit"
-                self.frame = dict(new=0, reused=0, bytes=0, ack=None, uploads=0, compressed=0, began=now())
+                self.frame = dict(new=0, reused=0, new_pixels=0, reused_pixels=0,
+                                  bytes=0, ack=None, uploads=0, compressed=0, began=now())
             elif code == END:
                 self.complete()
             elif code.endswith(b"H"):
-                self.cursor = int(code[2:-1].split(b";")[0] or b"1") - 1
+                row, _, col = code[2:-1].partition(b";")
+                self.cursor, self.column = int(row or b"1") - 1, int(col or b"1") - 1
 
     def step(self, until):
         while self.pending and now() >= self.pending[0][0]:
@@ -373,9 +402,16 @@ class Terminal:
         self.change(b"\x1b[?997;" + mode + b"n" + color_reply(colors), "theme")
 
     def resize(self, dims):
+        # Finish any bytes already in the PTY on their original grid.
+        # After TIOCSWINSZ even the very next upload must fit the new one.
+        end = now() + 3
+        while self.frame or select.select([self.master], [], [], 0)[0]:
+            assert not self.eof and now() < end
+            self.step(end)
+        old = len(self.frames)
         self.dims = dims
         size(self.master, dims)
-        self.wait(lambda: self.frames[-1]["size"] == list(dims[2:]), label="resize")
+        self.wait(lambda: len(self.frames) > old and self.frames[-1]["size"] == list(dims[2:]), label="resize")
         self.settle()
 
 
@@ -471,7 +507,61 @@ def run(binary, output, rtt, medium, page="/"):
         t.snapshot(output / "mac-dark.png")
         t.set_theme(DAY)
         t.snapshot(output / "mac-light.png")
+        t.resize(DESKTOP)
+        t.change(mouse(750, 500, 65), "scroll before cell reflow")
+        before = t.snapshot(None)
+        assert len(t.placement) > 3
+        # The same 1280x900 framebuffer now has cells of 5x18 instead of
+        # 10x20. Every preexisting cursor position would refer elsewhere.
+        t.resize((256, 50, 1280, 900))
+        assert t.frames[-1]["new_pixels"] == DESKTOP[2] * DESKTOP[3]
+        assert before == t.snapshot(None)
+        print("PASS cell reflow at constant pixel size")
         print("Frames", len(t.frames), "status", t.status, "peak in flight 1")
+
+    # A shell can start at a provisional size while Rex places the split.
+    # Change it after the resume report, before accepting the first image.
+    with tempfile.TemporaryDirectory(dir="/tmp") as temp, Terminal(
+            binary, Path(temp), PHONE, rtt, medium, "/accounts/youtube") as t:
+        t.wait(lambda: t.resume, 7, "initial resume")
+        # Let Cairo queue its initial resize. Hold the probe reply until
+        # Rex has sized the split so no old-grid frame is in the PTY.
+        sleep(.035)
+        t.resize(SHORT)
+        assert t.frames[0]["size"] == list(SHORT[2:])
+        reference = t.snapshot(None)
+        t.resize(PHONE)
+        # Start a full compression and immediately shrink the pane. Never
+        # consume an upload intended for a different cell grid.
+        t.write(b"\033[108;5u")
+        t.resize(SHORT)
+        assert t.snapshot(None) == reference
+        t.change(b"\033[108;5u", "after resize")
+        assert t.snapshot(None) == reference
+        print("PASS resize during startup and forced paint")
+
+    # The accessibility node can have an empty value during editing. Verify
+    # the actual write and its reply through Studio in a fresh fixture.
+    with tempfile.TemporaryDirectory(dir="/tmp") as temp, Terminal(
+            binary, Path(temp), DESKTOP, rtt, medium) as t:
+        t.wait(lambda: t.frames, 7, "message fixture")
+        t.cli("cmo", "take", "--as", "codex", "--json")
+        t.settle(.6)
+        field = next(n for n in t.screen()["nodes"] if n["role"] == "field" and n["name"].startswith("Tell"))
+        t.change(click(*center(field)), "CMO focus")
+        t.change(b"\033[104;1u", "typed prefix")
+        t.change(b"\033[200~arbor Coffee 93\033[201~", "pasted suffix")
+        t.change(b"\033[13;1u", "send to the local CMO")
+        t.settle(.5)
+        item, = t.cli("cmo", "listen", "--as", "codex", "--json")["said"]
+        saved, = t.cli("studio", "read", "home", "--json")["asked"]
+        assert saved["id"] == item["id"] and saved["text"] == item["text"] == "harbor Coffee 93"
+        answer = "The coffee note arrived exactly once."
+        t.cli("studio", "do", "talk.answer", "--as", "codex", "--json",
+              json.dumps({"to": item["id"], "text": answer}))
+        t.wait(lambda: answer in json.dumps(t.screen()), label="visible reply")
+        t.settle()
+        print("PASS typed prefix, bracketed paste, one stored message and matching CMO reply")
 
 
 def live(binary, rex, radar=None, native=False, mirror=None):
@@ -672,7 +762,6 @@ def brand(binary, output):
 def feedback(lab, wait_for_count=None):
     """Only use the throwaway lab's user interface, including the Undo key."""
     from rex_lab import act, until, POST_NOTE, BRAND_NOTE, PIN_NOTE, REVIEW_NOTE, ANSWERS
-    from time import sleep
 
     def find(name, role=None, exact=False):
         return next((n for n in boxes(lab.screen())["nodes"] if ((n["name"] or n["value"]) == name if exact else
@@ -872,16 +961,18 @@ def accounts(binary, output):
 
 
 
-def benchmark(binary, output, rtt, medium):
+def benchmark(binary, output, rtt, medium, pane="desktop"):
     """Time real draws at a fixed input rate. Include any time waiting for credit."""
+    dims, scale = {"desktop": (DESKTOP, 1), "mac": (MAC, 2), "phone": (PHONE, 3)}[pane]
+    print("pane", pane, *dims, "DPR", scale, "ACK delay", rtt, "ms", flush=True)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, Terminal(
-            binary, Path(tmp), DESKTOP, rtt, medium) as t:
+            binary, Path(tmp), dims, rtt, medium) as t:
         t.wait(lambda: t.frames, 8)
         t.settle(.4)
         frame = t.frames[0]
         print("first", round(1000*(frame["end"]-t.start), 2), "ms", frame["bytes"], "payload", flush=True)
         field = next(n for n in t.screen()["nodes"] if n["role"] == "field" and n["name"].startswith("Tell"))
-        t.change(click(*center(field)), "CMO")
+        t.change(click(*center(field, scale)), "CMO")
         key = t.change(b"\x1b[104;1u", "keypress")
         print("keypress", sum(f["bytes"] for f in key), "bytes", sum(f["new"] for f in key), "rows", flush=True)
         assert sum(f["bytes"] for f in key) < 15000
@@ -892,7 +983,8 @@ def benchmark(binary, output, rtt, medium):
         def compare(name):
             before = t.snapshot(output / (name + ".png"))
             full = t.change(b"\x1b[108;5u", "redraw")
-            assert len(full) == 1 and full[0]["new"] == DESKTOP[3]
+            assert len(full) == 1 and full[0]["new"] == dims[3]
+            assert full[0]["new_pixels"] == dims[2] * dims[3]
             after = t.snapshot(None)
             bad = 0 if before == after else sum(before[i:i+3] != after[i:i+3] for i in range(0, len(before), 3))
             print(name, "full redraw comparison", bad, "bad pixels", flush=True)
@@ -916,7 +1008,10 @@ def benchmark(binary, output, rtt, medium):
             reused = sum(f["reused"] for f in frames)
             print("scroll", button, n, "events", len(frames), "frames", reused, "rows reused",
                   sum(f["new"] for f in frames), "new", round(wire, 2), "ms wire", round(tail, 2), "ms tail",
-                  "post-stop frames", sum(f["end"] > stamp for f in frames), flush=True)
+                  "post-stop frames", sum(f["end"] > stamp for f in frames),
+                  "payload", sum(f["bytes"] for f in frames), "bytes",
+                  "reused", sum(f["reused_pixels"] for f in frames), "pixels",
+                  "uploaded", sum(f["new_pixels"] for f in frames), "pixels", flush=True)
             assert reused > 0
             assert len(frames) <= n
             if rtt >= 50:
@@ -946,7 +1041,7 @@ def benchmark(binary, output, rtt, medium):
             compare("coalesced")
         print("PASS steady input, no hidden image, peak in flight", t.peak, flush=True)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, Terminal(
-            binary, Path(tmp), DESKTOP, rtt, medium) as t:
+            binary, Path(tmp), dims, rtt, medium) as t:
         t.wait(lambda: t.frames, 8)
         t.settle(.35)
         countdown(t, output)
@@ -998,7 +1093,7 @@ def countdown(t, output):
             updates = t.frames[start:]
             changes.append((sum(f["bytes"] for f in updates), sum(f["new"] for f in updates)))
         print("Hold ticks (bytes, rows)", changes, flush=True)
-        assert all(0 < size < 15000 and rows < DESKTOP[3] for size, rows in changes)
+        assert all(0 < size < 15000 and rows < t.dims[3] for size, rows in changes)
     finally:
         t.write(b"\x1b[122;1u")
         t.settle(.5)
@@ -1015,6 +1110,8 @@ if __name__ == "__main__":
     parser.add_argument("--rtt", type=int, default=0)
     parser.add_argument("--medium", choices=("s", "t", "silent", "reject", "tui"), default="s")
     parser.add_argument("--bench", action="store_true")
+    parser.add_argument("--bench-pane", choices=("desktop", "mac", "phone"),
+                        help="Exercise a measured Mac pane or a simulated phone with --bench")
     parser.add_argument("--accounts", action="store_true")
     parser.add_argument("--workflow", action="store_true", help="Start a project from an empty directory")
     parser.add_argument("--brand", action="store_true")
@@ -1022,6 +1119,8 @@ if __name__ == "__main__":
     parser.add_argument("--radar", choices=("stable", "native"), help="Exercise the installed Rex actions with --live")
     parser.add_argument("--mirror", type=Path, help="Private plugin-capable binary for --radar stable")
     args = parser.parse_args()
+    if args.bench_pane and not args.bench:
+        parser.error("--bench-pane requires --bench")
     if args.mirror and args.radar != "stable":
         parser.error("--mirror requires --radar stable")
     if args.radar and not args.live:
@@ -1029,7 +1128,7 @@ if __name__ == "__main__":
     args.output.mkdir(parents=True, exist_ok=True)
     assert not any(args.output.iterdir()), "Choose an empty output directory"
     if args.bench:
-        benchmark(args.binary.resolve(), args.output, args.rtt, args.medium)
+        benchmark(args.binary.resolve(), args.output, args.rtt, args.medium, args.bench_pane or "desktop")
     elif args.accounts:
         accounts(args.binary.resolve(), args.output)
     elif args.workflow:

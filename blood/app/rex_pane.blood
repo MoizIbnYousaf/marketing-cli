@@ -32,11 +32,26 @@ pub fn rex_size(cols: u64, rows: u64, px: u64, py: u64, scale: u64) -> RexSize {
 pub fn RexSize.wide(sz: RexSize) -> u64 { std.num.max(1, sz.width / sz.scale) }
 pub fn RexSize.high(sz: RexSize) -> u64 { std.num.max(1, sz.height / sz.scale) }
 
+/// A fixed sidebar can make every row of a scrolling feed look new. Keep
+/// its margins independent, with both cuts on whole terminal cells. Each
+/// column still compares every pixel, even when a different page fills it.
+pub fn RexSize.cuts(sz: RexSize, width: u64) -> (u64, u64) {
+    if width == 0 || width != sz.width || sz.cols == 0 || sz.scale == 0 || width % sz.cols != 0 || sz.wide() <= NARROW.to_u64() { return (0, 0) }
+    let cell = width / sz.cols
+    let center = (width + SIDE.to_u64() * sz.scale) / 2
+    let radius = (COLUMN.to_u64() / 2 + 16) * sz.scale
+    let left = (center - radius) / cell * cell
+    let right = (center + radius + cell - 1) / cell * cell
+    if left > 0 && right < width { (left, right) } else { (0, 0) }
+}
+
 /// Source is a pixel offset in the uploaded image, never in a scaled cell.
 @derive(Copy, Eq)
 pub struct RexBand {
     top: u64
     high: u64
+    left: u64 = 0
+    span: u64 = 0
     image: u64 = 0
     place: u64 = 0
     source: u64 = 0
@@ -44,6 +59,7 @@ pub struct RexBand {
 
 pub struct RexPane {
     visible: Vec<RexBand> = []
+    grid: Option<RexSize> = .None
     next: u64 = REX_FIRST
     waiting: u64 = 0
     placement: u64 = 0
@@ -81,13 +97,14 @@ priv fn rex_join(mut from: [i32], slots: u64) {
 /// The C renderer supplies exact matches against the preceding framebuffer.
 /// Preserve unmodified pixels first. Each old row can move at most once.
 /// Consecutive rows from a single image become one Kitty placement.
-pub fn RexPane.plan(pane: RexPane, mut from: [i32]) -> Vec<RexBand> {
+pub fn RexPane.plan(pane: RexPane, mut from: [i32], left: u64 = 0, limit: u64 = 0) -> Vec<RexBand> {
     let h = from.len()
     if h == 0 { return [] }
     if pane.full || pane.visible.is_empty() { return [RexBand { top: 0, high: h }] }
     let owner = Vec.filled<u64>(h, pane.visible.len())
     for i in 0..pane.visible.len() {
         let band = pane.visible[i]
+        if band.left != left { continue }
         if band.top + band.high > h { return [RexBand { top: 0, high: h }] }
         for y in band.top..band.top + band.high { owner[y] = i }
     }
@@ -99,7 +116,7 @@ pub fn RexPane.plan(pane: RexPane, mut from: [i32]) -> Vec<RexBand> {
         if old >= h || owner[old] >= pane.visible.len() || (old != y && used[old]) { from[y] = -1; continue }
         used[old] = true
     }
-    rex_join(mut from, std.num.max(1, pane.slots))
+    rex_join(mut from, if limit > 0 { limit } else { std.num.max(1, pane.slots) })
     let bands: Vec<RexBand> = []
     let top: u64 = 0
     while top < h {
@@ -145,9 +162,10 @@ pub fn RexPane.retire(pane: RexPane, bands: Vec<RexBand>) -> str {
 
 /// Round down to a cell, then position the image at its precise pixel within it.
 /// Omit c and r. The terminal must never stretch the image to a cell boundary.
-pub fn RexSize.at(sz: RexSize, top: u64) -> (str, u64) {
+pub fn RexSize.at(sz: RexSize, top: u64, left: u64 = 0) -> (str, u64) {
     let row = top * sz.rows / sz.height
-    ("\u{1b}[${row + 1};1H", top - row * sz.height / sz.rows)
+    let col = left * sz.cols / sz.width
+    ("\u{1b}[${row + 1};${col + 1}H", top - row * sz.height / sz.rows)
 }
 
 pub fn RexBand.reuse(b: RexBand, width: u64, offset: u64, quiet: u64) -> str {
@@ -174,16 +192,17 @@ pub struct RexPacket {
 /// padding. A short payload is compressed with zlib at level one.
 pub fn RexPane.upload(pane: RexPane, handle: u64, band: RexBand, width: u64, offset: u64, quiet: u64, pixels: [u8]) -> Option<RexPacket> needs { RexWire } {
     let name: [u8; 192] = [0u8; 192]
-    let size = RexWire.band(handle, pixels, if pane.temporary { 2 } else { 1 }, mut name)
+    let span = if band.span == 0 { width } else { band.span }
+    let size = RexWire.strip(handle, pixels, width.to_u32(), band.left.to_u32(), span.to_u32(), if pane.temporary { 2 } else { 1 }, mut name)
     if size == 0 { return .None }
     let end: u64 = 0
     while end < 192 && name[end] != 0 { end += 1 }
     let payload = std.enc.base64_str(name[0..end], .Standard)
-    let format = if size < pixels.len() / 4 * 3 { ",o=z" } else { "" }
+    let format = if size < span * band.high * 3 { ",o=z" } else { "" }
     let medium = if pane.temporary { "t" } else { "s" }
     let verb = if band.image == REX_PROBE { "q" } else { "T" }
     let pos = if band.image == REX_PROBE { "" } else { ",p=${band.place},X=0,Y=$offset,C=1" }
-    let body = "\u{1b}_Ga=$verb,i=${band.image},t=$medium,f=24,s=$width,v=${band.high},S=$size${format}${pos},q=$quiet;$payload\u{1b}\\"
+    let body = "\u{1b}_Ga=$verb,i=${band.image},t=$medium,f=24,s=$span,v=${band.high},S=$size${format}${pos},q=$quiet;$payload\u{1b}\\"
     .Some(RexPacket { body, bytes: size, uploaded: band.high })
 }
 
@@ -199,14 +218,30 @@ pub fn RexPane.probe(mut pane: RexPane, handle: u64, now: u64) -> Option<str> ne
 /// inside that same update so neither gaps nor stale bands can be presented.
 pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, width: u64, height: u64, pixels: [u8], now: u64) -> Option<RexPacket> needs { RexWire } {
     if pane.waiting != 0 || pane.slots == 0 || width == 0 || height == 0 || height > 32768 || width > 32768 || pixels.len() != width * height * 4 { return .None }
-    let from = Vec.filled<i32>(height, -1)
-    let ok = if pane.tentative { RexWire.draft(handle, width.to_u32(), height.to_u32(), pixels, mut from.slice_mut(0, height)) } else { RexWire.rows(handle, width.to_u32(), height.to_u32(), pixels, mut from.slice_mut(0, height)) }
+    let (left, right) = sz.cuts(width)
+    let cuts: Vec<u64> = if left == 0 { [0, width] } else { [0, left, right, width] }
+    let columns = cuts.len() - 1
+    if pane.slots < columns { return .None }
+    // Kitty anchors placements to cells. A font change can move them even
+    // when the dimensions and every byte of the framebuffer stayed equal.
+    if pane.grid != .Some(sz) { pane.full = true }
+    let count = height * columns
+    let from = Vec.filled<i32>(count, -1)
+    let ok = RexWire.columns(handle, width.to_u32(), height.to_u32(), pixels, left.to_u32(), right.to_u32(), if pane.tentative { 1 } else { 0 }, mut from.slice_mut(0, count))
     if ok != 1 { return .None }
     if !pane.full {
-        let identical = for i in 0..height { if from[i] != i.to_i32() { break false } } else { true }
+        let identical = for i in 0..count { if from[i] != (i % height).to_i32() { break false } } else { true }
         if identical { return .Some(RexPacket {}) }
     }
-    let bands = pane.plan(mut from.slice_mut(0, height))
+    let bands: Vec<RexBand> = []
+    let room = pane.slots
+    for i in 0..columns {
+        let limit = room - (columns - i - 1)
+        for band in pane.plan(mut from.slice_mut(i * height, (i + 1) * height), cuts[i], limit) {
+            if band.image == 0 { room -= 1 }
+            bands.push(RexBand { left: cuts[i], span: cuts[i+1] - cuts[i], ..band })
+        }
+    }
     let out = RexPacket { body: "\u{1b}[?2026h" }
     out.body.push(pane.retire(bands))
     let last: u64 = 0
@@ -215,11 +250,11 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, width: u64, he
         if bands[i].place != 0 { continue }
         let b = bands[i]
         b.place = pane.serial()
-        let (position, offset) = sz.at(b.top)
+        let (position, offset) = sz.at(b.top, b.left)
         out.body.push(position)
         let quiet = if i == last { 0u64 } else { 2u64 }
         if b.image != 0 {
-            out.body.push(b.reuse(width, offset, quiet))
+            out.body.push(b.reuse(b.span, offset, quiet))
             out.reused += b.high
         } else {
             b.image = pane.serial()
@@ -243,6 +278,7 @@ pub fn RexPane.frame(mut pane: RexPane, handle: u64, sz: RexSize, width: u64, he
     pane.placement = bands[last].place
     pane.sent_at = now
     pane.visible = move bands
+    pane.grid = .Some(sz)
     pane.full = false
     .Some(out)
 }

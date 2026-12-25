@@ -146,6 +146,41 @@ test "headless linux pixel renderer draws frames, switches themes, supports 3x i
     }
 }
 
+test "the Rex readback equals a freshly cleared Cairo surface down to the last partial band" {
+    if !std.os.linux() { return }
+    provide { HeadlessUi, std.sys.Host } {
+        HeadlessUi.set_scale(1.0)
+        let host = HeadlessUi.open(1111, 497, std.bytes.of_str("Readback").view_of(), 0)
+        assert host != 0
+        // The headless close ABI returns zero and invalidates the handle.
+        defer { assert HeadlessUi.close(host) == 0 }
+        let size = 1111u64 * 497 * 4
+        let actual = Vec.filled<u8>(size, 143)
+        let reference = Vec.zeroed_u8(size)
+        let s = hl_sample_studio()
+        let sh = CairoShell.new(host, ui.tokens.Theme.Dark)
+        let scene = ui.Scene.open<Msg>(2_000, 1111.0, 497.0)
+        for light in [false, true, false] {
+            s.look = if light { look(.Day) } else { look(.Night) }
+            sh.theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+            s.news += 1
+            scene.invalidate()
+            // Only the encoded frame and its pixels are used in this test.
+            let _ = scene.step_with(s, mut sh, CAIRO_TEXT, draw)
+            assert sh.paint(mut actual.slice_mut(0, size - 1)) == 0
+            sh.dirty = true
+            assert sh.paint(mut actual.slice_mut(0, size)) > 0
+            // The host cannot read through a borrow after paint has returned.
+            assert HeadlessUi.read_pixels(host, mut reference.slice_mut(0, size)) == 0
+            sh.dirty = true
+            assert sh.flush() > 0 && HeadlessUi.dirty_patch_diff(host, 16) == 0
+            assert HeadlessUi.read_pixels(host, mut reference.slice_mut(0, size)) == size
+            assert actual == reference
+            actual[size - 1] = 0
+        }
+    }
+}
+
 test "Linux capture flags validate the scale, frame limit and source of input" {
     let o = started_with(["--wide", "420", "--high", "840", "--scale", "3", "--page", "review", "--frames", "4", "--headless-render", "out.png"])?
     assert o.wide == 420.0 && o.high == 840.0 && o.scale == 3.0

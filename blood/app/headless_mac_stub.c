@@ -26,6 +26,10 @@ void studio_hl_wait(uint64_t wm) { (void)wm; }
 uint64_t studio_hl_present_frame(uint64_t host, const void *q, uint64_t ql, const void *t, uint64_t tl, const void *ic, uint64_t icl, const void *r, uint64_t rl, const uint8_t *tb, uint64_t tbl, const void *st, uint64_t stl, const void *im, uint64_t iml, const void *cl, uint64_t cll, uint64_t fl, uint64_t sw) {
     (void)host; (void)q; (void)ql; (void)t; (void)tl; (void)ic; (void)icl; (void)r; (void)rl; (void)tb; (void)tbl; (void)st; (void)stl; (void)im; (void)iml; (void)cl; (void)cll; (void)fl; (void)sw; return 0uLL;
 }
+uint64_t studio_hl_paint(uint64_t host, const void *q, uint64_t ql, const void *t, uint64_t tl, const void *ic, uint64_t icl, const void *r, uint64_t rl, const uint8_t *tb, uint64_t tbl, const void *st, uint64_t stl, const void *im, uint64_t iml, const void *cl, uint64_t cll, uint8_t *target, uint64_t cap) {
+    (void)target; (void)cap;
+    (void)host; (void)q; (void)ql; (void)t; (void)tl; (void)ic; (void)icl; (void)r; (void)rl; (void)tb; (void)tbl; (void)st; (void)stl; (void)im; (void)iml; (void)cl; (void)cll; return 0uLL;
+}
 uint64_t studio_hl_gpu_fence(uint64_t host, uint64_t tok) { (void)host; (void)tok; return 0uLL; }
 uint64_t studio_hl_font(uint64_t host, uint64_t f, const uint8_t *s, uint64_t sl, uint64_t w) { (void)host; (void)f; (void)s; (void)sl; (void)w; return 0uLL; }
 uint64_t studio_hl_field_offsets(uint64_t host, const uint8_t *t, uint64_t tl, float sz, uint64_t f, const uint64_t *b, uint64_t bl, float *o, uint64_t ol) { (void)host; (void)t; (void)tl; (void)sz; (void)f; (void)b; (void)bl; (void)o; (void)ol; return 0uLL; }

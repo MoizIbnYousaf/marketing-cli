@@ -25,9 +25,8 @@ pub extern service HeadlessUi {
         strokes: [ui.engine.StrokeInst],
         images: [ui.engine.ImageInst],
         clips: [ui.engine.ClipRect],
-        flags: u64,
-        sidebar_w_milli: u64,
-    ) -> u64 = "studio_hl_present_frame"
+        mut target: [u8],
+    ) -> u64 = "studio_hl_paint"
     fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 = "studio_hl_font"
     fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "studio_hl_measure_text"
     fn advances(host: u64, mut widths: [f32]) = "studio_hl_advances"
@@ -87,6 +86,13 @@ impl ui.engine.Backend for CairoShell {
 
 /// Flushes the encoded `FrameBuffers` to `headless_ui.c` (Cairo + FreeType + HarfBuzz).
 pub fn CairoShell.flush(mut sh: CairoShell) -> u64 needs { HeadlessUi } {
+    let own: [u8; 0] = []
+    sh.paint(mut own)
+}
+
+/// A terminal owns its pixel buffer. Other hosts retain their own Cairo
+/// surface for screenshots and for comparison with the dirty-band patch.
+pub fn CairoShell.paint(mut sh: CairoShell, mut target: [u8]) -> u64 needs { HeadlessUi } {
     if !sh.dirty { return 0u64 }
     if sh.metrics.widths.is_empty() { sh.metrics = CairoText.read(sh.host) }
     sh.dirty = false
@@ -103,8 +109,7 @@ pub fn CairoShell.flush(mut sh: CairoShell) -> u64 needs { HeadlessUi } {
         sh.fb.strokes.view_of(),
         sh.fb.images.view_of(),
         sh.fb.clips.view_of(),
-        0u64,
-        0u64,
+        mut target,
     )
 }
 
@@ -167,12 +172,19 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
     if o.answers is .Some(_) { s.opens() }
     MacView.made_script(std.bytes.of_str(server.table.in_page()).view_of())
 
-    HeadlessUi.set_scale(o.scale)
+    // A split may settle at a different size while the project opens. Use
+    // one measurement for the backing store, the scene and the first frame.
+    let pane = RexView {}
+    let (wide, high, scale) = if o.is_rex {
+        pane.size = RexSurface.size()
+        (pane.size.wide().to_f32(), pane.size.high().to_f32(), pane.size.scale.to_f32())
+    } else { (o.wide, o.high, o.scale) }
+    HeadlessUi.set_scale(scale)
     let png = o.headless_render.clone() ?? ""
     let target_frames = if o.frames > 0 { o.frames } else if !png.is_empty() { 4u64 } else { 0u64 }
 
     let light_kind: u64 = if (o.light ?? light_here()) == .Day { 0x4000u64 } else { 0u64 }
-    let host = HeadlessUi.open(o.wide.to_u64(), o.high.to_u64(), std.bytes.of_str("Studio").view_of(), light_kind)
+    let host = HeadlessUi.open(wide.to_u64(), high.to_u64(), std.bytes.of_str("Studio").view_of(), light_kind)
     if host == 0u64 { return 1 }
     // A host already gone has no live surfaces left to release.
     defer { let _ = HeadlessUi.close(host) }
@@ -197,12 +209,11 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
         s.listen(mut talk)
     }
 
-    let pane = RexView {}
     if o.is_rex {
         if !pane.open(host, mut s, o) { return 1 }
     }
     defer { pane.close() }
-    let session = ui.Session.open<Msg>(2_000, o.wide, o.high)
+    let session = ui.Session.open<Msg>(2_000, wide, high)
     session.sync_clock(HeadlessUi.now_ns())
     let deadlines: Map<str, u64> = Map.new()
     let sh = CairoShell.new(host, if s.look.light == .Night { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
@@ -263,6 +274,10 @@ pub fn live_headless(o: Opening, each: |u64, mut ui.Scene<Msg>, mut Studio, mut 
             if ev.kind == ui.engine.EV_QUIT { break true }
             if ev.kind == 99u32 || ev.kind == 98u32 { continue }
             if ev.kind == ui.engine.EV_RESIZE {
+                // RexView.hear already delivered the latest tty size. The
+                // host echoes open/set_logical_size, and an older echo in
+                // this poll batch must never resize the scene back.
+                if o.is_rex { continue }
                 // HostEvent coordinates are sixteenths of a point. The Cairo surface takes whole points.
                 if ev.a < 16 || ev.b < 16 || ev.a > 128_000 || ev.b > 128_000 { continue }
                 HeadlessUi.set_logical_size(host, (ev.a.to_u32() + 8) / 16, (ev.b.to_u32() + 8) / 16)
