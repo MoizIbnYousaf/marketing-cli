@@ -141,7 +141,6 @@ end
 
 local function reload(self, all)
   self.cache.view = snapshot(self, all)
-  self.cache.note = nil
   self:redraw()
 end
 
@@ -151,10 +150,52 @@ local function select_entry(self, i)
   self:redraw()
 end
 
+local function visit_page(self, session, preview)
+  local entry = entries[index_of(preview.target)]
+  local function current()
+    return not self.cache.closing and self.cache.preview == preview
+  end
+  local ctx = {session_id = session, block_id = self.id}
+  local result, err = navigation.open_studio(ctx, self.cache.project, self.cache.bin,
+                                             entry.path, "right", self.cache.studio, current)
+  if not current() then return end
+  local block = result and result.block_ids and result.block_ids[1]
+  if block then
+    self.cache.studio = block
+    preview.state = "opened"
+    -- Reusing Studio need not change its status. Recover an offline card
+    -- even when the server has no new counts to announce.
+    if result.reused and not self.cache.view.live then
+      local view = snapshot(self, true)
+      if current() and not self.cache.view.live then self.cache.view = view end
+    end
+  else
+    preview.state = "failed"
+    preview.note = err or ("Could not open " .. entry.label .. ".")
+    if entries[self.state.cursor] == entry then self.cache.note = preview.note end
+  end
+  self:redraw()
+end
+
+local function open_page(self, session, entry)
+  self.cache.preview = {target = entry.id, state = "opening"}
+  if self.cache.navigating then return end
+  self.cache.navigating = true
+  -- A block-bound callback holds up status and persistence on preview.4.
+  -- A plugin callback lets both proceed while a Rex call is outstanding.
+  -- Keep one active request and only the latest destination that replaced it.
+  rex.after(0, function()
+    while not self.cache.closing and self.cache.preview and self.cache.preview.state == "opening" do
+      visit_page(self, session, self.cache.preview)
+    end
+    self.cache.navigating = nil
+  end)
+end
+
 local function open_entry(self, i)
   local entry = entries[i]
-  if not entry then return false end
-  self.state.cursor, self.cache.hover = i, nil
+  if not entry or self.cache.closing then return false end
+  self.cache.hover, self.cache.preview = nil, nil
   local o = self.options or {}
   local session = o.session or self.cache.session
   local ok, note = false, nil
@@ -162,10 +203,8 @@ local function open_entry(self, i)
     ok = session and o.cmo and navigation.focus(session, o.cmo) or false
     if not ok then note = "Open the radar from the CMO pane." end
   elseif entry.path and not o.bridge and session then
-    local ctx = {session_id = session, block_id = self.id}
-    local result, err = navigation.open_studio(ctx, self.cache.project, self.cache.bin, entry.path, "right", self.cache.studio)
-    ok, note = result ~= nil, err
-    if result and result.block_ids then self.cache.studio = result.block_ids[1] end
+    open_page(self, session, entry)
+    ok = true
   else
     -- Browser destinations are fixed identifiers, never URLs from a post.
     local result = execute(self, {self.cache.opener, entry.id, o.anchor or self.id or "",
@@ -173,6 +212,7 @@ local function open_entry(self, i)
     ok = result and result.ok or false
     if not ok then note = "Could not open " .. entry.label .. "." end
   end
+  self.state.cursor = i
   self.cache.note = note
   self:redraw()
   return ok
@@ -183,7 +223,7 @@ local function status(self)
   return {project = v.name, online = v.live, pending = v.count, state = v.state,
     cmo = v.agent, cmo_state = v.mode, selected = entries[self.state.cursor].id,
     scheduled = v.scheduled, next_due = v.next and v.next.due, theme = self.state.theme,
-    expanded = self.state.expanded, note = self.cache.note}
+    expanded = self.state.expanded, note = self.cache.note, preview = self.cache.preview}
 end
 
 -- The callbacks carry the event itself, including the source pane. Do not
@@ -311,7 +351,7 @@ local function draw(self, frame)
       put(left, y, n, who, p.muted)
       hit(left, y, math.min(n,width(who)), 1, 9)
     else
-      put(left, y, n, "Studio is closed", p.muted)
+      put(left, y, n, "Cannot reach Studio", p.muted)
     end
     y = y+2
   end
@@ -446,7 +486,16 @@ local function draw(self, frame)
     y = y+stride
   end
 
-  if self.cache.note then
+  if self.cache.note and self.cache.preview and self.cache.preview.state == "failed" and n >= 24 then
+    -- Only page navigation can be retried here. Never repeat a CMO action.
+    local retry = n >= 26 and " ↵ Retry " or " Retry "
+    local size = width(retry)
+    local room = n - size - 1
+    local note = width(self.cache.note) <= room and self.cache.note or "View unavailable"
+    put(left, foot, room, note, p.bad)
+    put(last-size+1, foot, size, retry, p.ink, self.cache.hover == "open" and p.active or p.soft, true)
+    hit(last-size+1, foot, size, 1, "open")
+  elseif self.cache.note then
     put(left, foot, n, self.cache.note, p.bad)
   else
     local x = left
@@ -470,7 +519,11 @@ local function previous(self) select_entry(self, self.state.cursor-1) end
 local function following(self) select_entry(self, self.state.cursor+1) end
 local function top(self) select_entry(self, 1) end
 local function chosen(self) open_entry(self, self.state.cursor) end
-local function refresh(self) reload(self, true); return status(self) end
+local function refresh(self)
+  self.cache.note = nil
+  reload(self, true)
+  return status(self)
+end
 local function toggle(self)
   self.state.expanded = not self.state.expanded
   self.cache.hover, self.cache.note = nil, nil
