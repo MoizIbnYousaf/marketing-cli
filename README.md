@@ -264,6 +264,8 @@ The last column says what was really tried. Installing was. **No run of the whol
 
 Cline and Windsurf have no plugin for skills, so `mktg update --host <app>` copies the skills there. Do that again after every update of marketing-cli. Never add the plugin and copies to one app, or it shows every skill twice. `mktg doctor` says so when it happens.
 
+For a copy-paste prompt that installs and verifies marketing-cli inside any coding agent, see [`docs/AGENT-SETUP.md`](docs/AGENT-SETUP.md) (or run `mktg setup --prompt`).
+
 <details>
 <summary>Other apps, and where each one looks</summary>
 
@@ -282,7 +284,7 @@ Each of these finds a manifest in the repository. The ones that are not in the t
 | Gemini CLI | `gemini-extension.json` |
 | Any other | `plugin.json` in the root |
 
-For an app without a line here, `npx skills add MoizIbnYousaf/marketing-cli` copies the skill folders. The plugin is about 12 MB, and the `--sparse` part of the lines for Claude Code and Codex leaves out what they do not need. Install from GitHub or npm, never from a folder you work in: an installer copies that whole folder with its `node_modules`.
+For an app without a line here, `npx skills add MoizIbnYousaf/marketing-cli` copies the skill folders. The repository is about 14-15 MB, and the `--sparse` part of the lines for Claude Code and Codex leaves out what they do not need. Install from GitHub or npm, never from a folder you work in: an installer copies that whole folder with its `node_modules`.
 
 </details>
 
@@ -405,10 +407,11 @@ Building from source requires Blood `0.0.19` (pinned in [`blood/workspace.blood`
 git clone https://github.com/MoizIbnYousaf/marketing-cli.git
 cd marketing-cli
 export PATH="$HOME/.blood/bin:$PATH"
+(cd blood && blood pkg fetch)
 ./blood/check.sh
 ```
 
-`./blood/check.sh` runs `blood check`, `./blood/lint.sh`, `blood test`, and builds `blood/bin/mktg`, `blood/bin/mktg-studio` (symlink to `mktg`), and `blood/bin/studio`.
+`blood pkg fetch` fetches the workspace packages pinned in `blood/workspace.blood` before the first check or build. `./blood/check.sh` runs `blood check`, `./blood/lint.sh`, `blood test`, and builds `blood/bin/mktg`, `blood/bin/mktg-studio` (symlink to `mktg`), and `blood/bin/studio`.
 
 ```bash
 ./blood/bin/mktg --version
@@ -518,8 +521,7 @@ marketing-cli/
 | `cmo_terms`, `agent_presence`, `agent_requests` | Who is the CMO and who was, never two at once; which agents are there; what you and the CMO wrote to each other |
 | `activity`, `skill_runs`, `publish_log` | What agents did, ran and sent |
 | `signals`, `briefs`, `opportunities`, `metric_baselines` | What agents noticed, wrote down and suggested through the API |
-| `rate_limits` | Requests counted, with `RATE_LIMIT_STORE=sqlite` |
-| `messages`, `postiz_cache` | Not used any more |
+| `messages`, `postiz_cache`, `rate_limits` | Kept for schema compatibility; not used by the Blood server |
 
 ### Rules that tests keep
 
@@ -578,7 +580,6 @@ The small commands of `mktg tool` read the keys in [their table](#tools-it-can-u
 | `MKTG_SIGN_IN_PORT` | The port a sign-in in the browser comes back to | `18423` |
 | `OUTPUT_FORMAT` | `json`: answer in JSON in a terminal too | Words in a terminal, JSON elsewhere |
 | `NO_COLOR` | Any value: no colours | Colours in a terminal |
-| `MKTG_MOTION` | `off`: reduce motion in terminal UI output | Motion enabled |
 
 ### Studio
 
@@ -589,11 +590,10 @@ The small commands of `mktg tool` read the keys in [their table](#tools-it-can-u
 | `MKTG_STUDIO_OPEN` | `false`: do not open the browser, and do not open Studio by itself in a set-up | Opens it |
 | `MKTG_STUDIO_BROWSER`, `BROWSER` | Which browser: an app's name on a Mac, or a path | Your usual one |
 | `MKTG_PROJECT_ROOT` | The project's folder | The folder you are in |
-| `MKTG_BRAND_DIR`, `MKTG_STUDIO_DB` | Other places for the brand files and the database | `brand/`, `marketing.db` |
+| `MKTG_STUDIO_DB` | Another path for the Studio database | `marketing.db` |
 | `MKTG_STUDIO_INTENT`, `MKTG_STUDIO_SESSION` | What it was opened for, read by an agent at `/api/project/current` | Nothing |
 | `MKTG_STUDIO_TOKEN`, `MKTG_STUDIO_TOKEN_PATH`, `MKTG_STUDIO_TOKEN_DIR` | The token itself (32 letters or more), its file, or its folder | `~/.mktg/.runtime/studio-token` |
 | `MKTG_STUDIO_DEBUG` | `1`: say where the token is, never what it is | Silent |
-| `RATE_LIMIT_STORE` | `sqlite`: count requests in the database | In memory |
 
 ### Other servers, tests and building
 
@@ -602,12 +602,10 @@ The small commands of `mktg tool` read the keys in [their table](#tools-it-can-u
 | `POSTIZ_API_BASE`, `TYPEFULLY_API_BASE`, `OPENSEO_MCP_URL`, `DATAFORSEO_API_BASE` | Another server for that service, for example your own Postiz |
 | `OPENSEO_MCP_CONFIGURED` | `1`: your agent app is already connected to OpenSEO |
 | `MKTG_STUDIO_BIN`, `MKTG_STUDIO_DISABLE_LOCAL` | Another starter for Studio; `1`: do not use the one in the package |
-| `MKTG_CLI_ROOT`, `MARKETING_CLI_ROOT`, `MKTG_CLI_PATH` | Which marketing-cli folder Studio works with |
-| `MKTG_BRAND_TEMPLATE_DIR`, `MARKETING_CLI_BRAND_DIR` | The blank brand files that Studio compares yours with |
+| `MKTG_CLI_ROOT`, `MKTG_CLI_PATH` | Which marketing-cli folder Studio and repository checks work with |
 | `MKTG_STUDIO_AUTH` | `disabled` opens every address of Studio to every program. For tests only |
 | `MKTG_STUDIO_UNDO_SECONDS` | How long an approved post can be taken back. For tests. Ten without it |
 | `MKTG_START_TEST_SITE` | A made-up address and the local one that stands in for it. For tests |
-| `E2E_CHROMIUM` | A Chromium for the browser tests |
 | `MKTG_INSTALL_OPTIONAL_DEPS` | `1`: `npm i -g marketing-cli` also installs `@higgsfield/cli` |
 | `MKTG_POSTINSTALL_FORCE`, `MKTG_POSTINSTALL_QUIET` | Always or never print the message after an install |
 | `MKTG_PREPACK_QUIET`, `MKTG_RELEASE_SKIP_TESTS` | Quiet packing; no tests inside `mktg release`. For tests |
@@ -644,7 +642,8 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg init` | - | Detect project, scaffold brand/, and name the command that adds the skills to each agent app, or run it with --plugins |
 | `mktg doctor` | - | Health checks for brand files, skills in each agent app, and CLI dependencies |
 | `mktg status` | - | Where this project stands, in one snapshot: brand files, skills, services, and what to do next |
-| `mktg setup` | - | Start every Claude Code session with `mktg status` |
+| `mktg setup` | - | Start every Claude Code session with `mktg status`, or print the universal agent setup prompt (`--prompt`) |
+| `mktg setup-rex` | - | Install Marketing Studio actions and the native Rex radar block without modifying `init.lua` |
 | `mktg list` | - | Show available skills with install status |
 | `mktg update` | - | Show how each agent app gets the skills and the command that updates it (--host), run those commands (--plugins), check npm for a newer mktg (--check), or upgrade it (--upgrade) |
 | `mktg cleanup` | - | Remove skill copies and agent files that older marketing-cli versions left in agent app folders |
@@ -660,10 +659,10 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg plan` | `next`, `complete` | Task queue for this project: the next step toward the goal first, then brand files, unfinished work and distribution |
 | `mktg publish` | - | Send posts and emails, after the person's yes: from this computer, through Postiz, Typefully or Resend, or into files |
 | `mktg accounts` | `list`, `check`, `ways`, `connect`, `wait`, `answer`, `add`, `remove` | How posts get to each place, and the accounts this computer posts with by itself |
-| `mktg outbox` | `list`, `run`, `open`, `retry`, `mark-sent`, `cancel`, `take-down`, `results`, `timer` | Posts this computer sends by itself, and posts it opens for the person to send: what waits, what went out, and what needs a person |
+| `mktg outbox` | `list`, `run`, `open`, `browser`, `retry`, `mark-sent`, `cancel`, `take-down`, `results`, `timer` | Posts this computer sends by itself, and posts it opens for the person to send: what waits, what went out, and what needs a person |
 | `mktg compete` | `scan`, `watch`, `list`, `diff` | Watch competitors' pages, see what changed since the last look, and which skill to use on it |
 | `mktg catalog` | `list`, `info`, `sync`, `status`, `add` | List and check the outside open source projects marketing-cli works with, such as Postiz and OpenSEO, and add one |
-| `mktg seo` | `health`, `overview`, `fixes`, `set`, `found`, `ideas`, `places`, `links`, `others`, `save`, `status`, `link-project`, `sync-keywords`, `open` | Be found in search: check your site, see what you are found for, and what to do next |
+| `mktg seo` | `health`, `overview`, `fixes`, `set`, `found`, `ideas`, `places`, `links`, `others`, `save`, `status`, `link-project`, `sync-keywords`, `open`, `metrics`, `indexnow` | Be found in search: check your site, see what you are found for, and what to do next |
 | `mktg aeo` | `questions`, `agree`, `track`, `ask`, `save`, `read`, `look`, `fixes`, `compare`, `answers` | Find out whether ChatGPT, Claude, Gemini, Perplexity and Google's AI answers recommend you, who they recommend instead, and what to fix |
 | `mktg leads` | `list`, `show`, `who`, `agree`, `find`, `bring`, `keep`, `add`, `column`, `remove-column`, `fill`, `stop`, `answer`, `contact`, `write`, `sender`, `sent`, `mark`, `no`, `forget`, `delete`, `export` | Find companies that fit, fill in what matters, and have a message ready for the few to write to today |
 | `mktg notebook` | `look`, `write`, `answer`, `done` | The CMO's Notebook: how the marketing is going, the gaps that wait for a yes, and what each sentence rests on |
@@ -673,7 +672,7 @@ Your agent runs these. Every command takes `--json` and says what it can do with
 | `mktg email` | `list`, `get`, `new`, `save`, `versions`, `preview`, `snapshot`, `qa` | Manage versioned HTML email templates under brand/email-templates/ and run static/visual/copy QA |
 | `mktg verify` | - | Run the test suites of marketing-cli and its Studio and add up the results |
 | `mktg ship-check` | - | Go or no-go for releasing marketing-cli itself (its own repository and Studio, not your project) |
-| `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
+| `mktg cmo` | `brief`, `take`, `listen`, `who`, `leave`, `doubt`, `sure` | What matters today and where every part of the marketing stands (brief), the CMO role in the open Studio (take, who, leave), the talk with the person there (listen), doubt tracking (doubt, sure), or one prompt for the /cmo skill in an agent without a window (--runner claude \| codex \| agy \| auto) |
 | `mktg release` | - | Prepare a release: check that the tree is clean, run the tests, raise the version, write the CHANGELOG, commit and tag |
 | `mktg index` | `build`, `query`, `status` | List and search the files this project keeps about its marketing (.mktg/index.json) |
 | `mktg ad` | `init`, `concept`, `render`, `check`, `pack` | Make ad concepts that really differ, with the brand's own pictures locked by hash, a job file for each picture, and a check of the sizes |
@@ -777,8 +776,6 @@ To publish from your own computer instead, `mktg release patch --confirm` checks
 **Typefully has more than one set of accounts.** Say which: `export TYPEFULLY_SOCIAL_SET_ID=<id>`.
 
 **`401 UNAUTHORIZED` from Studio's API.** The request has no token. [How an agent sends it](#commands).
-
-**`Studio does not take <KEY> from a project's .env.local, and Bun has read that file already.`** Studio was started with plain `bun run` inside a project. Start it with `mktg studio`.
 
 **`mktg transcribe` does not write over a file (exit `2`).** Look with `--dry-run`, then pass `--confirm`.
 

@@ -71,22 +71,6 @@ ensure_blood() {
     export PATH="$HOME/.local/blood:$PATH"
 }
 
-HAS_STUDIO_WEB=0
-if [ -x "$REPO_ROOT/scripts/studio-web.sh" ]; then HAS_STUDIO_WEB=1; fi
-case "${MKTG_STUDIO_WEB:-$HAS_STUDIO_WEB}" in
-    1)
-        if [ "$HAS_STUDIO_WEB" = 0 ]; then
-            echo "MKTG_STUDIO_WEB=1 requires scripts/studio-web.sh, which is absent from this source tree." >&2
-            exit 1
-        fi
-        if ! command -v bun >/dev/null || ! command -v git >/dev/null; then
-            echo "Studio web needs Bun and Git. To install just the native tools set MKTG_STUDIO_WEB=0." >&2
-            exit 1
-        fi
-        ;;
-    0) ;;
-    *) echo "MKTG_STUDIO_WEB must be 1 or 0." >&2; exit 2 ;;
-esac
 check_deps
 ensure_blood
 
@@ -95,11 +79,6 @@ cd "$REPO_ROOT/blood"
 export BLOOD_CC="${BLOOD_CC:-$(command -v clang)}"
 blood pkg fetch
 ./check.sh
-
-if [ "${MKTG_STUDIO_WEB:-$HAS_STUDIO_WEB}" = 1 ]; then
-    "$REPO_ROOT/scripts/studio-web.sh"
-    test -s "$REPO_ROOT/studio/dist/ui/index.html"
-fi
 
 mkdir -p "$INSTALL_DIR"
 ln -sf "$REPO_ROOT/blood/bin/mktg" "$INSTALL_DIR/mktg"

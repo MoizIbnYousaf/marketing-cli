@@ -1,52 +1,68 @@
 # Contributing to mktg
 
-[STRATEGY.md](STRATEGY.md) says what this project is for and what it leaves out. Read it before you plan something bigger than a repair.
+[STRATEGY.md](STRATEGY.md) says what this project is for and what it leaves out. Read it before you plan something bigger than a repair. For Blood workspace invariants and thread/error rules, also read [`blood/AGENTS.md`](blood/AGENTS.md).
 
 ## Setup
 
-Fork the repo, clone it, and install dependencies:
+Prerequisites:
+- **Blood `0.0.19`** (pinned in [`blood/workspace.blood`](blood/workspace.blood)), on `PATH` (`export PATH="$HOME/.blood/bin:$PATH"`)
+- **Clang 16+** (with `zlib`, `libcurl`, `sqlite3`, and `icu` system libraries; on Linux, [`scripts/install-linux.sh`](scripts/install-linux.sh) checks what is required)
+- **Node.js `>= 20.9.0`** (for the 6 repository hygiene scripts and standalone `tools/clis/` scripts)
+- **Bun `>= 1.1.0`** (optional, for `scripts/check-brand-io.ts` and `scripts/verify-installs.ts`)
+
+Fork the repo, clone it, and fetch the Blood workspace packages:
 
 ```bash
 git clone https://github.com/<your-username>/marketing-cli.git
 cd marketing-cli
-bun install
+export PATH="$HOME/.blood/bin:$PATH"
+(cd blood && blood pkg fetch)
 ```
 
 Verify everything works:
 
 ```bash
-bun run build                 # Build dist/cli.js before tests (required by bundle-integrity tests)
-bun test                      # Full suite, real file I/O, no mocks
-bun x tsc --noEmit            # Zero type errors
-bun run dev -- doctor --json  # Health report
+./blood/check.sh                 # blood check, ./blood/lint.sh, blood test, and builds blood/bin/{mktg,mktg-studio,studio}
+./blood/bin/mktg --version       # Prints mktg v0.11.0
+./blood/bin/mktg doctor --json   # Health report
 ```
 
-The first three must pass before you write any code. `doctor` may say that the plugin, the brand files or an optional tool (ffmpeg, playwright-cli, gh and others) is missing. That is fine: none of them is needed for development.
+`./blood/check.sh` must pass before you write any code. `doctor` may say that the plugin, the brand files, or an optional tool (`ffmpeg`, `whisper-cli`, `gh`, and others) is missing. That is fine: none of them is needed for development.
 
 ## Development
 
 ```bash
-bun run dev -- <command> [flags]    # Run from source
-bun test                            # Full suite
-bun x tsc --noEmit                  # Type check
-bun run build                       # Build to dist/
+(cd blood && blood pkg fetch)            # Fetch pinned workspace packages on a fresh clone
+(cd blood && blood check)                # Type, borrow, and effect check
+(cd blood && ./lint.sh)                  # Blood lint rules (must produce zero output)
+(cd blood && blood test)                 # Full Blood test suite
+(cd blood && blood test core)            # One package, file, or test name
+./blood/check.sh quick                   # Check, lint, and full tests in an isolated temp HOME (skips linking binaries)
+./blood/check.sh                         # Full check + builds blood/bin/mktg, blood/bin/mktg-studio, and blood/bin/studio
 ```
 
 > [!TIP]
-> Always pass `--json` during development. JSON output shows exactly what the CLI returns, with no formatting ambiguity and no hidden fields.
+> Always pass `--json` during CLI development. JSON output shows exactly what the CLI returns, with no formatting ambiguity and no hidden fields.
 
 ## Project layout
 
-```
-src/cli.ts                 Entry point + command router
-src/types.ts               All shared types (CommandResult, ExitCode, etc.)
-src/commands/              One file per command
-src/core/                  Shared infrastructure: output, errors, brand, skills, env-local
-skills/                    SKILL.md files following the drop-in contract (indexed by skills-manifest.json)
-tools/clis/                Zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
-studio/                    Marketing Studio: one Bun server with its screens and SQLite (workspace member)
-scripts/                   Hygiene and release scripts (derive-counts.cjs, verify-bundle.mjs, check-*.mjs)
-tests/                     Unit + integration + e2e (all real I/O in temp dirs)
+```text
+blood/
+  workspace.blood          Blood 0.0.19 workspace manifest
+  check.sh                 Isolated-HOME check, lint, test, and build entrypoint
+  lint.sh                  Blood source lint rules
+  pack-stamps.sh           Embedded asset checksum stamps for inside.c, package.c, api.c
+  ground/                  OS, SQLite, HTTPS (libcurl), locks, time, regex, hashes, desktop, FFI
+  core/                    Business rules, SQLite store, brand files, copy lint, outbox, accounts, yes-gate, SEO, AEO, film, page check
+  mktg/                    CLI entrypoint, 41 command handlers, embedded packs (inside.pack, package.pack)
+  server/                  Marketing Studio HTTP API, SSE events, background workers, sandboxed preview serving
+  app/                     Native macOS (AppKit / Metal) and Linux headless / Rex pixel Studio window
+rex/                       Portable Rex terminal integration (mktg.lua, mktg_radar.lua, mktg-radar-open, setup-rex.sh)
+skills/                    53 SKILL.md folders following the drop-in contract (indexed by skills-manifest.json)
+data/                      Host metadata (hosts.json), published file hashes, and Slop Sans font data
+tools/clis/                12 zero-dependency standalone MIT Node CLIs (indexed by tools/clis/manifest.json)
+scripts/                   CI hygiene guards (check-*.mjs, derive-counts.cjs, verify-bundle.mjs, check-brand-io.ts), install verifier, Linux bootstrap, Rex smoke & C tests
+docs/                      Contracts, exit codes, packaging matrix, agent setup prompt, guides, screenshots
 plugin.json                Root schema-less plugin manifest
 gemini-extension.json      Gemini CLI extension manifest
 .antigravity-plugin/       Antigravity host manifest
@@ -63,114 +79,111 @@ gemini-extension.json      Gemini CLI extension manifest
 hooks/                     Host lifecycle hook definitions
 ```
 
-Studio's screens are built with ui-sdk. After `bun install`, its guide for agents is `node_modules/@ui-sdk/core/skills/ui-sdk/SKILL.md`.
-
 ## Adding a skill
 
-Skills follow a drop-in contract. No CLI code changes needed.
+Skills follow a drop-in contract. No Blood CLI code changes are needed.
 
-1. Read [`docs/skill-contract.md`](docs/skill-contract.md) (the full spec)
-2. Create `skills/<skill-name>/SKILL.md` with the required frontmatter (`name`, `description`)
-3. Add the entry to `skills-manifest.json` with category, layer, and tier
-4. Run `node scripts/derive-counts.cjs` to sync derived manifest/doc counts
-5. Run `bun test` and `node scripts/check-versions.mjs`; manifest and convention tests will catch mismatches
+1. Read [`docs/skill-contract.md`](docs/skill-contract.md) (the full spec).
+2. Create `skills/<skill-name>/SKILL.md` with the required frontmatter (`name`, `description`).
+3. Add the entry to `skills-manifest.json` with category, layer, and tier.
+4. Run `node scripts/derive-counts.cjs` to sync derived manifest counts and descriptions.
+5. Validate with `./blood/bin/mktg skill validate skills/<skill-name> --json`, `bun scripts/check-brand-io.ts`, and all 6 repository hygiene guards.
 
 > [!WARNING]
-> Never hardcode skill counts in tests or documentation. Read from `skills-manifest.json`, run `node scripts/derive-counts.cjs`, or use `toBeGreaterThanOrEqual`. Hardcoded counts break every time someone adds a skill.
+> Never hardcode skill counts in tests or documentation. Read from `skills-manifest.json` or sync with `node scripts/derive-counts.cjs`.
 
 ### Skill quality bar
 
-- Under 500 lines (`validateSkill` warns above 500). Offload depth to `references/` subdirectories.
-- Under 36 KB byte cap (Codex read-cap ratchet enforced by `tests/skill-conventions.test.ts`).
-- Description budget: at most 500 characters per skill and 24,000 characters total across all skills (enforced by `scripts/check-versions.mjs` and `tests/skill-conventions.test.ts`).
-- Cross-harness cleanliness: no `$ARGUMENTS` or `CLAUDE_SKILL_DIR` references, no link or path that leaves the skill's own folder, no names of retired skills (both enforced by `tests/skill-self-contained.test.ts`), and no hidden content flagged by `scripts/check-hidden-content.mjs`.
-- "On Activation" section reads `brand/` files with explicit fallback behavior when files are missing or empty.
+- Under 500 lines (`core.skill_file.validate` warns above 500). Target `<= 8,000` bytes; offload depth to `references/` subdirectories.
+- Under 36 KB byte cap (Codex read-cap ratchet).
+- Description budget: at most 500 characters per skill and 24,000 characters total across all skills (enforced by `scripts/check-versions.mjs`).
+- Cross-harness cleanliness: no `$ARGUMENTS` or `CLAUDE_SKILL_DIR` references, no relative links leaving the skill's own folder, no em dashes (U+2014, enforced by `scripts/check-em-dash.mjs`), and no hidden content flagged by `scripts/check-hidden-content.mjs`.
+- Brand I/O parity: `reads` / `writes` in frontmatter match `skills-manifest.json` (enforced by `bun scripts/check-brand-io.ts`).
+- "Start" / activation steps read `brand/` files with explicit fallback behavior when files are missing or empty (progressive enhancement L0 to L4).
 - "Anti-Patterns" section explains *why* each anti-pattern is wrong; "what to do instead" alone is incomplete.
-- Progressive enhancement: the skill works at zero brand context (L0) and gets better with full brand memory (L4).
-- Reference `brand/voice-profile.md`, never `voice.md` or `brand-voice.md`.
+- Reference `brand/voice-profile.md`, never `voice.md` or `brand-voice.md`, and `brand/creative-kit.md`, never `visual-style.md`.
 - Directory name matches the `name` field in frontmatter. Kebab-case, 1-3 words.
 
 ## Adding a brand file
 
-A new file in `brand/` is read by the CLI, Studio and the skills. Add it to `BrandFile` and `BRAND_FILES` in `src/types.ts`; the compiler then asks for its review days and its template. These places it does not check:
+A file in `brand/` is shared across the CLI, Studio, and skills. Register it in:
 
-- `src/core/brand.ts`: `CONTEXT_MATRIX`
-- `src/core/brand-templates.ts`: the tables in `SCHEMA_MD_CONTENT`
-- `src/core/context-compiler.ts`: `FILE_PRIORITY`
-- `src/core/project-assess.ts`: which skill fills the file, and whether it is part of the foundation
-- `studio/lib/watcher.ts` and `studio/lib/brand-files.ts`
+- `blood/core/files/brand.blood`: `FILES` table (name, review days, blank hashes)
+- `blood/core/files/context.blood`: `of_layer` layer mapping
+- `blood/core/files/assess.blood`: `FOUNDATION` / `THEN` lists and owning skill mapping
+- `blood/server/brand_files.blood`: `ABOUT` metadata served by Studio's `/api/brand/files`
 - `skills-manifest.json`: which skills read and write it
-- `brand/SCHEMA.md` and `skills/cmo/rules/brand-memory.md`
+- `skills/cmo/rules/brand-memory.md` and brand template assets
 
 ## Adding a persona
 
-1. Write the brief in the owning skill: `skills/<skill>/references/personas/<persona>.md`
-2. Link it from that skill, and say what it may write
-3. Run `bun test tests/personas.test.ts tests/skill-self-contained.test.ts`
+1. Write the brief in the owning skill: `skills/<skill>/references/personas/<persona>.md`.
+2. Link it from that skill, state what it may write, and add it to the Personas table in [`AGENTS.md`](AGENTS.md).
+3. Run `node scripts/check-versions.mjs`, `node scripts/check-em-dash.mjs`, and `node scripts/verify-bundle.mjs --source-only`.
 
 ## Testing
 
-Tests use `bun:test`. Real file I/O in isolated temp dirs. No mocks. No fake data. No fake API calls.
+Blood tests live beside the modules they test (`*_tests.blood`). They run against real files in isolated temporary directories (`std.r#test.TempDir`) and use Blood effect layers (`provide { ... }`) for external HTTP/tools instead of touching the live network or the user's real `HOME`.
 
-```typescript
-import { describe, test, expect } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+`./blood/check.sh` creates a fresh temporary `HOME` before running `blood test`, so tests never touch `~/.mktg` or your agent app configs.
 
-const dir = await mkdtemp(join(tmpdir(), "mktg-test-"));
-// All reads and writes go here. Never touch the repo directory.
+When editing C helpers under `blood/app/`, also compile and run the sanitizer suite:
+
+```bash
+clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm
 ```
-
-Every assertion checks real output from a real operation. If a test needs a brand file, create one in the temp dir. If a test needs a skill, point it at the real `skills/` directory.
 
 ## Code standards
 
 | Standard | Rule |
 |----------|------|
-| Patterns | Functional. No classes. |
-| Exports | Named only. No default exports. |
-| File size | Under 300 lines. Split before it gets there. |
-| Error handling | Return `CommandResult` with typed exit codes. Never throw. |
-| Output | Every command supports `--json`. Auto-JSON when piped (non-TTY). |
-| Mutating ops | Must support `--dry-run`. |
-| Destructive ops | Must require `--confirm`. |
-| Leaves the computer or costs money | Must go through `withYes` in `src/core/yes/gate.ts`. |
+| Workspace rules | Follow [`blood/AGENTS.md`](blood/AGENTS.md) for layers, locks, thread lanes, JSON, and error handling. |
+| Errors | `core` functions fail with `core.Refusal` (`blood/core/refusal.blood`) and typed exit codes (0 to 6). |
+| Store mutations | Every SQLite write runs inside `core.change`. |
+| Output | Commands return `mktg.output.Done` (`blood/mktg/output.blood`), never print directly, and support `--json` (auto when piped) and `--fields`. |
+| Mutating ops | Support `--dry-run`. |
+| Destructive ops | Require `--confirm`. |
+| Leaves the computer or costs money | Must go through `blood/core/send/gate.blood` and `blood/core/send/yes.blood`. |
+| Embedded assets | After changing `blood/mktg/{inside,package}.pack`, `blood/server/api.pack`, or `blood/server/in-page.js`, run `sh blood/pack-stamps.sh --write`. |
 
 ## What CI checks
 
 The [PR checks workflow](.github/workflows/pr-checks.yml) runs on every push to `main` and every pull request:
 
-1. `bun install`: install workspace dependencies
-2. `bun run build`: build `dist/cli.js` before tests so bundle-integrity tests can verify it (CI also shims `mktg` on `PATH` for Studio server tests)
-3. `bun test` and `node --test tests/assets/creative-review-images.test.node.cjs`: full CLI test suite + template image-sanitization security test
-4. `bun x tsc --noEmit`: CLI type check
-5. Skill & manifest hygiene checks:
+1. **Skill, manifest, and bundle hygiene guards (6 Node guards + Brand I/O):**
    - `node scripts/check-versions.mjs`
    - `node scripts/check-em-dash.mjs`
    - `node scripts/check-json-duplicates.mjs`
    - `node scripts/check-hidden-content.mjs`
    - `node scripts/derive-counts.cjs --check`
-   - `node scripts/verify-bundle.mjs`
-6. `bun run --cwd studio test`: Studio test suite
-7. `bun run --cwd studio typecheck`: Studio type check
-8. `bun run --cwd studio lint`: Studio lint
-9. `node scripts/check-installed-studio.mjs`, in a second job: the packed package, installed like a user does, opens every page of its Studio in an empty folder
+   - `node scripts/verify-bundle.mjs --source-only`
+   - `bun scripts/check-brand-io.ts`
+2. **Blood asset stamps and script syntax:**
+   - `sh blood/pack-stamps.sh`
+   - `sh -n scripts/install-linux.sh`
+   - `node --check rex/mktg-radar-open`
+3. **Rex SHM C tests (ASan/UBSan):**
+   - `clang -Iblood/app -Wall -Wextra -Werror -fsanitize=address,undefined scripts/test-rex-shm.c -lz -o /tmp/test-rex-shm && /tmp/test-rex-shm`
+4. **Blood typecheck and lint** (when `blood` is provisioned on `PATH`):
+   - `(cd blood && blood check && ./lint.sh)`
+5. **Plugin installation verification** (separate CI job):
+   - `claude plugin validate . --strict --profile directory`
+   - `bun scripts/verify-installs.ts --host claude --plugin-only`
+   - `bun scripts/verify-installs.ts --host codex --plugin-only`
 
-All must pass. There is no way to skip them.
+All required checks must pass before merging.
 
 ## PR checklist
 
 Before opening a pull request, verify:
 
-- [ ] `bun run build` succeeds
-- [ ] `bun test` and `node --test tests/assets/creative-review-images.test.node.cjs` pass locally
-- [ ] `bun x tsc --noEmit` reports zero errors
-- [ ] Hygiene checks pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs`)
-- [ ] `bun run --cwd studio test`, `bun run --cwd studio typecheck`, and `bun run --cwd studio lint` pass if Studio files changed
-- [ ] `bun run dev -- doctor --json` shows no regressions
-- [ ] No hardcoded skill or agent counts anywhere
-- [ ] New commands have integration tests in `tests/integration/`
+- [ ] `(cd blood && blood pkg fetch)` (on fresh clone) and `./blood/check.sh` pass (`blood check`, `./blood/lint.sh`, `blood test`, and binary builds)
+- [ ] All 6 Node hygiene guards pass (`check-versions.mjs`, `check-em-dash.mjs`, `check-json-duplicates.mjs`, `check-hidden-content.mjs`, `derive-counts.cjs --check`, `verify-bundle.mjs --source-only`)
+- [ ] `bun scripts/check-brand-io.ts` and `sh blood/pack-stamps.sh` pass
+- [ ] `sh -n scripts/install-linux.sh`, `node --check rex/mktg-radar-open`, and the Rex SHM C sanitizer test pass
+- [ ] `./blood/bin/mktg doctor --json` shows no regressions
+- [ ] No hardcoded skill counts anywhere
+- [ ] New commands or rules have Blood `*_tests.blood` coverage
 - [ ] Mutating commands support `--dry-run`
 
 ## Reporting issues

@@ -3,11 +3,12 @@
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { resolveProgram } from "./profile";
 
 export type Source = {
   readonly root: string;
-  /** Where it was copied from. Its node_modules build the npm package. */
+  /** Where it was copied from. Its blood/bin or blood/.blood/pkgs builds the npm package. */
   readonly checkout: string;
   /** Working copy. Its commit is what the apps install. */
   readonly work: string;
@@ -142,7 +143,11 @@ export const canPackNpm = (checkout: string): boolean => {
 export const packNpm = (source: Source): string => {
   const dir = join(source.root, "package");
   git(source.root, "clone", "--quiet", source.work, dir);
-  const env = { PATH: process.env.PATH ?? "", HOME: source.root, npm_config_cache: join(source.root, "npm-cache"), npm_config_update_notifier: "false" };
+  const realNode = resolveProgram("node");
+  const nodeBinDir = realNode ? dirname(realNode) : null;
+  const realNpm = resolveProgram("npm", nodeBinDir) ?? "npm";
+  const pathEnv = nodeBinDir ? `${nodeBinDir}:${process.env.PATH ?? ""}` : (process.env.PATH ?? "");
+  const env = { PATH: pathEnv, HOME: source.root, npm_config_cache: join(source.root, "npm-cache"), npm_config_update_notifier: "false" };
   const prebuilt = join(source.checkout, "blood/bin");
   if (existsSync(join(prebuilt, "mktg"))) {
     cpSync(prebuilt, join(dir, "blood/bin"), { recursive: true, verbatimSymlinks: true });
@@ -157,6 +162,6 @@ export const packNpm = (source: Source): string => {
     execFileSync("blood", ["build", "mktg.main", "-o", "bin/mktg"], { cwd: bloodDir, env, stdio: "pipe" });
     symlinkSync("mktg", join(bloodDir, "bin/mktg-studio"));
   }
-  const packed = execFileSync("npm", ["pack", "--silent", "--pack-destination", source.root], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const packed = execFileSync(realNpm, ["pack", "--silent", "--pack-destination", source.root], { cwd: dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   return join(source.root, packed.trim().split("\n").at(-1) ?? "");
 };

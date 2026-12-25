@@ -166,7 +166,7 @@ priv fn chosen(meta: std.json.Value, connected: Vec<std.json.Value>, is_post: bo
     }
     let raw = core.shape.list(meta, "providers")
     let asked = core.shape.texts(meta, "providers")
-    if raw.is_empty() { fail No { why: "Missing item.metadata.providers[] — add at least one postiz identifier (e.g., \"linkedin\", \"bluesky\")" } }
+    if raw.is_empty() { fail No { why: "Missing item.metadata.providers[]: add at least one postiz identifier (e.g., \"linkedin\", \"bluesky\")" } }
     if asked.len() < raw.len() { fail No { why: "item.metadata.providers[] must contain only strings (postiz identifiers)" } }
     let missing: Vec<str> = []
     for a in asked.view_of() {

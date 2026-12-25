@@ -108,7 +108,7 @@
     wrapHistory('replaceState');
     window.addEventListener('popstate', function () { setTimeout(check, 0); });
   } catch (e) {
-    // History API unavailable — the initial check below still runs.
+    // History API unavailable; the initial check below still runs.
   }
 
   if (document.readyState === 'loading') {

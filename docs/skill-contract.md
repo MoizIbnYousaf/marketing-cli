@@ -115,7 +115,7 @@ Under 8,000 bytes is the target. What only some requests need goes into `referen
 | **Steps** | The work in order, each under a heading of its own. A decision is a table or a rule somebody could break. One finished example teaches more than the rules above it |
 | **Check** | What to look at or run before it counts as done |
 | **Hand back** | What `/cmo` gets: the result, the file, what needs a yes, and which skill usually comes next |
-| **`## Anti-Patterns`** | Mistakes that really happen and what each one costs, as a table or a list (checked by `tests/e2e/skills/all-skills-run.test.ts`) |
+| **`## Anti-Patterns`** | Mistakes that really happen and what each one costs, as a table or a list |
 
 A section people ask for in their own words has a line with those words directly under its heading. `mktg route` opens the skill at that section:
 
@@ -181,24 +181,24 @@ It names a neighbour in one line, with the case it is for, and hands back to `/c
 
 ## Cross-Harness & CI Conventions
 
-Every shipped skill is checked in CI (`.github/workflows/pr-checks.yml`) and by `tests/skill-conventions.test.ts`:
+Every shipped skill is checked in CI (`.github/workflows/pr-checks.yml`) and by `core.skill_file.validate` (`blood/core/files/skill_file.blood`):
 
 | Check | Limit / Rule | Enforced By |
 |-------|--------------|-------------|
-| Line count | 500 lines recommended max (warning) | `validateSkill` (`src/core/skill-frontmatter.ts`) |
-| Byte size | 36,000 bytes max (Codex read-cap ratchet) | `tests/skill-conventions.test.ts` |
-| Per-skill description | 500 chars max (CI); 1,024 chars hard limit (`validateSkill`) | `scripts/check-versions.mjs`, `tests/skill-conventions.test.ts` |
-| Total description budget | 24,000 chars max across all skills | `scripts/check-versions.mjs`, `tests/skill-conventions.test.ts` |
-| Harness portability | Zero `$ARGUMENTS` or `CLAUDE_SKILL_DIR` leaks | `tests/skill-conventions.test.ts` |
-| Relative markdown links | Zero broken links under `references/`, `assets/`, `scripts/` (and `modes/` in test) | `scripts/check-versions.mjs`, `tests/skill-conventions.test.ts` |
-| Deleted-skill references | Zero zombie references to deleted skills | `tests/skill-conventions.test.ts` |
-| Anti-Patterns block | Required section (legacy equivalents accepted pre-lint). Not in an old name that only points on, nor in `marketing-setup`, where each "never" stands with its step | `tests/e2e/skills/all-skills-run.test.ts` |
-| Manifest & graph parity | Every disk skill in `skills-manifest.json` and vice versa; valid `depends_on`, `routing.unlocks`, `routing.requires`, and `redirects` targets | `scripts/check-versions.mjs`, `scripts/verify-bundle.mjs` |
-| Brand I/O parity | The skill is right and the manifest follows: `reads`/`writes` match, and every `brand/` file the text names is in the manifest | `scripts/check-brand-io.ts`, `tests/manifest-brand-io.test.ts` |
-| Same facts in both | `version`, `category`, `tier` and `layer` that a SKILL.md states are the ones in the manifest | `tests/skill-versioning.test.ts` |
-| One skill for each request | No phrase in the manifest or in a **Trigger:** line belongs to two skills | `tests/find/requests.test.ts` |
+| Line count | 500 lines recommended max (warning) | `core.skill_file.validate` (`blood/core/files/skill_file.blood`) |
+| Byte size | 36,000 bytes max (Codex read-cap ratchet) | Skill contract review & `mktg skill validate` |
+| Per-skill description | 500 chars max (CI); 1,024 chars hard limit (`core.skill_file.validate`) | `scripts/check-versions.mjs`, `blood/core/files/skill_file.blood` |
+| Total description budget | 24,000 chars max across all skills | `scripts/check-versions.mjs` |
+| Harness portability | Zero `$ARGUMENTS` or `CLAUDE_SKILL_DIR` leaks | Skill contract review & `scripts/check-hidden-content.mjs` |
+| Relative markdown links | Zero broken links under `references/`, `assets/`, `scripts/` | `scripts/check-versions.mjs` |
+| Deleted-skill references | Zero zombie references to deleted skills | `scripts/check-versions.mjs`, `scripts/verify-bundle.mjs --source-only` |
+| Anti-Patterns block | Required section (except redirect aliases and `marketing-setup`, where each "never" stands with its step) | Skill contract review |
+| Manifest & graph parity | Every disk skill in `skills-manifest.json` and vice versa; valid `depends_on`, `routing.unlocks`, `routing.requires`, and `redirects` targets | `scripts/check-versions.mjs`, `scripts/verify-bundle.mjs --source-only` |
+| Brand I/O parity | The skill is right and the manifest follows: `reads`/`writes` match, and every `brand/` file the text names is in the manifest | `bun scripts/check-brand-io.ts` |
+| Same facts in both | `version`, `category`, `tier` and `layer` that a SKILL.md states are the ones in the manifest | `scripts/check-versions.mjs`, `blood/core/files/skill_tests.blood` |
+| One skill for each request | No phrase in the manifest or in a **Trigger:** line belongs to two skills | `mktg skill evaluate <path>`, `blood/core/files/skills_tests.blood` |
 | Hidden content | No unallowlisted HTML comments, invisible Unicode, pipe-to-shell, or secret-exfil patterns | `scripts/check-hidden-content.mjs` |
-| Em dashes | None in any skill or in the source of Studio | `scripts/check-em-dash.mjs` |
+| Em dashes | None in any skill | `scripts/check-em-dash.mjs` |
 | Duplicate JSON keys | Strict RFC 8259 duplicate-key check across all tracked `*.json` | `scripts/check-json-duplicates.mjs` |
 
 ---
@@ -215,20 +215,23 @@ mktg skill validate <path>
 
 It ends with 0 when the skill is valid and with 4 when it is not, with the same report either way.
 
-Checks performed by `validateSkill` (`src/core/skill-frontmatter.ts`):
+Checks performed by `core.skill_file.validate` (`blood/core/files/skill_file.blood`):
 - `frontmatter-present`: valid `---` delimited YAML frontmatter with `name` and `description`
 - `name-format`: lowercase alphanumeric + hyphens, 1-64 chars, no `anthropic-` or `claude-` prefix
 - `description-present`: non-empty and at most 1,024 chars
 - `line-count`: warning when exceeding 500 lines
 - `category-valid`: if present, must be one of the 9 valid categories
 - `tier-valid`: if present, warns if not `must-have` or `nice-to-have`
-- `reads-valid` / `writes-valid`: if present, bare brand filenames must be in `BRAND_FILES` (paths containing `/` are allowed)
+- `reads-valid` / `writes-valid`: if present, bare brand filenames must be in the canonical brand file list (`blood/core/files/brand.blood`; paths containing `/` are allowed)
 
 For manifest parity, trigger overlap, and cross-harness checks, also run:
 
 ```bash
 mktg skill evaluate <path>
 node scripts/check-versions.mjs
-node scripts/verify-bundle.mjs
-bun test tests/skill-conventions.test.ts
+node scripts/check-em-dash.mjs
+node scripts/check-hidden-content.mjs
+node scripts/verify-bundle.mjs --source-only
+bun scripts/check-brand-io.ts
+(cd blood && blood test core/files/skill_tests.blood && blood test core/files/skills_tests.blood)
 ```

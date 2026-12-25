@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 
 /** Folders in a home where agent apps keep skills and settings. */
 export const HOST_FOLDERS = [".claude", ".codex", ".agents", ".gemini", ".cursor", ".config"] as const;
@@ -53,20 +53,80 @@ export type Profile = {
 
 export type Result = { readonly ok: boolean; readonly stdout: string; readonly stderr: string; readonly why: string };
 
+const isMiseShim = (path: string): boolean => {
+  if (path.includes(`${sep}mise${sep}shims${sep}`)) return true;
+  try {
+    return realpathSync(path).endsWith(`${sep}mise`);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Resolves a program on PATH past `mise` shims so isolated temp-HOME profiles
+ * execute the real binary instead of a shim that fails without the user's HOME.
+ */
+export const resolveProgram = (program: string, nodeBinDir: string | null = null): string | null => {
+  const found = Bun.which(program);
+  if (!found) return null;
+  if (!isMiseShim(found)) return found;
+  if (program === "bun" && typeof process.versions.bun === "string" && existsSync(process.execPath)) {
+    return process.execPath;
+  }
+  if (program === "node") {
+    try {
+      const real = execFileSync(found, ["-p", "process.execPath"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      if (real && existsSync(real) && !isMiseShim(real)) return real;
+    } catch {
+      // Fall through to PATH / mise which fallback.
+    }
+  }
+  if (nodeBinDir) {
+    const sibling = join(nodeBinDir, program);
+    if (existsSync(sibling) && !isMiseShim(sibling)) return sibling;
+  }
+  try {
+    const real = execFileSync("mise", ["which", program], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (real && existsSync(real) && !isMiseShim(real)) return real;
+  } catch {
+    // Fall through to non-shim PATH scan.
+  }
+  const pathDirs = (process.env.PATH ?? "").split(":").filter((dir) => dir && !dir.includes(`${sep}mise${sep}shims`));
+  for (const dir of pathDirs) {
+    const candidate = join(dir, program);
+    if (existsSync(candidate) && !isMiseShim(candidate)) return candidate;
+  }
+  return found;
+};
+
 /** Makes the profile and puts only the named programs on its PATH. `mktg` is left out: an installed copy would hide the one under test. */
 export const createProfile = (label: string, programs: readonly string[]): Profile => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `mktg-verify-${label}-`)));
   const at = (name: string): string => join(root, name);
   for (const name of ["home", "work", "tmp", "bin"]) mkdirSync(at(name));
+  const resolvedNode = resolveProgram("node", null);
+  const nodeBinDir = resolvedNode && !isMiseShim(resolvedNode) ? dirname(resolvedNode) : null;
+  let usesMiseShim = false;
   for (const program of new Set([...programs, "git", "node", "npm"])) {
-    const found = Bun.which(program);
-    if (found) symlinkSync(found, join(at("bin"), program));
+    const found = program === "node" ? resolvedNode : resolveProgram(program, nodeBinDir);
+    if (found) {
+      if (isMiseShim(found)) usesMiseShim = true;
+      symlinkSync(found, join(at("bin"), program));
+    }
   }
   const home = at("home");
+  const realHome = accountHome();
   // An app's folder tells marketing-cli that the app is there, so make only the one under test.
   const codex = programs.includes("codex");
   if (codex) mkdirSync(join(home, ".codex")); // Codex stops when CODEX_HOME does not exist.
-  refuseRealHome(home);
+  refuseRealHome(home, realHome);
+  const miseEnv: Record<string, string> = usesMiseShim
+    ? {
+        MISE_DATA_DIR: process.env.MISE_DATA_DIR ?? join(realHome, ".local/share/mise"),
+        MISE_CONFIG_DIR: process.env.MISE_CONFIG_DIR ?? join(realHome, ".config/mise"),
+        MISE_CACHE_DIR: at("mise-cache"),
+      }
+    : {};
   return {
     root,
     home,
@@ -77,6 +137,7 @@ export const createProfile = (label: string, programs: readonly string[]): Profi
       TMPDIR: at("tmp"),
       TERM: "dumb",
       LANG: "en_US.UTF-8",
+      ...miseEnv,
       ...(programs.includes("claude") ? { CLAUDE_CONFIG_DIR: join(home, ".claude") } : {}),
       ...(codex ? { CODEX_HOME: join(home, ".codex") } : {}),
       DISABLE_AUTOUPDATER: "1",

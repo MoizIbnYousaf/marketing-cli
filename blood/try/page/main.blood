@@ -1,7 +1,6 @@
-/// The check of a page, asked from outside. `mktg show` does not need this: Studio asks for the check itself.
+/// Standalone JSON stdio harness for `core.page_check`. `mktg show` does not need this: Studio asks for the check itself.
 ///
-/// One question as JSON on the standard input, one answer as JSON. `bridge.ts` puts it in the place of today's check, so
-/// that its own tests judge this one.
+/// Reads one JSON question from standard input and writes one JSON answer to standard output.
 namespace page
 
 @derive(std.Json)

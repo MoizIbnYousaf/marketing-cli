@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// mktg — Brand I/O drift checker.
+// mktg: Brand I/O drift checker.
 //
 // Compares each skill's SKILL.md frontmatter `reads:` / `writes:` against
 // skills-manifest.json `reads` / `writes`.

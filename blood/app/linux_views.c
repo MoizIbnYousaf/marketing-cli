@@ -1395,7 +1395,7 @@ bool studio_linux_made_pointer(uint32_t kind, float x_pt, float y_pt, float dx, 
     return handled;
 }
 
-// --- Legacy Web Screens Stubs (screens.m equivalent — all Marketing Studio screens are native Blood!)
+// --- Legacy Web Screens Stubs (screens.m equivalent; all Marketing Studio screens are native Blood!)
 
 void studio_screens_go(uint16_t port, const uint8_t *path, size_t length) { (void)port; (void)path; (void)length; }
 void studio_screens_show(double x, double y, double wide, double high, double radius) { (void)x; (void)y; (void)wide; (void)high; (void)radius; }

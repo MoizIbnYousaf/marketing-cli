@@ -83,7 +83,7 @@ test "an item goes to Postiz once, and every answer says what is known and what 
                 ("two", "{\"providers\":[\"x\"],\"publish_at\":\"now\"}", "", false, "failed: Unconfirmed: a previous run sent this item to Postiz at ", 2)
                 ("five", "{\"platforms\":[\"x\",\"linkedin\"],\"publish_at\":\"now\"}", "", false, "sent: Published on Postiz to Harbor (x), Harbor Coffee (linkedin-page) (post ", 1)
                 ("six", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", "  busy", false, "sent: Postiz accepted it and is publishing it now on Harbor (x) (post p-", 1)
-                ("seven", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", "refused", false, "failed: Postiz rejected request (HTTP 403): Not with [hidden]. Check CreatePostDto body shape — see docs/integration/postiz-api-reference.md §4. Nothing was sent.", 0)
+                ("seven", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", "refused", false, "failed: Postiz rejected request (HTTP 403): Not with [hidden]. Check CreatePostDto body shape; see docs/integration/postiz-api-reference.md §4. Nothing was sent.", 0)
                 ("seven", "{\"platforms\":[\"x\"],\"publish_at\":\"now\"}", " odd", false, "failed: Postiz answered HTTP 200 with a body that is not JSON, so the post is not confirmed. Check Postiz before re-sending", 1)
             ] {
                 core.roads.goes_wrong([w.clone() for w in wrong.split(" ")], 0, file)
@@ -95,7 +95,7 @@ test "an item goes to Postiz once, and every answer says what is known and what 
             // Too many at once: the rest is not asked for.
             core.roads.goes_wrong(["", "too many"], 0, file)
             let two: Vec<core.roads.Item> = [core.roads.an_item("eight", "{\"providers\":[\"x\"]}"), core.roads.an_item("nine", "{\"providers\":[\"x\"]}")]
-            assert core.roads.lines(core.roads.go("postiz", core.roads.a_run(tmp.path(), two, true))) == "failed: Postiz rate limit (posts created per hour). Retry later or raise API_LIMIT on self-host.\nskipped: Skipped — prior item failed with hard-stop error"
+            assert core.roads.lines(core.roads.go("postiz", core.roads.a_run(tmp.path(), two, true))) == "failed: Postiz rate limit (posts created per hour). Retry later or raise API_LIMIT on self-host.\nskipped: Skipped: prior item failed with hard-stop error"
             assert core.roads.Away.see().lines.len() == 2
         }
     } }

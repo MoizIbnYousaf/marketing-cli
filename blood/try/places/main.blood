@@ -1,8 +1,7 @@
-/// The senders of the places, asked from outside before the commands that will use them are there.
+/// Standalone JSON stdio harness for direct platform senders and sign-ins.
 ///
-/// One question as JSON on the standard input, one answer as JSON: `{"do":"send","place":"bluesky","draft":{..},
-/// "account":{..},"key":"..","createdAt":".."}`. `bridge.ts` puts it behind the TypeScript command, so that the tests
-/// of today's program judge these senders. Keys come in here and go out again, so it is no command for anybody else.
+/// One question as JSON on standard input, one answer as JSON: `{"do":"send","place":"bluesky","draft":{..},
+/// "account":{..},"key":"..","createdAt":".."}`. Keys come in here and go out again, so this is a test harness only.
 namespace places
 
 @derive(std.Json)

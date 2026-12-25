@@ -1,13 +1,21 @@
 #!/bin/sh
 # Everything that has to hold before a change is handed in: ./check.sh [quick]
 # Check and test every package including the window. Without `quick` also build the binaries.
-# Beside the TypeScript it says as well whether what both sides carry is still the same.
 set -eu
 cd "$(dirname "$0")"
 command -v blood >/dev/null || { echo 'blood is not here. export PATH="$HOME/.blood/bin:$PATH"' >&2; exit 2; }
 
-# No test may see the home folder of the person. The compiler keeps its packages in the usual cache.
+# Fetch pinned Blood packages on a fresh clone before isolating HOME.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+if [ ! -d .blood/pkgs ] || [ -z "$(ls -A .blood/pkgs 2>/dev/null)" ]; then
+    echo 'Fetching Blood packages into blood/.blood/pkgs ...' >&2
+    blood pkg fetch || {
+        echo 'blood pkg fetch failed. Check network access or run `cd blood && blood pkg fetch` manually.' >&2
+        exit 2
+    }
+fi
+
+# No test may see the home folder of the person. The compiler keeps its packages in the usual cache.
 HOME=$(mktemp -d)
 export HOME
 trap '/bin/rm -rf "$HOME"' EXIT
@@ -20,7 +28,6 @@ fi
 blood check
 ./lint.sh
 blood test --timeout=120
-if [ "$OS" = "Darwin" ] && [ -d ../src ]; then bun judge-copies.ts; fi
 [ "${1-}" = quick ] && exit
 mkdir -p bin
 # Stage in bin so a build cannot truncate an in-use binary or a sibling hard link.

@@ -64,7 +64,7 @@ Every input passes through a validation pipeline before reaching any file system
 
 ## Your yes
 
-What goes public, reaches people, changes an account or costs money needs a yes from the person. `src/core/yes/gate.ts` asks for it in every command, and `marketing/yes.json` in the project keeps what was agreed: when, who, their words, what it covered and what came of it. For an account and the timer, which belong to the whole computer, it is `~/.mktg/yes/yes.json`.
+What goes public, reaches people, changes an account or costs money needs a yes from the person. `blood/core/send/gate.blood` asks for it in every command, and `marketing/yes.json` in the project keeps what was agreed: when, who, their words, what it covered and what came of it. For an account and the timer, which belong to the whole computer, it is `~/.mktg/yes/yes.json`.
 
 **What this does.** It stops mistakes: a wrong account, a changed text, a second send, an agent that went ahead. It also shows afterwards what was agreed.
 

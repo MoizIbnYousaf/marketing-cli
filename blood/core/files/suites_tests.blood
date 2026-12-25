@@ -2,18 +2,27 @@ namespace core.suites
 
 bundle Machine = { ground.cmem.CMemory, ground.hash.CommonCrypto, std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks }
 
-/// A repository whose `bun` does what the file `says` of its folder tells it, a line of a shell.
-fn repository(at: str, says: str, studio_says: str) needs { Machine } fails { std.sys.IoError } {
-    for (file, text) in [("shop/package.json", "{\"version\":\"1.0.0\"}"), ("shop/says", says.clone()), ("shop/studio/says", studio_says.clone()), ("bin/bun", "#!/bin/sh\necho \"$$*\" >> \"$at/asked\"\n. ./says\n")] { ground.files.write_whole("$at/$file", text)? }
-    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/bun"], 5_000, .None)
+/// A repository whose stub `blood` and `node` run the shell snippets in `blood/says` and `says`.
+fn repository(at: str, blood_says: str, repo_says: str) needs { Machine } fails { std.sys.IoError } {
+    for (file, text) in [
+        ("shop/package.json", "{\"version\":\"1.0.0\"}")
+        ("shop/says", repo_says.clone())
+        ("shop/blood/says", blood_says.clone())
+        ("shop/blood/lint.sh", "#!/bin/sh\necho \"lint\" >> \"$at/asked\"\n. ./says\n")
+        ("shop/blood/pack-stamps.sh", "#!/bin/sh\nexit 0\n")
+        ("bin/blood", "#!/bin/sh\necho \"blood $$*\" >> \"$at/asked\"\n. ./says\n")
+        ("bin/node", "#!/bin/sh\necho \"node $$*\" >> \"$at/asked\"\n. ./says\n")
+    ] { ground.files.write_whole("$at/$file", text)? }
+    let _ = ground.programs.run("/bin/chmod", ["+x", "$at/bin/blood", "$at/bin/node", "$at/shop/blood/lint.sh", "$at/shop/blood/pack-stamps.sh"], 5_000, .None)
 }
 fn settings(at: str) -> std.sys.EnvMap fails { std.Malformed } { std.sys.EnvMap.from([("HOME", "$at/home"), ("PATH", "$at/bin:/usr/bin:/bin"), ("MKTG_CLI_PATH", "$at/shop")])? }
 fn one(r: Report, name: str) -> Outcome { (r.results ?? []).find({ o => o.name == name }) ?? Outcome { name: "nobody", kind: .Unit, status: .Error, started_at: "" } }
 
-test "bun test is counted by its last lines, and a look at the types is not" {
+test "blood test and bun test summary lines are counted, and check output is not" {
+    assert stats("ok listed=0 picked=5 executed=5 passed=5 failed=0 skipped=0 refused=0\n") == .Some(Stats { pass: 5, failed: 0, expect: 5 })
+    assert stats("fail listed=0 picked=3 executed=3 passed=2 failed=1 skipped=0 refused=0\n") == .Some(Stats { pass: 2, failed: 1, expect: 3 })
     assert stats("tests/a.test.ts:\n\n 42 pass\n  0 fail\n 167 expect() calls\nRan 42 tests") == .Some(Stats { pass: 42, failed: 0, expect: 167 })
-    assert stats(" 1 pass\n 0 fail\n") == .Some(Stats { pass: 1, failed: 0, expect: 0 })
-    assert stats("tsc --noEmit clean\n") is .None
+    assert stats("ok: check\n") is .None
     assert stats("3 pass the door\n 1 fail\n") is .None
 }
 
@@ -22,15 +31,16 @@ test "each suite runs in its own folder, and the report on the disk is the one t
         let tmp = std.r#test.TempDir.with_prefix("suites")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let at = tmp.path()
-        repository(at, "echo out; echo ' 3 pass' >&2; echo ' 0 fail' >&2", "echo ' 1 pass'; echo ' 2 fail'; exit 7")?
+        repository(at, "echo 'ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0'", "echo 'bad version' >&2; exit 7")?
         provide { std.sys.Env.Fixed(settings(at)?) } {
             let l = layout("/nowhere")?
-            let r = verify(l, .{ only: ["marketing-cli-unit", "studio-unit"], keep_in: .Some("$at/kept") }, "$at/home")?
-            let (mine, theirs) = (one(r, "marketing-cli-unit"), one(r, "studio-unit"))
-            assert mine.status == .Pass && mine.stats == .Some(Stats { pass: 3, failed: 0, expect: 0 }) && mine.exit_code == .Some(0)
-            assert theirs.status == .Fail && theirs.stats == .Some(Stats { pass: 1, failed: 2, expect: 0 }) && theirs.exit_code == .Some(7)
-            assert one(r, "studio-dx").status == .Skipped && r.wrong() == 1
-            assert core.disk.text_or_none("$at/kept/marketing-cli-unit.out") == .Some("out\n") && core.disk.text_or_none("$at/kept/studio-unit.err") == .Some("")
+            let r = verify(l, .{ only: ["blood-test", "repo-versions"], keep_in: .Some("$at/kept") }, "$at/home")?
+            let (mine, theirs) = (one(r, "blood-test"), one(r, "repo-versions"))
+            assert mine.status == .Pass && mine.stats == .Some(Stats { pass: 3, failed: 0, expect: 3 }) && mine.exit_code == .Some(0)
+            assert theirs.status == .Fail && theirs.stats is .None && theirs.exit_code == .Some(7)
+            assert one(r, "blood-lint").status == .Skipped && r.wrong() == 1
+            assert core.disk.text_or_none("$at/kept/blood-test.out") == .Some("ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0\n")
+            assert core.disk.text_or_none("$at/kept/repo-versions.err") == .Some("bad version\n")
             assert (r.execution is .Some(e)) && core.disk.json_or_null(e.summary_path) == ground.js.of(r.clone())
         }
     }
@@ -43,10 +53,10 @@ test "after the first that fails nothing new begins, and each is told why" {
         repository(tmp.path(), "exit 1", "exit 0")?
         provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
             let ran = run(plan(layout("/nowhere")?, [])?, 1, true, .None)
-            assert ran.outcomes.len() == 8 && ran.outcomes[0].status == .Fail && ran.stopped == .Some("--fail-fast: marketing-cli-unit fail")
-            assert ran.outcomes.count({ o => o.status == .Skipped && o.skip_reason == ran.stopped }) == 7
+            assert ran.outcomes.len() == 6 && ran.outcomes[0].status == .Fail && ran.stopped == .Some("--fail-fast: blood-check fail")
+            assert ran.outcomes.count({ o => o.status == .Skipped && o.skip_reason == ran.stopped }) == 5
         }
-        assert core.disk.text_or_none("${tmp.path()}/asked") == .Some("test tests\n")
+        assert core.disk.text_or_none("${tmp.path()}/asked") == .Some("blood check\n")
     }
 }
 
@@ -61,7 +71,7 @@ test "whatever number runs side by side, every suite ends once" {
                 let names: Vec<str> = [o.name.clone() for o in ran.outcomes if o.status == .Pass]
                 names.sort()
                 names.dedup()
-                assert names.len() == 8 && ran.outcomes.len() == 8
+                assert names.len() == 6 && ran.outcomes.len() == 6
             }
         }
     }
@@ -74,9 +84,9 @@ test "a name that is none says which there are, and a folder that is not there r
         provide { std.sys.Env.Fixed(settings(tmp.path())?) } {
             let l = layout("/nowhere")?
             let wrong = (try plan(l, ["no-such-suite"])).err()
-            assert wrong is .Some(r) && r.message == "Unknown suite: 'no-such-suite'" && r.fixes[0].starts_with("Valid suites: marketing-cli-unit, ")
-            let all = plan(l, ["studio-unit"])?
-            assert !all.any({ s => s.will_run }) && all[2].skip_reason == .Some("cwd not found: ${l.studio}")
+            assert wrong is .Some(r) && r.message == "Unknown suite: 'no-such-suite'" && r.fixes[0].starts_with("Valid suites: blood-check, ")
+            let all = plan(l, ["blood-check"])?
+            assert !all.any({ s => s.will_run }) && all[0].skip_reason == .Some("cwd not found: ${l.blood}")
         }
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", tmp.path())])?) } {
             assert (try layout(tmp.path())).err() is .Some(r) && r.code == "MISSING_DEPENDENCY"

@@ -54,10 +54,10 @@
   ],
   "scripts": {
     "build": "./blood/check.sh",
-    "test": "blood test --manifest blood/workspace.blood",
+    "test": "cd blood && blood test --all-reaching",
     "postinstall": "node ./scripts/postinstall.cjs",
     "prepack": "node ./scripts/derive-counts.cjs",
-    "prepublishOnly": "bun run build"
+    "prepublishOnly": "./blood/check.sh"
   },
   "keywords": [
     "marketing",
@@ -91,11 +91,6 @@
     "url": "https://github.com/MoizIbnYousaf/marketing-cli/issues"
   },
   "engines": {
-    "bun": ">=1.1.0",
     "node": ">=20.9.0"
-  },
-  "devDependencies": {
-    "@types/bun": "1.3.11",
-    "typescript": "^5"
   }
 }

@@ -1,4 +1,4 @@
--- mktg-studio migration 001 — initial schema
+-- mktg-studio migration 001: initial schema
 -- IF NOT EXISTS guards make this safe to re-run
 
 CREATE TABLE IF NOT EXISTS signals (

@@ -4,7 +4,9 @@
 // 2. All host manifests and runtime adapters exist and reference valid paths.
 // 3. skills-manifest.json names every folder in skills/, and no other.
 // 4. tools/clis/manifest.json entries exist on disk.
-// Whether Studio runs from the package: check-installed-studio.mjs.
+// Whether Studio runs from the package: scripts/smoke-linux.mjs.
+// Note: package.json#bin currently points directly to blood/bin/mktg until the
+// multi-arch bin/mktg.cjs launcher (docs/PACKAGING.md) ships.
 import fs from "node:fs";
 import path from "node:path";
 
