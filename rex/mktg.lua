@@ -110,6 +110,14 @@ local function resolve_radar_bridge()
   return find_bin(state.radar_bridge, "MKTG_RADAR_BRIDGE", candidates, nil)
 end
 
+-- Palette actions surface a raised error. A deferred block callback has
+-- already returned to its caller and must report the failure in the Radar.
+local function layout_result(result, err)
+  if not err then return result end
+  if rex.block_type then return nil, "Could not open a Studio pane" end
+  error(err, 0)
+end
+
 local function open_layout(ctx, layout, label, split)
   if split and ctx.block_id then
     local valid = { right = "horizontal", left = "horizontal", above = "vertical", below = "vertical" }
@@ -117,24 +125,20 @@ local function open_layout(ctx, layout, label, split)
     if not dir then
       error("split must be right, left, above, or below", 0)
     end
-    local r, err = rex.session.new_split{
+    return layout_result(rex.session.new_split{
       anchor_id = ctx.block_id,
       session_id = ctx.session_id,
       direction = dir,
       side = (split == "right" or split == "below") and "after" or "before",
       focus = true,
       layout = layout,
-    }
-    if err then error(err, 0) end
-    return r
+    })
   end
-  local w, err = rex.session.new_window{
+  return layout_result(rex.session.new_window{
     session_id = ctx.session_id,
     layout = layout,
     window_label = label,
-  }
-  if err then error(err, 0) end
-  return w
+  })
 end
 
 -- Both the palette and the native block use this path. A project owns
@@ -165,28 +169,47 @@ local function focus(session, id)
 end
 
 local function studio_in(session, project, hint)
-  -- A radar already knows its last pane. Recheck the signed resume record
-  -- on every jump. Never treat a supplied block id as project ownership.
-  if hint and same_studio(session, hint, project) then return hint end
+  -- A remembered pane can already be closed. Only query placed terminals
+  -- and recheck the signed project even when the hint is still present.
   local list = rex.session.list_blocks{ session_id = session }
   if not list then return nil, "Could not check the other panes" end
+  local others = {}
   for _, row in ipairs(list.blocks or {}) do
-    if row.placement == "placed" and row.creator_name == terminal
-        and same_studio(session, row.block_id, project) then
-      return row.block_id
+    if row.placement == "placed" and row.creator_name == terminal then
+      if row.block_id == hint then
+        if same_studio(session, hint, project) then return hint end
+      else
+        others[#others + 1] = row.block_id
+      end
     end
+  end
+  for _, block in ipairs(others) do
+    if same_studio(session, block, project) then return block end
   end
 end
 
-local function open_studio(ctx, project, mktg, path, split, hint)
+-- A direct command still defaults to a login shell in a Lua layout.
+-- The resulting "-mktg" argv[0] fails Rex's program identity check when
+-- restoring a signed Studio command. Keep the existing trust rule intact.
+local function studio_terminal(project, command)
+  return rex.layout.block{
+    flavor = "com.superlogical.terminal.shell",
+    options = { cwd = project, command = command, shell = "none", login = false },
+  }
+end
+
+local function open_studio(ctx, project, mktg, path, split, hint, current)
   local session = ctx.session_id
   local existing, err = studio_in(session, project, hint)
+  -- Radar can receive another selection while checking the signed owner.
+  if current and not current() then return nil end
   if err then return nil, err end
   if existing then
     -- Keep the session operations together. On preview.4 a state save can
     -- wait for this RPC while a focus change after rex.exec waits for the
     -- same save. Focus the verified project first, then change its page.
     if not focus(session, existing) then return nil, "Studio has closed" end
+    if current and not current() then return nil end
     if path and path ~= "" then
       local page = path:gsub("^/", "")
       if page == "" then page = "for-you" end
@@ -201,16 +224,13 @@ local function open_studio(ctx, project, mktg, path, split, hint)
     end
     return { block_ids = {existing}, reused = true }
   end
+  if mktg:sub(1, 1) == "/" and not file_exists(mktg) then return nil, "Could not open a Studio pane" end
   local cmd = { mktg, "studio", "--rex", "--project", project }
   if path and path ~= "" then
     cmd[#cmd + 1] = "--page"
     cmd[#cmd + 1] = path
   end
-  local layout = rex.layout.block{
-    flavor = "com.superlogical.terminal.shell",
-    options = { cwd = project, command = cmd, shell = "none" },
-  }
-  return open_layout(ctx, layout, "Marketing Studio", split)
+  return open_layout(ctx, studio_terminal(project, cmd), "Marketing Studio", split)
 end
 
 -- The plugin has a separate Lua runtime. Importing navigation helpers
@@ -543,10 +563,7 @@ rex.action{
       else
         cmd = { resolve_mktg(), "studio", "--tui", "--project", project }
       end
-      layout = rex.layout.block{
-        flavor = "com.superlogical.terminal.shell",
-        options = { cwd = project, command = cmd, shell = "none" },
-      }
+      layout = studio_terminal(project, cmd)
     end
     return open_layout(ctx, layout, "Marketing Studio", args and args.split)
   end,
@@ -579,14 +596,7 @@ rex.action{
   args = { project = "string?", split = "string?" },
   run = function(ctx, args)
     local project = resolve_project(ctx, args)
-    local layout = rex.layout.block{
-      flavor = "com.superlogical.terminal.shell",
-      options = {
-        cwd = project,
-        command = { resolve_mktg(), "studio", "--tui", "--project", project },
-        shell = "none",
-      },
-    }
+    local layout = studio_terminal(project, { resolve_mktg(), "studio", "--tui", "--project", project })
     return open_layout(ctx, layout, "Studio TUI", args and args.split)
   end,
 }

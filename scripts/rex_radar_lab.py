@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import termios
 from time import monotonic, sleep
@@ -34,6 +35,48 @@ class RadarLab(Lab):
     def action(self, name, *args):
         return self.rex_cli("do", "-s", self.session, "-b", self.anchor, name, *args, "--json")
 
+    def check_resume(self, project, mode, page=None):
+        def chosen():
+            records = self.call(self.studio, "program_resume_records").get("records", [])
+            return next((r for r in records if r.get("chosen")), None)
+
+        report = until(chosen, "signed Studio resume record")
+        child = self.call(self.studio, "process")["child"]
+        assert child["cwd"] == str(project) and child["argv0"] == str(self.binary)
+        assert Path(child["path"]).samefile(self.binary)
+        assert report["owner"]["pid"] == child["pid"]
+        command = ["mktg", "studio", mode, "--project", str(project)]
+        if page:
+            command.extend(["--page", page])
+        assert report["command"] == command
+        # API 31 only reports the executable in process. Newer Rex exposes it
+        # in the signed resume record too.
+        if "program_path" in report:
+            assert Path(report["program_path"]).samefile(self.binary)
+        if project.is_relative_to(self.env["HOME"]):
+            assert report.get("trusted") and report["rule"] == "mktg_studio", report.get("untrusted_reason")
+        else:
+            assert not report.get("trusted") and report["untrusted_reason"] == "no_rule"
+
+    def check_home_launches(self):
+        # A login argv[0] can make a correctly signed command ineligible for
+        # restore. Exercise the actual palette layouts and the home-only rule.
+        home_project = Path(self.env["HOME"]) / "Harbor Coffee"
+        home_project.mkdir()
+        launches = [("mktg_studio_beside", "--rex"), ("mktg_studio_pane", "--rex"),
+                    ("mktg_studio_tui", "--tui")]
+        if not self.native and not self.mirror:
+            launches.append(("mktg_studio_radar", "--tui"))
+        for action, mode in launches:
+            opened = self.action(action, "project=" + str(home_project))
+            self.studio = opened["block_ids"][0]
+            self.check_resume(home_project, mode)
+            self.call(self.studio, "write", {"data": "\x03"})
+            until(lambda: self.studio not in str(self.rex_cli("block", "ls", "-s", self.session, "--json")),
+                  "close home Studio")
+            self.studio = None
+        print("PASS trusted split, tab and TUI resume with the original program and owner", flush=True)
+
     def check_exclusive(self):
         # Check the CLI too. Palette launches take a different path and focus
         # the first pane, so they cannot prove exclusive ownership on their own.
@@ -53,6 +96,7 @@ class RadarLab(Lab):
 
     def start(self):
         self.start_server()
+        self.check_home_launches()
         # Without an owner or OSC 7, use the project of the foreground
         # process. The server starts in a different directory on purpose.
         launches = ("mktg_studio_pane", "mktg_studio_beside") * 3
@@ -65,6 +109,7 @@ class RadarLab(Lab):
             until(lambda: self.ready(), key)
             process = self.call(self.studio, "process")["child"]
             assert process["cwd"] == str(self.project) and process["name"] == self.binary.name
+            self.check_resume(self.project, "--rex")
             until(lambda: "3 posts need you" in json.dumps(self.call(self.studio, "program_status")),
                   "initial approvals")
             if index + 1 < len(launches):
@@ -83,6 +128,9 @@ class RadarLab(Lab):
         assert reused["reused"] and reused["block_ids"] == [self.studio]
         types = self.rex_cli("block", "types", "--json")
         assert ("com.moiz.mktg" in str(types)) == self.native
+        if self.native:
+            self.check_preview_recovery()
+            self.check_busy_preview()
         self.start_agent(self.open_radar if self.native or self.mirror else None)
         if self.native:
             self.wait_for_count(4)
@@ -97,6 +145,126 @@ class RadarLab(Lab):
         self.radar = result["block_ids"][0]
         self.resize(49, 66)
         self.wait_for_count(3)
+
+    def wait_for_preview(self, target, state="opened"):
+        def completed():
+            preview = self.status().get("preview") or {}
+            return preview if preview.get("target") == target and preview.get("state") != "opening" else None
+
+        result = until(completed, target + " preview")
+        assert result["state"] == state, result
+        return result
+
+    def temporary_radar(self, program, hint):
+        opts = dict(mktg=str(program), opener="/bin/false", project=str(self.project),
+                    session=self.session, studio=hint)
+        result = self.rex_cli("block", "new", "-s", self.session, "-b", self.anchor, "--json",
+                              "com.moiz.mktg.radar", json.dumps(opts))
+        self.radar = result.get("block_id") or result["block_ids"][0]
+        self.resize(49, 66)
+
+    def check_preview_recovery(self):
+        # The anchor is a different program. Only the signed Studio is eligible.
+        # A rejected page command must stay visible after the focus event.
+        temporary = self.dir / "mktg"
+        temporary.symlink_to("/bin/false")
+        self.temporary_radar(temporary, self.anchor)
+        self.call(self.radar, "open_preview", {"target": "review"})
+        failure = self.wait_for_preview("review", "failed")
+        assert failure["note"] == "Could not open that Studio view"
+        until(lambda: failure["note"] in self.capture(self.radar), "visible page error")
+        assert self.screen()["page"] == "/" and self.focused() == self.studio
+        assert "Retry" in self.capture(self.radar)
+        (self.output / "radar-retry-49x66.vt").write_bytes(self.vt())
+        self.resize(30, 14)
+        until(lambda: self.capture(self.radar).rstrip("\r\n").endswith("  View unavailable  ↵ Retry"),
+              "compact retry")
+        (self.output / "radar-retry-30x14.vt").write_bytes(self.vt())
+        before = self.vt()
+        self.click(25, 13, "move")
+        until(lambda: self.vt() != before, "retry hover")
+        assert self.status()["preview"] == failure and self.screen()["page"] == "/"
+        temporary.unlink()
+        temporary.symlink_to(self.binary)
+        self.click(25, 13, "press")
+        self.wait_for_preview("review")
+        until(lambda: self.screen()["page"] == "/review", "retry selected page")
+        assert self.focused() == self.studio and not self.status().get("note")
+        assert "Retry" not in self.capture(self.radar)
+        self.wait_for_count(3)
+        assert self.status()["online"]
+        (self.output / "radar-recovered-30x14.vt").write_bytes(self.vt())
+        self.close_radar()
+
+        self.temporary_radar(temporary, self.studio)
+        old, self.studio = self.studio, None
+        self.call(old, "write", {"data": "\x03"})
+        until(lambda: old not in str(self.rex_cli("block", "ls", "-s", self.session, "--json")),
+              "closed Studio destination")
+        # A failed split has no caller left to catch a raised Lua error.
+        temporary.unlink()
+        self.call(self.radar, "open_preview", {"target": "calendar"})
+        failure = self.wait_for_preview("calendar", "failed")
+        assert failure["note"] == "Could not open a Studio pane"
+        until(lambda: failure["note"] in self.capture(self.radar), "visible launch error")
+        self.close_radar()
+
+        self.temporary_radar(self.binary, old)
+        self.call(self.radar, "open_preview", {"target": "calendar"})
+        self.wait_for_preview("calendar")
+        self.studio = self.focused()
+        assert self.studio not in (old, self.radar, self.anchor)
+        until(self.ready, "reopened Studio")
+        self.check_resume(self.project, "--rex", "/calendar")
+        assert self.screen()["page"] == "/calendar"
+        home = self.action("mktg_studio_beside", "page=/")
+        assert home["reused"] and home["block_ids"] == [self.studio]
+        until(lambda: self.screen()["page"] == "/", "reused Studio")
+        self.close_radar()
+        print("PASS rejected page, narrow retry, wrong hint, failed split, closed destination and exact pane reuse",
+              flush=True)
+
+    def check_busy_preview(self):
+        # Hold only the first screen.open. Status and a change of destination
+        # must still work while the program is waiting for the page command.
+        script = self.dir / "slow-page"
+        commands = self.dir / "page-requests"
+        gate = self.dir / "continue-page"
+        os.mkfifo(gate, 0o600)
+        script.write_text(f"""#!/bin/sh
+set -eu
+log={shlex.quote(str(commands))}
+if [ "$1 $2 $3" = "studio do screen.open" ]; then
+    if [ ! -e "$log" ]; then
+        echo requested > "$log"
+        read -r reply < {shlex.quote(str(gate))}
+    else
+        echo requested >> "$log"
+    fi
+fi
+exec {shlex.quote(str(self.binary))} "$@"
+""")
+        script.chmod(0o700)
+        self.temporary_radar(script, self.studio)
+        with gate.open("r+b", buffering=0) as release:
+            try:
+                self.call(self.radar, "open_preview", {"target": "review"})
+                until(commands.exists, "held Studio page command")
+                for target in ("leads", "calendar"):
+                    assert self.status()["preview"]["state"] == "opening"
+                    assert self.call(self.radar, "open_preview", {"target": target})["opened"]
+                assert self.status()["preview"] == {"target": "calendar", "state": "opening"}
+                assert commands.read_text().splitlines() == ["requested"]
+            finally:
+                release.write(b"ok\n")
+        self.wait_for_preview("calendar")
+        until(lambda: self.screen()["page"] == "/calendar", "latest request")
+        assert self.focused() == self.studio and self.status()["selected"] == "calendar"
+        assert commands.read_text().splitlines() == ["requested", "requested"]
+        self.close_radar()
+        self.action("mktg_studio_beside", "page=/")
+        until(lambda: self.screen()["page"] == "/", "home after overlapping requests")
+        print("PASS live status during a blocked command and only the newest queued page", flush=True)
 
     def mirror_walkthrough(self):
         until(lambda: "Review Stage" in self.capture(self.radar), "the private preview")
@@ -214,9 +382,11 @@ class RadarLab(Lab):
         self.save("radar-hover")
         self.click(x, y, "press")
         until(lambda: self.screen()["page"] == "/calendar", "Calendar from mouse")
+        self.wait_for_preview("calendar")
         self.key("j")
         self.key("enter")
         until(lambda: self.screen()["page"] == "/results", "Command Center from keyboard")
+        self.wait_for_preview("results")
         paths = [("review", "/review"), ("calendar", "/calendar"), ("results", "/results"),
                  ("leads", "/leads"), ("made", "/made"), ("brand", "/brand"),
                  ("accounts", "/accounts"), ("studio", "/")]
@@ -232,9 +402,16 @@ class RadarLab(Lab):
                 assert result == {"target": key, "opened": True}, (key, result)
                 until(lambda: self.screen()["page"] == path, key)
                 assert self.focused() == self.studio
+            assert self.status()["selected"] == paths[-1][0]
+            self.wait_for_preview(paths[-1][0])
         assert not self.call(self.radar, "open_preview", dict(target="unlisted"))["opened"]
         assert self.call(self.radar, "open_preview", dict(target="cmo"))["opened"]
         assert self.focused() == self.receiver
+        assert self.status()["selected"] == "cmo"
+        self.rex_cli("api", "call", "server.plugin_restart", '{"name":"com.moiz.mktg"}')
+        until(lambda: "Review Stage" in self.capture(self.radar), "restore after open_preview")
+        assert self.status()["selected"] == "cmo" and self.focused() == self.receiver
+        assert not self.status().get("preview")
         print("PASS native block, status, selection, restart, hover, click, 8 Studio routes and CMO focus", flush=True)
 
     def close_radar(self):

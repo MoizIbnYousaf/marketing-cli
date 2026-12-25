@@ -66,6 +66,10 @@ mktg cmo listen --follow --as codex --rex "$AGENT_BLOCK"
 
 On a native server, use the session and Radar block IDs from the same server. `focus` moves the selection. `open_preview` activates a destination.
 
+For a Studio page, `opened` acknowledges that Radar accepted the shortcut. An unknown target returns `false`. Read `status.preview` for the latest request. It contains `target` and a `state` of `opening`, `opened`, or `failed`. While one command runs, you can still check status or choose another page. Only the last choice waits.
+
+If a page fails, `note` explains why. Press Enter or click Retry in the footer to try that page again. Restarting the plugin keeps the selection and clears the transient request.
+
 ```sh
 rex block call -s "$SESSION" -b "$RADAR" status
 rex block call -s "$SESSION" -b "$RADAR" refresh
